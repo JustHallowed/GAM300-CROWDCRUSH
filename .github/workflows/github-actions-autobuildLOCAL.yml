@@ -1,4 +1,4 @@
-name: Package Unreal Engine Project
+name: LocalBuildAction
 
 on:
   push:
@@ -11,7 +11,7 @@ jobs:
     name: Package Unreal Engine Game
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v6
 
       - name: Package Project
         env: 
