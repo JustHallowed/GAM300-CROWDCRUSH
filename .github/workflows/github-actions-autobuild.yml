@@ -35,4 +35,4 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
         title: Latest Release
-        workdir: Build/Windows 
+        workdir: 'C:\Users\yukan\Desktop\Digipen-Schoolwork\Y3\T1\GAM300-CROWDCRUSH\Build\Windows' 
