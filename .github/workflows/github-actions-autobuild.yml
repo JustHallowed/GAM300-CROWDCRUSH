@@ -1,4 +1,4 @@
-name: Package Unreal Engine Project
+name: Package Unreal Engine Project (Cloud)
 	 
 	on:
 	  push:
