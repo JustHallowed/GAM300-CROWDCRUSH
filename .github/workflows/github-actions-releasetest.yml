@@ -7,7 +7,6 @@ jobs:
       packages: write
       contents: write
     name: Release Project
-    needs: build
     steps:
     - uses: actions/checkout@v3
     - name: Create a Release
