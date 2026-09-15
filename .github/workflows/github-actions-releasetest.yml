@@ -1,5 +1,10 @@
 name: Release Test Action
 
+on:
+  push:
+    branches:
+      - build
+
 jobs:
   release:
     runs-on: ubuntu-latest
