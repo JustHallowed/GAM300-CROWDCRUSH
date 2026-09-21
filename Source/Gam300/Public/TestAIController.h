@@ -22,6 +22,14 @@ protected:
 	virtual void BeginPlay() override;
 
 public:
-	// Called every frame
-	virtual void Tick(float DeltaTime) override;
+
+	EPathFollowingRequestResult::Type MoveToLocation(const FVector& Dest,
+		float AcceptanceRadius = -1.f,
+		bool bStopOnOverlap = true,
+		bool bUsePathfinding = true,
+		bool bProjectDestinationToNavigation = false,
+		bool bCanStrafe = true,
+		TSubclassOf< UNavigationQueryFilter > FilterClass = {},
+		bool bAllowPartialPath = true
+	);
 };

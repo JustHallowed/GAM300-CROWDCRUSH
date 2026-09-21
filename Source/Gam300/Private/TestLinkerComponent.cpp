@@ -25,9 +25,10 @@ void UTestLinkerComponent::BeginPlay()
 	
 	auto pawn = Cast<ACharacter>(actor);
 
-	UE_LOG(LogTemp, Warning, TEXT("Pawn is nullptr: %d"), pawn);
+	UE_LOG(LogTemp, Warning, TEXT("Pawn is nullptr: %s"), (pawn ? TEXT("false") : TEXT("false")));
 
 
+	// link it to a ai controller...
 
 	
 }

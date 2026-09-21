@@ -17,21 +17,24 @@ ATestAIController::ATestAIController()
 void ATestAIController::BeginPlay()
 {
 	Super::BeginPlay();
+	UE_LOG(LogTemp, Warning, TEXT("Controller is created yippie!!"));
 
 	// ...
 
 }
 
+EPathFollowingRequestResult::Type ATestAIController::MoveToLocation(const FVector& Dest,
+	float AcceptanceRadius,
+	bool bStopOnOverlap,
+	bool bUsePathfinding,
+	bool bProjectDestinationToNavigation,
+	bool bCanStrafe,
+	TSubclassOf< UNavigationQueryFilter > FilterClass,
+	bool bAllowPartialPath
+) {
 
-// Called every frame
-void ATestAIController::Tick(float DeltaTime)
-{
-	Super::Tick(DeltaTime);
 
-	// ...
+	UE_LOG(LogTemp, Warning, TEXT("Pawn guy wants to move!!"));
 
-	// getting highest component
-	auto usc = GetOwner()->GetRootComponent();
-	usc->AddWorldOffset({ 1.f,1.f,0.f });
-
+	return Super::MoveToLocation(Dest, AcceptanceRadius, bStopOnOverlap, bUsePathfinding, bProjectDestinationToNavigation, bCanStrafe, FilterClass, bAllowPartialPath);
 }
