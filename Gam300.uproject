@@ -7,7 +7,12 @@
 		{
 			"Name": "Gam300",
 			"Type": "Runtime",
-			"LoadingPhase": "Default"
+			"LoadingPhase": "Default",
+			"AdditionalDependencies": [
+				"Engine",
+				"AIModule",
+    			"NavigationSystem" 
+			]
 		}
 	],
 	"Plugins": [
