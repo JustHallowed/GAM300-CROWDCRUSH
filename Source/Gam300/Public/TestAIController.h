@@ -1,7 +1,6 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #pragma once
-
 #include "CoreMinimal.h"
 #include "AIController.h"
 #include "TestAIController.generated.h"
@@ -32,4 +31,15 @@ public:
 		TSubclassOf< UNavigationQueryFilter > FilterClass = {},
 		bool bAllowPartialPath = true
 	);
+
+	virtual void Tick(float DeltaTime) override;
+
+private:
+
+	size_t currTarget{};
+	float idleTime{};
+	float currIdleMax{};
+
+	static bool initialized;
+	static TArray<FVector> waypointList;
 };
