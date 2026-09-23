@@ -11,7 +11,9 @@
 			"AdditionalDependencies": [
 				"Engine",
 				"AIModule",
-    			"NavigationSystem" 
+				"NavigationSystem",
+				"MassEntity",
+				"MassSpawner"
 			]
 		}
 	],
