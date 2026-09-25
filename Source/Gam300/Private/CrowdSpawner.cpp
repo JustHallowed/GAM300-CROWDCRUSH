@@ -4,6 +4,10 @@
 #include "MassEntityView.h"
 #include "MassSpawnerSubsystem.h"
 #include "CrowdAgentFragment.h"
+#include "Mass/EntityFragments.h"
+#include "MassRepresentationFragments.h"
+#include "MassActorSubsystem.h"
+#include "MassNavigationFragments.h"
 
 // Sets default values
 ACrowdSpawner::ACrowdSpawner()
@@ -28,9 +32,7 @@ void ACrowdSpawner::SpawnCrowd() {
 
 	if (!SpawnerSubsystem) return;
 
-	const FMassEntityTemplate& EntityTemplate{
-		EntityConfig.GetOrCreateEntityTemplate(*World)
-	};
+	const FMassEntityTemplate& EntityTemplate{ EntityConfig.GetOrCreateEntityTemplate(*World) };
 
 	TArray<FMassEntityHandle> Entities;
 
@@ -38,12 +40,22 @@ void ACrowdSpawner::SpawnCrowd() {
 
 	FMassEntityManager& EntityManager{ SpawnerSubsystem->GetEntityManagerChecked() };
 
-	for (int32 i{}; i < NumberOfAgents; ++i) {
+	const FVector SpawnOrigin{ GetActorLocation() };
+
+	for (int32 i{}; i < Entities.Num(); ++i) {
 		FMassEntityView EntityView(EntityManager, Entities[i]);
+
 		FCrowdAgentFragment& Crowd{ EntityView.GetFragmentData<FCrowdAgentFragment>() };
+		FTransformFragment& Transform{ EntityView.GetFragmentData<FTransformFragment>() };
+		FMassMoveTargetFragment& MoveTarget{ EntityView.GetFragmentData<FMassMoveTargetFragment>() };
 
 		Crowd.CrowdID = i;
-		Crowd.Destination = Destination;
-	}
+		Crowd.SpawnOrigin = SpawnOrigin;
+		Crowd.WanderRadius = WanderRadius;
+		MoveTarget.Center = SpawnOrigin + FVector(FMath::FRandRange(-WanderRadius, WanderRadius), FMath::FRandRange(-WanderRadius, WanderRadius), 0.f);
 
+		Transform.GetMutableTransform().SetLocation(SpawnOrigin + FVector((i % 20) * 100.f, (i / 20) * 100.f, 0.f));
+
+		MoveTarget.CreateNewAction(EMassMovementAction::Move, *World);
+	}
 }

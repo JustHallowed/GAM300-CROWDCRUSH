@@ -22,7 +22,7 @@ public:
 	int32 NumberOfAgents = 1000;
 
 	UPROPERTY(EditAnywhere, Category = "Crowd")
-	FVector Destination = FVector(1000.0f, 0.0f, 0.0f);
+	float WanderRadius = 2000.f;
 
 	UPROPERTY(EditAnywhere, Category = "Crowd")
 	FMassEntityConfig EntityConfig;

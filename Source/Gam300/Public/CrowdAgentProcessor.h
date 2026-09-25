@@ -12,6 +12,7 @@ class GAM300_API UCrowdAgentProcessor : public UMassProcessor {
 public:
 	UCrowdAgentProcessor();
 
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 protected:
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) override;
 

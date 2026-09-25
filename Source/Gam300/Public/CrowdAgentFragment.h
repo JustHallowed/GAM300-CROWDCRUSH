@@ -8,10 +8,13 @@
 USTRUCT()
 struct GAM300_API FCrowdAgentFragment : public FMassFragment { 
 	GENERATED_BODY()
-	
-	UPROPERTY()
-	int32 CrowdID = 0;
 
 	UPROPERTY()
-	FVector Destination = FVector::ZeroVector;
+	FVector SpawnOrigin = FVector::ZeroVector;
+
+	UPROPERTY()
+	int32 CrowdID{};
+
+	UPROPERTY()
+	float WanderRadius{};
 };
