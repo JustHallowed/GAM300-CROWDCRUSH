@@ -11,7 +11,7 @@
 			"AdditionalDependencies": [
 				"Engine",
 				"AIModule",
-    			"NavigationSystem" 
+				"NavigationSystem"
 			]
 		}
 	],
@@ -37,6 +37,18 @@
 		},
 		{
 			"Name": "ModelContextProtocol",
+			"Enabled": true
+		},
+		{
+			"Name": "EditorToolset",
+			"Enabled": true
+		},
+		{
+			"Name": "LiveCodingToolset",
+			"Enabled": true
+		},
+		{
+			"Name": "StateTreeToolset",
 			"Enabled": true
 		}
 	]
