@@ -16,6 +16,14 @@ MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, run
 - The editor MCP server comes from the `ModelContextProtocol` plugin. EditorToolset, LiveCodingToolset and StateTreeToolset are enabled. PIE, logs, viewport capture, Blueprint/actor editing and Live Coding compiles are available through it.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement.
 
+## Density heatmap
+
+`ADensityHeatmap` (`Source/Gam300/Public/DensityHeatmap.h`): the `Area` box sets the measured region; agents are bilinearly splatted onto a `CellSize` grid every `UpdateInterval`, converted to people/m², written to a transient texture and projected by a downward decal using `M_DensityHeatmap` (deferred decal, `HeatmapTex` param → emissive/opacity).
+- Modes: Live (exponential smoothing, `SmoothingTime`) / Cumulative (time-average since BeginPlay or `ResetCumulative()`).
+- Colour: Fruin walkway LOS A–F (default) or gradient up to `MaxDensity`.
+- Counts all `AgentClass` pawns (default `ACharacter`) that aren't player-controlled, inside the box including its height — stacked floors in one box are summed into the same XY cell; use one heatmap per floor if that matters.
+- Query from BP/C++: `GetDensityAt(Location)`, `GetPeakDensity()`.
+
 ## Known problems
 
 Found 2026-09-26 by reviewing the source and running `test1` in Simulate.
@@ -51,6 +59,6 @@ Found 2026-09-26 by reviewing the source and running `test1` in Simulate.
 | AI agents | Prototype — needs bugs 1–3, 5 fixed |
 | Nav mesh | Present — needs Dynamic generation |
 | Waypoints | Random wander only; no routes (entrance → gantry → platform) |
-| Density heatmap | Not started |
+| Density heatmap | Done — `ADensityHeatmap` + `/Game/Heatmap/M_DensityHeatmap`, placed in `test1` |
 | Throughput gate | Not started |
 | Wall gizmos | Not started |
