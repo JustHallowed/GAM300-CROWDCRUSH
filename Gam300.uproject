@@ -38,6 +38,10 @@
 		{
 			"Name": "ModelContextProtocol",
 			"Enabled": true
+		},
+		{
+			"Name": "ImGui",
+			"Enabled": true
 		}
 	]
 }
