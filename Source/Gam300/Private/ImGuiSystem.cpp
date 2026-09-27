@@ -6,6 +6,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
 
@@ -154,6 +155,30 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 		return;
 	}
 
+	// Exit button (red), which asks first because anything not saved is lost
+	ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.15f, 0.15f, 1.f));
+	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.8f, 0.2f, 0.2f, 1.f));
+	ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.9f, 0.1f, 0.1f, 1.f));
+	if (ImGui::Button("Exit")) {
+		ImGui::OpenPopup("Exit?");
+	}
+	ImGui::PopStyleColor(3);
+
+	bool bExit = false;
+	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	if (ImGui::BeginPopupModal("Exit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::Text("Unsaved changes will be lost.\nSave your layout first if needed.");
+		if (ImGui::Button("Exit")) {
+			bExit = true;
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Cancel")) {
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
+
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 
 	// Palette: pick a type, then left-click in the world to place it
@@ -260,6 +285,11 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 		DeleteAllWithGizmo(Layout);
 	} else if (ActorToDelete) {
 		DeleteWithGizmo(Layout, ActorToDelete);
+	}
+
+	if (bExit) {
+		// Closes the program in the packaged .exe. In the editor it only stops Play.
+		UKismetSystemLibrary::QuitGame(GetWorld(), GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false);
 	}
 }
 
