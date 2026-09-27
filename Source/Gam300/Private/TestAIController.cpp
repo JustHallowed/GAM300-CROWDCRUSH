@@ -34,7 +34,7 @@ EPathFollowingRequestResult::Type ATestAIController::MoveToLocation(const FVecto
 ) {
 
 
-	UE_LOG(LogTemp, Warning, TEXT("Pawn guy wants to move!!"));
+	//UE_LOG(LogTemp, Warning, TEXT("Pawn guy wants to move!!"));
 
 	return Super::MoveToLocation(Dest, AcceptanceRadius, bStopOnOverlap, bUsePathfinding, bProjectDestinationToNavigation, bCanStrafe, FilterClass, bAllowPartialPath);
 }

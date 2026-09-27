@@ -30,7 +30,7 @@ void ATestCharacter::Tick(float DeltaTime)
 		controller->MoveToLocation(this->GetActorLocation(), 1.f);
 	}
 	else {
-		UE_LOG(LogTemp, Warning, TEXT("fuck"));
+		//UE_LOG(LogTemp, Warning, TEXT("fuck"));
 	}
 }
 

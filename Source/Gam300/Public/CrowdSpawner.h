@@ -25,7 +25,8 @@ public:
 	float WanderRadius = 2000.f;
 
 	UPROPERTY(EditAnywhere, Category = "Crowd")
-	FMassEntityConfig EntityConfig;
+	//FMassEntityConfig EntityConfig;
+	TObjectPtr<UMassEntityConfigAsset> EntityConfig;
 
 private:
 	void SpawnCrowd();

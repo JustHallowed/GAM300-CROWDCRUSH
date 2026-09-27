@@ -9,8 +9,6 @@ UCrowdAgentProcessor::UCrowdAgentProcessor() : EntityQuery(*this) {
 
 void UCrowdAgentProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) {
 	EntityQuery.AddRequirement<FCrowdAgentFragment>(EMassFragmentAccess::ReadWrite);
-	EntityQuery.AddRequirement<FMassRepresentationLODFragment>(EMassFragmentAccess::ReadOnly);
-	EntityQuery.AddRequirement<FMassRepresentationFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadWrite);
 }
 
@@ -31,6 +29,7 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 					const float WanderRadius{ Crowd.WanderRadius };
 					MoveTarget.Center = Crowd.SpawnOrigin + FVector(FMath::FRandRange(-WanderRadius, WanderRadius), FMath::FRandRange(-WanderRadius, WanderRadius), 0.f);
 					MoveTarget.CreateNewAction(EMassMovementAction::Move, *ChunkContext.GetWorld());
+					UE_LOG(LogTemp, Warning, TEXT("Moving to new location: [%f, %f, %f]"), MoveTarget.Center.X, MoveTarget.Center.Y, MoveTarget.Center.Z);
 				}
 			}
 		}
