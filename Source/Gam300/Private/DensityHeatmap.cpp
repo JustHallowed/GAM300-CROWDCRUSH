@@ -196,9 +196,9 @@ void ADensityHeatmap::Sample(float DeltaTime)
 		for (int32 i = 0; i < NumEntities; ++i)
 		{
 			//UE_LOG(LogTemp, Error, TEXT("I entered here: Query transforms i"), DefaultMaterialPath);
-			UE_LOG(LogTemp, Warning, TEXT("Querying transform %d:{%f, %f, %f}"), i, Transforms[i].GetTransform().GetLocation().X, 
-																					Transforms[i].GetTransform().GetLocation().Y, 
-																					Transforms[i].GetTransform().GetLocation().Z);
+			//UE_LOG(LogTemp, Warning, TEXT("Querying transform %d:{%f, %f, %f}"), i, Transforms[i].GetTransform().GetLocation().X, 
+			//																		Transforms[i].GetTransform().GetLocation().Y, 
+			//																		Transforms[i].GetTransform().GetLocation().Z);
 			const FVector Location = Transforms[i].GetTransform().GetLocation();
 
 			float GX, GY;

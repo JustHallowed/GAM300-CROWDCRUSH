@@ -10,7 +10,8 @@ public class Gam300 : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { 
 			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput",
-			"MassCore", "MassEntity", "MassCommon", "MassMovement", "MassNavigation", "MassAIBehavior", "MassRepresentation", "MassActors"
+			"MassCore", "MassEntity", "MassCommon", "MassMovement", "MassNavigation", "MassAIBehavior", "MassRepresentation", "MassActors",
+			"MassNavMeshNavigation", "NavCorridor", "NavigationSystem"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {  });
