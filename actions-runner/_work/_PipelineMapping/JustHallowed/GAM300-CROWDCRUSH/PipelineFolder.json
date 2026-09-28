@@ -1,0 +1,12 @@
+﻿{
+  "repositoryName": "JustHallowed/GAM300-CROWDCRUSH",
+  "pipelineDirectory": "GAM300-CROWDCRUSH",
+  "workspaceDirectory": "GAM300-CROWDCRUSH\\GAM300-CROWDCRUSH",
+  "repositories": {
+    "JustHallowed/GAM300-CROWDCRUSH": {
+      "repositoryPath": "GAM300-CROWDCRUSH\\GAM300-CROWDCRUSH",
+      "lastRunOn": "09/08/2026 11:40:05 +08:00"
+    }
+  },
+  "lastRunOn": "09/08/2026 12:45:48 +08:00"
+}

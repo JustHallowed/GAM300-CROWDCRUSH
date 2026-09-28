@@ -14,7 +14,7 @@ public class Gam300 : ModuleRules
 			"MassNavMeshNavigation", "NavCorridor", "NavigationSystem"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] {  });
+		PrivateDependencyModuleNames.AddRange(new string[] { "ImGui", "Json", "JsonUtilities" });
 
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
