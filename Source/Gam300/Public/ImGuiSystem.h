@@ -7,6 +7,7 @@
 #include "ImGuiSystem.generated.h"
 
 class ULayoutEditorSystem;
+class UMaterialInterface;
 
 /**
  * Draws the in-game ImGui panels every frame.
@@ -17,6 +18,9 @@ class GAM300_API UImGuiSystem : public UTickableWorldSubsystem {
 	GENERATED_BODY()
 
 public:
+	UImGuiSystem();
+
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual void Tick(float DeltaTime) override;	//Runs every frame
 	virtual TStatId GetStatId() const override;
 
@@ -32,8 +36,11 @@ private:
 	/** The Save / Load part of the Layout Editor window. */
 	void DrawSaveLoadSection(ULayoutEditorSystem& Layout);
 
-	/** Draws a box around the selected object on screen. */
+	/** Draws the selected object's name above it on screen. The outline itself is drawn by M_SelectionOutline. */
 	void DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const;
+
+	/** Moves the silhouette outline (Custom Depth) to the selected actor when the selection changes. */
+	void UpdateSelectionOutline();
 
 	/** Finds what is under the mouse cursor. Falls back to the ground plane (Z = 0) if nothing is hit. */
 	bool TraceUnderMouse(FVector& OutLocation, AActor*& OutActor) const;
@@ -58,6 +65,13 @@ private:
 	float PlacementYaw = 0.f;
 
 	TWeakObjectPtr<AActor> SelectedActor;
+
+	/** Post-process material that outlines whatever is drawn into Custom Depth */
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> SelectionOutlineMaterial;
+
+	/** Actor currently drawn into Custom Depth, i.e. currently outlined */
+	TWeakObjectPtr<AActor> OutlinedActor;
 
 	/** Layout name typed in the Save / Load box (UTF-8, as ImGui uses) */
 	char LayoutNameBuffer[64] = "layout";

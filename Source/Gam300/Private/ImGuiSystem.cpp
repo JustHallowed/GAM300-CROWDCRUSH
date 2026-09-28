@@ -3,12 +3,16 @@
 #include "ImGuiSystem.h"
 
 #include "Components/ActorComponent.h"
+#include "Components/PrimitiveComponent.h"
+#include "Engine/PostProcessVolume.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
 
 #include <imgui.h>
 
@@ -17,6 +21,16 @@ DEFINE_LOG_CATEGORY_STATIC(LogImGuiSystem, Log, All);
 namespace {
 	constexpr double TraceDistance = 1000000.0; // 10 km
 	const ImU32 HighlightColor = IM_COL32(255, 200, 50, 255);
+
+	/** Turns Custom Depth on or off for every primitive of Actor, which adds or removes it from the selection outline */
+	void SetOutlined(AActor* Actor, bool bOutlined) {
+		if (!IsValid(Actor)) {
+			return;
+		}
+		Actor->ForEachComponent<UPrimitiveComponent>(false, [bOutlined](UPrimitiveComponent* Primitive) {
+			Primitive->SetRenderCustomDepth(bOutlined);
+		});
+	}
 
 	// The transform gizmo is a Blueprint (BP_TransformGizmo, spawned by BP_CCPawn),
 	// so it is driven through reflection using its Blueprint function and variable names.
@@ -87,8 +101,33 @@ namespace {
 	}
 }
 
+UImGuiSystem::UImGuiSystem() {
+	// Loaded in the constructor so the material is always included in packaged builds
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> OutlineMaterial(TEXT("/Game/CrowdCrush/M_SelectionOutline.M_SelectionOutline"));
+	SelectionOutlineMaterial = OutlineMaterial.Object;
+}
+
+void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
+	Super::OnWorldBeginPlay(InWorld);
+
+	if (!SelectionOutlineMaterial) {
+		UE_LOG(LogImGuiSystem, Warning, TEXT("M_SelectionOutline not found, selected objects won't be outlined"));
+		return;
+	}
+
+	// An unbound post-process volume applies the outline material everywhere, in every level, without placing anything
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.ObjectFlags |= RF_Transient;
+	if (APostProcessVolume* Volume = InWorld.SpawnActor<APostProcessVolume>(SpawnParams)) {
+		Volume->bUnbound = true;
+		Volume->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.f, SelectionOutlineMaterial));
+	}
+}
+
 void UImGuiSystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
+
+	UpdateSelectionOutline();
 
 	const ImGui::FScopedContext ScopedContext;
 	if (!ScopedContext) {
@@ -308,15 +347,18 @@ void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) con
 		return;
 	}
 
-	// Viewport pixels to ImGui coordinates (they differ when DPI scaling is applied)
-	const ImVec2 DisplaySize = ImGui::GetIO().DisplaySize;
-	const FVector2D PixelToImGui(DisplaySize.x / ViewportWidth, DisplaySize.y / ViewportHeight);
+	// Viewport pixels to ImGui coordinates (they differ when DPI scaling is applied).
+	// The ImGui plugin enables multi-viewports, so ImGui coordinates are desktop-screen coordinates:
+	// offset by where the game viewport sits on screen (e.g. inside the editor window during PIE).
+	ImGuiViewport* MainViewport = ImGui::GetMainViewport();
+	const FVector2D ViewportScreenPos(MainViewport->Pos.x, MainViewport->Pos.y);
+	const FVector2D PixelToImGui(MainViewport->Size.x / ViewportWidth, MainViewport->Size.y / ViewportHeight);
 
 	FVector Origin;
 	FVector Extent;
 	Actor->GetActorBounds(false, Origin, Extent);
 
-	// Screen rectangle around the 8 corners of the object's bounding box
+	// Screen rectangle around the 8 corners of the object's bounding box, used to place the label
 	FBox2D ScreenBox(ForceInit);
 	for (int32 Corner = 0; Corner < 8; ++Corner) {
 		const FVector Sign((Corner & 1) ? 1.0 : -1.0, (Corner & 2) ? 1.0 : -1.0, (Corner & 4) ? 1.0 : -1.0);
@@ -325,12 +367,30 @@ void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) con
 		if (!PlayerController->ProjectWorldLocationToScreen(Origin + Extent * Sign, ScreenPoint)) {
 			return; // Partly behind the camera
 		}
-		ScreenBox += ScreenPoint * PixelToImGui;
+		ScreenBox += ViewportScreenPos + ScreenPoint * PixelToImGui;
 	}
 
-	ImDrawList* DrawList = ImGui::GetBackgroundDrawList();
-	DrawList->AddRect(ScreenBox.Min, ScreenBox.Max, HighlightColor, 0.f, 2.f);
-	DrawList->AddText(ImVec2(ScreenBox.Min.X, ScreenBox.Min.Y - ImGui::GetTextLineHeight()), HighlightColor, TCHAR_TO_UTF8(*Layout.GetObjects()[ObjectIndex].Name));
+	// Pass the viewport explicitly: with no argument ImGui uses the current window's viewport, which can be
+	// a separate platform window outside the game view, so the box would be drawn there (or clipped away)
+	ImDrawList* DrawList = ImGui::GetBackgroundDrawList(MainViewport);
+
+	// Name centred above the object
+	const auto Name = StringCast<UTF8CHAR>(*Layout.GetObjects()[ObjectIndex].Name);
+	const char* NameText = reinterpret_cast<const char*>(Name.Get());
+	const ImVec2 TextSize = ImGui::CalcTextSize(NameText);
+	const ImVec2 TextPos((ScreenBox.Min.X + ScreenBox.Max.X - TextSize.x) * 0.5f, ScreenBox.Min.Y - TextSize.y - 2.f);
+	DrawList->AddText(TextPos, HighlightColor, NameText);
+}
+
+void UImGuiSystem::UpdateSelectionOutline() {
+	AActor* Selected = SelectedActor.Get();
+	if (OutlinedActor.Get() == Selected) {
+		return;
+	}
+
+	SetOutlined(OutlinedActor.Get(), false);
+	SetOutlined(Selected, true);
+	OutlinedActor = Selected;
 }
 
 bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor) const {

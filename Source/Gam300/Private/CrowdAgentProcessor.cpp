@@ -24,6 +24,9 @@ namespace {
 	// How far above/below a waypoint actor to look for navmesh
 	const FVector WaypointProjectExtent{ 100.f, 100.f, 300.f };
 
+	// How far to look for walkable ground when an agent is off the navmesh, e.g. a wall was placed on top of it
+	const FVector AgentProjectExtent{ 300.f, 300.f, 150.f };
+
 	constexpr double WaypointRefreshInterval{ 1.0 };
 }
 
@@ -51,6 +54,11 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
 	if (!World || !NavSys) return;
 
+	if (BoundNavSys.Get() != NavSys) {
+		BoundNavSys = NavSys;
+		NavSys->OnNavigationGenerationFinishedDelegate.AddUniqueDynamic(this, &UCrowdAgentProcessor::HandleNavigationGenerationFinished);
+	}
+
 	RefreshWaypoints(*World, *NavSys);
 	if (Waypoints.IsEmpty()) return;
 
@@ -74,7 +82,43 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 				FMassMoveTargetFragment& MoveTarget{ MoveTargets[i] };
 				FMassNavMeshShortPathFragment& ShortPath{ ShortPaths[i] };
 
+				// Finds a path from the agent's current location to Waypoints[WaypointIndex] and starts walking it
+				auto StartPath = [&](int32 WaypointIndex) {
+					const float DesiredSpeed{ FMath::Min(
+						MovementParams.GenerateDesiredSpeed(FMassMovementStyleRef(), ChunkContext.GetEntity(i).Index),
+						MovementParams.MaxSpeed) };
+
+					const bool bPathFound{ RequestPath(*World, *NavSys,
+						Transforms[i].GetTransform().GetLocation(), Waypoints[WaypointIndex],
+						Radii[i].Radius, Heights[i].Height, DesiredSpeed,
+						CachedPaths[i], ShortPath, MoveTarget) };
+
+					if (bPathFound) {
+						Crowd.CurrentWaypoint = WaypointIndex;
+						Crowd.PathNavVersion = NavVersion;
+						Crowd.bMovingToWaypoint = true;
+					}
+					return bPathFound;
+				};
+
+				auto StandAndWait = [&](float WaitTime) {
+					Crowd.bMovingToWaypoint = false;
+					Crowd.IdleTimeLeft = WaitTime;
+					MoveTarget.CreateNewAction(EMassMovementAction::Stand, *World);
+					UE::MassNavigation::ActivateActionStand(this, ChunkContext.GetEntity(i), 0.f, MoveTarget, ShortPath);
+				};
+
 				if (Crowd.bMovingToWaypoint) {
+					// The navmesh changed since this path was found (a wall was placed or moved): re-plan from here
+					if (Crowd.PathNavVersion != NavVersion && PathRequestsLeft > 0) {
+						--PathRequestsLeft;
+						if (!Waypoints.IsValidIndex(Crowd.CurrentWaypoint) || !StartPath(Crowd.CurrentWaypoint)) {
+							// Destination is now blocked off: give up on it and pick another soon
+							StandAndWait(PathRetryDelay);
+						}
+						continue;
+					}
+
 					if (!ShortPath.IsDone()) continue;
 
 					// Long paths are followed a few corridor points at a time
@@ -84,10 +128,7 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 					}
 
 					// Arrived: stand still and idle
-					Crowd.bMovingToWaypoint = false;
-					Crowd.IdleTimeLeft = FMath::FRandRange(MinIdleTime, MaxIdleTime);
-					MoveTarget.CreateNewAction(EMassMovementAction::Stand, *World);
-					UE::MassNavigation::ActivateActionStand(this, ChunkContext.GetEntity(i), 0.f, MoveTarget, ShortPath);
+					StandAndWait(FMath::FRandRange(MinIdleTime, MaxIdleTime));
 					continue;
 				}
 
@@ -108,25 +149,17 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 					}
 				}
 
-				const float DesiredSpeed{ FMath::Min(
-					MovementParams.GenerateDesiredSpeed(FMassMovementStyleRef(), ChunkContext.GetEntity(i).Index),
-					MovementParams.MaxSpeed) };
-
-				const bool bPathFound{ RequestPath(*World, *NavSys,
-					Transforms[i].GetTransform().GetLocation(), Waypoints[NewWaypoint],
-					Radii[i].Radius, Heights[i].Height, DesiredSpeed,
-					CachedPaths[i], ShortPath, MoveTarget) };
-
-				if (!bPathFound) {
+				if (!StartPath(NewWaypoint)) {
 					Crowd.IdleTimeLeft = PathRetryDelay;
-					continue;
 				}
-
-				Crowd.CurrentWaypoint = NewWaypoint;
-				Crowd.bMovingToWaypoint = true;
 			}
 		}
 	);
+}
+
+void UCrowdAgentProcessor::HandleNavigationGenerationFinished(ANavigationData* NavData) {
+	++NavVersion;
+	UE_LOG(LogTemp, Log, TEXT("CrowdAgentProcessor: navmesh rebuilt, walking agents will re-plan their paths"));
 }
 
 void UCrowdAgentProcessor::RefreshWaypoints(UWorld& World, UNavigationSystemV1& NavSys) {
@@ -157,7 +190,11 @@ bool UCrowdAgentProcessor::RequestPath(UWorld& World, UNavigationSystemV1& NavSy
 	const ANavigationData* NavData{ NavSys.GetNavDataForProps(AgentProps, Start) };
 	if (!NavData) return false;
 
-	const FPathFindingQuery Query(&NavSys, *NavData, Start, End);
+	// An agent can be off the navmesh, e.g. inside a wall placed on top of it: start from the nearest walkable point
+	FNavLocation StartOnNav;
+	const FVector PathStart{ NavSys.ProjectPointToNavigation(Start, StartOnNav, AgentProjectExtent, NavData) ? StartOnNav.Location : Start };
+
+	const FPathFindingQuery Query(&NavSys, *NavData, PathStart, End);
 	const FPathFindingResult Result{ NavData->FindPath(AgentProps, Query) };
 	if (!Result.IsSuccessful()) return false;
 

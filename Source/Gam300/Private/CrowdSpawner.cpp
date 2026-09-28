@@ -21,13 +21,33 @@ ACrowdSpawner::ACrowdSpawner()
 void ACrowdSpawner::BeginPlay() {
 	Super::BeginPlay();
 
+	// Agents are placed on the navmesh, so wait if it isn't there yet (a Dynamic navmesh can rebuild on load)
+	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) };
+	FNavLocation NavOrigin;
+	const bool bNavReady{ NavSys && !NavSys->IsNavigationBuildInProgress()
+		&& NavSys->ProjectPointToNavigation(GetActorLocation(), NavOrigin, FVector(500.f, 500.f, 500.f)) };
+
+	if (NavSys && !bNavReady) {
+		UE_LOG(LogTemp, Log, TEXT("CrowdSpawner: %s waiting for the navmesh to finish building"), *GetActorNameOrLabel());
+		NavSys->OnNavigationGenerationFinishedDelegate.AddUniqueDynamic(this, &ACrowdSpawner::HandleNavigationGenerationFinished);
+		return;
+	}
+
+	SpawnCrowd();
+}
+
+void ACrowdSpawner::HandleNavigationGenerationFinished(ANavigationData* NavData) {
+	if (UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) }) {
+		NavSys->OnNavigationGenerationFinishedDelegate.RemoveDynamic(this, &ACrowdSpawner::HandleNavigationGenerationFinished);
+	}
 	SpawnCrowd();
 }
 
 void ACrowdSpawner::SpawnCrowd() {
 	UWorld* World{ GetWorld() };
 
-	if (!World) return;
+	if (!World || bSpawned) return;
+	bSpawned = true;
 
 	UMassSpawnerSubsystem* SpawnerSubsystem{ World->GetSubsystem<UMassSpawnerSubsystem>() };
 

@@ -5,6 +5,7 @@
 #include "MassEntityQuery.h"
 #include "CrowdAgentProcessor.generated.h"
 
+class ANavigationData;
 class UNavigationSystemV1;
 struct FMassMoveTargetFragment;
 struct FMassNavMeshCachedPathFragment;
@@ -42,6 +43,10 @@ protected:
 private:
 	void RefreshWaypoints(UWorld& World, UNavigationSystemV1& NavSys);
 
+	// Bumps NavVersion so walking agents re-plan around walls placed or moved at runtime (needs a Dynamic navmesh)
+	UFUNCTION()
+	void HandleNavigationGenerationFinished(ANavigationData* NavData);
+
 	bool RequestPath(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, const FVector& End,
 		float AgentRadius, float AgentHeight, float DesiredSpeed,
 		FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget) const;
@@ -54,4 +59,8 @@ private:
 	TArray<FVector> Waypoints;
 	TWeakObjectPtr<UWorld> WaypointWorld;
 	double LastWaypointRefreshTime = 0.0;
+
+	// Incremented every time the navmesh finishes rebuilding
+	int32 NavVersion = 0;
+	TWeakObjectPtr<UNavigationSystemV1> BoundNavSys;
 };

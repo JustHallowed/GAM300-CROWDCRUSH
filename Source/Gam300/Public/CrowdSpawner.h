@@ -5,6 +5,8 @@
 #include "MassEntityConfigAsset.h"
 #include "CrowdSpawner.generated.h"
 
+class ANavigationData;
+
 UCLASS()
 class GAM300_API ACrowdSpawner : public AActor {
 	GENERATED_BODY()
@@ -30,4 +32,10 @@ public:
 
 private:
 	void SpawnCrowd();
+
+	// With a Dynamic navmesh the navmesh may still be building when play starts: spawn once it's ready
+	UFUNCTION()
+	void HandleNavigationGenerationFinished(ANavigationData* NavData);
+
+	bool bSpawned = false;
 };

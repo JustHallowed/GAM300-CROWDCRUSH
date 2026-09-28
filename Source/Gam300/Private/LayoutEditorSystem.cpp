@@ -67,6 +67,9 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	// Movable so the object can be moved by the gizmo while the simulation runs
 	Actor->SetMobility(EComponentMobility::Movable);
 	Actor->GetStaticMeshComponent()->SetStaticMesh(Type.Mesh);
+	// Treat the inside of the object as solid for navigation. Without this, a box taller than an agent
+	// (e.g. a Box scaled up with the gizmo) gets walkable navmesh inside it, trapping agents there.
+	Actor->GetStaticMeshComponent()->bFillCollisionUnderneathForNavmesh = true;
 	Actor->Tags.Add(LayoutObjectTag);
 	Actor->Tags.Add(GizmoSelectableTag);
 	Actor->FinishSpawning(Transform);
