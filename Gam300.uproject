@@ -51,6 +51,9 @@
 		},
 		{
 			"Name": "StateTreeToolset",
+			"Enabled": true
+		},
+		{
 			"Name": "ImGui",
 			"Enabled": true
 		}
