@@ -25,13 +25,13 @@ void ATestCharacter::BeginPlay()
 void ATestCharacter::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
-	//ATestAIController* controller = Cast<ATestAIController>(GetController());
-	//if (controller) {
-	//	controller->MoveToLocation(this->GetActorLocation(), 1.f);
-	//}
-	//else {
-	//	UE_LOG(LogTemp, Warning, TEXT("fuck"));
-	//}
+	ATestAIController* controller = Cast<ATestAIController>(GetController());
+	if (controller) {
+		controller->MoveToLocation(this->GetActorLocation(), 1.f);
+	}
+	else {
+		//UE_LOG(LogTemp, Warning, TEXT("fuck"));
+	}
 }
 
 // Called to bind functionality to input

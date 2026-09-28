@@ -93,5 +93,8 @@ EPathFollowingRequestResult::Type ATestAIController::MoveToLocation(const FVecto
 	bool bAllowPartialPath
 ) {
 
+
+	//UE_LOG(LogTemp, Warning, TEXT("Pawn guy wants to move!!"));
+
 	return Super::MoveToLocation(Dest, AcceptanceRadius, bStopOnOverlap, bUsePathfinding, bProjectDestinationToNavigation, bCanStrafe, FilterClass, bAllowPartialPath);
 }
