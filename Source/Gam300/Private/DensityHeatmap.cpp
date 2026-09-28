@@ -34,6 +34,10 @@ ADensityHeatmap::ADensityHeatmap()
  	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
 	PrimaryActorTick.bCanEverTick = true;
 
+	// Mass processes agents in the PrePhysics..PostPhysics tick groups. Sampling after them means Mass is idle
+	// while we read agent transforms, and we see this frame's final positions.
+	PrimaryActorTick.TickGroup = TG_PostUpdateWork;
+
 	Area = CreateDefaultSubobject<UBoxComponent>(TEXT("Area"));
 	Area->SetBoxExtent(FVector(2500.f, 2200.f, 500.f));
 	Area->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -147,22 +151,15 @@ void ADensityHeatmap::Sample(float DeltaTime)
 
 	FMemory::Memzero(Counts.GetData(), Counts.Num() * sizeof(float));
 
-	UClass* CountedClass = AgentClass ? AgentClass.Get() : APawn::StaticClass();
-	for (TActorIterator<APawn> It(GetWorld(), CountedClass); It; ++It)
+	// Split each agent across the 4 nearest cells so the map doesn't jump as agents cross cell borders
+	auto Splat = [this](const FVector& Location)
 	{
-		const APawn* Agent = *It;
-		if (Agent->IsPlayerControlled())
-		{
-			continue;
-		}
-
 		float GX, GY;
-		if (!LocalToGrid(Agent->GetActorLocation(), GX, GY))
+		if (!LocalToGrid(Location, GX, GY))
 		{
-			continue;
+			return;
 		}
 
-		// Split each agent across the 4 nearest cells so the map doesn't jump as agents cross cell borders
 		const int32 X0 = FMath::FloorToInt(GX);
 		const int32 Y0 = FMath::FloorToInt(GY);
 		const float TX = GX - X0;
@@ -178,52 +175,39 @@ void ADensityHeatmap::Sample(float DeltaTime)
 		Add(X0 + 1, Y0,     TX         * (1.f - TY));
 		Add(X0,     Y0 + 1, (1.f - TX) * TY);
 		Add(X0 + 1, Y0 + 1, TX         * TY);
-	}
-	UWorld* World{ GetWorld() };
-	UMassSpawnerSubsystem* SpawnerSubsystem{ World->GetSubsystem<UMassSpawnerSubsystem>() };
-	FMassEntityManager& EntityManager{ SpawnerSubsystem->GetEntityManagerChecked() };
-	FMassEntityQuery Query;
-	Query.Initialize(EntityManager.AsShared());
-	Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
-	FMassExecutionContext Context = EntityManager.CreateExecutionContext(0.f);
-	//UE_LOG(LogTemp, Error, TEXT("I entered here"), DefaultMaterialPath);
-	Query.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+	};
+
+	// Actor agents
+	UClass* CountedClass = AgentClass ? AgentClass.Get() : APawn::StaticClass();
+	for (TActorIterator<APawn> It(GetWorld(), CountedClass); It; ++It)
 	{
-		const TConstArrayView<FTransformFragment> Transforms = Context.GetFragmentView<FTransformFragment>();
-		const int32 NumEntities = Context.GetNumEntities();
-		//UE_LOG(LogTemp, Error, TEXT("I entered here: Query transforms"), DefaultMaterialPath);
-
-		for (int32 i = 0; i < NumEntities; ++i)
+		const APawn* Agent = *It;
+		if (!Agent->IsPlayerControlled())
 		{
-			//UE_LOG(LogTemp, Error, TEXT("I entered here: Query transforms i"), DefaultMaterialPath);
-			//UE_LOG(LogTemp, Warning, TEXT("Querying transform %d:{%f, %f, %f}"), i, Transforms[i].GetTransform().GetLocation().X, 
-			//																		Transforms[i].GetTransform().GetLocation().Y, 
-			//																		Transforms[i].GetTransform().GetLocation().Z);
-			const FVector Location = Transforms[i].GetTransform().GetLocation();
-
-			float GX, GY;
-			if (!LocalToGrid(Location, GX, GY))
-			{
-				continue;
-			}
-
-			const int32 X0 = FMath::FloorToInt(GX);
-			const int32 Y0 = FMath::FloorToInt(GY);
-			const float TX = GX - X0;
-			const float TY = GY - Y0;
-
-			auto Add = [this](int32 X, int32 Y, float Weight)
-			{
-				X = FMath::Clamp(X, 0, GridX - 1);
-				Y = FMath::Clamp(Y, 0, GridY - 1);
-				Counts[Y * GridX + X] += Weight;
-			};
-			Add(X0, Y0, (1.f - TX) * (1.f - TY));
-			Add(X0 + 1, Y0, TX * (1.f - TY));
-			Add(X0, Y0 + 1, (1.f - TX) * TY);
-			Add(X0 + 1, Y0 + 1, TX * TY);
+			Splat(Agent->GetActorLocation());
 		}
-	});
+	}
+
+	// Mass agents
+	UMassEntitySubsystem* EntitySubsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+	if (EntitySubsystem && !EntitySubsystem->GetEntityManager().IsProcessing())
+	{
+		FMassEntityManager& EntityManager = EntitySubsystem->GetMutableEntityManager();
+
+		FMassEntityQuery Query;
+		Query.Initialize(EntityManager.AsShared());
+		Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
+
+		FMassExecutionContext Context = EntityManager.CreateExecutionContext(0.f);
+		Query.ForEachEntityChunk(Context, [&Splat](FMassExecutionContext& ChunkContext)
+		{
+			const TConstArrayView<FTransformFragment> Transforms = ChunkContext.GetFragmentView<FTransformFragment>();
+			for (int32 i = 0; i < ChunkContext.GetNumEntities(); ++i)
+			{
+				Splat(Transforms[i].GetTransform().GetLocation());
+			}
+		});
+	}
 
 	const float Alpha = SmoothingTime > 0.f ? 1.f - FMath::Exp(-DeltaTime / SmoothingTime) : 1.f;
 	SampledTime += DeltaTime;
