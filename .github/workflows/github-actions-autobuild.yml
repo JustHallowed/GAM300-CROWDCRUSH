@@ -6,12 +6,12 @@ on:
       - build
 
 jobs:
-  # build:
-  #   runs-on: self-hosted
-  #   name: Build Project
-  #   steps:
-  #     - name: Checkout code
-  #       uses: actions/checkout@v6
+  build:
+    runs-on: self-hosted
+    name: Build Project
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
 
   #     - name: Package Project
   #       env: 
