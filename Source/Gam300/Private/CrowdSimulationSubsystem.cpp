@@ -1,0 +1,68 @@
+#include "CrowdSimulationSubsystem.h"
+#include "Components/InputComponent.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+
+namespace {
+	void SetTickableWhenPaused(AActor& Actor) {
+		Actor.SetTickableWhenPaused(true);
+		Actor.ForEachComponent<UActorComponent>(false, [](UActorComponent* Component) {
+			Component->SetTickableWhenPaused(true);
+		});
+	}
+
+	/** Input events bound in Blueprint (key, axis, action) only fire while paused if they are marked to. */
+	void SetExecuteWhenPaused(UInputComponent& Input) {
+		for (FInputKeyBinding& Binding : Input.KeyBindings) Binding.bExecuteWhenPaused = true;
+		for (FInputAxisBinding& Binding : Input.AxisBindings) Binding.bExecuteWhenPaused = true;
+		for (FInputAxisKeyBinding& Binding : Input.AxisKeyBindings) Binding.bExecuteWhenPaused = true;
+		for (int32 i{}; i < Input.GetNumActionBindings(); ++i) Input.GetActionBinding(i).bExecuteWhenPaused = true;
+	}
+}
+
+void UCrowdSimulationSubsystem::SetPaused(bool bPaused) {
+	if (bPaused) {
+		KeepPlayerToolsRunning();
+	}
+	UGameplayStatics::SetGamePaused(GetWorld(), bPaused);
+}
+
+bool UCrowdSimulationSubsystem::IsPaused() const {
+	return GetWorld()->IsPaused();
+}
+
+void UCrowdSimulationSubsystem::KeepPlayerToolsRunning() const {
+	APlayerController* Controller{ GetWorld()->GetFirstPlayerController() };
+	if (!Controller) return;
+
+	// Without a full tick a paused controller drops mouse-look rotation and doesn't update the camera view.
+	// The flag is protected in C++ but BlueprintReadWrite, so it's set through reflection like a Blueprint would.
+	if (const FBoolProperty* FullTickProperty{ FindFProperty<FBoolProperty>(APlayerController::StaticClass(), TEXT("bShouldPerformFullTickWhenPaused")) }) {
+		FullTickProperty->SetPropertyValue_InContainer(Controller, true);
+	}
+	else {
+		UE_LOG(LogTemp, Warning, TEXT("CrowdSimulationSubsystem: bShouldPerformFullTickWhenPaused not found, the camera won't move while paused"));
+	}
+
+	APawn* Pawn{ Controller->GetPawn() };
+	if (!Pawn) return;
+
+	SetTickableWhenPaused(*Pawn);
+	if (Pawn->InputComponent) {
+		SetExecuteWhenPaused(*Pawn->InputComponent);
+	}
+
+	// The transform gizmo is spawned by the pawn with the pawn as its owner
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It) {
+		if (It->GetOwner() == Pawn) {
+			SetTickableWhenPaused(**It);
+		}
+	}
+}
+
+bool UCrowdSimulationSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const {
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}

@@ -4,6 +4,7 @@
 
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "CrowdSimulationSubsystem.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -218,6 +219,8 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 		ImGui::EndPopup();
 	}
 
+	DrawSimulationSection();
+
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 
 	// Palette: pick a type, then left-click in the world to place it
@@ -257,6 +260,9 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 	const TArray<FLayoutObject>& Objects = Layout.GetObjects();
 	ImGui::SeparatorText("Objects");
 	ImGui::Text("%d placed", Objects.Num());
+	if (Layout.GetWaypointCount() == 0) {
+		ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "No waypoints: agents have nowhere to walk");
+	}
 
 	// Deleted after the list is drawn so the array isn't changed while iterating it
 	AActor* ActorToDelete = nullptr;
@@ -329,6 +335,34 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 	if (bExit) {
 		// Closes the program in the packaged .exe. In the editor it only stops Play.
 		UKismetSystemLibrary::QuitGame(GetWorld(), GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false);
+	}
+}
+
+void UImGuiSystem::DrawSimulationSection() {
+	ImGui::SeparatorText("Simulation");
+
+	UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>();
+	if (!Simulation) {
+		return;
+	}
+
+	// Pausing freezes the whole game world; the camera, gizmo and layout editing keep working
+	const bool bPaused = Simulation->IsPaused();
+	const ImVec4 ButtonColor = bPaused ? ImVec4(0.15f, 0.5f, 0.2f, 1.f) : ImVec4(0.6f, 0.45f, 0.1f, 1.f);
+	ImGui::PushStyleColor(ImGuiCol_Button, ButtonColor);
+	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(ButtonColor.x + 0.15f, ButtonColor.y + 0.15f, ButtonColor.z + 0.15f, 1.f));
+	ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(ButtonColor.x + 0.25f, ButtonColor.y + 0.25f, ButtonColor.z + 0.25f, 1.f));
+	if (ImGui::Button(bPaused ? "Play" : "Pause", ImVec2(80.f, 0.f))) {
+		Simulation->SetPaused(!bPaused);
+	}
+	ImGui::PopStyleColor(3);
+
+	ImGui::SameLine();
+	if (bPaused) {
+		ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "Paused");
+	}
+	else {
+		ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.f), "Running");
 	}
 }
 

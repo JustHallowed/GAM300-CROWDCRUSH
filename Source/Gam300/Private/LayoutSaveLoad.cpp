@@ -97,7 +97,9 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 		return false;
 	}
 
-	Layout.DeleteAllObjects();
+	// Version 1 files were saved before waypoints were part of the layout: keep the current ones instead of leaving none
+	const bool bFileHasWaypoints = SaveFile.Version >= 2;
+	Layout.DeleteAllObjects(bFileHasWaypoints);
 
 	int32 SkippedCount = 0;
 	for (const FLayoutSaveObject& SaveObject : SaveFile.Objects) {

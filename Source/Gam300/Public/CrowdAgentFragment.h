@@ -29,8 +29,8 @@ struct GAM300_API FCrowdAgentFragment : public FMassFragment {
 	UPROPERTY()
 	bool bMovingToWaypoint = false;
 
-	// UCrowdAgentProcessor's navmesh version when the current path was found. A mismatch means
-	// the navmesh has been rebuilt since (e.g. a wall was placed or moved), so the path is re-planned.
+	// UCrowdAgentProcessor's path version when the current path was found. A mismatch means the navmesh
+	// has been rebuilt (a wall was placed or moved) or the waypoints changed since, so the path is re-planned.
 	UPROPERTY()
-	int32 PathNavVersion{};
+	int32 PathVersion{};
 };

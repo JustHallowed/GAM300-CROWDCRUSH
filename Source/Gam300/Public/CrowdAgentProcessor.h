@@ -43,7 +43,7 @@ protected:
 private:
 	void RefreshWaypoints(UWorld& World, UNavigationSystemV1& NavSys);
 
-	// Bumps NavVersion so walking agents re-plan around walls placed or moved at runtime (needs a Dynamic navmesh)
+	// Bumps PathVersion so walking agents re-plan around walls placed or moved at runtime (needs a Dynamic navmesh)
 	UFUNCTION()
 	void HandleNavigationGenerationFinished(ANavigationData* NavData);
 
@@ -60,7 +60,8 @@ private:
 	TWeakObjectPtr<UWorld> WaypointWorld;
 	double LastWaypointRefreshTime = 0.0;
 
-	// Incremented every time the navmesh finishes rebuilding
-	int32 NavVersion = 0;
+	// Incremented every time the navmesh finishes rebuilding or the waypoints are added, moved or removed.
+	// Walking agents whose path is older re-plan it.
+	int32 PathVersion = 0;
 	TWeakObjectPtr<UNavigationSystemV1> BoundNavSys;
 };

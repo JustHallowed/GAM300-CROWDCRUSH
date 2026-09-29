@@ -1,6 +1,7 @@
 #include "CrowdAgentProcessor.h"
 #include "CrowdAgentFragment.h"
 #include "Waypoint.h"
+#include "Algo/Compare.h"
 #include "EngineUtils.h"
 #include "MassCommonFragments.h"
 #include "MassCommonTypes.h"
@@ -28,6 +29,9 @@ namespace {
 	const FVector AgentProjectExtent{ 300.f, 300.f, 150.f };
 
 	constexpr double WaypointRefreshInterval{ 1.0 };
+
+	// A waypoint moved further than this (cm) counts as moved, and walking agents re-plan to it
+	constexpr double WaypointMoveTolerance{ 10.0 };
 }
 
 UCrowdAgentProcessor::UCrowdAgentProcessor() : EntityQuery(*this) {
@@ -95,7 +99,7 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 
 					if (bPathFound) {
 						Crowd.CurrentWaypoint = WaypointIndex;
-						Crowd.PathNavVersion = NavVersion;
+						Crowd.PathVersion = PathVersion;
 						Crowd.bMovingToWaypoint = true;
 					}
 					return bPathFound;
@@ -109,8 +113,8 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 				};
 
 				if (Crowd.bMovingToWaypoint) {
-					// The navmesh changed since this path was found (a wall was placed or moved): re-plan from here
-					if (Crowd.PathNavVersion != NavVersion && PathRequestsLeft > 0) {
+					// The navmesh or the waypoints changed since this path was found: re-plan from here
+					if (Crowd.PathVersion != PathVersion && PathRequestsLeft > 0) {
 						--PathRequestsLeft;
 						if (!Waypoints.IsValidIndex(Crowd.CurrentWaypoint) || !StartPath(Crowd.CurrentWaypoint)) {
 							// Destination is now blocked off: give up on it and pick another soon
@@ -158,7 +162,7 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 }
 
 void UCrowdAgentProcessor::HandleNavigationGenerationFinished(ANavigationData* NavData) {
-	++NavVersion;
+	++PathVersion;
 	UE_LOG(LogTemp, Log, TEXT("CrowdAgentProcessor: navmesh rebuilt, walking agents will re-plan their paths"));
 }
 
@@ -169,16 +173,25 @@ void UCrowdAgentProcessor::RefreshWaypoints(UWorld& World, UNavigationSystemV1& 
 
 	WaypointWorld = &World;
 	LastWaypointRefreshTime = Now;
-	Waypoints.Reset();
 
+	TArray<FVector> NewWaypoints;
 	for (TActorIterator<AWaypoint> It(&World); It; ++It) {
 		FNavLocation Projected;
 		if (NavSys.ProjectPointToNavigation(It->GetActorLocation(), Projected, WaypointProjectExtent)) {
-			Waypoints.Add(Projected.Location);
+			NewWaypoints.Add(Projected.Location);
 		}
 		else {
 			UE_LOG(LogTemp, Warning, TEXT("CrowdAgentProcessor: waypoint %s is not on the navmesh, skipping"), *It->GetActorNameOrLabel());
 		}
+	}
+
+	// Waypoints can be added, moved or deleted in the layout editor. Agents walking to one keep its index,
+	// which may now be a different (or no) waypoint, so they re-plan to wherever that index is now.
+	const bool bChanged{ !bSameWorld || NewWaypoints.Num() != Waypoints.Num()
+		|| !Algo::Compare(NewWaypoints, Waypoints, [](const FVector& A, const FVector& B) { return A.Equals(B, WaypointMoveTolerance); }) };
+	if (bChanged) {
+		Waypoints = MoveTemp(NewWaypoints);
+		++PathVersion;
 	}
 }
 

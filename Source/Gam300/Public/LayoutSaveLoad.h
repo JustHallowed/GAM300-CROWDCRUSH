@@ -34,7 +34,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 1;	//Current format version. Bump when the format changes
+	int32 Version = 2;	//Current format version. Bump when the format changes. 2: waypoints are saved too
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;

@@ -23,6 +23,7 @@ public:
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual void Tick(float DeltaTime) override;	//Runs every frame
 	virtual TStatId GetStatId() const override;
+	virtual bool IsTickableWhenPaused() const override { return true; }	//The editor panels keep working while the simulation is paused
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -32,6 +33,9 @@ private:
 	void HandleWorldInput(ULayoutEditorSystem& Layout);
 
 	void DrawLayoutEditorWindow(ULayoutEditorSystem& Layout);
+
+	/** Play / Pause button for the whole simulation (UCrowdSimulationSubsystem), at the top of the Layout Editor window. */
+	void DrawSimulationSection();
 
 	/** The Save / Load part of the Layout Editor window. */
 	void DrawSaveLoadSection(ULayoutEditorSystem& Layout);
