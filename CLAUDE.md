@@ -39,6 +39,21 @@ MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, run
 - Ticks in `TG_PostUpdateWork` and skips the Mass query while `IsProcessing()` — querying Mass during its processing phases triggers an ensure (seen in the packaged `.exe`).
 - Placed in `Prototype1` and `HeatmapTest`.
 
+## Throughput counter
+
+`AThroughputTrigger` (`Source/Gam300/Public/ThroughputTrigger.h`): a one-way counting plane designers place across any entrance, exit or opening. It counts only Mass agents walking through it along the green arrow, which points into the plane from the side they come from. To count both directions of one opening (entry and exit), place two planes next to each other with opposite arrows.
+
+How it works:
+- The plane is a real Unreal overlap trigger (a thin box). Mass agents have no collision, so `UThroughputAgentProxyProcessor` puts an invisible sphere (the agent's Mass radius) at the feet of every agent within 1.5 m of a plane. The sphere follows the agent and is put back in a pool when the agent moves away.
+- A crossing is counted when a sphere starts overlapping the plane from the arrow's side and stops overlapping it on the other side. Walking against the arrow, or turning back, never counts. Facing direction doesn't matter.
+- Nothing blocks agents or changes the navmesh. The plane doesn't tick: it counts, fires `OnAgentCrossed(Trigger)` and updates its count label only when someone crosses.
+
+Using it:
+- Size it with **Plane Size** or scale so it covers the whole opening. The plane is centred on the actor.
+- Read results with `GetCount` and `GetFlowRate` (people/min), or bind `OnAgentCrossed`.
+- For the runtime layout editor: `SetPlaneSize(...)` resizes it, and `SetShowPlaneInGame(true)` shows the outline and arrow in the game (otherwise only the label shows).
+- Placed in `Prototype1` as `ThroughputTrigger_South`.
+
 ## Level geometry and navmesh
 
 - **Box meshes whose bottom sits below the floor are hollow to Recast**: it generates walkable navmesh *inside* them at ground level (disconnected island). Agents spawned there are invisible but still counted by the heatmap. Fix: tick **Fill Collision Underneath for Navmesh** on the mesh component and Build → Build Paths. Done in `Prototype1` (Cube, Cube2–5); **not** done in `test1`/`testCrowd`. Any new box-built station geometry needs it.
@@ -105,6 +120,6 @@ Fixed since the first review: broken `TestCharacter_Blueprint` external actor in
 | Nav mesh | Dynamic in `Prototype1` (runtime walls cut it, agents re-plan); platforms fixed |
 | Waypoints | Random waypoint → wait → repeat. No routes yet (entrance → gantry → platform) |
 | Density heatmap | Done — `ADensityHeatmap` counts actor + Mass agents |
-| Throughput gate | Not started |
+| Throughput gate | Done: `AThroughputTrigger` plane (real overlap trigger with proxy spheres near planes) placed in `Prototype1` |
 | Wall gizmos | Runtime layout editor (place/move/save walls in-game, silhouette outline); placed walls affect navigation. Level geometry not editable |
 | Standalone `.exe` | Development build packages and runs `Prototype1`; needs a hands-on test — see standalone open items |
