@@ -5,8 +5,12 @@
 #include "ThroughputAgentProxy.h"
 #include "Components/ArrowComponent.h"
 #include "Components/BoxComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UObject/ConstructorHelpers.h"
 
 TArray<AThroughputTrigger*> AThroughputTrigger::ActiveTriggers;
 
@@ -25,6 +29,12 @@ namespace
 
 	// Rates are averaged over at least this many seconds so the first few crossings don't read as a spike
 	constexpr double MinRateWindow = 10.0;
+
+	// The engine's Plane mesh is 100 x 100 cm
+	constexpr double TintMeshSize = 100.0;
+
+	const FName TintColorParam(TEXT("Color"));
+	const FName TintOpacityParam(TEXT("Opacity"));
 }
 
 // Sets default values
@@ -51,6 +61,23 @@ AThroughputTrigger::AThroughputTrigger()
 	Direction->SetArrowColor(FLinearColor(0.1f, 1.f, 0.2f));
 	// Scaling the plane never stretches the arrow
 	Direction->SetUsingAbsoluteScale(true);
+
+	// Loaded in the constructor so the mesh and material are always included in packaged builds
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneMesh(TEXT("/Engine/BasicShapes/Plane.Plane"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> TintMaterialFinder(TEXT("/Game/CrowdCrush/M_ThroughputTint.M_ThroughputTint"));
+	TintMaterial = TintMaterialFinder.Object;
+
+	Tint = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Tint"));
+	Tint->SetupAttachment(Plane);
+	Tint->SetStaticMesh(PlaneMesh.Object);
+	// The Plane mesh lies flat facing +Z; pitching it up stands it in the trigger's YZ plane
+	Tint->SetRelativeRotation(FRotator(90.0, 0.0, 0.0));
+	// Purely visual: no collision (so clicks and traces go through), no navmesh, no shadow, no heatmap decal on it
+	Tint->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Tint->SetGenerateOverlapEvents(false);
+	Tint->SetCanEverAffectNavigation(false);
+	Tint->SetCastShadow(false);
+	Tint->bReceivesDecals = false;
 
 	Label = CreateDefaultSubobject<UTextRenderComponent>(TEXT("Label"));
 	Label->SetupAttachment(Plane);
@@ -83,6 +110,7 @@ void AThroughputTrigger::OnConstruction(const FTransform& Transform)
 
 	ApplyPlaneSize();
 	ApplyShowPlaneInGame();
+	ApplyTint();
 	Label->SetVisibility(bShowLabel);
 	UpdateLabel();
 }
@@ -99,10 +127,41 @@ void AThroughputTrigger::SetShowPlaneInGame(bool bShow)
 	ApplyShowPlaneInGame();
 }
 
+void AThroughputTrigger::SetShowTint(bool bShow)
+{
+	bShowTint = bShow;
+	ApplyTint();
+}
+
+void AThroughputTrigger::SetTintColor(FLinearColor NewColor)
+{
+	TintColor = NewColor;
+	ApplyTint();
+}
+
+void AThroughputTrigger::ApplyTint()
+{
+	Tint->SetVisibility(bShowTint && TintMaterial);
+	if (!TintMaterial)
+	{
+		return;
+	}
+
+	if (!TintMID)
+	{
+		TintMID = Tint->CreateDynamicMaterialInstance(0, TintMaterial);
+	}
+	TintMID->SetVectorParameterValue(TintColorParam, FLinearColor(TintColor.R, TintColor.G, TintColor.B, 1.f));
+	TintMID->SetScalarParameterValue(TintOpacityParam, FMath::Clamp(TintColor.A, 0.f, 1.f));
+}
+
 void AThroughputTrigger::ApplyPlaneSize()
 {
 	PlaneSize = PlaneSize.ComponentMax(FVector2D(10.0, 10.0));
 	Plane->SetBoxExtent(FVector(PlaneHalfThickness, 0.5 * PlaneSize.X, 0.5 * PlaneSize.Y));
+
+	// Pitched up, the Plane mesh's X runs along the trigger's Z (height) and its Y along the trigger's Y (width)
+	Tint->SetRelativeScale3D(FVector(PlaneSize.Y / TintMeshSize, PlaneSize.X / TintMeshSize, 1.0));
 
 	// The arrow's and label's locations are still in the scaled space of the plane, so world distances are divided by the scale
 	const FVector Scale = Plane->GetComponentScale().GetAbs().ComponentMax(FVector(UE_KINDA_SMALL_NUMBER));
@@ -129,6 +188,7 @@ void AThroughputTrigger::BeginPlay()
 
 	// Placed actors don't run OnConstruction in a packaged game, so the layout is applied here too
 	ApplyPlaneSize();
+	ApplyTint();
 	ResetCounts();
 	EnteredFromBehind.Reset();
 	PendingCrossings.Reset();

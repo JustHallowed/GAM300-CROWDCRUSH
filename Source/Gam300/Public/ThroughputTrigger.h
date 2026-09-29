@@ -11,7 +11,10 @@
 class AThroughputTrigger;
 class UArrowComponent;
 class UBoxComponent;
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
 class UPrimitiveComponent;
+class UStaticMeshComponent;
 class UTextRenderComponent;
 class UThroughputAgentProxyComponent;
 
@@ -56,6 +59,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput")
 	bool bShowPlaneInGame = false;
 
+	// Fills the plane with a see-through colour so the gate is visible in the game (and the editor)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput")
+	bool bShowTint = true;
+
+	// Colour of the plane's tint. Alpha is the opacity: 0 invisible, 1 solid.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput")
+	FLinearColor TintColor = FLinearColor(0.3f, 0.7f, 1.f, 0.15f);
+
 	// An agent walked through the plane along the arrow
 	UPROPERTY(BlueprintAssignable, Category = "Throughput")
 	FOnThroughputAgentCrossed OnAgentCrossed;
@@ -77,6 +88,13 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Throughput")
 	void SetShowPlaneInGame(bool bShow);
+
+	UFUNCTION(BlueprintCallable, Category = "Throughput")
+	void SetShowTint(bool bShow);
+
+	// Alpha is the opacity
+	UFUNCTION(BlueprintCallable, Category = "Throughput")
+	void SetTintColor(FLinearColor NewColor);
 
 	// Triggers in World that have begun play
 	static void GetTriggers(const UWorld* World, TArray<AThroughputTrigger*>& OutTriggers);
@@ -123,12 +141,26 @@ private:
 
 	void ApplyShowPlaneInGame();
 
+	// Applies bShowTint and TintColor to the tint panel
+	void ApplyTint();
+
 	// The trigger. Its extent is set from PlaneSize, 2 cm thick.
 	UPROPERTY(VisibleAnywhere, Category = "Throughput")
 	TObjectPtr<UBoxComponent> Plane;
 
 	UPROPERTY(VisibleAnywhere, Category = "Throughput")
 	TObjectPtr<UArrowComponent> Direction;
+
+	// See-through panel filling the plane (engine Plane mesh with M_ThroughputTint). No collision.
+	UPROPERTY(VisibleAnywhere, Category = "Throughput")
+	TObjectPtr<UStaticMeshComponent> Tint;
+
+	// Hard reference so the material is always packaged with the game
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> TintMaterial;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> TintMID;
 
 	// Reads correctly from the arrow's side (-X). Text renders double-sided, so it shows mirrored from +X.
 	UPROPERTY(VisibleAnywhere, Category = "Throughput")
