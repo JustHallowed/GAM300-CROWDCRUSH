@@ -25,7 +25,7 @@ jobs:
         if: github.ref_type == 'tag'
         with:
           files: |
-            Build\Windows\**
+            Build/Windows/**
       - name: Package Project
         env: 
           UE_PATH: 'C:\Program Files\Epic Games\UE_5.8' # Path to your Unreal Engine installation
@@ -39,7 +39,7 @@ jobs:
         if: github.ref_type == 'tag'
         with:
           files: |
-            Build\Windows\*
+            Build/Windows/*
   # release:
   #   runs-on: self-hosted
   #   name: Release Project
