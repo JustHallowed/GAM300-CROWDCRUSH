@@ -41,16 +41,16 @@ MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, run
 
 ## Throughput counter
 
-`AThroughputTrigger` (`Source/Gam300/Public/ThroughputTrigger.h`): a counting plane designers place across any entrance, exit or opening. It counts Mass agents walking through it along the green arrow (**in**) and against it (**out**).
+`AThroughputTrigger` (`Source/Gam300/Public/ThroughputTrigger.h`): a one-way counting plane designers place across any entrance, exit or opening. It counts only Mass agents walking through it along the green arrow, which points into the plane from the side they come from. To count both directions of one opening (entry and exit), place two planes next to each other with opposite arrows.
 
 How it works:
 - The plane is a real Unreal overlap trigger (a thin box). Mass agents have no collision, so `UThroughputAgentProxyProcessor` puts an invisible sphere (the agent's Mass radius) at the feet of every agent within 1.5 m of a plane. The sphere follows the agent and is put back in a pool when the agent moves away.
-- When a sphere starts overlapping the plane, the plane notes which side it came from. When the overlap ends on the other side, it counts a crossing. Facing direction doesn't matter.
-- Nothing blocks agents or changes the navmesh. The plane doesn't tick: it counts, fires `OnAgentCrossed(Trigger, bIn)` and updates its `in N   out M` label only when someone crosses.
+- A crossing is counted when a sphere starts overlapping the plane from the arrow's side and stops overlapping it on the other side. Walking against the arrow, or turning back, never counts. Facing direction doesn't matter.
+- Nothing blocks agents or changes the navmesh. The plane doesn't tick: it counts, fires `OnAgentCrossed(Trigger)` and updates its count label only when someone crosses.
 
 Using it:
 - Size it with **Plane Size** or scale so it covers the whole opening. The plane is centred on the actor.
-- Read results with `GetInCount`, `GetOutCount`, `GetFlowRate` (people/min) and similar, or bind `OnAgentCrossed`.
+- Read results with `GetCount` and `GetFlowRate` (people/min), or bind `OnAgentCrossed`.
 - For the runtime layout editor: `SetPlaneSize(...)` resizes it, and `SetShowPlaneInGame(true)` shows the outline and arrow in the game (otherwise only the label shows).
 - Placed in `Prototype1` as `ThroughputTrigger_South`.
 
