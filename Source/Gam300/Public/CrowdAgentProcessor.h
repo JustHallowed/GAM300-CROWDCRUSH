@@ -14,6 +14,7 @@ struct FMassNavMeshShortPathFragment;
 /**
  * Same behaviour as ATestAIController, for Mass agents: walk a navmesh path to a random AWaypoint,
  * wait there for a few seconds, then pick a different waypoint.
+ * Walking speed, waiting time, arrival spread and lanes come live from UCrowdSettingsSubsystem.
  */
 UCLASS()
 class GAM300_API UCrowdAgentProcessor : public UMassProcessor {
@@ -26,12 +27,6 @@ public:
 protected:
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) override;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Crowd")
-	float MinIdleTime = 2.f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Crowd")
-	float MaxIdleTime = 5.f;
-
 	// Pathfinding is done on the game thread, so spread requests over frames when many agents start moving at once
 	UPROPERTY(EditDefaultsOnly, Category = "Crowd")
 	int32 MaxPathRequestsPerFrame = 50;
@@ -39,16 +34,6 @@ protected:
 	// Distance from the waypoint at which an agent counts as arrived
 	UPROPERTY(EditDefaultsOnly, Category = "Crowd")
 	float ArrivalDistance = 50.f;
-
-	// Each agent walks to its own random spot within this distance (cm) of the waypoint, so arrivals spread out
-	// instead of all standing on one point
-	UPROPERTY(EditDefaultsOnly, Category = "Crowd", meta = (ClampMin = "0"))
-	float WaypointSpreadRadius = 200.f;
-
-	// Each agent keeps its own sideways position (lane) within the walkable corridor, up to this far (cm) from the
-	// shortest line, so streams of people spread across a walkway instead of walking single file
-	UPROPERTY(EditDefaultsOnly, Category = "Crowd", meta = (ClampMin = "0"))
-	float MaxLaneOffset = 120.f;
 
 private:
 	void RefreshWaypoints(UWorld& World, UNavigationSystemV1& NavSys);
@@ -58,13 +43,13 @@ private:
 	void HandleNavigationGenerationFinished(ANavigationData* NavData);
 
 	bool RequestPath(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, const FVector& End,
-		float AgentRadius, float AgentHeight, float DesiredSpeed, float Lane,
+		float AgentRadius, float AgentHeight, float DesiredSpeed, float LaneOffset,
 		FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget) const;
 
-	void ContinuePath(float AgentRadius, float Lane, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath) const;
+	void ContinuePath(float AgentRadius, float LaneOffset, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath) const;
 
-	/** Moves the short path's points sideways within the corridor, Lane in -1..1 of MaxLaneOffset. The final goal is kept. */
-	void ApplyLane(float AgentRadius, float Lane, FMassNavMeshShortPathFragment& ShortPath) const;
+	/** Moves the short path's points sideways within the corridor by LaneOffset (cm, signed). The final goal is kept. */
+	void ApplyLane(float AgentRadius, float LaneOffset, FMassNavMeshShortPathFragment& ShortPath) const;
 
 	FMassEntityQuery EntityQuery;
 

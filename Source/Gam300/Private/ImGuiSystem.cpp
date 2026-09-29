@@ -4,6 +4,7 @@
 
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/World.h"
@@ -220,6 +221,7 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 	}
 
 	DrawSimulationSection();
+	DrawAgentSettingsSection();
 
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 
@@ -363,6 +365,40 @@ void UImGuiSystem::DrawSimulationSection() {
 	}
 	else {
 		ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.f), "Running");
+	}
+}
+
+void UImGuiSystem::DrawAgentSettingsSection() {
+	UCrowdSettingsSubsystem* SettingsSubsystem = GetWorld()->GetSubsystem<UCrowdSettingsSubsystem>();
+	if (!SettingsSubsystem || !ImGui::CollapsingHeader("Agents", ImGuiTreeNodeFlags_DefaultOpen)) {
+		return;
+	}
+
+	// Edited on a copy and applied in one go, so the subsystem can keep the values valid (e.g. max wait >= min wait)
+	FCrowdSettings Settings = SettingsSubsystem->GetSettings();
+	bool bChanged = false;
+
+	bChanged |= ImGui::SliderFloat("Walking speed", &Settings.WalkingSpeed, 0.5f, 2.f, "%.2f m/s");
+	ImGui::SetItemTooltip("Average walking speed. Each agent keeps its own +/-10%% variation.\nCapped at 2 m/s (MaxSpeed in DA_CrowdAgent).");
+
+	bChanged |= ImGui::DragFloatRange2("Waiting time", &Settings.MinWaitTime, &Settings.MaxWaitTime, 0.1f, 0.f, 30.f, "%.1f s", "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("Shortest and longest time an agent waits at a waypoint. Applies from their next arrival.");
+
+	bChanged |= ImGui::SliderFloat("Arrival spread", &Settings.ArrivalSpread, 0.f, 5.f, "%.1f m");
+	ImGui::SetItemTooltip("Agents stop at their own random spot within this distance of the waypoint.\nApplies to paths started after the change.");
+
+	bChanged |= ImGui::SliderFloat("Lane spread", &Settings.LaneSpread, 0.f, 3.f, "%.1f m");
+	ImGui::SetItemTooltip("How far sideways from the shortest line each agent's own lane can be.\nApplies to paths started after the change.");
+
+	bChanged |= ImGui::SliderFloat("Personal space", &Settings.PersonalSpace, 0.15f, 0.6f, "%.2f m");
+	ImGui::SetItemTooltip("Body radius: no two agents come closer than twice this. 0.28 m is about shoulder width.");
+
+	if (bChanged) {
+		SettingsSubsystem->SetSettings(Settings);
+	}
+
+	if (ImGui::Button("Reset agent settings")) {
+		SettingsSubsystem->ResetSettings();
 	}
 }
 

@@ -1,5 +1,6 @@
 #include "CrowdAgentProcessor.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdSettingsSubsystem.h"
 #include "Waypoint.h"
 #include "Algo/Compare.h"
 #include "EngineUtils.h"
@@ -69,6 +70,11 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 	const float DeltaTime{ ExecutionContext.GetDeltaTimeSeconds() };
 	int32 PathRequestsLeft{ MaxPathRequestsPerFrame };
 
+	// Live settings (Layout Editor → Agents), converted from m and m/s to cm and cm/s
+	const FCrowdSettings& Settings{ UCrowdSettingsSubsystem::Get(World) };
+	const float ArrivalSpread{ Settings.ArrivalSpread * 100.f };
+	const float LaneSpread{ Settings.LaneSpread * 100.f };
+
 	EntityQuery.ForEachEntityChunk(ExecutionContext, [&](FMassExecutionContext& ChunkContext) {
 			const auto CrowdFragments{ ChunkContext.GetMutableFragmentView<FCrowdAgentFragment>() };
 			const auto Transforms{ ChunkContext.GetFragmentView<FTransformFragment>() };
@@ -86,24 +92,27 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 				FMassMoveTargetFragment& MoveTarget{ MoveTargets[i] };
 				FMassNavMeshShortPathFragment& ShortPath{ ShortPaths[i] };
 
-				// The agent's fixed lane across walkways, -1..1, spread evenly over agents (golden ratio sequence)
-				const float Lane{ 2.f * FMath::Frac(ChunkContext.GetEntity(i).Index * 0.618034f) - 1.f };
+				const int32 EntityIndex{ ChunkContext.GetEntity(i).Index };
+
+				// The agent's fixed lane across walkways: -1..1 spread evenly over agents (golden ratio sequence), scaled to cm
+				const float LaneOffset{ (2.f * FMath::Frac(EntityIndex * 0.618034f) - 1.f) * LaneSpread };
+
+				// The agent's own speed: its fixed personal variation around the live average walking speed
+				const float PersonalSpeedScale{ MovementParams.GenerateDesiredSpeed(FMassMovementStyleRef(), EntityIndex)
+					/ FMath::Max(MovementParams.DefaultDesiredSpeed, 1.f) };
+				const float DesiredSpeed{ FMath::Min(Settings.WalkingSpeed * 100.f * PersonalSpeedScale, MovementParams.MaxSpeed) };
 
 				// Finds a path from the agent's current location to its own spot near Waypoints[WaypointIndex] and starts walking it
 				auto StartPath = [&](int32 WaypointIndex) {
-					const float DesiredSpeed{ FMath::Min(
-						MovementParams.GenerateDesiredSpeed(FMassMovementStyleRef(), ChunkContext.GetEntity(i).Index),
-						MovementParams.MaxSpeed) };
-
 					FVector Destination{ Waypoints[WaypointIndex] };
 					FNavLocation Spot;
-					if (WaypointSpreadRadius > 0.f && NavSys->GetRandomReachablePointInRadius(Destination, WaypointSpreadRadius, Spot)) {
+					if (ArrivalSpread > 0.f && NavSys->GetRandomReachablePointInRadius(Destination, ArrivalSpread, Spot)) {
 						Destination = Spot.Location;
 					}
 
 					const bool bPathFound{ RequestPath(*World, *NavSys,
 						Transforms[i].GetTransform().GetLocation(), Destination,
-						Radii[i].Radius, Heights[i].Height, DesiredSpeed, Lane,
+						Radii[i].Radius, Heights[i].Height, DesiredSpeed, LaneOffset,
 						CachedPaths[i], ShortPath, MoveTarget) };
 
 					if (bPathFound) {
@@ -122,6 +131,9 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 				};
 
 				if (Crowd.bMovingToWaypoint) {
+					// Walking speed changes apply straight away, not only on the next path
+					MoveTarget.DesiredSpeed.Set(DesiredSpeed);
+
 					// The navmesh or the waypoints changed since this path was found: re-plan from here
 					if (Crowd.PathVersion != PathVersion && PathRequestsLeft > 0) {
 						--PathRequestsLeft;
@@ -136,12 +148,12 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 
 					// Long paths are followed a few corridor points at a time
 					if (ShortPath.bPartialResult) {
-						ContinuePath(Radii[i].Radius, Lane, CachedPaths[i], ShortPath);
+						ContinuePath(Radii[i].Radius, LaneOffset, CachedPaths[i], ShortPath);
 						continue;
 					}
 
 					// Arrived: stand still and idle
-					StandAndWait(FMath::FRandRange(MinIdleTime, MaxIdleTime));
+					StandAndWait(FMath::FRandRange(Settings.MinWaitTime, Settings.MaxWaitTime));
 					continue;
 				}
 
@@ -205,7 +217,7 @@ void UCrowdAgentProcessor::RefreshWaypoints(UWorld& World, UNavigationSystemV1& 
 }
 
 bool UCrowdAgentProcessor::RequestPath(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, const FVector& End,
-	float AgentRadius, float AgentHeight, float DesiredSpeed, float Lane,
+	float AgentRadius, float AgentHeight, float DesiredSpeed, float LaneOffset,
 	FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget) const {
 	// Mirrors FMassNavMeshPathFollowTask::RequestPath, without needing a StateTree
 	const FNavAgentProperties AgentProps(AgentRadius, AgentHeight);
@@ -235,21 +247,21 @@ bool UCrowdAgentProcessor::RequestPath(UWorld& World, UNavigationSystemV1& NavSy
 	ShortPath.RequestShortPath(CachedPath.Corridor, /*NavCorridorStartIndex*/0, /*NumLeadingPoints*/0, ArrivalDistance);
 	CachedPath.NavPathNextStartIndex = (uint16)FMath::Max(
 		ShortPath.NumPoints - FMassNavMeshShortPathFragment::NumPointsBeyondUpdate - FMassNavMeshCachedPathFragment::NumLeadingPoints, 0);
-	ApplyLane(AgentRadius, Lane, ShortPath);
+	ApplyLane(AgentRadius, LaneOffset, ShortPath);
 
 	MoveTarget.DesiredSpeed.Set(DesiredSpeed);
 	MoveTarget.CreateNewAction(EMassMovementAction::Move, World);
 	return true;
 }
 
-void UCrowdAgentProcessor::ContinuePath(float AgentRadius, float Lane, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath) const {
+void UCrowdAgentProcessor::ContinuePath(float AgentRadius, float LaneOffset, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath) const {
 	ShortPath.RequestShortPath(CachedPath.Corridor, CachedPath.NavPathNextStartIndex, FMassNavMeshCachedPathFragment::NumLeadingPoints, ArrivalDistance);
 	CachedPath.NavPathNextStartIndex += (uint16)FMath::Max(
 		ShortPath.NumPoints - FMassNavMeshShortPathFragment::NumPointsBeyondUpdate - FMassNavMeshCachedPathFragment::NumLeadingPoints, 0);
-	ApplyLane(AgentRadius, Lane, ShortPath);
+	ApplyLane(AgentRadius, LaneOffset, ShortPath);
 }
 
-void UCrowdAgentProcessor::ApplyLane(float AgentRadius, float Lane, FMassNavMeshShortPathFragment& ShortPath) const {
+void UCrowdAgentProcessor::ApplyLane(float AgentRadius, float LaneOffset, FMassNavMeshShortPathFragment& ShortPath) const {
 	// The last point of a complete path is the agent's destination, which is already its own spot
 	const int32 NumPointsToShift{ ShortPath.bPartialResult ? ShortPath.NumPoints : ShortPath.NumPoints - 1 };
 
@@ -263,7 +275,8 @@ void UCrowdAgentProcessor::ApplyLane(float AgentRadius, float Lane, FMassNavMesh
 
 		const FVector AcrossDirection{ Across / Across.Size() };
 		const double Current{ FVector::DotProduct(Point.Position - Point.Left, AcrossDirection) };
-		const double Wanted{ FMath::Clamp(Current + Lane * FMath::Min(double(MaxLaneOffset), 0.5 * Width), double(AgentRadius), Width - AgentRadius) };
+		const double Offset{ FMath::Clamp(double(LaneOffset), -0.5 * Width, 0.5 * Width) };
+		const double Wanted{ FMath::Clamp(Current + Offset, double(AgentRadius), Width - AgentRadius) };
 		Point.Position += AcrossDirection * (Wanted - Current);
 	}
 }

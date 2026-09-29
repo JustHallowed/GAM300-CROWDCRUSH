@@ -1,5 +1,6 @@
 #include "CrowdCollisionProcessor.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdSettingsSubsystem.h"
 #include "MassCommonFragments.h"
 #include "MassCommonTypes.h"
 #include "MassEntityManager.h"
@@ -15,24 +16,25 @@ UCrowdCollisionProcessor::UCrowdCollisionProcessor() : EntityQuery(*this) {
 void UCrowdCollisionProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) {
 	EntityQuery.AddRequirement<FCrowdAgentFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
-	EntityQuery.AddRequirement<FAgentRadiusFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddSubsystemRequirement<UMassNavigationSubsystem>(EMassFragmentAccess::ReadOnly);
+	EntityQuery.AddSubsystemRequirement<UCrowdSettingsSubsystem>(EMassFragmentAccess::ReadOnly);
 }
 
 void UCrowdCollisionProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) {
 	EntityQuery.ForEachEntityChunk(ExecutionContext, [this, &EntityManager](FMassExecutionContext& ChunkContext) {
 			const FNavigationObstacleHashGrid2D& Grid{ ChunkContext.GetSubsystemChecked<UMassNavigationSubsystem>().GetObstacleGrid() };
+
+			// Live PersonalSpace setting, m to cm. Every agent has the same body size.
+			const UCrowdSettingsSubsystem* SettingsSubsystem{ ChunkContext.GetSubsystem<UCrowdSettingsSubsystem>() };
+			const float BodyRadius{ (SettingsSubsystem ? SettingsSubsystem->GetSettings() : FCrowdSettings()).PersonalSpace * 100.f };
 			const auto Transforms{ ChunkContext.GetMutableFragmentView<FTransformFragment>() };
-			const auto Radii{ ChunkContext.GetFragmentView<FAgentRadiusFragment>() };
 
 			TArray<FMassNavigationObstacleItem, TInlineAllocator<32>> Neighbours;
 
 			for (int32 i{}; i < ChunkContext.GetNumEntities(); ++i) {
 				const FMassEntityHandle Entity{ ChunkContext.GetEntity(i) };
 				FTransform& Transform{ Transforms[i].GetMutableTransform() };
-				const float BodyRadius{ Radii[i].Radius * BodyRadiusScale };
-
-				// Neighbours can be up to the same size, so look two body radii around this agent
+				// Two agents touch at two body radii apart
 				const FVector Location{ Transform.GetLocation() };
 				const FVector QueryExtent{ 2.f * BodyRadius, 2.f * BodyRadius, 0.f };
 				Neighbours.Reset();
@@ -43,8 +45,7 @@ void UCrowdCollisionProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 					if (Item.Entity.Index <= Entity.Index || !EntityManager.IsEntityValid(Item.Entity)) continue;
 
 					FTransformFragment* OtherTransform{ EntityManager.GetFragmentDataPtr<FTransformFragment>(Item.Entity) };
-					const FAgentRadiusFragment* OtherRadius{ EntityManager.GetFragmentDataPtr<FAgentRadiusFragment>(Item.Entity) };
-					if (!OtherTransform || !OtherRadius) continue;
+					if (!OtherTransform) continue;
 
 					const FVector MyLocation{ Transform.GetLocation() };
 					const FVector OtherLocation{ OtherTransform->GetTransform().GetLocation() };
@@ -52,7 +53,7 @@ void UCrowdCollisionProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 
 					FVector Apart{ MyLocation - OtherLocation };
 					Apart.Z = 0.;
-					const double MinDistance{ BodyRadius + OtherRadius->Radius * BodyRadiusScale };
+					const double MinDistance{ 2.0 * BodyRadius };
 					const double DistanceSquared{ Apart.SizeSquared() };
 					if (DistanceSquared >= FMath::Square(MinDistance)) continue;
 

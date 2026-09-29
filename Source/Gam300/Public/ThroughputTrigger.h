@@ -67,6 +67,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput")
 	FLinearColor TintColor = FLinearColor(0.3f, 0.7f, 1.f, 0.15f);
 
+	// Shows an arrow on the floor across the bottom of the plane, pointing in the counted direction
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput")
+	bool bShowFloorArrow = true;
+
+	// Colour of the floor arrow. Alpha is the opacity.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput")
+	FLinearColor FloorArrowColor = FLinearColor(0.3f, 0.7f, 1.f, 0.6f);
+
 	// An agent walked through the plane along the arrow
 	UPROPERTY(BlueprintAssignable, Category = "Throughput")
 	FOnThroughputAgentCrossed OnAgentCrossed;
@@ -95,6 +103,9 @@ public:
 	// Alpha is the opacity
 	UFUNCTION(BlueprintCallable, Category = "Throughput")
 	void SetTintColor(FLinearColor NewColor);
+
+	UFUNCTION(BlueprintCallable, Category = "Throughput")
+	void SetShowFloorArrow(bool bShow);
 
 	// Triggers in World that have begun play
 	static void GetTriggers(const UWorld* World, TArray<AThroughputTrigger*>& OutTriggers);
@@ -144,6 +155,9 @@ private:
 	// Applies bShowTint and TintColor to the tint panel
 	void ApplyTint();
 
+	// Applies bShowFloorArrow and FloorArrowColor to the floor arrow
+	void ApplyFloorArrow();
+
 	// The trigger. Its extent is set from PlaneSize, 2 cm thick.
 	UPROPERTY(VisibleAnywhere, Category = "Throughput")
 	TObjectPtr<UBoxComponent> Plane;
@@ -161,6 +175,20 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> TintMID;
+
+	// Floor arrow: a flat shaft and a flattened cone (engine basic shapes, M_ThroughputTint), lying on the floor at
+	// the bottom of the plane. Parented to FloorArrow, which ignores the actor's scale so the arrow keeps its size.
+	UPROPERTY(VisibleAnywhere, Category = "Throughput")
+	TObjectPtr<USceneComponent> FloorArrow;
+
+	UPROPERTY(VisibleAnywhere, Category = "Throughput")
+	TObjectPtr<UStaticMeshComponent> FloorArrowShaft;
+
+	UPROPERTY(VisibleAnywhere, Category = "Throughput")
+	TObjectPtr<UStaticMeshComponent> FloorArrowHead;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> FloorArrowMID;
 
 	// Reads correctly from the arrow's side (-X). Text renders double-sided, so it shows mirrored from +X.
 	UPROPERTY(VisibleAnywhere, Category = "Throughput")

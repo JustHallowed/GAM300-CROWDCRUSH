@@ -37,6 +37,9 @@ private:
 	/** Play / Pause button for the whole simulation (UCrowdSimulationSubsystem), at the top of the Layout Editor window. */
 	void DrawSimulationSection();
 
+	/** "Agents" section: sliders for the live crowd settings (UCrowdSettingsSubsystem). */
+	void DrawAgentSettingsSection();
+
 	/** The Save / Load part of the Layout Editor window. */
 	void DrawSaveLoadSection(ULayoutEditorSystem& Layout);
 

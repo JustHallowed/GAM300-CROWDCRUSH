@@ -35,6 +35,37 @@ namespace
 
 	const FName TintColorParam(TEXT("Color"));
 	const FName TintOpacityParam(TEXT("Opacity"));
+
+	// Floor arrow size in cm. The shaft starts on the arrow's side of the plane and the head ends past it.
+	constexpr double FloorArrowShaftLength = 100.0;
+	constexpr double FloorArrowShaftWidth = 20.0;
+	constexpr double FloorArrowHeadLength = 40.0;
+	constexpr double FloorArrowHeadWidth = 60.0;
+	constexpr double FloorArrowThickness = 4.0;
+	// Where the shaft starts, measured from the plane (negative = the arrow's side)
+	constexpr double FloorArrowStart = -90.0;
+	// Just above the floor so it doesn't flicker against it
+	constexpr double FloorArrowHeight = 1.0;
+
+	// The engine's basic shapes are 100 cm across
+	constexpr double BasicShapeSize = 100.0;
+
+	/** Purely visual component: no collision, navmesh, shadows or heatmap decal. */
+	void MakeVisualOnly(UStaticMeshComponent& Component)
+	{
+		Component.SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component.SetGenerateOverlapEvents(false);
+		Component.SetCanEverAffectNavigation(false);
+		Component.SetCastShadow(false);
+		Component.bReceivesDecals = false;
+	}
+
+	/** Sets a M_ThroughputTint instance's colour and opacity (Color.A) */
+	void SetTintParameters(UMaterialInstanceDynamic& MID, const FLinearColor& Color)
+	{
+		MID.SetVectorParameterValue(TintColorParam, FLinearColor(Color.R, Color.G, Color.B, 1.f));
+		MID.SetScalarParameterValue(TintOpacityParam, FMath::Clamp(Color.A, 0.f, 1.f));
+	}
 }
 
 // Sets default values
@@ -64,6 +95,8 @@ AThroughputTrigger::AThroughputTrigger()
 
 	// Loaded in the constructor so the mesh and material are always included in packaged builds
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneMesh(TEXT("/Engine/BasicShapes/Plane.Plane"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> ConeMesh(TEXT("/Engine/BasicShapes/Cone.Cone"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> TintMaterialFinder(TEXT("/Game/CrowdCrush/M_ThroughputTint.M_ThroughputTint"));
 	TintMaterial = TintMaterialFinder.Object;
 
@@ -73,11 +106,30 @@ AThroughputTrigger::AThroughputTrigger()
 	// The Plane mesh lies flat facing +Z; pitching it up stands it in the trigger's YZ plane
 	Tint->SetRelativeRotation(FRotator(90.0, 0.0, 0.0));
 	// Purely visual: no collision (so clicks and traces go through), no navmesh, no shadow, no heatmap decal on it
-	Tint->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Tint->SetGenerateOverlapEvents(false);
-	Tint->SetCanEverAffectNavigation(false);
-	Tint->SetCastShadow(false);
-	Tint->bReceivesDecals = false;
+	MakeVisualOnly(*Tint);
+
+	FloorArrow = CreateDefaultSubobject<USceneComponent>(TEXT("FloorArrow"));
+	FloorArrow->SetupAttachment(Plane);
+	// Scaling the plane moves the arrow to its bottom edge but never stretches it
+	FloorArrow->SetUsingAbsoluteScale(true);
+
+	// Flat box from FloorArrowStart towards the plane
+	FloorArrowShaft = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("FloorArrowShaft"));
+	FloorArrowShaft->SetupAttachment(FloorArrow);
+	FloorArrowShaft->SetStaticMesh(CubeMesh.Object);
+	FloorArrowShaft->SetRelativeLocation(FVector(FloorArrowStart + 0.5 * FloorArrowShaftLength, 0.0, 0.5 * FloorArrowThickness));
+	FloorArrowShaft->SetRelativeScale3D(FVector(FloorArrowShaftLength, FloorArrowShaftWidth, FloorArrowThickness) / BasicShapeSize);
+	MakeVisualOnly(*FloorArrowShaft);
+
+	// The Cone mesh points up (+Z) with its pivot at the centre; pitching it down by 90 degrees points it along +X.
+	// Its own Z is then the arrow's length, X its thickness and Y its width.
+	FloorArrowHead = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("FloorArrowHead"));
+	FloorArrowHead->SetupAttachment(FloorArrow);
+	FloorArrowHead->SetStaticMesh(ConeMesh.Object);
+	FloorArrowHead->SetRelativeRotation(FRotator(-90.0, 0.0, 0.0));
+	FloorArrowHead->SetRelativeLocation(FVector(FloorArrowStart + FloorArrowShaftLength + 0.5 * FloorArrowHeadLength, 0.0, 0.5 * FloorArrowThickness));
+	FloorArrowHead->SetRelativeScale3D(FVector(FloorArrowThickness, FloorArrowHeadWidth, FloorArrowHeadLength) / BasicShapeSize);
+	MakeVisualOnly(*FloorArrowHead);
 
 	Label = CreateDefaultSubobject<UTextRenderComponent>(TEXT("Label"));
 	Label->SetupAttachment(Plane);
@@ -111,6 +163,7 @@ void AThroughputTrigger::OnConstruction(const FTransform& Transform)
 	ApplyPlaneSize();
 	ApplyShowPlaneInGame();
 	ApplyTint();
+	ApplyFloorArrow();
 	Label->SetVisibility(bShowLabel);
 	UpdateLabel();
 }
@@ -151,8 +204,31 @@ void AThroughputTrigger::ApplyTint()
 	{
 		TintMID = Tint->CreateDynamicMaterialInstance(0, TintMaterial);
 	}
-	TintMID->SetVectorParameterValue(TintColorParam, FLinearColor(TintColor.R, TintColor.G, TintColor.B, 1.f));
-	TintMID->SetScalarParameterValue(TintOpacityParam, FMath::Clamp(TintColor.A, 0.f, 1.f));
+	SetTintParameters(*TintMID, TintColor);
+}
+
+void AThroughputTrigger::SetShowFloorArrow(bool bShow)
+{
+	bShowFloorArrow = bShow;
+	ApplyFloorArrow();
+}
+
+void AThroughputTrigger::ApplyFloorArrow()
+{
+	// Hides the shaft and head with it
+	FloorArrow->SetVisibility(bShowFloorArrow && TintMaterial, true);
+	if (!TintMaterial)
+	{
+		return;
+	}
+
+	// Both parts share one material instance
+	if (!FloorArrowMID)
+	{
+		FloorArrowMID = FloorArrowShaft->CreateDynamicMaterialInstance(0, TintMaterial);
+		FloorArrowHead->SetMaterial(0, FloorArrowMID);
+	}
+	SetTintParameters(*FloorArrowMID, FloorArrowColor);
 }
 
 void AThroughputTrigger::ApplyPlaneSize()
@@ -168,6 +244,9 @@ void AThroughputTrigger::ApplyPlaneSize()
 
 	// The arrow sits on the side agents come from and ends at the plane
 	Direction->SetRelativeLocation(FVector(-Direction->ArrowLength * Direction->ArrowSize / Scale.X, 0.0, 0.0));
+
+	// The floor arrow lies at the bottom edge of the plane
+	FloorArrow->SetRelativeLocation(FVector(0.0, 0.0, -0.5 * PlaneSize.Y + FloorArrowHeight / Scale.Z));
 
 	// The label faces the arrow's side
 	Label->SetRelativeLocation(FVector(0.0, 0.0, 0.5 * PlaneSize.Y + LabelGap / Scale.Z));
@@ -189,6 +268,7 @@ void AThroughputTrigger::BeginPlay()
 	// Placed actors don't run OnConstruction in a packaged game, so the layout is applied here too
 	ApplyPlaneSize();
 	ApplyTint();
+	ApplyFloorArrow();
 	ResetCounts();
 	EnteredFromBehind.Reset();
 	PendingCrossings.Reset();

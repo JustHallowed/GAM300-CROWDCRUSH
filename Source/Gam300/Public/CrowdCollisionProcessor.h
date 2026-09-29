@@ -14,6 +14,7 @@
  * pass through each other. This step guarantees they don't, the same way position-based crowd simulations do.
  *
  * Neighbours come from the obstacle grid the avoidance processors already maintain (UMassNavigationSubsystem).
+ * Body size is the live PersonalSpace setting (UCrowdSettingsSubsystem).
  */
 UCLASS()
 class GAM300_API UCrowdCollisionProcessor : public UMassProcessor {
@@ -25,11 +26,6 @@ public:
 	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 protected:
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) override;
-
-	// Body radius as a fraction of the agent (avoidance) radius. 0.7 of the default 40 cm is a 28 cm body,
-	// about shoulder width, which allows up to roughly 4 people/m2 when packed.
-	UPROPERTY(EditDefaultsOnly, Category = "Crowd", meta = (ClampMin = "0.1", ClampMax = "1.0"))
-	float BodyRadiusScale = 0.7f;
 
 	// Largest distance (cm) an agent is pushed in one frame, so deep overlaps resolve smoothly over a few frames
 	UPROPERTY(EditDefaultsOnly, Category = "Crowd", meta = (ClampMin = "1.0"))
