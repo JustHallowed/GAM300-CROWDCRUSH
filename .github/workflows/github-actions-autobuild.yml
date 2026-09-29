@@ -36,7 +36,7 @@ jobs:
         if: github.ref_type == 'tag'
         with:
           files: |
-            Build\Windows\**
+            Build\Windows\*
   # release:
   #   runs-on: self-hosted
   #   name: Release Project
