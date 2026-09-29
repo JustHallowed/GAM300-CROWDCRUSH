@@ -2,18 +2,16 @@
 
 
 #include "ThroughputTrigger.h"
+#include "ThroughputAgentProxy.h"
 #include "Components/ArrowComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/TextRenderComponent.h"
-#include "Engine/CollisionProfile.h"
 #include "Engine/World.h"
 
 TArray<AThroughputTrigger*> AThroughputTrigger::ActiveTriggers;
 
 namespace
 {
-	constexpr float LabelInterval = 0.25f;
-
 	// Gap between the top of the plane and the label, in cm
 	constexpr double LabelGap = 40.0;
 
@@ -22,8 +20,8 @@ namespace
 	constexpr double MinLabelSize = 40.0;
 	constexpr double MaxLabelSize = 400.0;
 
-	// Mass agents are located at their feet, which can be slightly below a plane standing on the floor
-	constexpr double FloorTolerance = 20.0;
+	// Half the plane's thickness, in cm. Overlaps need some volume.
+	constexpr float PlaneHalfThickness = 1.f;
 
 	// Rates are averaged over at least this many seconds so the first few crossings don't read as a spike
 	constexpr double MinRateWindow = 10.0;
@@ -32,13 +30,17 @@ namespace
 // Sets default values
 AThroughputTrigger::AThroughputTrigger()
 {
- 	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
-	PrimaryActorTick.bCanEverTick = true;
+	// Everything happens on overlaps
+	PrimaryActorTick.bCanEverTick = false;
 
 	Plane = CreateDefaultSubobject<UBoxComponent>(TEXT("Plane"));
-	Plane->SetBoxExtent(FVector(0.f, 0.5f * PlaneSize.X, 0.5f * PlaneSize.Y));
-	Plane->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
-	Plane->SetGenerateOverlapEvents(false);
+	Plane->SetBoxExtent(FVector(PlaneHalfThickness, 0.5f * PlaneSize.X, 0.5f * PlaneSize.Y));
+	// Only overlaps the agents' proxy spheres, which are Pawns
+	Plane->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Plane->SetCollisionObjectType(ECC_WorldDynamic);
+	Plane->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Plane->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+	Plane->SetGenerateOverlapEvents(true);
 	Plane->SetCanEverAffectNavigation(false);
 	Plane->ShapeColor = FColor(25, 255, 50);
 	RootComponent = Plane;
@@ -67,11 +69,16 @@ void AThroughputTrigger::GetTriggers(const UWorld* World, TArray<AThroughputTrig
 	}
 }
 
+FBox AThroughputTrigger::GetPlaneBounds() const
+{
+	return Plane->Bounds.GetBox();
+}
+
 void AThroughputTrigger::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
 
-	Plane->SetBoxExtent(FVector(0.0, 0.5 * PlaneSize.X, 0.5 * PlaneSize.Y));
+	Plane->SetBoxExtent(FVector(PlaneHalfThickness, 0.5 * PlaneSize.X, 0.5 * PlaneSize.Y));
 
 	// The label's location is still in the scaled space of the plane, so the gap is divided by the scale
 	const FVector Scale = Plane->GetComponentScale().GetAbs();
@@ -87,8 +94,10 @@ void AThroughputTrigger::BeginPlay()
 	Super::BeginPlay();
 
 	ResetCounts();
-	TrackedAgents.Reset();
-	UpdateCount = 0;
+	EntrySides.Reset();
+	PendingCrossings.Reset();
+	Plane->OnComponentBeginOverlap.AddDynamic(this, &AThroughputTrigger::OnPlaneBeginOverlap);
+	Plane->OnComponentEndOverlap.AddDynamic(this, &AThroughputTrigger::OnPlaneEndOverlap);
 	ActiveTriggers.AddUnique(this);
 }
 
@@ -99,111 +108,50 @@ void AThroughputTrigger::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
-// Called every frame
-void AThroughputTrigger::Tick(float DeltaTime)
+int8 AThroughputTrigger::GetSide(const UPrimitiveComponent& Proxy) const
 {
-	Super::Tick(DeltaTime);
+	const FVector Local = Plane->GetComponentTransform().InverseTransformPositionNoScale(Proxy.GetComponentLocation());
+	return Local.X < 0.0 ? -1 : 1;
+}
 
-	const double Cutoff = GetWorld()->GetTimeSeconds() - RateWindow;
-	RecentCrossings.RemoveAll([Cutoff](const TPair<double, bool>& Crossing) { return Crossing.Key < Cutoff; });
-
-	TimeSinceLabel += DeltaTime;
-	if (TimeSinceLabel >= LabelInterval)
+void AThroughputTrigger::OnPlaneBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+	UPrimitiveComponent* OtherComp, int32 OtherBodyIndex, bool bFromSweep, const FHitResult& SweepResult)
+{
+	const UThroughputAgentProxyComponent* Proxy = Cast<UThroughputAgentProxyComponent>(OtherComp);
+	if (Proxy && Proxy->Entity.IsSet())
 	{
-		UpdateLabel();
-		TimeSinceLabel = 0.f;
+		EntrySides.Add(TObjectKey<UPrimitiveComponent>(Proxy), GetSide(*Proxy));
 	}
 }
 
-void AThroughputTrigger::BeginAgentUpdate()
+void AThroughputTrigger::OnPlaneEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+	UPrimitiveComponent* OtherComp, int32 OtherBodyIndex)
 {
-	const FTransform& PlaneTransform = Plane->GetComponentTransform();
-	const FVector Scale = PlaneTransform.GetScale3D().GetAbs();
-	UpdateFrame = FTransform(PlaneTransform.GetRotation(), PlaneTransform.GetLocation());
-	UpdateHalfWidth = 0.5 * PlaneSize.X * Scale.Y;
-	UpdateHalfHeight = 0.5 * PlaneSize.Y * Scale.Z;
+	const UThroughputAgentProxyComponent* Proxy = Cast<UThroughputAgentProxyComponent>(OtherComp);
+	int8 EntrySide = 0;
+	if (!Proxy || !EntrySides.RemoveAndCopyValue(TObjectKey<UPrimitiveComponent>(Proxy), EntrySide))
+	{
+		return;
+	}
 
-	// Agents that could reach the plane within one step
-	const double Margin = MaxStepDistance;
-	const FBox LocalBounds(FVector(-Margin, -UpdateHalfWidth - Margin, -UpdateHalfHeight - Margin),
-		FVector(Margin, UpdateHalfWidth + Margin, UpdateHalfHeight + Margin));
-	UpdateBounds = LocalBounds.TransformBy(UpdateFrame);
-
-	++UpdateCount;
+	// A sphere taken back by the pool has no agent any more and never counts
+	const int8 ExitSide = GetSide(*Proxy);
+	if (Proxy->Entity.IsSet() && ExitSide != EntrySide)
+	{
+		PendingCrossings.Emplace(Proxy->Entity, ExitSide > 0);
+	}
 }
 
-void AThroughputTrigger::UpdateAgent(FMassEntityHandle Entity, const FVector& Location)
+void AThroughputTrigger::FlushCrossings()
 {
-	if (!UpdateBounds.IsInsideOrOn(Location))
-	{
-		return;
-	}
-
-	const FVector Local = UpdateFrame.InverseTransformPosition(Location);
-	const double Margin = MaxStepDistance;
-	if (FMath::Abs(Local.X) > Margin || FMath::Abs(Local.Y) > UpdateHalfWidth + Margin
-		|| FMath::Abs(Local.Z) > UpdateHalfHeight + Margin)
-	{
-		return;
-	}
-
-	FTrackedAgent* Tracked = TrackedAgents.Find(Entity);
-
-	// Inside the tolerance the agent keeps the side it had
-	if (FMath::Abs(Local.X) <= SideTolerance)
-	{
-		if (Tracked)
-		{
-			Tracked->LastLocal = Local;
-			Tracked->SeenUpdate = UpdateCount;
-		}
-		return;
-	}
-
-	const int8 Side = Local.X < 0.0 ? -1 : 1;
-	if (!Tracked)
-	{
-		TrackedAgents.Add(Entity, FTrackedAgent{ Side, Local, UpdateCount });
-		return;
-	}
-
-	if (Tracked->Side != Side && FVector::DistSquared(Tracked->LastLocal, Local) <= FMath::Square(Margin))
-	{
-		// Where the agent went through the plane: on this step if it changed sign, otherwise earlier while it was
-		// inside the tolerance, within SideTolerance of where it was last update
-		FVector Hit = Tracked->LastLocal;
-		if ((Tracked->LastLocal.X < 0.0) != (Local.X < 0.0))
-		{
-			const double Alpha = Tracked->LastLocal.X / (Tracked->LastLocal.X - Local.X);
-			Hit = FMath::Lerp(Tracked->LastLocal, Local, Alpha);
-		}
-		if (FMath::Abs(Hit.Y) <= UpdateHalfWidth && Hit.Z >= -UpdateHalfHeight - FloorTolerance && Hit.Z <= UpdateHalfHeight)
-		{
-			PendingCrossings.Emplace(Entity, Side > 0);
-		}
-	}
-
-	Tracked->Side = Side;
-	Tracked->LastLocal = Local;
-	Tracked->SeenUpdate = UpdateCount;
-}
-
-void AThroughputTrigger::EndAgentUpdate()
-{
-	// Forget agents that were destroyed or walked away
-	for (auto It = TrackedAgents.CreateIterator(); It; ++It)
-	{
-		if (It->Value.SeenUpdate != UpdateCount)
-		{
-			It.RemoveCurrent();
-		}
-	}
-
 	// Handlers may add or destroy triggers, so the events are fired from a copy
 	TArray<TPair<FMassEntityHandle, bool>> Crossings = MoveTemp(PendingCrossings);
 	PendingCrossings.Reset();
 
 	const double Now = GetWorld()->GetTimeSeconds();
+	const double Cutoff = Now - RateWindow;
+	RecentCrossings.RemoveAll([Cutoff](const TPair<double, bool>& Crossing) { return Crossing.Key < Cutoff; });
+
 	for (const TPair<FMassEntityHandle, bool>& Crossing : Crossings)
 	{
 		const bool bIn = Crossing.Value;
@@ -220,6 +168,8 @@ void AThroughputTrigger::EndAgentUpdate()
 		HandleCrossing(Crossing.Key, bIn);
 		OnAgentCrossed.Broadcast(this, bIn);
 	}
+
+	UpdateLabel();
 }
 
 float AThroughputTrigger::ComputeRate(bool bCountIn, bool bCountOut) const
@@ -247,11 +197,12 @@ void AThroughputTrigger::ResetCounts()
 	InCount = 0;
 	OutCount = 0;
 	StatsStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	UpdateLabel();
 }
 
 FString AThroughputTrigger::GetLabelText() const
 {
-	return FString::Printf(TEXT("in %d   out %d   %.0f /min"), InCount, OutCount, GetFlowRate());
+	return FString::Printf(TEXT("in %d   out %d"), InCount, OutCount);
 }
 
 void AThroughputTrigger::UpdateLabel()

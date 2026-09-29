@@ -5,12 +5,15 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Mass/EntityHandle.h"
+#include "UObject/ObjectKey.h"
 #include "ThroughputTrigger.generated.h"
 
 class AThroughputTrigger;
 class UArrowComponent;
 class UBoxComponent;
+class UPrimitiveComponent;
 class UTextRenderComponent;
+class UThroughputAgentProxyComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnThroughputAgentCrossed, AThroughputTrigger*, Trigger, bool, bIn);
 
@@ -20,9 +23,12 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnThroughputAgentCrossed, AThrough
  * The plane is a PlaneSize rectangle in the local YZ plane, centred on the actor. The arrow (local +X) is its
  * direction: walking through the plane along the arrow counts as in, against it as out.
  *
- * Mass agents have no collision, so this doesn't use overlap events: UThroughputTriggerProcessor passes every
- * agent's position to every trigger each Mass frame, and a crossing is counted when an agent's step between two
- * frames goes through the rectangle. The plane has no collision and never blocks agents or affects the navmesh.
+ * The plane is a real overlap trigger. Mass agents have no collision, so UThroughputAgentProxyProcessor gives
+ * agents near a plane a proxy sphere at their feet (UThroughputAgentProxyComponent) that follows them. A crossing
+ * is counted when a sphere stops overlapping the plane on the other side from where it started. The plane only
+ * overlaps those spheres: it never blocks anything or affects the navmesh.
+ *
+ * The actor doesn't tick. Crossings are counted, broadcast and shown on the label only when they happen.
  */
 UCLASS()
 class GAM300_API AThroughputTrigger : public AActor
@@ -40,15 +46,6 @@ public:
 	// Seconds of history used for the flow rates
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput", meta = (ClampMin = "1"))
 	float RateWindow = 60.f;
-
-	// An agent has to be this far in cm from the plane to be on a side. Stops an agent standing in the plane from
-	// being counted over and over.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput", meta = (ClampMin = "0"))
-	float SideTolerance = 10.f;
-
-	// Moving further than this in cm between two frames is treated as a teleport and never counts
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput", meta = (ClampMin = "10"))
-	float MaxStepDistance = 300.f;
 
 	UPROPERTY(EditAnywhere, Category = "Throughput")
 	bool bShowLabel = true;
@@ -90,10 +87,10 @@ public:
 	// Triggers in World that have begun play
 	static void GetTriggers(const UWorld* World, TArray<AThroughputTrigger*>& OutTriggers);
 
-	virtual void OnConstruction(const FTransform& Transform) override;
+	// World-space bounds of the plane
+	FBox GetPlaneBounds() const;
 
-	// Called every frame
-	virtual void Tick(float DeltaTime) override;
+	virtual void OnConstruction(const FTransform& Transform) override;
 
 protected:
 	// Called when the game starts or when spawned
@@ -107,27 +104,28 @@ protected:
 	virtual FString GetLabelText() const;
 
 private:
-	friend class UThroughputTriggerProcessor;
+	friend class UThroughputAgentProxyProcessor;
 
-	struct FTrackedAgent
-	{
-		// -1 behind the plane, +1 in front, outside SideTolerance
-		int8 Side = 0;
-		// Position last update, in plane space
-		FVector LastLocal = FVector::ZeroVector;
-		uint32 SeenUpdate = 0;
-	};
+	UFUNCTION()
+	void OnPlaneBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp,
+		int32 OtherBodyIndex, bool bFromSweep, const FHitResult& SweepResult);
 
-	// Called by UThroughputTriggerProcessor every Mass frame: BeginAgentUpdate, UpdateAgent for every agent,
-	// then EndAgentUpdate, which counts the crossings and fires the events
-	void BeginAgentUpdate();
-	void UpdateAgent(FMassEntityHandle Entity, const FVector& Location);
-	void EndAgentUpdate();
+	UFUNCTION()
+	void OnPlaneEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp,
+		int32 OtherBodyIndex);
+
+	// -1 behind the plane, +1 in front
+	int8 GetSide(const UPrimitiveComponent& Proxy) const;
+
+	// Called by UThroughputAgentProxyProcessor after it has moved the spheres: counts the crossings found by the
+	// overlaps, fires the events and updates the label
+	bool HasPendingCrossings() const { return !PendingCrossings.IsEmpty(); }
+	void FlushCrossings();
 
 	float ComputeRate(bool bCountIn, bool bCountOut) const;
 	void UpdateLabel();
 
-	// Draws the plane in the editor. Its extent is set from PlaneSize, with no thickness.
+	// The trigger. Its extent is set from PlaneSize, 2 cm thick.
 	UPROPERTY(VisibleAnywhere, Category = "Throughput")
 	TObjectPtr<UBoxComponent> Plane;
 
@@ -138,26 +136,17 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Throughput")
 	TObjectPtr<UTextRenderComponent> Label;
 
-	// Agents near the plane
-	TMap<FMassEntityHandle, FTrackedAgent> TrackedAgents;
-	// Crossings found during the current update, fired in EndAgentUpdate
+	// Side each overlapping sphere came from
+	TMap<TObjectKey<UPrimitiveComponent>, int8> EntrySides;
+	// Crossings found by the overlaps, counted in FlushCrossings
 	TArray<TPair<FMassEntityHandle, bool>> PendingCrossings;
 
 	// Crossing times within the last RateWindow seconds, oldest first
 	TArray<TPair<double, bool>> RecentCrossings;
 
-	// Plane frame for the current update, without scale so local distances stay in cm
-	FTransform UpdateFrame;
-	double UpdateHalfWidth = 0.0;
-	double UpdateHalfHeight = 0.0;
-	// Region where agents are tracked, in world space
-	FBox UpdateBounds;
-	uint32 UpdateCount = 0;
-
 	double StatsStartTime = 0.0;
 	int32 InCount = 0;
 	int32 OutCount = 0;
-	float TimeSinceLabel = 0.f;
 
 	static TArray<AThroughputTrigger*> ActiveTriggers;
 };
