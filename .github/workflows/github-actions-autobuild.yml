@@ -2,8 +2,13 @@ name: Build and Release
 
 on:
   push:
-    branches:
-      - build
+    # Trigger on tag pushes (e.g., v1.0.0, v1.2, 1.0)
+    tags:
+      - 'v*.*.*'
+      - '*.*.*'
+      - 'v*'
+  #   branches:
+  #     - build
 
 jobs:
   build:
@@ -33,6 +38,6 @@ jobs:
       uses: softprops/action-gh-release@v3
       if: github.ref_type == 'tag'
       with:
-        files:
-          'Build\Windows' 
+        files: |
+          Build\Windows\**
         
