@@ -29,7 +29,7 @@ jobs:
       - name: Package Project
         env: 
           UE_PATH: 'C:\Program Files\Epic Games\UE_5.8' # Path to your Unreal Engine installation
-          PROJECT_PATH: '${{ github.workspace }}\Gam300.uproject' # Path to your Unreal project file
+          PROJECT_PATH: 'C:\Users\yukan\Desktop\Digipen-Schoolwork\Y3\T1\GAM300-CROWDCRUSH\Gam300.uproject' # Path to your Unreal project file
           OUTPUT_PATH: '${{ github.workspace }}\Build' # Path to where you want to store the packaged game
         run: |
           # Try to run empty UAT to check for correct path
