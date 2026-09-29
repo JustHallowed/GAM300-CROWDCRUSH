@@ -14,6 +14,9 @@ jobs:
   build:
     runs-on: self-hosted
     name: Build Project
+    permissions:
+      packages: write
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
