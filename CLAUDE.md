@@ -36,12 +36,14 @@ MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, run
 - Counts both `AgentClass` pawns (default `ACharacter`, not player-controlled) **and all Mass entities with an `FTransformFragment`** (added by a teammate) inside the box, including its height — stacked floors in one box are summed into the same XY cell; use one heatmap per floor.
 - Modes: Live (exponential smoothing, `SmoothingTime`) / Cumulative (time-average since BeginPlay or `ResetCumulative()`). Colour: Fruin walkway LOS A–F (default) or gradient up to `MaxDensity`.
 - Query from BP/C++: `GetDensityAt(Location)`, `GetPeakDensity()`.
+- Ticks in `TG_PostUpdateWork` and skips the Mass query while `IsProcessing()` — querying Mass during its processing phases triggers an ensure (seen in the packaged `.exe`).
 - Placed in `Prototype1` and `HeatmapTest`.
 
 ## Level geometry and navmesh
 
 - **Box meshes whose bottom sits below the floor are hollow to Recast**: it generates walkable navmesh *inside* them at ground level (disconnected island). Agents spawned there are invisible but still counted by the heatmap. Fix: tick **Fill Collision Underneath for Navmesh** on the mesh component and Build → Build Paths. Done in `Prototype1` (Cube, Cube2–5); **not** done in `test1`/`testCrowd`. Any new box-built station geometry needs it.
-- Navmesh is `RuntimeGeneration = Static` in all levels (see standalone item 1).
+- `Prototype1` navmesh is `RuntimeGeneration = Dynamic`, so walls placed/moved at runtime cut it. Every rebuild fires `OnNavigationGenerationFinishedDelegate`; `UCrowdAgentProcessor` then re-plans walking agents' paths. `ACrowdSpawner` waits for the first build if the navmesh isn't ready at BeginPlay. Other levels are still `Static`.
+- The `RecastNavMesh` actor must sit at (0,0,0) (origin aligned with the tile size), otherwise the saved navmesh is discarded and rebuilt on every load. It's an external actor — save the level with Ctrl+S after Build Paths.
 
 ## Standalone build and runtime layout editor
 
@@ -49,18 +51,24 @@ The runtime layout editor (merged from the `gizmo` branch) is how users build a 
 - `BP_CCGameMode` (`Content/CrowdCrush/`, set as `GlobalDefaultGameMode`) → `BP_CCPawn`: free-fly camera (WASD, Q/E, arrows, mouse look), spawns the gizmo on BeginPlay, applies gizmo moves to the selected actor.
 - `BP_TransformGizmo` (`Content/Mytaverse/TransformGizmo/`, third-party asset pack): runtime move/rotate/scale gizmo; only attaches to actors tagged `Selectable`.
 - `ULayoutEditorSystem` (world subsystem): spawns/deletes placed objects — hard-coded types Wall, Pillar, Barrier, Box (engine basic shapes) as movable `StaticMeshActor`s tagged `LayoutObject` + `Selectable`.
-- `UImGuiSystem` (tickable world subsystem, `Plugins/ImGui`): Layout Editor window (place, list, delete, save/load, Exit). Drives the Blueprint gizmo by reflection — renaming `ActivateGizmo`/`DeactivateGizmo`/`Target` in the Blueprint breaks it.
+- `UImGuiSystem` (tickable world subsystem, `Plugins/ImGui`): Layout Editor window (place, list, delete, save/load, Exit). Drives the Blueprint gizmo by reflection — renaming `ActivateGizmo`/`DeactivateGizmo`/`Target` in the Blueprint breaks it. Selected objects get a silhouette outline (Custom Depth + `/Game/CrowdCrush/M_SelectionOutline` on a transient post-process volume) and a name label. ImGui multi-viewports are on, so screen positions are in desktop space — offset by the main viewport's `Pos`.
+- `LayoutEditorSystem` sets `bFillCollisionUnderneathForNavmesh` on placed objects so the navmesh isn't generated inside them.
 - `FLayoutSaveLoad`: layouts saved as JSON in `Saved/Layouts/<name>.json`, objects stored by type name.
 
-Open items for the standalone `.exe` (found 2026-09-28, not yet done):
-1. **Placed/moved walls don't affect navigation** — nav mesh is `RuntimeGeneration = Static`. Needs Dynamic so agents path around runtime-placed objects.
-2. **`GameDefaultMap` is still `/Engine/Maps/Templates/OpenWorld`** — the `.exe` would open an empty template map. Point it at the simulation level and add that level to the maps to cook.
-3. **Only runtime-placed objects are editable** — level geometry isn't tagged `Selectable`. Decide whether the station comes entirely from placed objects/saved layouts or level geometry must be editable too.
-4. **Global game mode affects every level** (`test1`, `testCrowd`, `Prototype1`) unless overridden in World Settings.
-5. **Check the Mytaverse gizmo pack's licence** allows shipping in the `.exe`.
-6. `BP_CCPawn` and `UImGuiSystem` both handle left-click — test that gizmo drags don't also change the selection.
-7. Assets loaded only by string path at runtime (e.g. `ADensityHeatmap`'s fallback `LoadObject` of `M_DensityHeatmap`) aren't guaranteed to be cooked — keep hard references (set on the placed actor) or add the folder to `DirectoriesToAlwaysCook`.
-8. Nothing has been packaged yet — do a Development `.exe` build early to catch cook/packaging errors.
+Packaging: `GameDefaultMap` = `/Game/Heatmap/Prototype1` (`DefaultEngine.ini`), also in `MapsToCook` (`DefaultGame.ini`). Development build (use `-nocompileeditor` while the editor is open — Live Coding blocks the editor target):
+`& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat' BuildCookRun -project=<path>\Gam300.uproject -platform=Win64 -clientconfig=Development -build -nocompileeditor -cook -stage -pak -archive -archivedirectory=C:\Users\theop\Documents\CrowdCrushBuilds -noP4 -utf8output -unattended`
+First packaged 2026-09-28: builds, opens `Prototype1`, no errors/ensures, saved navmesh loads without rebuilding. Output: `CrowdCrushBuilds\Windows\Gam300.exe`.
+
+Done 2026-09-28: Dynamic navmesh + agent re-planning, default map and cook list, test package, silhouette selection outline.
+
+Open items for the standalone `.exe`:
+1. **Hands-on test of the `.exe`** — placing walls, agents routing around them, outline/label, save/load and Exit haven't been checked by a person in the packaged build yet.
+2. **Only runtime-placed objects are editable** — level geometry isn't tagged `Selectable`. Decide whether the station comes entirely from placed objects/saved layouts or level geometry must be editable too.
+3. **Global game mode affects every level** (`test1`, `testCrowd`, `HeatmapTest`, `Prototype1`) unless overridden in World Settings.
+4. **Check the Mytaverse gizmo pack's licence** allows shipping in the `.exe`.
+5. `BP_CCPawn` and `UImGuiSystem` both handle left-click — test that gizmo drags don't also change the selection.
+6. Assets loaded only by string path at runtime (e.g. `ADensityHeatmap`'s fallback `LoadObject` of `M_DensityHeatmap`, `M_SelectionOutline`) aren't guaranteed to be cooked — keep hard references (set on the placed actor) or add the folder to `DirectoriesToAlwaysCook`.
+7. **Move `Prototype1` out of `/Game/Heatmap/`** before shipping; update `GameDefaultMap` and `MapsToCook` with it.
 
 ## Known problems
 
@@ -79,13 +87,12 @@ Superseded by the Mass crowd, but still used by `testcharbp` in `test1` and `Hea
 
 - **`HeatmapTest` still contains the 100 `HeatmapTestAgent_*` test agents** (106 `testcharbp` in total) — committed by mistake; delete the `HeatmapTestAgents` outliner folder and save.
 - `Gam300.Build.cs` doesn't list `AIModule` although `ATestAIController` derives from `AAIController` (currently resolved transitively). Add `InteractiveToolsFramework` only if C++ runtime gizmos are needed (the current gizmo is a Blueprint).
-- `DensityHeatmap.cpp`: Mass query uses the deprecated `ForEachEntityChunk(EntityManager, Context, ...)` overload (build warning; will stop compiling next engine version), and rebuilds the query every sample instead of once.
+- `DensityHeatmap.cpp` rebuilds its Mass query every sample instead of once (minor).
 - `Gam300.uproject` doesn't list the `NavCorridor` plugin (UBT warning; harmless, MassAI enables it).
 - `TestLinkerComponent.cpp` debug log prints `"false"` in both branches.
-- Nav mesh origin not aligned with tile size warning on load (harmless).
 - The `gizmo` branch committed a GitHub Actions runner (`actions-runner/`, incl. a ~99 MB zip) — repo bloat, probably belongs in `.gitignore`.
 
-Fixed since the first review: broken `TestCharacter_Blueprint` external actor in `test1` (removed in `ed38afe`); missing `NavigationSystem` dependency in `Gam300.Build.cs`.
+Fixed since the first review: broken `TestCharacter_Blueprint` external actor in `test1` (removed in `ed38afe`); missing `NavigationSystem` dependency in `Gam300.Build.cs`; deprecated Mass `ForEachEntityChunk` overload in `DensityHeatmap.cpp`; navmesh origin warning / rebuild on load in `Prototype1`.
 
 ### Dead test code
 
@@ -96,9 +103,9 @@ Fixed since the first review: broken `TestCharacter_Blueprint` external actor in
 | Feature | Status |
 |---|---|
 | AI agents | Mass crowd working in `Prototype1` (1,000 agents, navmesh paths, avoidance). Legacy actor agents unfixed but unused |
-| Nav mesh | Present; platforms fixed in `Prototype1`. Needs Dynamic generation for runtime walls |
+| Nav mesh | Dynamic in `Prototype1` (runtime walls cut it, agents re-plan); platforms fixed |
 | Waypoints | Random waypoint → wait → repeat. No routes yet (entrance → gantry → platform) |
 | Density heatmap | Done — `ADensityHeatmap` counts actor + Mass agents |
 | Throughput gate | Not started |
-| Wall gizmos | Runtime layout editor merged (place/move/save walls in-game); doesn't affect navigation yet — see standalone open item 1 |
-| Standalone `.exe` | Not yet packaged — see standalone open items |
+| Wall gizmos | Runtime layout editor (place/move/save walls in-game, silhouette outline); placed walls affect navigation. Level geometry not editable |
+| Standalone `.exe` | Development build packages and runs `Prototype1`; needs a hands-on test — see standalone open items |
