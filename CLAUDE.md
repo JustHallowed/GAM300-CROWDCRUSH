@@ -26,9 +26,25 @@ MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, run
 
 - `DA_CrowdAgent` traits: CrowdAgentTrait (`FCrowdAgentFragment` + transform), Movable Visualization (SkinnedMeshInstance at all LODs), LOD Collector, NavMesh Navigation, Movement, Steering, Obstacle Avoidance, Assorted Fragments.
 - `ACrowdSpawner` (BeginPlay): spawns `NumberOfAgents` from `EntityConfig` at random nav points **reachable** from the spawner within `WanderRadius`, sets each agent's `MoveTarget` to `Stand` at its spawn point (otherwise Mass height smoothing pulls agents to Z=0), random 0–1 s start delay. The spawner must be placed on/near the navmesh.
-- `UCrowdAgentProcessor` (auto-registered, game thread, Behavior group): same behaviour as `ATestAIController` — random `AWaypoint` ≠ current → navmesh path (mirrors `FMassNavMeshPathFollowTask::RequestPath`: `FindPath` → `FNavCorridor` → `RequestShortPath`) → stand 2–5 s → repeat. Path requests capped by `MaxPathRequestsPerFrame` (50). Waypoints re-collected every 1 s and projected onto the navmesh. Tunables under Project Settings → Mass → Processor CDOs.
-- The engine's `UMassNavMeshPathFollowProcessor` (Tasks group) moves agents along the path; `UMassNavigationSmoothHeightProcessor` makes Z follow the move target.
-- `testCrowd` spawns 10,000 agents in a 25 m radius (~4 p/m², unrealistically dense); `Prototype1` uses 1,000.
+- `UCrowdAgentProcessor` (auto-registered, game thread, Behavior group): same behaviour as `ATestAIController` — random `AWaypoint` ≠ current → navmesh path (mirrors `FMassNavMeshPathFollowTask::RequestPath`: `FindPath` → `FNavCorridor` → `RequestShortPath`) → stand 2–5 s → repeat. Path requests capped by `MaxPathRequestsPerFrame` (50). Waypoints re-collected every 1 s and projected onto the navmesh.
+  - Each agent walks to its own random reachable spot within `WaypointSpreadRadius` (2 m) of the waypoint, so arrivals don't stack on one point.
+  - Each agent keeps a fixed sideways lane in the walkable corridor (`ApplyLane`: path points shifted along their portal's Left→Right, up to `MaxLaneOffset` 1.2 m), so streams spread across walkways instead of walking single file.
+  - `PathVersion` bumps when the navmesh rebuilds **or** the waypoints are added/moved/removed; walking agents with an older path re-plan.
+- `UCrowdCollisionProcessor` (after Movement): hard non-overlap rule — pairs of agents whose bodies overlap are pushed apart (half each, ≤ `MaxPushPerFrame` 15 cm). Body = `BodyRadiusScale` 0.7 × agent radius (28 cm, allows ~4 p/m²); ignores agents > 1 m apart vertically. Neighbours from `UMassNavigationSubsystem`'s obstacle grid (needs `AIModule`).
+- `UCrowdGroundProcessor` (game thread, after `MassNavigationSmoothHeightProcessor` and the collision step): sets each agent's Z to the navmesh directly under it. The engine sets Z from the move target on the path, and a navmesh path is a straight 3D line between corners, so where a ramp lines up with the walking direction agents floated along a line from the ramp top through the air (up to 2 m). Set exactly, not smoothed — the engine pulls Z back toward the path every frame first, so smoothing would settle part way up.
+- Processor tunables: Project Settings → Mass → Processor CDOs (no recompile).
+- The engine's `UMassNavMeshPathFollowProcessor` (Tasks group) moves agents along the path.
+- Avoidance (`DA_CrowdAgent` → Obstacle Avoidance, moving parameters) tuned 2026-09-29 for dense crowds: `startOfPathAvoidanceScale` 0 → 0.5, `endOfPathAvoidanceScale` 0.1 → 0.5, `obstacleSeparationStiffness` 250 → 450, `separationRadiusScale` 0.9 → 1.0. The engine defaults switch avoidance nearly off when agents start and stop, which is where they clumped. Mass agent radius is the engine default 40 cm.
+- Agents have no walk animation yet (T-pose).
+- `testCrowd` spawns 10,000 agents in a 25 m radius (~4 p/m², unrealistically dense); `Prototype1` uses 100.
+
+## Play / pause
+
+`UCrowdSimulationSubsystem` (`SetPaused`/`IsPaused`, Blueprint-callable) is the one place pausing happens; the Layout Editor's **Simulation** section has the Play/Pause button.
+- Pausing is the engine game pause (`SetGamePaused`): world time stops and every actor, physics and Mass freeze together, so anything added later (cars, events) freezes too. Mass isn't ticked at all, so agents stay rendered.
+- **Don't use `UMassSimulationSubsystem::PauseSimulation`**: it stops the representation processors, and the instanced skinned meshes drop every agent not re-submitted each frame — the whole crowd disappears.
+- The layout editor keeps working while paused: `UImGuiSystem::IsTickableWhenPaused` is true; `KeepPlayerToolsRunning()` makes the player's pawn, every actor it owns (the gizmo) and their components tick when paused, marks the pawn's Blueprint input bindings `bExecuteWhenPaused`, and sets the player controller's `bShouldPerformFullTickWhenPaused` (protected in C++, set by reflection) — without it the camera view doesn't update and mouse look is dropped.
+- The navmesh still rebuilds while paused (the navigation system ticks regardless), so agents re-plan around walls placed during a pause once play resumes.
 
 ## Density heatmap
 
@@ -59,16 +75,19 @@ Using it:
 - **Box meshes whose bottom sits below the floor are hollow to Recast**: it generates walkable navmesh *inside* them at ground level (disconnected island). Agents spawned there are invisible but still counted by the heatmap. Fix: tick **Fill Collision Underneath for Navmesh** on the mesh component and Build → Build Paths. Done in `Prototype1` (Cube, Cube2–5); **not** done in `test1`/`testCrowd`. Any new box-built station geometry needs it.
 - `Prototype1` navmesh is `RuntimeGeneration = Dynamic`, so walls placed/moved at runtime cut it. Every rebuild fires `OnNavigationGenerationFinishedDelegate`; `UCrowdAgentProcessor` then re-plans walking agents' paths. `ACrowdSpawner` waits for the first build if the navmesh isn't ready at BeginPlay. Other levels are still `Static`.
 - The `RecastNavMesh` actor must sit at (0,0,0) (origin aligned with the tile size), otherwise the saved navmesh is discarded and rebuilt on every load. It's an external actor — save the level with Ctrl+S after Build Paths.
+- `Prototype1` navmesh `AgentRadius` is 40 to match the Mass agent radius (was 35: paths went through gaps agents didn't fit). Step height is 35 cm.
+- **Ramps made from tilted slabs**: the side edges rise out of the floor at the ramp's foot, and while they're under the 35 cm step height the navmesh treats them as steps. Paths then cut over the corner of the ramp's foot, and agents got stuck there pushing against Mass's wall avoidance. Fixed for `Cube4` by removing its 3° roll and making it steeper, so the side edges clear the step height almost immediately. Keep new ramps steep enough, with no roll.
+- `ActorTools.set_actor_transform` (MCP) resets unset location/scale to identity when modifying an actor — always pass the full transform.
 
 ## Standalone build and runtime layout editor
 
 The runtime layout editor (merged from the `gizmo` branch) is how users build a station in the `.exe`:
 - `BP_CCGameMode` (`Content/CrowdCrush/`, set as `GlobalDefaultGameMode`) → `BP_CCPawn`: free-fly camera (WASD, Q/E, arrows, mouse look), spawns the gizmo on BeginPlay, applies gizmo moves to the selected actor.
 - `BP_TransformGizmo` (`Content/Mytaverse/TransformGizmo/`, third-party asset pack): runtime move/rotate/scale gizmo; only attaches to actors tagged `Selectable`.
-- `ULayoutEditorSystem` (world subsystem): spawns/deletes placed objects — hard-coded types Wall, Pillar, Barrier, Box (engine basic shapes) as movable `StaticMeshActor`s tagged `LayoutObject` + `Selectable`.
+- `ULayoutEditorSystem` (world subsystem): spawns/deletes placed objects — hard-coded types Wall, Pillar, Barrier, Box (engine basic shapes, movable `StaticMeshActor`s) and **Waypoint** (spawns `waypointbp`; a type can be an `ActorClass` instead of a mesh), all tagged `LayoutObject` + `Selectable`. On `OnWorldBeginPlay` it adopts the waypoints already placed in the level, so every waypoint can be moved, deleted and saved. Deleting all waypoints is safe (agents just stop getting destinations); the panel warns when there are none.
 - `UImGuiSystem` (tickable world subsystem, `Plugins/ImGui`): Layout Editor window (place, list, delete, save/load, Exit). Drives the Blueprint gizmo by reflection — renaming `ActivateGizmo`/`DeactivateGizmo`/`Target` in the Blueprint breaks it. Selected objects get a silhouette outline (Custom Depth + `/Game/CrowdCrush/M_SelectionOutline` on a transient post-process volume) and a name label. ImGui multi-viewports are on, so screen positions are in desktop space — offset by the main viewport's `Pos`.
 - `LayoutEditorSystem` sets `bFillCollisionUnderneathForNavmesh` on placed objects so the navmesh isn't generated inside them.
-- `FLayoutSaveLoad`: layouts saved as JSON in `Saved/Layouts/<name>.json`, objects stored by type name.
+- `FLayoutSaveLoad`: layouts saved as JSON in `Saved/Layouts/<name>.json`, objects stored by type name. File `Version` 2 includes waypoints; loading a version-1 file keeps the level's current waypoints instead of removing them all.
 
 Packaging: `GameDefaultMap` = `/Game/Heatmap/Prototype1` (`DefaultEngine.ini`), also in `MapsToCook` (`DefaultGame.ini`). `Prototype1` stays in `/Game/Heatmap/`: moving it in the Content Browser while it wasn't open only moved its loaded actors (12 of 91) and broke the level. Development build (use `-nocompileeditor` while the editor is open — Live Coding blocks the editor target):
 `& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat' BuildCookRun -project=<path>\Gam300.uproject -platform=Win64 -clientconfig=Development -build -nocompileeditor -cook -stage -pak -archive -archivedirectory=C:\Users\theop\Documents\CrowdCrushBuilds -noP4 -utf8output -unattended`
@@ -100,13 +119,16 @@ Superseded by the Mass crowd, but still used by `testcharbp` in `test1` and `Hea
 ### Other
 
 - **`HeatmapTest` still contains the 100 `HeatmapTestAgent_*` test agents** (106 `testcharbp` in total) — committed by mistake; delete the `HeatmapTestAgents` outliner folder and save.
-- `Gam300.Build.cs` doesn't list `AIModule` although `ATestAIController` derives from `AAIController` (currently resolved transitively). Add `InteractiveToolsFramework` only if C++ runtime gizmos are needed (the current gizmo is a Blueprint).
+- Add `InteractiveToolsFramework` to `Gam300.Build.cs` only if C++ runtime gizmos are needed (the current gizmo is a Blueprint).
+- **No unstick safeguard yet**: an agent that can't make progress (e.g. trapped by runtime-placed walls or a bad ramp) stands there forever. Planned: re-plan when a walking agent makes no progress for ~3 s.
+- The editor throttles to ~3 fps when its window isn't focused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out and simulations run slowly.
+- The editor has crashed twice in Slate/PropertyEditor while stopping PIE (a Details panel still showing a PIE object) — not our code.
 - `DensityHeatmap.cpp` rebuilds its Mass query every sample instead of once (minor).
 - `Gam300.uproject` doesn't list the `NavCorridor` plugin (UBT warning; harmless, MassAI enables it).
 - `TestLinkerComponent.cpp` debug log prints `"false"` in both branches.
 - The `gizmo` branch committed a GitHub Actions runner (`actions-runner/`, incl. a ~99 MB zip) — repo bloat, probably belongs in `.gitignore`.
 
-Fixed since the first review: broken `TestCharacter_Blueprint` external actor in `test1` (removed in `ed38afe`); missing `NavigationSystem` dependency in `Gam300.Build.cs`; deprecated Mass `ForEachEntityChunk` overload in `DensityHeatmap.cpp`; navmesh origin warning / rebuild on load in `Prototype1`.
+Fixed since the first review: broken `TestCharacter_Blueprint` external actor in `test1` (removed in `ed38afe`); missing `NavigationSystem` dependency in `Gam300.Build.cs`; deprecated Mass `ForEachEntityChunk` overload in `DensityHeatmap.cpp`; navmesh origin warning / rebuild on load in `Prototype1`; `AIModule` now listed in `Gam300.Build.cs`.
 
 ### Dead test code
 
@@ -116,10 +138,10 @@ Fixed since the first review: broken `TestCharacter_Blueprint` external actor in
 
 | Feature | Status |
 |---|---|
-| AI agents | Mass crowd working in `Prototype1` (1,000 agents, navmesh paths, avoidance). Legacy actor agents unfixed but unused |
+| AI agents | Mass crowd working in `Prototype1` (100 agents, navmesh paths, tuned avoidance, personal lanes, hard non-overlap, grounded on the navmesh). No walk animation yet. Legacy actor agents unfixed but unused |
 | Nav mesh | Dynamic in `Prototype1` (runtime walls cut it, agents re-plan); platforms fixed |
-| Waypoints | Random waypoint → wait → repeat. No routes yet (entrance → gantry → platform) |
+| Waypoints | Random waypoint → wait → repeat; editable at runtime (add/move/delete/save). No routes yet (entrance → gantry → platform) |
 | Density heatmap | Done — `ADensityHeatmap` counts actor + Mass agents |
 | Throughput gate | Done: `AThroughputTrigger` plane (real overlap trigger with proxy spheres near planes) placed in `Prototype1` |
-| Wall gizmos | Runtime layout editor (place/move/save walls in-game, silhouette outline); placed walls affect navigation. Level geometry not editable |
+| Wall gizmos | Runtime layout editor (place/move/save walls and waypoints in-game, silhouette outline, play/pause); placed walls affect navigation. Level geometry not editable |
 | Standalone `.exe` | Development build packages and runs `Prototype1`; needs a hands-on test — see standalone open items |
