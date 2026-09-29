@@ -43,11 +43,14 @@ AThroughputTrigger::AThroughputTrigger()
 	Plane->SetGenerateOverlapEvents(true);
 	Plane->SetCanEverAffectNavigation(false);
 	Plane->ShapeColor = FColor(25, 255, 50);
+	Plane->SetLineThickness(2.f);
 	RootComponent = Plane;
 
 	Direction = CreateDefaultSubobject<UArrowComponent>(TEXT("Direction"));
 	Direction->SetupAttachment(Plane);
 	Direction->SetArrowColor(FLinearColor(0.1f, 1.f, 0.2f));
+	// Scaling the plane never stretches the arrow
+	Direction->SetUsingAbsoluteScale(true);
 
 	Label = CreateDefaultSubobject<UTextRenderComponent>(TEXT("Label"));
 	Label->SetupAttachment(Plane);
@@ -78,14 +81,39 @@ void AThroughputTrigger::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
 
-	Plane->SetBoxExtent(FVector(PlaneHalfThickness, 0.5 * PlaneSize.X, 0.5 * PlaneSize.Y));
-
-	// The label's location is still in the scaled space of the plane, so the gap is divided by the scale
-	const FVector Scale = Plane->GetComponentScale().GetAbs();
-	Label->SetRelativeLocation(FVector(0.0, 0.0, 0.5 * PlaneSize.Y + LabelGap / FMath::Max(Scale.Z, UE_KINDA_SMALL_NUMBER)));
-	Label->SetWorldSize(FMath::Clamp(LabelSizePerWidth * PlaneSize.X * Scale.Y, MinLabelSize, MaxLabelSize));
+	ApplyPlaneSize();
+	ApplyShowPlaneInGame();
 	Label->SetVisibility(bShowLabel);
 	UpdateLabel();
+}
+
+void AThroughputTrigger::SetPlaneSize(FVector2D NewSize)
+{
+	PlaneSize = NewSize;
+	ApplyPlaneSize();
+}
+
+void AThroughputTrigger::SetShowPlaneInGame(bool bShow)
+{
+	bShowPlaneInGame = bShow;
+	ApplyShowPlaneInGame();
+}
+
+void AThroughputTrigger::ApplyPlaneSize()
+{
+	PlaneSize = PlaneSize.ComponentMax(FVector2D(10.0, 10.0));
+	Plane->SetBoxExtent(FVector(PlaneHalfThickness, 0.5 * PlaneSize.X, 0.5 * PlaneSize.Y));
+
+	// The label's location is still in the scaled space of the plane, so world distances are divided by the scale
+	const FVector Scale = Plane->GetComponentScale().GetAbs().ComponentMax(FVector(UE_KINDA_SMALL_NUMBER));
+	Label->SetRelativeLocation(FVector(0.0, 0.0, 0.5 * PlaneSize.Y + LabelGap / Scale.Z));
+	Label->SetWorldSize(FMath::Clamp(LabelSizePerWidth * PlaneSize.X * Scale.Y, MinLabelSize, MaxLabelSize));
+}
+
+void AThroughputTrigger::ApplyShowPlaneInGame()
+{
+	Plane->SetHiddenInGame(!bShowPlaneInGame);
+	Direction->SetHiddenInGame(!bShowPlaneInGame);
 }
 
 // Called when the game starts or when spawned

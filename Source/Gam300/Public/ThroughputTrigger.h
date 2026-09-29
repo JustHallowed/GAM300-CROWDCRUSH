@@ -50,6 +50,11 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Throughput")
 	bool bShowLabel = true;
 
+	// Shows the plane's outline and direction arrow in the game (e.g. while the layout is edited in the .exe).
+	// In the editor they are always shown.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Throughput")
+	bool bShowPlaneInGame = false;
+
 	// An agent walked through the plane. bIn is true when it walked along the arrow.
 	UPROPERTY(BlueprintAssignable, Category = "Throughput")
 	FOnThroughputAgentCrossed OnAgentCrossed;
@@ -83,6 +88,13 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Throughput")
 	void ResetCounts();
+
+	// Resizes the plane at runtime. Width and height in cm, at least 10, multiplied by the actor scale.
+	UFUNCTION(BlueprintCallable, Category = "Throughput")
+	void SetPlaneSize(FVector2D NewSize);
+
+	UFUNCTION(BlueprintCallable, Category = "Throughput")
+	void SetShowPlaneInGame(bool bShow);
 
 	// Triggers in World that have begun play
 	static void GetTriggers(const UWorld* World, TArray<AThroughputTrigger*>& OutTriggers);
@@ -124,6 +136,11 @@ private:
 
 	float ComputeRate(bool bCountIn, bool bCountOut) const;
 	void UpdateLabel();
+
+	// Applies PlaneSize to the trigger box and places the label to match
+	void ApplyPlaneSize();
+
+	void ApplyShowPlaneInGame();
 
 	// The trigger. Its extent is set from PlaneSize, 2 cm thick.
 	UPROPERTY(VisibleAnywhere, Category = "Throughput")

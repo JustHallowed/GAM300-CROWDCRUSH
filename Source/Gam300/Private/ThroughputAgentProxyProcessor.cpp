@@ -7,12 +7,6 @@
 #include "MassExecutionContext.h"
 #include "Mass/EntityFragments.h"
 
-namespace
-{
-	// Used when an agent has no radius fragment. Same as the engine default.
-	constexpr float DefaultAgentRadius = 40.f;
-}
-
 UThroughputAgentProxyProcessor::UThroughputAgentProxyProcessor()
 	: EntityQuery(*this)
 {
@@ -80,7 +74,8 @@ void UThroughputAgentProxyProcessor::Execute(FMassEntityManager& EntityManager, 
 				continue;
 			}
 
-			const float Radius = Radii.IsEmpty() ? DefaultAgentRadius : Radii[i].Radius;
+			// The sphere is the agent's Mass radius. Agents without one get Mass's default.
+			const float Radius = Radii.IsEmpty() ? FAgentRadiusFragment().Radius : Radii[i].Radius;
 			ProxyPool->PlaceProxy(ChunkContext.GetEntity(i), Location, Radius);
 		}
 	});
