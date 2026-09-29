@@ -1,0 +1,6 @@
+{
+  "enabledMcpjsonServers": [
+    "unreal"
+  ],
+  "enableAllProjectMcpServers": true
+}
