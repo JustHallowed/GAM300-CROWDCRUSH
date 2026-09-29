@@ -55,7 +55,7 @@ The runtime layout editor (merged from the `gizmo` branch) is how users build a 
 - `LayoutEditorSystem` sets `bFillCollisionUnderneathForNavmesh` on placed objects so the navmesh isn't generated inside them.
 - `FLayoutSaveLoad`: layouts saved as JSON in `Saved/Layouts/<name>.json`, objects stored by type name.
 
-Packaging: `GameDefaultMap` = `/Game/Heatmap/Prototype1` (`DefaultEngine.ini`), also in `MapsToCook` (`DefaultGame.ini`). Development build (use `-nocompileeditor` while the editor is open — Live Coding blocks the editor target):
+Packaging: `GameDefaultMap` = `/Game/Heatmap/Prototype1` (`DefaultEngine.ini`), also in `MapsToCook` (`DefaultGame.ini`). `Prototype1` stays in `/Game/Heatmap/`: moving it in the Content Browser while it wasn't open only moved its loaded actors (12 of 91) and broke the level. Development build (use `-nocompileeditor` while the editor is open — Live Coding blocks the editor target):
 `& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat' BuildCookRun -project=<path>\Gam300.uproject -platform=Win64 -clientconfig=Development -build -nocompileeditor -cook -stage -pak -archive -archivedirectory=C:\Users\theop\Documents\CrowdCrushBuilds -noP4 -utf8output -unattended`
 First packaged 2026-09-28: builds, opens `Prototype1`, no errors/ensures, saved navmesh loads without rebuilding. Output: `CrowdCrushBuilds\Windows\Gam300.exe`.
 
@@ -68,7 +68,6 @@ Open items for the standalone `.exe`:
 4. **Check the Mytaverse gizmo pack's licence** allows shipping in the `.exe`.
 5. `BP_CCPawn` and `UImGuiSystem` both handle left-click — test that gizmo drags don't also change the selection.
 6. Assets loaded only by string path at runtime (e.g. `ADensityHeatmap`'s fallback `LoadObject` of `M_DensityHeatmap`, `M_SelectionOutline`) aren't guaranteed to be cooked — keep hard references (set on the placed actor) or add the folder to `DirectoriesToAlwaysCook`.
-7. **Move `Prototype1` out of `/Game/Heatmap/`** before shipping; update `GameDefaultMap` and `MapsToCook` with it.
 
 ## Known problems
 
