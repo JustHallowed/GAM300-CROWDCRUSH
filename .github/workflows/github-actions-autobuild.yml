@@ -17,27 +17,38 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
-
-  #     - name: Package Project
-  #       env: 
-  #         UE_PATH: 'C:\Program Files\Epic Games\UE_5.8' # Path to your Unreal Engine installation
-  #         PROJECT_PATH: 'C:\Users\yukan\Desktop\Digipen-Schoolwork\Y3\T1\GAM300-CROWDCRUSH\Gam300.uproject' # Path to your Unreal project file
-  #         OUTPUT_PATH: 'C:\Users\yukan\Desktop\Digipen-Schoolwork\Y3\T1\GAM300-CROWDCRUSH\Build' # Path to where you want to store the packaged game
-  #       run: |
-  #         # Try to run empty UAT to check for correct path
-  #         & $env:UE_PATH\Engine\Build\BatchFiles\RunUAT.bat BuildCookRun -project="$env:PROJECT_PATH" -noP4 -platform=Win64 -clientconfig=Development -serverconfig=Development -cook -allmaps -build -stage -pak -archive -archivedirectory="$env:OUTPUT_PATH"
-  release:
-    runs-on: self-hosted
-    name: Release Project
-    permissions:
-      packages: write
-      contents: write
-    # needs: build
-    steps:
-    - name: Create a Release
-      uses: softprops/action-gh-release@v3
-      if: github.ref_type == 'tag'
-      with:
-        files: |
-          Build\Windows\**
+      - name: Create a Release
+        uses: softprops/action-gh-release@v3
+        if: github.ref_type == 'tag'
+        with:
+          files: |
+            Build\Windows\**
+      - name: Package Project
+        env: 
+          UE_PATH: 'C:\Program Files\Epic Games\UE_5.8' # Path to your Unreal Engine installation
+          PROJECT_PATH: 'C:\Users\yukan\Desktop\Digipen-Schoolwork\Y3\T1\GAM300-CROWDCRUSH\Gam300.uproject' # Path to your Unreal project file
+          OUTPUT_PATH: 'C:\Users\yukan\Desktop\Digipen-Schoolwork\Y3\T1\GAM300-CROWDCRUSH\Build' # Path to where you want to store the packaged game
+        run: |
+          # Try to run empty UAT to check for correct path
+          & $env:UE_PATH\Engine\Build\BatchFiles\RunUAT.bat BuildCookRun -project="$env:PROJECT_PATH" -noP4 -platform=Win64 -clientconfig=Development -serverconfig=Development -cook -allmaps -build -stage -pak -archive -archivedirectory="$env:OUTPUT_PATH"
+      - name: Create a Release
+        uses: softprops/action-gh-release@v3
+        if: github.ref_type == 'tag'
+        with:
+          files: |
+            Build\Windows\**
+  # release:
+  #   runs-on: self-hosted
+  #   name: Release Project
+  #   permissions:
+  #     packages: write
+  #     contents: write
+  #   # needs: build
+  #   steps:
+  #   - name: Create a Release
+  #     uses: softprops/action-gh-release@v3
+  #     if: github.ref_type == 'tag'
+  #     with:
+  #       files: |
+  #         Build\Windows\**
         
