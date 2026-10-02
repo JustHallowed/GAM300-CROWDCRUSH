@@ -55,6 +55,9 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 		SaveObject.Location = Object.Actor->GetActorLocation();
 		SaveObject.Rotation = Object.Actor->GetActorRotation();
 		SaveObject.Scale = Object.Actor->GetActorScale3D();
+		if (Types[Object.TypeIndex].bLevelObject) {
+			SaveObject.LevelActor = Object.Actor->GetName();
+		}
 	}
 
 	// Unreal's reflection converts the whole struct to JSON in one call
@@ -101,18 +104,55 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 	const bool bFileHasWaypoints = SaveFile.Version >= 2;
 	Layout.DeleteAllObjects(bFileHasWaypoints);
 
+	// Version 3 files also have the level's own objects. Older files leave them as they are.
+	const bool bFileHasLevelObjects = SaveFile.Version >= 3;
+	if (bFileHasLevelObjects) {
+		// Level objects missing from the file had been deleted when it was saved
+		TSet<FString> SavedLevelActors;
+		for (const FLayoutSaveObject& SaveObject : SaveFile.Objects) {
+			if (!SaveObject.LevelActor.IsEmpty()) {
+				SavedLevelActors.Add(SaveObject.LevelActor);
+			}
+		}
+
+		TArray<AActor*> LevelActorsToDelete;
+		for (const FLayoutObject& Object : Layout.GetObjects()) {
+			if (IsValid(Object.Actor) && Layout.IsLevelObject(Object.Actor) && !SavedLevelActors.Contains(Object.Actor->GetName())) {
+				LevelActorsToDelete.Add(Object.Actor);
+			}
+		}
+		for (AActor* Actor : LevelActorsToDelete) {
+			Layout.DeleteObject(Actor);
+		}
+	}
+
 	int32 SkippedCount = 0;
+	int32 MissingLevelObjectCount = 0;
 	for (const FLayoutSaveObject& SaveObject : SaveFile.Objects) {
-		const int32 TypeIndex = Layout.FindObjectType(SaveObject.Type);
 		const FTransform Transform(SaveObject.Rotation, SaveObject.Location, SaveObject.Scale);
+
+		if (!SaveObject.LevelActor.IsEmpty()) {
+			// A level object: move the one already in the level. It can't be brought back if it was deleted this session.
+			if (AActor* Actor = Layout.FindLevelObject(SaveObject.LevelActor)) {
+				Actor->SetActorTransform(Transform);
+			} else {
+				++MissingLevelObjectCount;
+			}
+			continue;
+		}
+
+		const int32 TypeIndex = Layout.FindObjectType(SaveObject.Type);
 		if (TypeIndex == INDEX_NONE || !Layout.SpawnObjectAt(TypeIndex, Transform)) {
 			++SkippedCount;
 		}
 	}
 
-	OutMessage = FString::Printf(TEXT("Loaded %d objects from %s"), SaveFile.Objects.Num() - SkippedCount, *FileName);
+	OutMessage = FString::Printf(TEXT("Loaded %d objects from %s"), SaveFile.Objects.Num() - SkippedCount - MissingLevelObjectCount, *FileName);
 	if (SkippedCount > 0) {
 		OutMessage += FString::Printf(TEXT(" (%d skipped: unknown type)"), SkippedCount);
+	}
+	if (MissingLevelObjectCount > 0) {
+		OutMessage += FString::Printf(TEXT(" (%d map objects were deleted earlier: restart to get them back)"), MissingLevelObjectCount);
 	}
 	return true;
 }

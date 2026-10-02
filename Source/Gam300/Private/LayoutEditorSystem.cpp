@@ -3,10 +3,10 @@
 #include "LayoutEditorSystem.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Waypoint.h"
 
@@ -30,17 +30,82 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	AddObjectType(TEXT("Barrier"), CubeMesh.Object, FVector(2.0, 0.1, 1.0));
 	AddObjectType(TEXT("Box"), CubeMesh.Object, FVector(1.0, 1.0, 1.0));
 	AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
+
+	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
+	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();
+	LevelType.Name = TEXT("Level");
+	LevelType.bLevelObject = true;
+	NextIdPerType.Add(0);
+	LevelObjectTypeIndex = ObjectTypes.Num() - 1;
+}
+
+void ULayoutEditorSystem::Initialize(FSubsystemCollectionBase& Collection) {
+	Super::Initialize(Collection);
+
+	FWorldDelegates::LevelAddedToWorld.AddUObject(this, &ULayoutEditorSystem::HandleLevelAdded);
+	FWorldDelegates::LevelRemovedFromWorld.AddUObject(this, &ULayoutEditorSystem::HandleLevelRemoved);
+}
+
+void ULayoutEditorSystem::Deinitialize() {
+	FWorldDelegates::LevelAddedToWorld.RemoveAll(this);
+	FWorldDelegates::LevelRemovedFromWorld.RemoveAll(this);
+
+	Super::Deinitialize();
 }
 
 void ULayoutEditorSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
 
-	const int32 WaypointTypeIndex = FindObjectType(TEXT("Waypoint"));
-	for (TActorIterator<AWaypoint> It(&InWorld); It; ++It) {
-		if (FindObject(*It) == INDEX_NONE) {
-			AddObject(*It, WaypointTypeIndex);
+	for (const ULevel* Level : InWorld.GetLevels()) {
+		if (Level && Level->bIsVisible) {
+			AddLevelActors(*Level);
 		}
 	}
+}
+
+void ULayoutEditorSystem::AddLevelActors(const ULevel& Level) {
+	const int32 WaypointTypeIndex = FindObjectType(TEXT("Waypoint"));
+	for (AActor* Actor : Level.Actors) {
+		if (AWaypoint* Waypoint = Cast<AWaypoint>(Actor); IsValid(Waypoint) && FindObject(Waypoint) == INDEX_NONE) {
+			AddObject(Waypoint, WaypointTypeIndex);
+		}
+	}
+
+	// Only plain StaticMeshActors (the station geometry), so lights, sky, volumes and gameplay actors stay out of the list
+	for (AActor* Actor : Level.Actors) {
+		AStaticMeshActor* MeshActor = Cast<AStaticMeshActor>(Actor);
+		if (!IsValid(MeshActor) || FindObject(MeshActor) != INDEX_NONE) {
+			continue;
+		}
+
+		UStaticMeshComponent* MeshComponent = MeshActor->GetStaticMeshComponent();
+		const UStaticMesh* Mesh = MeshComponent ? MeshComponent->GetStaticMesh() : nullptr;
+		if (!Mesh) {
+			continue;
+		}
+
+		// Level geometry is usually Static, which can't be moved while playing
+		MeshComponent->SetMobility(EComponentMobility::Movable);
+		AddObject(MeshActor, LevelObjectTypeIndex, Mesh->GetName());
+	}
+}
+
+void ULayoutEditorSystem::HandleLevelAdded(ULevel* Level, UWorld* World) {
+	// Before BeginPlay, OnWorldBeginPlay adds every loaded level at once
+	if (Level && World == GetWorld() && World->HasBegunPlay()) {
+		AddLevelActors(*Level);
+	}
+}
+
+void ULayoutEditorSystem::HandleLevelRemoved(ULevel* Level, UWorld* World) {
+	if (World != GetWorld()) {
+		return;
+	}
+
+	// Actors unloaded with their level aren't Destroy()ed, so HandleObjectDestroyed doesn't see them. A null Level means every level.
+	Objects.RemoveAll([Level](const FLayoutObject& Object) {
+		return !IsValid(Object.Actor) || !Level || Object.Actor->GetLevel() == Level;
+	});
 }
 
 void ULayoutEditorSystem::AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale) {
@@ -116,15 +181,19 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	return Actor;
 }
 
-void ULayoutEditorSystem::AddObject(AActor* Actor, int32 TypeIndex) {
+void ULayoutEditorSystem::AddObject(AActor* Actor, int32 TypeIndex, const FString& BaseName) {
 	Actor->Tags.AddUnique(LayoutObjectTag);
-	Actor->Tags.AddUnique(GizmoSelectableTag);
+	// BP_CCPawn puts the gizmo on Selectable actors clicked in the world. Level objects are left out so clicking
+	// the ground doesn't grab the floor; they are selected from the list instead.
+	if (!ObjectTypes[TypeIndex].bLevelObject) {
+		Actor->Tags.AddUnique(GizmoSelectableTag);
+	}
 	Actor->OnDestroyed.AddUniqueDynamic(this, &ULayoutEditorSystem::HandleObjectDestroyed);
 
 	FLayoutObject& Object = Objects.AddDefaulted_GetRef();
 	Object.Actor = Actor;
 	Object.TypeIndex = TypeIndex;
-	Object.Name = FString::Printf(TEXT("%s_%d"), *ObjectTypes[TypeIndex].Name, ++NextIdPerType[TypeIndex]);
+	Object.Name = FString::Printf(TEXT("%s_%d"), BaseName.IsEmpty() ? *ObjectTypes[TypeIndex].Name : *BaseName, ++NextIdPerType[TypeIndex]);
 }
 
 bool ULayoutEditorSystem::DeleteObject(AActor* Actor) {
@@ -139,7 +208,9 @@ bool ULayoutEditorSystem::DeleteObject(AActor* Actor) {
 }
 
 void ULayoutEditorSystem::DeleteAllObjects(bool bIncludeWaypoints) {
-	auto ShouldDelete = [this, bIncludeWaypoints](int32 TypeIndex) { return bIncludeWaypoints || !IsWaypointType(TypeIndex); };
+	auto ShouldDelete = [this, bIncludeWaypoints](int32 TypeIndex) {
+		return !ObjectTypes[TypeIndex].bLevelObject && (bIncludeWaypoints || !IsWaypointType(TypeIndex));
+	};
 
 	for (const FLayoutObject& Object : Objects)
 	{
@@ -168,6 +239,28 @@ int32 ULayoutEditorSystem::FindObject(const AActor* Actor) const {
 	}
 
 	return Objects.IndexOfByPredicate([Actor](const FLayoutObject& Object) { return Object.Actor == Actor; });
+}
+
+bool ULayoutEditorSystem::IsLevelObject(const AActor* Actor) const {
+	const int32 ObjectIndex = FindObject(Actor);
+	return ObjectIndex != INDEX_NONE && ObjectTypes[Objects[ObjectIndex].TypeIndex].bLevelObject;
+}
+
+AActor* ULayoutEditorSystem::FindLevelObject(const FString& ActorName) const {
+	for (const FLayoutObject& Object : Objects) {
+		if (ObjectTypes[Object.TypeIndex].bLevelObject && IsValid(Object.Actor) && Object.Actor->GetName() == ActorName) {
+			return Object.Actor;
+		}
+	}
+	return nullptr;
+}
+
+int32 ULayoutEditorSystem::GetPlacedObjectCount() const {
+	int32 Count = 0;
+	for (const FLayoutObject& Object : Objects) {
+		Count += !ObjectTypes[Object.TypeIndex].bLevelObject;
+	}
+	return Count;
 }
 
 int32 ULayoutEditorSystem::FindObjectType(const FString& TypeName) const {
