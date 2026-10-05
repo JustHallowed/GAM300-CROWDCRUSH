@@ -9,7 +9,7 @@ MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, run
 **Target: a standalone packaged `.exe`.** The simulator must run without the Unreal Editor — users edit the station layout (floors/walls/barriers) and run the crowd simulation inside the running game. Anything that only works in the editor (editor-only modules, editor utilities, placing actors in the level by hand, `WITH_EDITOR` code paths) doesn't count as done for the product; runtime features must work in a Development/Shipping `.exe`.
 
 - Main working level: `/Game/Heatmap/Prototype1` — copy of `testCrowd` with Mass crowd spawner, 4 waypoints, density heatmap, platform nav fix. All levels are World Partition (actors in `Content/__ExternalActors__/<map path>/`).
-- Other levels: `test1` (early actor-agent test), `testCrowd` (Mass spawner test), `Heatmap/HeatmapTest` (heatmap test, actor agents). Don't modify teammates' levels — duplicate into a new level instead.
+- Other levels: `test1` (early actor-agent test), `testCrowd` (Mass spawner test), `Heatmap/HeatmapTest` (heatmap test, actor agents), `Heatmap/MetaAudio` (crowd audio test). Don't modify teammates' levels — duplicate into a new level instead.
 - Agents: **Mass** (`ACrowdSpawner` + `UCrowdAgentProcessor`). The older actor agents (`ATestCharacter` + `ATestAIController`, Blueprint `testcharbp`) are still in `test1`/`HeatmapTest` but are legacy.
 - C++: `Source/Gam300/`. Blueprints: `Content/CustomBlueprints/` (`testcharbp`, `waypointbp` = child of `AWaypoint`), `Content/CrowdCrush/` (game mode + camera pawn). Mass config: `Content/Mass/Config/DA_CrowdAgent`.
 
@@ -70,6 +70,17 @@ Using it:
 - Read results with `GetCount` and `GetFlowRate` (people/min), or bind `OnAgentCrossed`.
 - For the runtime layout editor: `SetPlaneSize(...)` resizes it, and `SetShowPlaneInGame(true)` shows the outline and arrow in the game (otherwise only the label shows).
 - Placed in `Prototype1` as `ThroughputTrigger_South`.
+
+## Crowd ambient audio
+
+One looping, non-spatial (2D) ambience whose loudness follows how many Mass agents are near the camera — no per-agent sounds. Nothing is placed in the level: both parts start automatically in every Game/PIE world (harmless in levels without agents — no sound is loaded or played).
+- `UCrowdAudioProcessor` (auto-registered Mass processor, game thread, after Movement): every `SampleInterval` (0.1 s, Processor CDO) sums a weight for each agent within `Radius` of the camera (`PlayerCameraManager` location). Weight is an inverse square law on the **squared** distance (no square root): `(1 - d²/R²) / (1 + d²/N²)` with R = `Radius`, N = `NearRadius` — 1 at the camera, ≈0.5 at `NearRadius`, falls as 1/d², windowed to exactly 0 at `Radius` so agents don't pop. Agents within `NearRadius` are also summed into a separate near score. Hands both to the subsystem.
+- `UCrowdAudioSubsystem` (`UTickableWorldSubsystem`, not tickable when paused — the sound pauses with the game): `Intensity = pow(clamp(Score / ScoreForFull), IntensityExponent)`, smoothed with `AttackTime`/`ReleaseTime`; scores older than 1 s count as 0. Creates the audio component lazily (`CreateSound2D`, not auto-destroyed) and stops it below `SilenceThreshold`. Sets volume = `MasterVolume × Intensity` (if `bScaleVolumeWithIntensity`) and the float parameters `Intensity` / `NearIntensity` for a MetaSound. Score → volume is **not linear** (power curve, capped at `ScoreForFull`).
+- Settings: `UCrowdAudioSettings` (`UDeveloperSettings`, **Project Settings → Game → Crowd Audio**, saved in `Config/DefaultGame.ini` `[/Script/Gam300.CrowdAudioSettings]`, so they ship in the `.exe`). Needs the `DeveloperSettings` module (`Gam300.Build.cs`). Deliberately **not** in the ImGui layout editor. Current tuning: `IntensityExponent` 4.
+- Sound: `/Game/Audio/CrowdAudio` (Sound Wave, Looping on). Loaded through a soft reference, so `/Game/Audio` is in `DirectoriesToAlwaysCook` (`DefaultGame.ini`).
+- Debug (not in Shipping): console `crowd.audio.debug 1` draws translucent spheres at the listener (cyan = `Radius`, orange = `NearRadius`, built with `DrawDebugMesh` since there's no solid debug sphere) and an on-screen score/intensity readout.
+- New `UDeveloperSettings` classes only get a Project Settings page after a **full editor build** and restart — a class added by Live Coding exists but has no settings page.
+- Test level: `/Game/Heatmap/MetaAudio` (has a `CrowdSpawner`, waypoints, heatmap, throughput trigger).
 
 ## Level geometry and navmesh
 
@@ -144,5 +155,6 @@ Fixed since the first review: broken `TestCharacter_Blueprint` external actor in
 | Waypoints | Random waypoint → wait → repeat; editable at runtime (add/move/delete/save). No routes yet (entrance → gantry → platform) |
 | Density heatmap | Done — `ADensityHeatmap` counts actor + Mass agents |
 | Throughput gate | Done: `AThroughputTrigger` plane (real overlap trigger with proxy spheres near planes) placed in `Prototype1` |
+| Crowd audio | Done: ambient crowd sound driven by agents near the camera (`UCrowdAudioProcessor` + `UCrowdAudioSubsystem`, Project Settings → Crowd Audio); not yet checked in a packaged build |
 | Wall gizmos | Runtime layout editor (place/move/save walls and waypoints in-game, silhouette outline, play/pause); placed walls affect navigation. Level geometry not editable |
 | Standalone `.exe` | Development build packages and runs `Prototype1`; needs a hands-on test — see standalone open items |
