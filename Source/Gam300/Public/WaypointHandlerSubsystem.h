@@ -19,7 +19,7 @@ public:
 	virtual void Deinitialize() override;
 
 	template<typename WaypointType>
-	std::string RegisterWaypoint(const FVector& position, const std::string& name = "") {
+	std::string RegisterWaypoint(const FVector& position, const std::string& name) {
 		FString tname = ANSI_TO_TCHAR(typeid(WaypointType).name());
 		auto& map = waypointStore.FindOrAdd(tname);
 		if (name.empty()) {
@@ -37,7 +37,7 @@ public:
 	}
 
 	template<typename WaypointType>
-	FString RegisterWaypoint(const FVector& position, const FString& name = TEXT("")) {
+	FString RegisterWaypoint(const FVector& position, const FString& name) {
 		FString tname = ANSI_TO_TCHAR(typeid(WaypointType).name());
 		auto& map = waypointStore.FindOrAdd(tname);
 
