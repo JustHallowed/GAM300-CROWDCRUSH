@@ -59,7 +59,7 @@ void ATestAIController::Tick(float DeltaTime) {
 		if (currIdleMax == 0.f) {
 			currIdleMax = FMath::FRandRange(2.f, 5.f);
 
-			UE_LOG(LogTemp, Warning, TEXT("Entered Idle mode"));
+			// UE_LOG(LogTemp, Warning, TEXT("Entered Idle mode"));
 		}
 		if (idleTime >= currIdleMax) {
 
