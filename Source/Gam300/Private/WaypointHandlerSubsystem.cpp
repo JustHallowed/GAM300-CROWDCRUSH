@@ -4,7 +4,7 @@
 #include "WaypointHandlerSubsystem.h"
 
 void UWaypointHandlerSubsystem::Initialize(FSubsystemCollectionBase& ) {
-	UE_LOG(LogCore, Log, TEXT("Waypoint Handler Initialized"))
+	UE_LOG(LogCore, Display, TEXT("Waypoint Handler Initialized"))
 }
 void UWaypointHandlerSubsystem::Deinitialize() {
 
