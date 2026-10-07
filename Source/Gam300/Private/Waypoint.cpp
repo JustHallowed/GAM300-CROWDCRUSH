@@ -18,7 +18,7 @@ void AWaypoint::BeginPlay()
 	Super::BeginPlay();
 	UWorld* world = GetWorld();
 
-	name = world->GetSubsystem<UWaypointHandlerSubsystem>()->RegisterWaypoint<AWaypoint>(GetActorLocation(), TEXT(""));
+	name = world->GetSubsystem<UWaypointHandlerSubsystem>()->RegisterWaypoint<AWaypoint>(this, TEXT(""));
 	
 }
 

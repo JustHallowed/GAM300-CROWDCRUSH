@@ -19,17 +19,17 @@ public:
 	virtual void Deinitialize() override;
 
 	template<typename WaypointType>
-	std::string RegisterWaypoint(const FVector& position, const std::string& name) {
+	std::string RegisterWaypoint(AActor* waypoint, const std::string& name) {
 		FString tname = ANSI_TO_TCHAR(typeid(WaypointType).name());
 		auto& map = waypointStore.FindOrAdd(tname);
 		if (name.empty()) {
 			int size = map.Num();
-			map.Add(tname + TEXT("_") + FString::FromInt(size), position);
+			map.Add(tname + TEXT("_") + FString::FromInt(size), waypoint);
 			UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *tname, *(tname + TEXT("_") + FString::FromInt(size)));
 			return std::string(typeid(WaypointType).name()) + "_" + std::to_string(size);
 		}
 		else {
-			map.Add(ANSI_TO_TCHAR(name.c_str()), position);
+			map.Add(ANSI_TO_TCHAR(name.c_str()), waypoint);
 			UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *tname, ANSI_TO_TCHAR(name.c_str()));
 			return name;
 		}
@@ -37,18 +37,18 @@ public:
 	}
 
 	template<typename WaypointType>
-	FString RegisterWaypoint(const FVector& position, const FString& name) {
+	FString RegisterWaypoint(AActor* waypoint, const FString& name) {
 		FString tname = ANSI_TO_TCHAR(typeid(WaypointType).name());
 		auto& map = waypointStore.FindOrAdd(tname);
 
 		if (name.IsEmpty()) {
 			int size = map.Num();
-			map.Add(tname + TEXT("_") + FString::FromInt(size), position);
+			map.Add(tname + TEXT("_") + FString::FromInt(size), waypoint);
 			UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *tname, *(tname + TEXT("_") + FString::FromInt(size)));
 			return tname + TEXT("_") + FString::FromInt(size);
 		}
 		else {
-			map.Add(name, position);
+			map.Add(name, waypoint);
 			UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *tname, *name);
 			return name;
 		}
@@ -67,17 +67,17 @@ public:
 	}
 
 	template <typename WaypointType>
-	const TMap<std::string, FVector>& GetWaypointsOfType() {
+	const TMap<std::string, AActor*>& GetWaypointsOfType() {
 		return waypointStore.Find(ANSI_TO_TCHAR(typeid(WaypointType).name()));
 	}
 
 	template <typename WaypointType>
-	const TMap<std::string, FVector>& GetWaypointsOfSet(const std::string& setName) {
+	const TMap<std::string, AActor*>& GetWaypointsOfSet(const std::string& setName) {
 		return setStore.Find(ANSI_TO_TCHAR((setName + typeid(WaypointType).name()).c_str()));
 	}
 
 	template <typename WaypointType>
-	const TMap<std::string, FVector>& GetWaypointsOfSet(const FString& setName) {
+	const TMap<std::string, AActor*>& GetWaypointsOfSet(const FString& setName) {
 		return setStore.Find(setName + ANSI_TO_TCHAR(typeid(WaypointType).name()));
 	}
 
@@ -102,10 +102,10 @@ public:
 	}
 
 private:
-	//   type              name         position
-	TMap<FString, TMap<FString, FVector>> waypointStore;
+	//   type          name     pointr
+	TMap<FString, TMap<FString, AActor*>> waypointStore;
 
 	//   type + setname     waypoint names
-	TMap<FString, TMap<FString, FVector>> setStore;
+	TMap<FString, TMap<FString, AActor*>> setStore;
 
 };
