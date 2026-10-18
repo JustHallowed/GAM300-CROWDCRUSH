@@ -41,6 +41,21 @@ jobs:
           if (-not (Test-Path $Index)) { throw "No test report was written to $env:REPORT_PATH" }
           $Report = Get-Content $Index -Raw | ConvertFrom-Json
           Write-Host "Tests: $($Report.succeeded) passed, $($Report.succeededWithWarnings) passed with warnings, $($Report.failed) failed, $($Report.notRun) not run"
+          # The engine's index.html can't be opened on its own (it loads its scripts from a report server at /bower_components),
+          # so the results are also written as a table on the run's summary page, before any failure below stops the step
+          $Rows = foreach ($Test in ($Report.tests | Sort-Object fullTestPath)) {
+            $Result = if ($Test.state -ne 'Success') { 'FAIL' } elseif ($Test.warnings -gt 0) { 'WARN' } else { 'pass' }
+            "| $Result | $($Test.fullTestPath) | $([math]::Round($Test.duration, 3)) |"
+          }
+          $Messages = foreach ($Test in $Report.tests) {
+            foreach ($Entry in ($Test.entries | Where-Object { $_.event.type -in 'Warning', 'Error' })) {
+              "- **$($Entry.event.type)** ``$($Test.fullTestPath)``: $(($Entry.event.message -replace '[\r\n]+', ' ') -replace '\|', '\|')"
+            }
+          }
+          $Summary = @("### CrowdCrush tests", "", "$($Report.succeeded) passed, $($Report.succeededWithWarnings) with warnings, $($Report.failed) failed, $($Report.notRun) not run", "",
+            "| Result | Test | Seconds |", "|---|---|---|") + @($Rows) + @("") + @($Messages)
+          # AppendAllText writes UTF-8 without a BOM (Windows PowerShell 5.1's Add-Content/Out-File would add one)
+          if ($env:GITHUB_STEP_SUMMARY) { [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, (($Summary -join "`n") + "`n")) }
           if (($Report.succeeded + $Report.succeededWithWarnings + $Report.failed) -eq 0) { throw "No CrowdCrush tests ran" }
           if ($Report.failed -gt 0) { throw "$($Report.failed) test(s) failed, see the report artifact" }
       - name: Upload Test Report
