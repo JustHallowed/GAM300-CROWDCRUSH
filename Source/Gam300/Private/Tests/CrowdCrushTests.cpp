@@ -6,20 +6,35 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Components/StaticMeshComponent.h"
 #include "CrowdSettingsSubsystem.h"
 #include "DensityHeatmap.h"
 #include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "Mass/EntityFragments.h"
+#include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
 #include "Misc/FileHelper.h"
+#include "Waypoint.h"
+#include "ThroughputAgentProxy.h"
 #include "ThroughputTrigger.h"
 
 #define CC_TEST_FLAGS (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+/** Test-only access to AThroughputTrigger's private crossing queue (the processor does this once per frame). */
+struct FThroughputTriggerTestAccess {
+	static bool HasPendingCrossings(const AThroughputTrigger& Trigger) { return Trigger.HasPendingCrossings(); }
+	static void FlushCrossings(AThroughputTrigger& Trigger) { Trigger.FlushCrossings(); }
+};
 
 namespace CrowdCrushTests {
 
@@ -27,17 +42,22 @@ namespace CrowdCrushTests {
 	struct FTestWorld {
 		UWorld* World = nullptr;
 
-		FTestWorld() {
+		/** BeforeBeginPlay runs after the world is set up but before play begins, for actors that a level would already contain. */
+		explicit FTestWorld(TFunctionRef<void(UWorld&)> BeforeBeginPlay = [](UWorld&) {}) {
 			World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("CrowdCrushTestWorld"));
 			FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
 			Context.SetCurrentWorld(World);
 			World->InitializeActorsForPlay(FURL());
+			BeforeBeginPlay(*World);
 			World->BeginPlay();
 			// Without a game mode nothing flags the world as begun, and actors spawned later would never get BeginPlay
 			if (!World->HasBegunPlay()) World->GetWorldSettings()->NotifyBeginPlay();
 		}
 
 		~FTestWorld() {
+			// Ends play on every actor (so ones left alive, e.g. throughput triggers, leave their static lists) and
+			// avoids the engine's "CleanupWorld called on a world that has begun play" warning
+			World->EndPlay(EEndPlayReason::Quit);
 			GEngine->DestroyWorldContext(World);
 			World->DestroyWorld(false);
 		}
@@ -69,6 +89,22 @@ namespace CrowdCrushTests {
 		FActorSpawnParameters Params;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		return World->SpawnActor<ACharacter>(ACharacter::StaticClass(), FTransform(Location), Params);
+	}
+
+	/** Mass agent radius used for the proxy spheres, in cm */
+	constexpr float ProxyRadius = 40.f;
+
+	/**
+	 * Moves one agent's proxy sphere in a straight line in 20 cm steps, one pool update per step, like the proxy
+	 * processor does every frame. Steps are far smaller than the sphere, so no overlap can be skipped.
+	 */
+	void WalkProxy(AThroughputAgentProxyPool& Pool, FMassEntityHandle Entity, const FVector& From, const FVector& To) {
+		const int32 Steps = FMath::Max(1, FMath::CeilToInt(FVector::Dist(From, To) / 20.0));
+		for (int32 Step = 0; Step <= Steps; ++Step) {
+			Pool.BeginUpdate();
+			Pool.PlaceProxy(Entity, FMath::Lerp(From, To, double(Step) / Steps), ProxyRadius);
+			Pool.EndUpdate();
+		}
 	}
 
 	FString LayoutJson(int32 Version, const FString& ObjectsJson) {
@@ -251,7 +287,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Empty stays empty"), FLayoutSaveLoad::CleanLayoutName(TEXT("   ")), FString());
 	const FString Cleaned = FLayoutSaveLoad::CleanLayoutName(TEXT("a/b\\c:d*e?f\"g<h>i|j"));
 	for (const TCHAR Illegal : FString(TEXT("/\\:*?\"<>|"))) {
-		TestFalse(FString::Printf(TEXT("'%c' removed"), Illegal), Cleaned.Contains(FString(1, &Illegal)));
+		TestFalse(FString::Printf(TEXT("'%c' removed"), Illegal), Cleaned.Contains(FString::Chr(Illegal)));
 	}
 	TestFalse(TEXT("Layout directory is the Saved/Layouts folder"), FLayoutSaveLoad::GetLayoutDirectory().IsEmpty());
 	TestTrue(TEXT("Layout directory name"), FLayoutSaveLoad::GetLayoutDirectory().EndsWith(TEXT("Layouts")));
@@ -398,7 +434,7 @@ bool FCrowdCrushLayoutVersions::RunTest(const FString& Parameters) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Throughput trigger (what can be checked without Mass agents; crossing logic needs the manual / PIE tests)
+// Throughput trigger (crossing logic is driven with the processor's own proxy pool, so no Mass entities are needed)
 // ---------------------------------------------------------------------------------------------------------------------
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushThroughputBasics, "CrowdCrush.Throughput.Basics", CC_TEST_FLAGS)
@@ -445,6 +481,194 @@ bool FCrowdCrushThroughputBasics::RunTest(const FString& Parameters) {
 	Active.Reset();
 	AThroughputTrigger::GetTriggers(TestWorld.World, Active);
 	TestEqual(TEXT("Not active after destroy"), Active.Num(), 0);
+	return true;
+}
+
+// A plane at the origin with the arrow along +X counts a sphere that overlaps it coming from -X and leaves on +X.
+// Each test below walks proxy spheres exactly as UThroughputAgentProxyProcessor does and then flushes the crossings.
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushThroughputForward, "CrowdCrush.Throughput.Crossing.Forward", CC_TEST_FLAGS)
+bool FCrowdCrushThroughputForward::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	AThroughputTrigger* Trigger = TestWorld.World->SpawnActor<AThroughputTrigger>(FVector::ZeroVector, FRotator::ZeroRotator);
+	AThroughputAgentProxyPool* Pool = TestWorld.World->SpawnActor<AThroughputAgentProxyPool>();
+	if (!TestNotNull(TEXT("Trigger spawned"), Trigger) || !TestNotNull(TEXT("Pool spawned"), Pool)) return false;
+
+	// Walk from the arrow's side, through the plane, out the other side
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(1, 1), FVector(-200, 0, 0), FVector(200, 0, 0));
+
+	// The overlaps only queue the crossing; it is counted when the processor flushes after moving the spheres
+	TestTrue(TEXT("Crossing queued"), FThroughputTriggerTestAccess::HasPendingCrossings(*Trigger));
+	TestEqual(TEXT("Not counted before the flush"), Trigger->GetCount(), 0);
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Counted once"), Trigger->GetCount(), 1);
+	TestFalse(TEXT("Queue emptied by the flush"), FThroughputTriggerTestAccess::HasPendingCrossings(*Trigger));
+
+	// A second agent passing counts again, and a flush with nothing queued changes nothing
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(2, 1), FVector(-200, 50, 0), FVector(200, 50, 0));
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Second agent counted, flushes don't double count"), Trigger->GetCount(), 2);
+
+	// A sphere that passes beside the plane (outside its 4 m width) never overlaps it
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(3, 1), FVector(-200, 600, 0), FVector(200, 600, 0));
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Walking past beside the plane isn't counted"), Trigger->GetCount(), 2);
+
+	Trigger->ResetCounts();
+	TestEqual(TEXT("Reset"), Trigger->GetCount(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushThroughputWrongWay, "CrowdCrush.Throughput.Crossing.WrongWayAndTurnBack", CC_TEST_FLAGS)
+bool FCrowdCrushThroughputWrongWay::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	AThroughputTrigger* Trigger = TestWorld.World->SpawnActor<AThroughputTrigger>(FVector::ZeroVector, FRotator::ZeroRotator);
+	AThroughputAgentProxyPool* Pool = TestWorld.World->SpawnActor<AThroughputAgentProxyPool>();
+	if (!TestNotNull(TEXT("Trigger spawned"), Trigger) || !TestNotNull(TEXT("Pool spawned"), Pool)) return false;
+
+	// Against the arrow: never counted
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(1, 1), FVector(200, 0, 0), FVector(-200, 0, 0));
+	TestFalse(TEXT("Wrong way queues nothing"), FThroughputTriggerTestAccess::HasPendingCrossings(*Trigger));
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Wrong way isn't counted"), Trigger->GetCount(), 0);
+
+	// Walks into the plane from the arrow's side, then turns back out the same side: not a crossing
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(2, 1), FVector(-200, 0, 0), FVector(-20, 0, 0));
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(2, 1), FVector(-20, 0, 0), FVector(-200, 0, 0));
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Turning back isn't counted"), Trigger->GetCount(), 0);
+
+	// The same agent then going all the way through counts exactly once, not once per touch of the plane
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(2, 1), FVector(-200, 0, 0), FVector(200, 0, 0));
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Then crossing counts once"), Trigger->GetCount(), 1);
+
+	// Enters from the arrow's side, goes past the middle, then retreats the way it came: still not counted
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(3, 1), FVector(-200, 0, 0), FVector(20, 0, 0));
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(3, 1), FVector(20, 0, 0), FVector(-200, 0, 0));
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Retreating from the far half isn't counted"), Trigger->GetCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushThroughputReleased, "CrowdCrush.Throughput.Crossing.ReleasedInsidePlane", CC_TEST_FLAGS)
+bool FCrowdCrushThroughputReleased::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	AThroughputTrigger* Trigger = TestWorld.World->SpawnActor<AThroughputTrigger>(FVector::ZeroVector, FRotator::ZeroRotator);
+	AThroughputAgentProxyPool* Pool = TestWorld.World->SpawnActor<AThroughputAgentProxyPool>();
+	if (!TestNotNull(TEXT("Trigger spawned"), Trigger) || !TestNotNull(TEXT("Pool spawned"), Pool)) return false;
+
+	// An agent that is inside the plane on the far half (it would count if it kept walking) disappears: the processor
+	// stops placing its sphere, so the pool takes the sphere back. That must not count as a crossing.
+	const FMassEntityHandle Entity(1, 1);
+	CrowdCrushTests::WalkProxy(*Pool, Entity, FVector(-200, 0, 0), FVector(20, 0, 0));
+	TestEqual(TEXT("Sphere active while the agent is near"), Pool->GetNumActive(), 1);
+
+	Pool->BeginUpdate();
+	Pool->EndUpdate();
+	TestEqual(TEXT("Sphere taken back"), Pool->GetNumActive(), 0);
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("A released sphere isn't counted"), Trigger->GetCount(), 0);
+
+	// The pooled sphere is reused for the next agent and starts clean: that agent walking away on the far side
+	// (never having come from the arrow's side) isn't counted either
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(2, 1), FVector(20, 0, 0), FVector(200, 0, 0));
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Reused sphere carries no history"), Trigger->GetCount(), 0);
+	TestEqual(TEXT("Sphere was reused, not created again"), Pool->GetNumTotal(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushThroughputRotated, "CrowdCrush.Throughput.Crossing.RotatedPlanes", CC_TEST_FLAGS)
+bool FCrowdCrushThroughputRotated::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	AThroughputAgentProxyPool* Pool = TestWorld.World->SpawnActor<AThroughputAgentProxyPool>();
+	if (!TestNotNull(TEXT("Pool spawned"), Pool)) return false;
+
+	// The counted direction follows the actor's rotation: yaw 90 counts walking along +Y, yaw 180 along -X
+	struct FCase { double Yaw; FVector Along; };
+	const FCase Cases[] = { { 90.0, FVector(0, 1, 0) }, { 180.0, FVector(-1, 0, 0) }, { -90.0, FVector(0, -1, 0) } };
+	int32 EntityIndex = 1;
+	for (const FCase& Case : Cases) {
+		const FString Label = FString::Printf(TEXT("yaw %g"), Case.Yaw);
+		AThroughputTrigger* Trigger = TestWorld.World->SpawnActor<AThroughputTrigger>(FVector::ZeroVector, FRotator(0.0, Case.Yaw, 0.0));
+		if (!TestNotNull(*(Label + TEXT(": trigger spawned")), Trigger)) return false;
+
+		CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(EntityIndex++, 1), -200.0 * Case.Along, 200.0 * Case.Along);
+		FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+		TestEqual(*(Label + TEXT(": along the arrow counts")), Trigger->GetCount(), 1);
+
+		CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(EntityIndex++, 1), 200.0 * Case.Along, -200.0 * Case.Along);
+		FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+		TestEqual(*(Label + TEXT(": against the arrow doesn't count")), Trigger->GetCount(), 1);
+
+		Trigger->Destroy();
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushThroughputOpposite, "CrowdCrush.Throughput.Crossing.OppositePlanes", CC_TEST_FLAGS)
+bool FCrowdCrushThroughputOpposite::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	// Two planes on one opening with opposite arrows, as the docs suggest for counting both directions
+	AThroughputTrigger* Entering = TestWorld.World->SpawnActor<AThroughputTrigger>(FVector::ZeroVector, FRotator::ZeroRotator);
+	AThroughputTrigger* Leaving = TestWorld.World->SpawnActor<AThroughputTrigger>(FVector::ZeroVector, FRotator(0.0, 180.0, 0.0));
+	AThroughputAgentProxyPool* Pool = TestWorld.World->SpawnActor<AThroughputAgentProxyPool>();
+	if (!TestNotNull(TEXT("Planes spawned"), Entering) || !TestNotNull(TEXT("Second plane"), Leaving) || !TestNotNull(TEXT("Pool"), Pool)) return false;
+
+	auto Flush = [&]() {
+		FThroughputTriggerTestAccess::FlushCrossings(*Entering);
+		FThroughputTriggerTestAccess::FlushCrossings(*Leaving);
+	};
+
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(1, 1), FVector(-200, 0, 0), FVector(200, 0, 0));
+	Flush();
+	TestEqual(TEXT("Walking in: first plane counts"), Entering->GetCount(), 1);
+	TestEqual(TEXT("Walking in: opposite plane doesn't"), Leaving->GetCount(), 0);
+
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(2, 1), FVector(200, 0, 0), FVector(-200, 0, 0));
+	Flush();
+	TestEqual(TEXT("Walking out: first plane unchanged"), Entering->GetCount(), 1);
+	TestEqual(TEXT("Walking out: opposite plane counts"), Leaving->GetCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushThroughputPool, "CrowdCrush.Throughput.ProxyPool", CC_TEST_FLAGS)
+bool FCrowdCrushThroughputPool::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	AThroughputAgentProxyPool* Pool = TestWorld.World->SpawnActor<AThroughputAgentProxyPool>();
+	if (!TestNotNull(TEXT("Pool spawned"), Pool)) return false;
+
+	TestEqual(TEXT("Empty at the start"), Pool->GetNumActive(), 0);
+
+	Pool->BeginUpdate();
+	Pool->PlaceProxy(FMassEntityHandle(1, 1), FVector(0, 1000, 0), CrowdCrushTests::ProxyRadius);
+	Pool->PlaceProxy(FMassEntityHandle(2, 1), FVector(0, 2000, 0), CrowdCrushTests::ProxyRadius);
+	Pool->EndUpdate();
+	TestEqual(TEXT("Two agents, two active spheres"), Pool->GetNumActive(), 2);
+	TestEqual(TEXT("Two spheres created"), Pool->GetNumTotal(), 2);
+
+	// Placing the same agent again moves its sphere instead of taking another
+	Pool->BeginUpdate();
+	Pool->PlaceProxy(FMassEntityHandle(1, 1), FVector(0, 1100, 0), CrowdCrushTests::ProxyRadius);
+	Pool->EndUpdate();
+	TestEqual(TEXT("Agent 2 not placed this update: its sphere is taken back"), Pool->GetNumActive(), 1);
+	TestEqual(TEXT("Nothing created or destroyed"), Pool->GetNumTotal(), 2);
+
+	// A new agent reuses the free sphere
+	Pool->BeginUpdate();
+	Pool->PlaceProxy(FMassEntityHandle(1, 1), FVector(0, 1100, 0), CrowdCrushTests::ProxyRadius);
+	Pool->PlaceProxy(FMassEntityHandle(3, 1), FVector(0, 3000, 0), CrowdCrushTests::ProxyRadius);
+	Pool->EndUpdate();
+	TestEqual(TEXT("Two active again"), Pool->GetNumActive(), 2);
+	TestEqual(TEXT("Free sphere reused, none created"), Pool->GetNumTotal(), 2);
+
+	// A same index with another serial number is another agent (indices get reused after despawn)
+	Pool->BeginUpdate();
+	Pool->PlaceProxy(FMassEntityHandle(1, 2), FVector(0, 1100, 0), CrowdCrushTests::ProxyRadius);
+	Pool->EndUpdate();
+	TestEqual(TEXT("Old serial released, new serial active"), Pool->GetNumActive(), 1);
 	return true;
 }
 
@@ -524,6 +748,204 @@ bool FCrowdCrushHeatmapCumulative::RunTest(const FString& Parameters) {
 	Heatmap->SmoothingTime = 0.f;
 	Heatmap->Tick(1.f);
 	TestEqual(TEXT("Live shows the current state"), Heatmap->GetDensityAt(CellCentre), 0.f, 0.01f);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Placed objects and waypoints (CLAUDE.md requirements the layout editor must keep)
+// ---------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutPlaced, "CrowdCrush.Layout.PlacedObjectProperties", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutPlaced::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	// The engine's basic shapes are 100 cm across, so a shape is lifted by half its scaled height to stand on the floor
+	struct FCase { const TCHAR* Type; FVector Scale; double Lift; };
+	const FCase Cases[] = {
+		{ TEXT("Wall"),    FVector(4.0, 0.2, 3.0), 150.0 },
+		{ TEXT("Pillar"),  FVector(0.6, 0.6, 3.0), 150.0 },
+		{ TEXT("Barrier"), FVector(2.0, 0.1, 1.0), 50.0 },
+		{ TEXT("Box"),     FVector(1.0, 1.0, 1.0), 50.0 },
+	};
+
+	for (const FCase& Case : Cases) {
+		const FString Label(Case.Type);
+		AActor* Actor = Layout->SpawnObject(Layout->FindObjectType(Label), FVector(10, 20, 0));
+		if (!TestNotNull(*(Label + TEXT(": spawned")), Actor)) continue;
+
+		TestTrue(*(Label + TEXT(": scale from the type table")), Actor->GetActorScale3D().Equals(Case.Scale, 0.01));
+		TestEqual(*(Label + TEXT(": bottom rests on the given Z")), Actor->GetActorLocation().Z, Case.Lift, 0.5);
+
+		const AStaticMeshActor* MeshActor = Cast<AStaticMeshActor>(Actor);
+		if (!TestNotNull(*(Label + TEXT(": is a static mesh actor")), MeshActor)) continue;
+		const UStaticMeshComponent* Mesh = MeshActor->GetStaticMeshComponent();
+		TestTrue(*(Label + TEXT(": has a mesh")), Mesh->GetStaticMesh() != nullptr);
+		// Movable so the gizmo can move it during play
+		TestTrue(*(Label + TEXT(": movable")), Mesh->Mobility == EComponentMobility::Movable);
+		// Without this Recast builds walkable navmesh inside tall boxes and agents spawn trapped there
+		TestTrue(*(Label + TEXT(": navmesh treats the inside as solid")), Mesh->bFillCollisionUnderneathForNavmesh);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutWaypointBlueprint, "CrowdCrush.Layout.WaypointIsBlueprint", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutWaypointBlueprint::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	AActor* Waypoint = Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Waypoint spawned"), Waypoint)) return false;
+	TestTrue(TEXT("Is an AWaypoint, so agents can pick it"), Waypoint->IsA<AWaypoint>());
+	// If /Game/CustomBlueprints/waypointbp is missing or renamed the type silently falls back to the bare C++ class,
+	// which has no visible, clickable mesh
+	TestTrue(TEXT("waypointbp was found (not the bare C++ class)"), Waypoint->GetClass() != AWaypoint::StaticClass());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAdoptWaypoints, "CrowdCrush.Layout.AdoptLevelWaypoints", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAdoptWaypoints::RunTest(const FString& Parameters) {
+	// Two waypoints that the "level" already contains when play begins
+	CrowdCrushTests::FTestWorld TestWorld([](UWorld& World) {
+		World.SpawnActor<AWaypoint>(FVector(100, 0, 0), FRotator::ZeroRotator);
+		World.SpawnActor<AWaypoint>(FVector(200, 0, 0), FRotator::ZeroRotator);
+	});
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	if (!TestEqual(TEXT("Both level waypoints adopted"), Layout->GetWaypointCount(), 2)) return false;
+	for (const FLayoutObject& Object : Layout->GetObjects()) {
+		TestTrue(TEXT("Adopted waypoint can be selected by the gizmo"), Object.Actor->ActorHasTag(TEXT("Selectable")));
+		TestTrue(TEXT("Adopted waypoint is a layout object"), Object.Actor->ActorHasTag(TEXT("LayoutObject")));
+		TestTrue(TEXT("Adopted waypoint is named"), Object.Name.StartsWith(TEXT("Waypoint_")));
+	}
+
+	// Adopted waypoints can be deleted like placed ones
+	AActor* First = Layout->GetObjects()[0].Actor;
+	TestTrue(TEXT("Delete adopted waypoint"), Layout->DeleteObject(First));
+	TestEqual(TEXT("One left"), Layout->GetWaypointCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutWaypointRoundTrip, "CrowdCrush.Layout.SaveLoad.WaypointRoundTrip", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutWaypointRoundTrip::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Waypoints"));
+	const int32 Waypoint = Layout->FindObjectType(TEXT("Waypoint"));
+
+	AActor* A = Layout->SpawnObjectAt(Waypoint, FTransform(FVector(1000, 2000, 0)));
+	AActor* B = Layout->SpawnObjectAt(Waypoint, FTransform(FVector(-3000, 400, 0)));
+	Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector(0, 0, 0));
+	if (!TestNotNull(TEXT("Waypoints spawned"), A) || !TestNotNull(TEXT("Waypoints spawned"), B)) return false;
+	const FVector LocationA = A->GetActorLocation();
+	const FVector LocationB = B->GetActorLocation();
+
+	FString Message;
+	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+
+	// Everything is cleared and a stray waypoint is added: a version 2 file must replace it, not merge with it
+	Layout->DeleteAllObjects();
+	Layout->SpawnObject(Waypoint, FVector(77, 77, 0));
+	if (!TestTrue(TEXT("Load"), FLayoutSaveLoad::Load(*Layout, Name, Message))) return false;
+
+	TestEqual(TEXT("Both saved waypoints back, stray one gone"), Layout->GetWaypointCount(), 2);
+	TestEqual(TEXT("Waypoints and the wall"), Layout->GetObjects().Num(), 3);
+
+	bool bFoundA = false, bFoundB = false, bFoundStray = false;
+	for (const FLayoutObject& Object : Layout->GetObjects()) {
+		if (!Layout->IsWaypointType(Object.TypeIndex)) continue;
+		const FVector Location = Object.Actor->GetActorLocation();
+		bFoundA |= Location.Equals(LocationA, 0.1);
+		bFoundB |= Location.Equals(LocationB, 0.1);
+		bFoundStray |= Location.Equals(FVector(77, 77, 0), 0.1);
+		TestTrue(TEXT("Loaded waypoint uses the same class as the placed one"), Object.Actor->GetClass() == A->GetClass());
+	}
+	TestTrue(TEXT("Waypoint A restored at its position"), bFoundA);
+	TestTrue(TEXT("Waypoint B restored at its position"), bFoundB);
+	TestFalse(TEXT("Stray waypoint removed"), bFoundStray);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Heatmap with Mass agents (what the product actually uses)
+// ---------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushHeatmapMass, "CrowdCrush.Heatmap.MassEntities", CC_TEST_FLAGS)
+bool FCrowdCrushHeatmapMass::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+
+	UMassEntitySubsystem* MassSubsystem = World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Mass entity subsystem exists in a game world"), MassSubsystem)) return false;
+	FMassEntityManager& Entities = MassSubsystem->GetMutableEntityManager();
+	const FMassArchetypeHandle Archetype = Entities.CreateArchetype(TArray<const UScriptStruct*>{ FTransformFragment::StaticStruct() });
+
+	auto SpawnEntity = [&](const FVector& Location) {
+		const FMassEntityHandle Entity = Entities.CreateEntity(Archetype);
+		Entities.GetFragmentDataChecked<FTransformFragment>(Entity).SetTransform(FTransform(Location));
+		return Entity;
+	};
+
+	ADensityHeatmap* Heatmap = World->SpawnActor<ADensityHeatmap>(FVector::ZeroVector, FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Heatmap spawned"), Heatmap)) return false;
+	Heatmap->SmoothingTime = 0.f;
+	const FVector CellCentre(50, 50, 0);
+
+	// One Mass entity in a 1 m² cell is 1 person/m²
+	const FMassEntityHandle First = SpawnEntity(CellCentre);
+	Heatmap->Tick(1.f);
+	TestEqual(TEXT("1 Mass agent in 1 m²"), Heatmap->GetDensityAt(CellCentre), 1.f, 0.01f);
+
+	// Four entities and an actor agent in one cell are summed (Mass and actor agents are both counted)
+	for (int32 i = 0; i < 2; ++i) SpawnEntity(CellCentre);
+	CrowdCrushTests::SpawnAgent(World, CellCentre);
+	Heatmap->Tick(1.f);
+	TestEqual(TEXT("3 Mass agents + 1 actor agent in 1 m²"), Heatmap->GetDensityAt(CellCentre), 4.f, 0.01f);
+	TestEqual(TEXT("Peak follows"), Heatmap->GetPeakDensity(), 4.f, 0.01f);
+
+	// Entities above the box or beside it aren't counted
+	SpawnEntity(FVector(50, 50, 5000));
+	SpawnEntity(FVector(100000, 0, 0));
+	Heatmap->Tick(1.f);
+	TestEqual(TEXT("Outside the box ignored"), Heatmap->GetDensityAt(CellCentre), 4.f, 0.01f);
+	TestEqual(TEXT("Peak unchanged"), Heatmap->GetPeakDensity(), 4.f, 0.01f);
+
+	// A destroyed entity stops being counted
+	Entities.DestroyEntity(First);
+	Heatmap->Tick(1.f);
+	TestEqual(TEXT("Destroyed entity removed"), Heatmap->GetDensityAt(CellCentre), 3.f, 0.01f);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Runtime contracts: things the game finds by name or path and that fail silently when something is renamed or not cooked.
+// Run these in a packaged Development .exe too (-ExecCmds="Automation RunTests CrowdCrush.Contracts") to catch cook gaps.
+// ---------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAssetsLoadable, "CrowdCrush.Contracts.AssetsLoadable", CC_TEST_FLAGS)
+bool FCrowdCrushAssetsLoadable::RunTest(const FString& Parameters) {
+	const TCHAR* Assets[] = {
+		TEXT("/Game/Heatmap/M_DensityHeatmap.M_DensityHeatmap"),
+		TEXT("/Game/CrowdCrush/M_SelectionOutline.M_SelectionOutline"),
+		TEXT("/Game/CrowdCrush/M_ThroughputTint.M_ThroughputTint"),
+	};
+	for (const TCHAR* Path : Assets) {
+		TestNotNull(FString::Printf(TEXT("%s loads"), Path), StaticLoadObject(UObject::StaticClass(), nullptr, Path));
+	}
+	TestNotNull(TEXT("waypointbp class loads"), StaticLoadClass(AActor::StaticClass(), nullptr, TEXT("/Game/CustomBlueprints/waypointbp.waypointbp_C")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushPauseReflection, "CrowdCrush.Contracts.PauseReflection", CC_TEST_FLAGS)
+bool FCrowdCrushPauseReflection::RunTest(const FString& Parameters) {
+	// UCrowdSimulationSubsystem sets this protected engine property by reflection so the camera works while paused
+	const FBoolProperty* FullTick = FindFProperty<FBoolProperty>(APlayerController::StaticClass(), TEXT("bShouldPerformFullTickWhenPaused"));
+	TestNotNull(TEXT("APlayerController::bShouldPerformFullTickWhenPaused exists"), FullTick);
 	return true;
 }
 
