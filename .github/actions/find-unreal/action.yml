@@ -1,0 +1,81 @@
+name: Find Unreal Engine
+description: >
+  Finds the Unreal Engine install that matches the project and exports its folder as UE_PATH for the later steps of the
+  job. Replaces a hard-coded engine path, so the workflow works on any runner machine.
+
+# Used by .github/workflows/github-actions-autobuild.yml (once per job, right after checkout):
+#   - uses: ./.github/actions/find-unreal
+#     with:
+#       project: ${{ github.workspace }}\Gam300.uproject
+#
+# The engine folder is looked up in this order, and the first one that exists wins:
+#   1. A UE_PATH environment variable already set on the runner machine (Windows environment variable, or a line
+#      "UE_PATH=..." in the .env file inside the runner's install folder). Use this for source builds or custom installs.
+#   2. The Epic Games Launcher registry entry for the engine version in the .uproject ("EngineAssociation").
+#   3. A source-build registry entry, keyed by the same EngineAssociation value.
+#   4. The Launcher's default folder, C:\Program Files\Epic Games\UE_<version>.
+# If none of them exist the step fails and says what it tried.
+
+inputs:
+  project:
+    description: Full path to the .uproject file. Its EngineAssociation field decides which engine version is used.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve UE_PATH
+      shell: powershell
+      env:
+        PROJECT: ${{ inputs.project }}
+      run: |
+        # Engine version the project was made with, e.g. "5.8". Source builds use a GUID or a name instead.
+        $Version = (Get-Content -LiteralPath $env:PROJECT -Raw | ConvertFrom-Json).EngineAssociation
+
+        # Everything we try, so a failure can list it. A candidate is only accepted if Build.bat exists in it,
+        # which proves it is an engine folder and not just a path that exists.
+        $Tried = @()
+        function Test-Engine($Path) {
+          if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+          $script:Tried += $Path
+          return Test-Path -LiteralPath (Join-Path $Path 'Engine\Build\BatchFiles\Build.bat')
+        }
+
+        $Found = $null
+
+        # 1. Set on the runner machine by whoever installed the runner
+        if (Test-Engine $env:UE_PATH) { $Found = $env:UE_PATH }
+
+        # 2. Epic Games Launcher install: HKLM\SOFTWARE\EpicGames\Unreal Engine\<version>\InstalledDirectory
+        if (-not $Found) {
+          $Key = "HKLM:\SOFTWARE\EpicGames\Unreal Engine\$Version"
+          if (Test-Path $Key) {
+            $Dir = (Get-ItemProperty $Key).InstalledDirectory
+            if (Test-Engine $Dir) { $Found = $Dir }
+          }
+        }
+
+        # 3. Source build registered for the current user: HKCU\Software\Epic Games\Unreal Engine\Builds, value name = EngineAssociation
+        if (-not $Found) {
+          $Builds = 'HKCU:\Software\Epic Games\Unreal Engine\Builds'
+          if (Test-Path $Builds) {
+            $Dir = (Get-ItemProperty $Builds).$Version
+            if (Test-Engine $Dir) { $Found = $Dir }
+          }
+        }
+
+        # 4. Where the Launcher installs by default
+        if (-not $Found) {
+          $Dir = "C:\Program Files\Epic Games\UE_$Version"
+          if (Test-Engine $Dir) { $Found = $Dir }
+        }
+
+        if (-not $Found) {
+          throw "Unreal Engine '$Version' (from $env:PROJECT) not found. Looked in: $($Tried -join '; '). Install it, or set UE_PATH on the runner."
+        }
+
+        Write-Host "Using Unreal Engine '$Version' at $Found"
+
+        # Each step is a new shell, so a variable only reaches later steps if it is appended to the GITHUB_ENV file.
+        # AppendAllText writes UTF-8 without a BOM, which Out-File in Windows PowerShell 5.1 would add.
+        [System.IO.File]::AppendAllText($env:GITHUB_ENV, "UE_PATH=$Found`n")

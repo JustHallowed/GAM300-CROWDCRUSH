@@ -11,7 +11,63 @@ on:
   #     - build
 
 jobs:
+  test:
+    runs-on: self-hosted
+    name: Run Automation Tests
+    env:
+      # UE_PATH (the engine folder) is not set here: the find-unreal step below works it out per runner
+      PROJECT_PATH: '${{ github.workspace }}\Gam300.uproject' # The checked-out project
+      REPORT_PATH: '${{ github.workspace }}\TestReports' # Where the automation report is written
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+      # Must come after checkout (the action lives in this repo). Sets UE_PATH for the steps below.
+      - name: Find Unreal Engine
+        uses: ./.github/actions/find-unreal
+        with:
+          project: ${{ env.PROJECT_PATH }}
+      # The tests live in the Gam300 module and need the editor binaries
+      - name: Build Editor
+        run: |
+          & "$env:UE_PATH\Engine\Build\BatchFiles\Build.bat" Gam300Editor Win64 Development "-Project=$env:PROJECT_PATH" -WaitMutex
+      # Everything under CrowdCrush.* (tests are in Source/Gam300/Private/Tests). --% passes the rest of the line to the
+      # editor untouched, with the %VAR% environment variables expanded.
+      - name: Run CrowdCrush Tests
+        run: |
+          if (Test-Path "$env:REPORT_PATH") { Remove-Item -Recurse -Force "$env:REPORT_PATH" }
+          & "$env:UE_PATH\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" --% "%PROJECT_PATH%" -ExecCmds="Automation RunTests CrowdCrush; Quit" -TestExit="Automation Test Queue Empty" -ReportExportPath="%REPORT_PATH%" -unattended -nullrhi -nosplash -NoSound -stdout -FullStdOutLogOutput
+          # The editor's exit code isn't a reliable pass/fail signal, so read the report it wrote
+          $Index = Join-Path $env:REPORT_PATH 'index.json'
+          if (-not (Test-Path $Index)) { throw "No test report was written to $env:REPORT_PATH" }
+          $Report = Get-Content $Index -Raw | ConvertFrom-Json
+          Write-Host "Tests: $($Report.succeeded) passed, $($Report.succeededWithWarnings) passed with warnings, $($Report.failed) failed, $($Report.notRun) not run"
+          # The engine's index.html can't be opened on its own (it loads its scripts from a report server at /bower_components),
+          # so the results are also written as a table on the run's summary page, before any failure below stops the step
+          $Rows = foreach ($Test in ($Report.tests | Sort-Object fullTestPath)) {
+            $Result = if ($Test.state -ne 'Success') { 'FAIL' } elseif ($Test.warnings -gt 0) { 'WARN' } else { 'pass' }
+            "| $Result | $($Test.fullTestPath) | $([math]::Round($Test.duration, 3)) |"
+          }
+          $Messages = foreach ($Test in $Report.tests) {
+            foreach ($Entry in ($Test.entries | Where-Object { $_.event.type -in 'Warning', 'Error' })) {
+              "- **$($Entry.event.type)** ``$($Test.fullTestPath)``: $(($Entry.event.message -replace '[\r\n]+', ' ') -replace '\|', '\|')"
+            }
+          }
+          $Summary = @("### CrowdCrush tests", "", "$($Report.succeeded) passed, $($Report.succeededWithWarnings) with warnings, $($Report.failed) failed, $($Report.notRun) not run", "",
+            "| Result | Test | Seconds |", "|---|---|---|") + @($Rows) + @("") + @($Messages)
+          # AppendAllText writes UTF-8 without a BOM (Windows PowerShell 5.1's Add-Content/Out-File would add one)
+          if ($env:GITHUB_STEP_SUMMARY) { [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, (($Summary -join "`n") + "`n")) }
+          if (($Report.succeeded + $Report.succeededWithWarnings + $Report.failed) -eq 0) { throw "No CrowdCrush tests ran" }
+          if ($Report.failed -gt 0) { throw "$($Report.failed) test(s) failed, see the report artifact" }
+      - name: Upload Test Report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-report
+          path: ${{ github.workspace }}\TestReports
+          if-no-files-found: warn
   build:
+    # Only package a build that passed the tests
+    needs: test
     runs-on: self-hosted
     name: Build Project
     permissions:
@@ -26,10 +82,14 @@ jobs:
       #   with:
       #     files: |
       #       Build/Windows/**
+      # Sets UE_PATH for the steps below (each job starts clean, so this is needed again here)
+      - name: Find Unreal Engine
+        uses: ./.github/actions/find-unreal
+        with:
+          project: ${{ github.workspace }}\Gam300.uproject
       - name: Package Project
-        env: 
-          UE_PATH: 'C:\Program Files\Epic Games\UE_5.8' # Path to your Unreal Engine installation
-          PROJECT_PATH: 'C:\Users\yukan\Desktop\Digipen-Schoolwork\Y3\T1\GAM300-CROWDCRUSH\Gam300.uproject' # Path to your Unreal project file
+        env:
+          PROJECT_PATH: '${{ github.workspace }}\Gam300.uproject' # The checked-out project
           OUTPUT_PATH: '${{ github.workspace }}\Build' # Path to where you want to store the packaged game
         run: |
           # Try to run empty UAT to check for correct path
