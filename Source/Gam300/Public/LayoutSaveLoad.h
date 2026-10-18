@@ -23,6 +23,9 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	FVector Scale = FVector::OneVector;
+
+	UPROPERTY()
+	FString LevelActor;	//Level objects only: the actor's name in the level, found again on load instead of spawning a new one
 };
 
 /**
@@ -34,7 +37,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 2;	//Current format version. Bump when the format changes. 2: waypoints are saved too
+	int32 Version = 3;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;
@@ -58,6 +61,9 @@ public:
 	/** Writes every placed object to <LayoutName>.json. OutMessage describes the result for the UI. */
 	static bool Save(const ULayoutEditorSystem& Layout, const FString& LayoutName, FString& OutMessage);
 
-	/** Replaces the placed objects with the ones in <LayoutName>.json. Keeps the current layout if the file can't be read. */
+	/**
+	 * Replaces the placed objects with the ones in <LayoutName>.json, and moves the level's own objects to where the file
+	 * has them (deleting the ones it doesn't have). Keeps the current layout if the file can't be read.
+	 */
 	static bool Load(ULayoutEditorSystem& Layout, const FString& LayoutName, FString& OutMessage);
 };

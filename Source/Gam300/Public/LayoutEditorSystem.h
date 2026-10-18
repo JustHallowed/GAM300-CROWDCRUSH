@@ -27,9 +27,16 @@ struct FLayoutObjectType {
 	/** If set, this actor class is spawned instead of a mesh, standing on its pivot (e.g. waypoints). */
 	UPROPERTY()
 	TSubclassOf<AActor> ActorClass;
+
+	/**
+	 * Objects that were already in the level when play started (floors, ramps, cubes). They are listed and can be
+	 * moved and deleted, but aren't in the Add palette, and layouts save them by actor name instead of respawning them.
+	 */
+	UPROPERTY()
+	bool bLevelObject = false;
 };
 
-/** An object the user has placed while the application is running. */
+/** An object the user has placed while the application is running, or one of the level's own objects. */
 USTRUCT()
 struct FLayoutObject {
 	GENERATED_BODY()
@@ -67,11 +74,23 @@ public:
 	/** Destroys a placed object. Returns false if Actor was not placed through this system. */
 	bool DeleteObject(AActor* Actor);
 
-	/** Destroys every placed object, or every one except the waypoints. Names start again from _1 afterwards. */
+	/**
+	 * Destroys every placed object, or every one except the waypoints. Names start again from _1 afterwards.
+	 * Level objects (floors, ramps...) are never removed here, only one at a time with DeleteObject.
+	 */
 	void DeleteAllObjects(bool bIncludeWaypoints = true);
 
 	/** Index into GetObjects() for Actor, or INDEX_NONE if it is not a placed object. */
 	int32 FindObject(const AActor* Actor) const;
+
+	/** True if Actor is one of the level's own objects (see FLayoutObjectType::bLevelObject). */
+	bool IsLevelObject(const AActor* Actor) const;
+
+	/** The level object whose actor is called ActorName (its name in the level, not its list name), or null. */
+	AActor* FindLevelObject(const FString& ActorName) const;
+
+	/** Number of objects placed by the user, i.e. not counting level objects. */
+	int32 GetPlacedObjectCount() const;
 
 	/** Index into GetObjectTypes() for TypeName (e.g. "Wall"), or INDEX_NONE if there is no such type. */
 	int32 FindObjectType(const FString& TypeName) const;
@@ -84,16 +103,25 @@ public:
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
 
-	/** Adds the waypoints already placed in the level to the layout, so they can be moved, deleted and saved too. */
+	/** Adds the objects already in the level (waypoints and static meshes) to the layout, so they can be moved, deleted and saved too. */
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 private:
 	void AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale);
 	void AddObjectType(const TCHAR* Name, TSubclassOf<AActor> ActorClass);
 
-	/** Tags Actor as selectable, tracks it in Objects and names it, e.g. Wall_3. */
-	void AddObject(AActor* Actor, int32 TypeIndex);
+	/** Tags Actor as selectable, tracks it in Objects and names it, e.g. Wall_3 (or BaseName_3 if BaseName is set). */
+	void AddObject(AActor* Actor, int32 TypeIndex, const FString& BaseName = FString());
+
+	/** Adds Level's waypoints and static mesh actors that aren't in the layout yet. */
+	void AddLevelActors(const ULevel& Level);
+
+	/** World Partition streams parts of the level in and out while playing; keep their objects in the list in step. */
+	void HandleLevelAdded(ULevel* Level, UWorld* World);
+	void HandleLevelRemoved(ULevel* Level, UWorld* World);
 
 	/** Keeps Objects in sync when a placed actor is destroyed by anything (Delete button, gizmo, gameplay). */
 	UFUNCTION()
@@ -107,4 +135,6 @@ private:
 
 	/** Per-type counters used to name new objects: Wall_1, Wall_2, ... */
 	TArray<int32> NextIdPerType;
+
+	int32 LevelObjectTypeIndex = INDEX_NONE;
 };

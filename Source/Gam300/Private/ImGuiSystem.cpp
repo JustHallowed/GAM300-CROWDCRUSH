@@ -8,7 +8,7 @@
 #include "CrowdSimulationSubsystem.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "LayoutEditorSystem.h"
@@ -34,71 +34,85 @@ namespace {
 		});
 	}
 
-	// The transform gizmo is a Blueprint (BP_TransformGizmo, spawned by BP_CCPawn),
-	// so it is driven through reflection using its Blueprint function and variable names.
-	const TCHAR* GizmoClassPrefix = TEXT("BP_TransformGizmo");
+	// The transform gizmo is driven by the camera pawn (BP_CCPawn): its TargetActor variable is the object being edited,
+	// and the gizmo (BP_TransformGizmo, spawned by the pawn) reports every drag to the pawn's OnGizmoMoved event, which
+	// moves TargetActor. Both are Blueprints, so they are driven through reflection using these names.
+	const FName PawnTargetVariable(TEXT("TargetActor"));
+	const FName PawnGizmoVariable(TEXT("Gizmo"));
+	const FName PawnGizmoMovedEvent(TEXT("OnGizmoMoved"));
+	const FName PawnDeselectFunction(TEXT("Deselect"));
 	const FName GizmoActivateFunction(TEXT("ActivateGizmo"));
-	const FName GizmoDeactivateFunction(TEXT("DeactivateGizmo"));
-	const FName GizmoTargetVariable(TEXT("Target"));
 
-	AActor* FindTransformGizmo(UWorld* World) {
-		for (TActorIterator<AActor> It(World); It; ++It) {
-			if (It->GetClass()->GetName().StartsWith(GizmoClassPrefix)) {
-				return *It;
-			}
-		}
-		return nullptr;
+	APawn* GetEditorPawn(const UWorld* World) {
+		const APlayerController* PlayerController = World ? World->GetFirstPlayerController() : nullptr;
+		return PlayerController ? PlayerController->GetPawn() : nullptr;
 	}
 
-	/** Calls BP_TransformGizmo::ActivateGizmo(Target Actor). */
-	void ActivateGizmo(AActor* Gizmo, AActor* Target) {
+	/** Puts the gizmo on Target the same way BP_CCPawn does when an object is clicked in the world. */
+	void ActivateGizmo(APawn* Pawn, AActor* Target) {
+		if (!Pawn || !Target) {
+			return;
+		}
+
+		FObjectProperty* TargetProperty = FindFProperty<FObjectProperty>(Pawn->GetClass(), PawnTargetVariable);
+		const FObjectProperty* GizmoProperty = FindFProperty<FObjectProperty>(Pawn->GetClass(), PawnGizmoVariable);
+		UObject* Gizmo = GizmoProperty ? GizmoProperty->GetObjectPropertyValue_InContainer(Pawn) : nullptr;
 		UFunction* Function = Gizmo ? Gizmo->FindFunction(GizmoActivateFunction) : nullptr;
-		if (!Function || !Target) {
+		if (!TargetProperty || !Function || !Pawn->FindFunction(PawnGizmoMovedEvent) || !Target->IsA(TargetProperty->PropertyClass)) {
+			UE_LOG(LogImGuiSystem, Warning, TEXT("%s or its gizmo changed, the gizmo can't be put on objects selected in the list"), *Pawn->GetClass()->GetName());
 			return;
 		}
 
-		// Expect exactly one parameter that can hold Target; anything else means the Blueprint changed
-		FObjectProperty* TargetParam = nullptr;
-		for (TFieldIterator<FProperty> It(Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It) {
-			TargetParam = CastField<FObjectProperty>(*It);
-		}
-		if (Function->NumParms != 1 || !TargetParam || !Target->IsA(TargetParam->PropertyClass)) {
-			UE_LOG(LogImGuiSystem, Warning, TEXT("%s::ActivateGizmo no longer takes a single actor parameter, gizmo not moved"), *Gizmo->GetClass()->GetName());
-			return;
-		}
-
+		// ActivateGizmo(Initial Transform, Transform Event): each parameter is filled in by its type
 		uint8* Params = static_cast<uint8*>(FMemory_Alloca(Function->ParmsSize));
 		FMemory::Memzero(Params, Function->ParmsSize);
-		TargetParam->SetObjectPropertyValue_InContainer(Params, Target);
-		Gizmo->ProcessEvent(Function, Params);
+		int32 FilledCount = 0;
+		for (TFieldIterator<FProperty> It(Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It) {
+			It->InitializeValue_InContainer(Params);
+			if (const FStructProperty* StructParam = CastField<FStructProperty>(*It); StructParam && StructParam->Struct == TBaseStructure<FTransform>::Get()) {
+				*StructParam->ContainerPtrToValuePtr<FTransform>(Params) = Target->GetActorTransform();
+				++FilledCount;
+			} else if (const FDelegateProperty* DelegateParam = CastField<FDelegateProperty>(*It)) {
+				DelegateParam->GetPropertyValuePtr_InContainer(Params)->BindUFunction(Pawn, PawnGizmoMovedEvent);
+				++FilledCount;
+			}
+		}
+
+		if (FilledCount == Function->NumParms) {
+			TargetProperty->SetObjectPropertyValue_InContainer(Pawn, Target);
+			Gizmo->ProcessEvent(Function, Params);
+		} else {
+			UE_LOG(LogImGuiSystem, Warning, TEXT("%s::ActivateGizmo no longer takes (Transform, Event), gizmo not moved"), *Gizmo->GetClass()->GetName());
+		}
+
+		for (TFieldIterator<FProperty> It(Function); It && It->HasAnyPropertyFlags(CPF_Parm); ++It) {
+			It->DestroyValue_InContainer(Params);
+		}
 	}
 
-	/** Calls BP_TransformGizmo::DeactivateGizmo(). */
-	void DeactivateGizmo(AActor* Gizmo) {
-		UFunction* Function = Gizmo ? Gizmo->FindFunction(GizmoDeactivateFunction) : nullptr;
+	/** Calls BP_CCPawn::Deselect(), which hides the gizmo and clears TargetActor. */
+	void DeactivateGizmo(APawn* Pawn) {
+		UFunction* Function = Pawn ? Pawn->FindFunction(PawnDeselectFunction) : nullptr;
 		if (!Function) {
 			return;
 		}
 
 		if (Function->NumParms != 0) {
-			UE_LOG(LogImGuiSystem, Warning, TEXT("%s::DeactivateGizmo now takes parameters, gizmo not hidden"), *Gizmo->GetClass()->GetName());
+			UE_LOG(LogImGuiSystem, Warning, TEXT("%s::Deselect now takes parameters, gizmo not hidden"), *Pawn->GetClass()->GetName());
 			return;
 		}
 
-		Gizmo->ProcessEvent(Function, nullptr);
+		Pawn->ProcessEvent(Function, nullptr);
 	}
 
-	/** Reads the actor the gizmo is attached to. Returns false if its Target variable can't be read. */
-	bool GetGizmoTarget(const AActor* Gizmo, const AActor*& OutTarget) {
-		const FObjectProperty* TargetProperty = FindFProperty<FObjectProperty>(Gizmo->GetClass(), GizmoTargetVariable);
+	/** Reads the actor the gizmo is on (BP_CCPawn's TargetActor). Returns false if that variable can't be read. */
+	bool GetGizmoTarget(const APawn* Pawn, const AActor*& OutTarget) {
+		const FObjectProperty* TargetProperty = Pawn ? FindFProperty<FObjectProperty>(Pawn->GetClass(), PawnTargetVariable) : nullptr;
 		if (!TargetProperty) {
 			return false;
 		}
 
-		// Target may hold the actor itself or one of its components
-		const UObject* Target = TargetProperty->GetObjectPropertyValue_InContainer(Gizmo);
-		const UActorComponent* TargetComponent = Cast<UActorComponent>(Target);
-		OutTarget = TargetComponent ? TargetComponent->GetOwner() : Cast<AActor>(Target);
+		OutTarget = Cast<AActor>(TargetProperty->GetObjectPropertyValue_InContainer(Pawn));
 		return true;
 	}
 }
@@ -136,8 +150,16 @@ void UImGuiSystem::Tick(float DeltaTime) {
 		return;
 	}
 
+	// Keep every ImGui window inside the game window. The plugin turns multi-viewports on, which lets windows
+	// be dragged out as separate OS windows and saves their positions in desktop space, so they turned up
+	// somewhere else whenever the game window moved. In single-viewport mode positions are relative to the
+	// game window and are saved to Saved/Config/<Platform>/ImGui.ini, so a window stays where it was dragged.
+	ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+
 #if !UE_BUILD_SHIPPING
 	// Debug overlay: not shown in the final Shipping build
+	const ImGuiViewport* MainViewport = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos(ImVec2(MainViewport->WorkPos.x + 10.f, MainViewport->WorkPos.y + 10.f), ImGuiCond_FirstUseEver);
 	ImGui::Begin("CrowdCrush");
 	ImGui::Text("FPS: %.1f (%.2f ms)", DeltaTime > 0.f ? 1.f / DeltaTime : 0.f, DeltaTime * 1000.f);
 	ImGui::Checkbox("Show ImGui demo window", &bShowDemoWindow);
@@ -184,12 +206,16 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		}
 	} else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 		// Clicking a placed object selects it, clicking anything else clears the selection.
+		// Level objects (floors, ramps...) are only selected from the list, so clicking the ground doesn't grab the floor.
 		// BP_CCPawn handles the gizmo for world clicks itself, so only the list selection changes here.
-		SelectedActor = (Layout.FindObject(HitActor) != INDEX_NONE) ? HitActor : nullptr;
+		SelectedActor = (Layout.FindObject(HitActor) != INDEX_NONE && !Layout.IsLevelObject(HitActor)) ? HitActor : nullptr;
 	}
 }
 
 void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
+	// First launch only: top-right corner of the game window. After that ImGui.ini remembers where it was dragged.
+	const ImGuiViewport* MainViewport = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos(ImVec2(MainViewport->WorkPos.x + MainViewport->WorkSize.x - 10.f, MainViewport->WorkPos.y + 10.f), ImGuiCond_FirstUseEver, ImVec2(1.f, 0.f));
 	ImGui::SetNextWindowSize(ImVec2(380.f, 700.f), ImGuiCond_FirstUseEver);
 	if (!ImGui::Begin("Layout Editor")) {
 		ImGui::End();
@@ -226,103 +252,113 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 
 	// Palette: pick a type, then left-click in the world to place it
-	ImGui::SeparatorText("Add");
-	for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
-		if (TypeIndex > 0) {
-			ImGui::SameLine();
+	if (ImGui::CollapsingHeader("Add", ImGuiTreeNodeFlags_DefaultOpen)) {
+		bool bFirstButton = true;
+		for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
+			// Level objects were already in the map; they can't be placed
+			if (Types[TypeIndex].bLevelObject) {
+				continue;
+			}
+
+			if (!bFirstButton) {
+				ImGui::SameLine();
+			}
+			bFirstButton = false;
+
+			const bool bActive = (PlacingTypeIndex == TypeIndex);
+			if (bActive) {
+				ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+			}
+
+			if (ImGui::Button(TCHAR_TO_UTF8(*Types[TypeIndex].Name))) {
+				// Clicking the active type again stops placing
+				PlacingTypeIndex = bActive ? INDEX_NONE : TypeIndex;
+			}
+
+			if (bActive) {
+				ImGui::PopStyleColor();
+			}
 		}
 
-		const bool bActive = (PlacingTypeIndex == TypeIndex);
-		if (bActive) {
-			ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-		}
+		ImGui::SliderFloat("Rotation", &PlacementYaw, 0.f, 360.f, "%.0f deg");
 
-		if (ImGui::Button(TCHAR_TO_UTF8(*Types[TypeIndex].Name))) {
-			// Clicking the active type again stops placing
-			PlacingTypeIndex = bActive ? INDEX_NONE : TypeIndex;
-		}
-
-		if (bActive) {
-			ImGui::PopStyleColor();
+		if (Types.IsValidIndex(PlacingTypeIndex)) {
+			ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "Placing %s: left-click in the world", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
+			if (ImGui::Button("Stop placing")) {
+				PlacingTypeIndex = INDEX_NONE;
+			}
+		} else {
+			ImGui::TextDisabled("Pick a type, then left-click in the world");
 		}
 	}
 
-	ImGui::SliderFloat("Rotation", &PlacementYaw, 0.f, 360.f, "%.0f deg");
-
-	if (Types.IsValidIndex(PlacingTypeIndex)) {
-		ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "Placing %s: left-click in the world", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
-		if (ImGui::Button("Stop placing")) {
-			PlacingTypeIndex = INDEX_NONE;
-		}
-	} else {
-		ImGui::TextDisabled("Pick a type, then left-click in the world");
-	}
-
-	// Object list
-	const TArray<FLayoutObject>& Objects = Layout.GetObjects();
-	ImGui::SeparatorText("Objects");
-	ImGui::Text("%d placed", Objects.Num());
+	// Outside the Objects section so it still shows while that section is collapsed
 	if (Layout.GetWaypointCount() == 0) {
 		ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "No waypoints: agents have nowhere to walk");
 	}
 
-	// Deleted after the list is drawn so the array isn't changed while iterating it
+	// Object list. Deleted after the list is drawn so the array isn't changed while iterating it
 	AActor* ActorToDelete = nullptr;
+	bool bDeleteAll = false;
+	const TArray<FLayoutObject>& Objects = Layout.GetObjects();
+	// The count is in the header so it shows while collapsed; ### keeps the open/closed state when it changes
+	if (ImGui::CollapsingHeader(TCHAR_TO_UTF8(*FString::Printf(TEXT("Objects (%d)###Objects"), Objects.Num())), ImGuiTreeNodeFlags_DefaultOpen)) {
+		if (ImGui::BeginTable("ObjectTable", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY, ImVec2(0.f, 250.f))) {
+			ImGui::TableSetupScrollFreeze(0, 1);
+			ImGui::TableSetupColumn("Name");
+			ImGui::TableSetupColumn("Location (m)");
+			ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
+			ImGui::TableHeadersRow();
 
-	if (ImGui::BeginTable("ObjectTable", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY, ImVec2(0.f, 250.f))) {
-		ImGui::TableSetupScrollFreeze(0, 1);
-		ImGui::TableSetupColumn("Name");
-		ImGui::TableSetupColumn("Location (m)");
-		ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
-		ImGui::TableHeadersRow();
+			// Only the visible rows are drawn, so this stays fast with thousands of objects
+			ImGuiListClipper Clipper;
+			Clipper.Begin(Objects.Num());
+			while (Clipper.Step()) {
+				for (int32 Row = Clipper.DisplayStart; Row < Clipper.DisplayEnd; ++Row) {
+					const FLayoutObject& Object = Objects[Row];
+					AActor* Actor = Object.Actor;
 
-		// Only the visible rows are drawn, so this stays fast with thousands of objects
-		ImGuiListClipper Clipper;
-		Clipper.Begin(Objects.Num());
-		while (Clipper.Step()) {
-			for (int32 Row = Clipper.DisplayStart; Row < Clipper.DisplayEnd; ++Row) {
-				const FLayoutObject& Object = Objects[Row];
-				AActor* Actor = Object.Actor;
+					ImGui::PushID(Row);
+					ImGui::TableNextRow();
 
-				ImGui::PushID(Row);
-				ImGui::TableNextRow();
+					ImGui::TableNextColumn();
+					const bool bSelected = (SelectedActor.Get() == Actor);
+					if (ImGui::Selectable(TCHAR_TO_UTF8(*Object.Name), bSelected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
+						SelectWithGizmo(Actor);
+					}
 
-				ImGui::TableNextColumn();
-				const bool bSelected = (SelectedActor.Get() == Actor);
-				if (ImGui::Selectable(TCHAR_TO_UTF8(*Object.Name), bSelected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
-					SelectWithGizmo(Actor);
+					ImGui::TableNextColumn();
+					if (IsValid(Actor)) {
+						const FVector LocationMetres = Actor->GetActorLocation() / 100.0;
+						ImGui::Text("%.1f, %.1f, %.1f", LocationMetres.X, LocationMetres.Y, LocationMetres.Z);
+					}
+
+					ImGui::TableNextColumn();
+					if (ImGui::SmallButton("Delete")) {
+						ActorToDelete = Actor;
+					}
+
+					ImGui::PopID();
 				}
-
-				ImGui::TableNextColumn();
-				if (IsValid(Actor)) {
-					const FVector LocationMetres = Actor->GetActorLocation() / 100.0;
-					ImGui::Text("%.1f, %.1f, %.1f", LocationMetres.X, LocationMetres.Y, LocationMetres.Z);
-				}
-
-				ImGui::TableNextColumn();
-				if (ImGui::SmallButton("Delete")) {
-					ActorToDelete = Actor;
-				}
-
-				ImGui::PopID();
 			}
+
+			ImGui::EndTable();
 		}
 
-		ImGui::EndTable();
+		ImGui::BeginDisabled(!SelectedActor.IsValid());
+		if (ImGui::Button("Delete selected")) {
+			ActorToDelete = SelectedActor.Get();
+		}
+		ImGui::EndDisabled();
+
+		ImGui::SameLine();
+		// The map's own objects are only deleted one at a time, never all at once
+		ImGui::BeginDisabled(Layout.GetPlacedObjectCount() == 0);
+		bDeleteAll = ImGui::Button("Delete all placed");
+		ImGui::EndDisabled();
+
+		ImGui::TextDisabled("Click a placed object in the world to select it.\nThe map's own objects are selected from this list.\nThe Delete key removes the selected object.");
 	}
-
-	ImGui::BeginDisabled(!SelectedActor.IsValid());
-	if (ImGui::Button("Delete selected")) {
-		ActorToDelete = SelectedActor.Get();
-	}
-	ImGui::EndDisabled();
-
-	ImGui::SameLine();
-	ImGui::BeginDisabled(Objects.IsEmpty());
-	const bool bDeleteAll = ImGui::Button("Delete all");
-	ImGui::EndDisabled();
-
-	ImGui::TextDisabled("Click an object in the world to select it.\nThe Delete key removes the selected object.");
 
 	DrawSaveLoadSection(Layout);
 
@@ -341,10 +377,8 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 }
 
 void UImGuiSystem::DrawSimulationSection() {
-	ImGui::SeparatorText("Simulation");
-
 	UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>();
-	if (!Simulation) {
+	if (!Simulation || !ImGui::CollapsingHeader("Simulation", ImGuiTreeNodeFlags_DefaultOpen)) {
 		return;
 	}
 
@@ -492,11 +526,11 @@ bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor) cons
 void UImGuiSystem::SelectWithGizmo(AActor* Actor) {
 	SelectedActor = Actor;
 
-	AActor* Gizmo = FindTransformGizmo(GetWorld());
+	APawn* Pawn = GetEditorPawn(GetWorld());
 	if (Actor) {
-		ActivateGizmo(Gizmo, Actor);
+		ActivateGizmo(Pawn, Actor);
 	} else {
-		DeactivateGizmo(Gizmo);
+		DeactivateGizmo(Pawn);
 	}
 }
 
@@ -506,10 +540,10 @@ void UImGuiSystem::DeleteWithGizmo(ULayoutEditorSystem& Layout, AActor* Actor) {
 	}
 
 	// Hide the gizmo first so it isn't left holding a destroyed actor
-	if (AActor* Gizmo = FindTransformGizmo(GetWorld())) {
+	if (APawn* Pawn = GetEditorPawn(GetWorld())) {
 		const AActor* GizmoTarget = nullptr;
-		if (!GetGizmoTarget(Gizmo, GizmoTarget) || GizmoTarget == Actor) {
-			DeactivateGizmo(Gizmo);
+		if (!GetGizmoTarget(Pawn, GizmoTarget) || GizmoTarget == Actor) {
+			DeactivateGizmo(Pawn);
 		}
 	}
 
@@ -522,16 +556,18 @@ void UImGuiSystem::DeleteAllWithGizmo(ULayoutEditorSystem& Layout) {
 }
 
 void UImGuiSystem::HideGizmoIfOnPlacedObject(const ULayoutEditorSystem& Layout) {
-	if (AActor* Gizmo = FindTransformGizmo(GetWorld())) {
+	if (APawn* Pawn = GetEditorPawn(GetWorld())) {
 		const AActor* GizmoTarget = nullptr;
-		if (!GetGizmoTarget(Gizmo, GizmoTarget) || Layout.FindObject(GizmoTarget) != INDEX_NONE) {
-			DeactivateGizmo(Gizmo);
+		if (!GetGizmoTarget(Pawn, GizmoTarget) || Layout.FindObject(GizmoTarget) != INDEX_NONE) {
+			DeactivateGizmo(Pawn);
 		}
 	}
 }
 
 void UImGuiSystem::DrawSaveLoadSection(ULayoutEditorSystem& Layout) {
-	ImGui::SeparatorText("Save / Load");
+	if (!ImGui::CollapsingHeader("Save / Load", ImGuiTreeNodeFlags_DefaultOpen)) {
+		return;
+	}
 
 	// Scanning the folder every frame would be wasteful, so only re-scan after a save or Refresh
 	if (bSavedLayoutsDirty) {
