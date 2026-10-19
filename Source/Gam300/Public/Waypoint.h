@@ -4,10 +4,11 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "BaseWaypoint.h"
 #include "Waypoint.generated.h"
 
 UCLASS()
-class GAM300_API AWaypoint : public AActor
+class GAM300_API AWaypoint : public ABaseWaypoint
 {
 	GENERATED_BODY()
 	

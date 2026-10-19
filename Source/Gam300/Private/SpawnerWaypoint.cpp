@@ -2,6 +2,15 @@
 
 
 #include "SpawnerWaypoint.h"
+#include "MassEntitySubsystem.h"
+#include "MassEntityManager.h"
+#include "MassEntityView.h"
+#include "MassSpawnerSubsystem.h"
+#include "MassRepresentationFragments.h"
+#include "MassActorSubsystem.h"
+#include "MassNavigationFragments.h"
+#include "NavigationSystem.h"
+#include "ControllerStorageFragment.h"
 #include "WaypointHandlerSubsystem.h"
 
 // Sets default values
@@ -59,5 +68,30 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 
 void ASpawnerWaypoint::SpawnAgent()
 {
+	UWorld* world{ GetWorld() };
 
+	UMassSpawnerSubsystem* spawnerSubsystem{ world->GetSubsystem<UMassSpawnerSubsystem>() };
+
+	if (!spawnerSubsystem) return;
+
+	if (!entityConfig) return;
+
+	const FMassEntityTemplate& entityTemplate{ entityConfig->GetOrCreateEntityTemplate(*world) };
+
+	TArray<FMassEntityHandle> entities;
+
+	spawnerSubsystem->SpawnEntities(entityTemplate, batchCount, entities);
+
+	FMassEntityManager& entityManager{ spawnerSubsystem->GetEntityManagerChecked() };
+	entityManager.AddElementToEntities(entities, FControllerStorageFragment::StaticStruct());
+
+	UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(world) };
+
+	for (int32 i{}; i < entities.Num(); ++i) {
+		FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, entities[i]) };
+		if (!entityView.IsValid()) continue;
+
+		FTransformFragment& transform{ entityView.GetFragmentData<FTransformFragment>() };
+		transform.GetMutableTransform().SetLocation(GetActorLocation());
+	}
 }

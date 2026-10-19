@@ -3,10 +3,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "BaseWaypoint.h"
 #include "GameFramework/Actor.h"
 #include "StructUtils/InstancedStruct.h"
 #include "MassEntityTypes.h"
 #include "MassEntityConfigAsset.h"
+#include "BaseControllerFragment.h"
 #include "SpawnerWaypoint.generated.h"
 
 UENUM()
@@ -21,11 +23,11 @@ struct FControllerEntry
 {
     GENERATED_BODY()
 
-    UPROPERTY(EditAnywhere, Category = "Controller")
-    TInstancedStruct<FMassFragment> Fragment;
+    UPROPERTY(EditAnywhere, Category = "Controller", meta = (ExcludeBaseStruct))
+    TInstancedStruct<FBaseControllerFragment> Fragment;
 
 	UPROPERTY(EditAnywhere, Category = "Controller")
-	TSubclassOf<AActor> ActorClass;
+	TSubclassOf<ABaseWaypoint> ActorClass;
 
     UPROPERTY(EditAnywhere, Category = "Controller")
     EControllerNameMode Mode = EControllerNameMode::SET;
@@ -36,7 +38,7 @@ struct FControllerEntry
 
 
 UCLASS()
-class GAM300_API ASpawnerWaypoint : public AActor
+class GAM300_API ASpawnerWaypoint : public ABaseWaypoint
 {
 	GENERATED_BODY()
 	
@@ -66,10 +68,10 @@ public:
 	float spawnRadius = 1.f;
 
 	UPROPERTY(EditAnywhere, Category = "EntityConfig")
-	TObjectPtr<UMassEntityConfigAsset> EntityConfig;
+	TObjectPtr<UMassEntityConfigAsset> entityConfig;
 
 	UPROPERTY(EditAnywhere, Category = "EntityConfig")
-    TArray<FControllerEntry> Controllers;
+    TArray<FControllerEntry> controllers;
 
 
 private:
