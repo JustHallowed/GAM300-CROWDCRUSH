@@ -10,7 +10,7 @@
  * Values are in the units shown to the user (m, m/s, s); the processors convert to Unreal units (cm) when reading.
  *
  * To add a setting: add a UPROPERTY here, clamp it in UCrowdSettingsSubsystem::SetSettings if needed, read it in
- * the processor that uses it, and add a control in UImGuiSystem::DrawAgentSettingsSection.
+ * the processor that uses it, and add a control in UImGuiSystem::DrawAgentSettingsWindow.
  */
 USTRUCT(BlueprintType)
 struct GAM300_API FCrowdSettings {

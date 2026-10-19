@@ -424,7 +424,14 @@ FImGuiContext::~FImGuiContext()
 	}
 
 #if WITH_NETIMGUI
-	NetImgui::Shutdown();
+	{
+		// NetImgui frees its memory with ImGui::MemFree, which also writes to the *current* ImGui context,
+		// so make sure that is a live context (this one) while it shuts down
+		ImGuiContext* PrevContext = ImGui::GetCurrentContext();
+		ImGui::SetCurrentContext(Context);
+		NetImgui::Shutdown();
+		ImGui::SetCurrentContext(PrevContext != Context ? PrevContext : nullptr);
+	}
 #endif
 
 #if WITH_IMPLOT
@@ -454,7 +461,10 @@ FImGuiContext::~FImGuiContext()
 		ImGui::DestroyPlatformWindows();
 		ImGui::DestroyContext(Context);
 
-		ImGui::SetCurrentContext(PrevContext);
+		// [Gam300 fix] Don't restore the context that was just destroyed. The first context created becomes ImGui's
+		// global current context, so stopping PIE used to leave the global pointing at freed memory, and the next
+		// PIE session crashed in NetImgui::Shutdown -> ImGui::MemFree (which writes to the current context).
+		ImGui::SetCurrentContext(PrevContext != Context ? PrevContext : nullptr);
 		Context = nullptr;
 	}
 }

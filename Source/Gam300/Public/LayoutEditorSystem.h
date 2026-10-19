@@ -28,6 +28,10 @@ struct FLayoutObjectType {
 	UPROPERTY()
 	TSubclassOf<AActor> ActorClass;
 
+	/** Actor classes only: how far above the clicked point the pivot goes, in cm (e.g. half a throughput gate's height). */
+	UPROPERTY()
+	double SpawnHeight = 0.0;
+
 	/**
 	 * Objects that were already in the level when play started (floors, ramps, cubes). They are listed and can be
 	 * moved and deleted, but aren't in the Add palette, and layouts save them by actor name instead of respawning them.
@@ -75,10 +79,10 @@ public:
 	bool DeleteObject(AActor* Actor);
 
 	/**
-	 * Destroys every placed object, or every one except the waypoints. Names start again from _1 afterwards.
+	 * Destroys every placed object, optionally keeping the waypoints and/or throughput gates. Names start again from _1 afterwards.
 	 * Level objects (floors, ramps...) are never removed here, only one at a time with DeleteObject.
 	 */
-	void DeleteAllObjects(bool bIncludeWaypoints = true);
+	void DeleteAllObjects(bool bIncludeWaypoints = true, bool bIncludeGates = true);
 
 	/** Index into GetObjects() for Actor, or INDEX_NONE if it is not a placed object. */
 	int32 FindObject(const AActor* Actor) const;
@@ -98,6 +102,9 @@ public:
 	/** True if objects of this type are waypoints the crowd walks between. */
 	bool IsWaypointType(int32 TypeIndex) const;
 
+	/** True if objects of this type are throughput gates. */
+	bool IsGateType(int32 TypeIndex) const;
+
 	/** Number of placed waypoints (including the level's own, see OnWorldBeginPlay). */
 	int32 GetWaypointCount() const;
 
@@ -106,17 +113,17 @@ protected:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
-	/** Adds the objects already in the level (waypoints and static meshes) to the layout, so they can be moved, deleted and saved too. */
+	/** Adds the objects already in the level (waypoints, throughput gates and static meshes) to the layout, so they can be moved, deleted and saved too. */
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 private:
 	void AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale);
-	void AddObjectType(const TCHAR* Name, TSubclassOf<AActor> ActorClass);
+	void AddObjectType(const TCHAR* Name, TSubclassOf<AActor> ActorClass, double SpawnHeight = 0.0);
 
 	/** Tags Actor as selectable, tracks it in Objects and names it, e.g. Wall_3 (or BaseName_3 if BaseName is set). */
 	void AddObject(AActor* Actor, int32 TypeIndex, const FString& BaseName = FString());
 
-	/** Adds Level's waypoints and static mesh actors that aren't in the layout yet. */
+	/** Adds Level's waypoints, throughput gates and static mesh actors that aren't in the layout yet. */
 	void AddLevelActors(const ULevel& Level);
 
 	/** World Partition streams parts of the level in and out while playing; keep their objects in the list in step. */

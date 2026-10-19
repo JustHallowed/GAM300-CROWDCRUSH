@@ -8,6 +8,7 @@
 #include "LayoutEditorSystem.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "ThroughputTrigger.h"
 
 namespace {
 	/** Full path of <LayoutName>.json */
@@ -58,6 +59,9 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 		if (Types[Object.TypeIndex].bLevelObject) {
 			SaveObject.LevelActor = Object.Actor->GetName();
 		}
+		if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Object.Actor)) {
+			SaveObject.PlaneSize = Gate->PlaneSize;
+		}
 	}
 
 	// Unreal's reflection converts the whole struct to JSON in one call
@@ -100,9 +104,11 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 		return false;
 	}
 
-	// Version 1 files were saved before waypoints were part of the layout: keep the current ones instead of leaving none
+	// Older files were saved before waypoints (version 1) or gates (versions 1-3) were part of the layout:
+	// keep the current ones instead of leaving none
 	const bool bFileHasWaypoints = SaveFile.Version >= 2;
-	Layout.DeleteAllObjects(bFileHasWaypoints);
+	const bool bFileHasGates = SaveFile.Version >= 4;
+	Layout.DeleteAllObjects(bFileHasWaypoints, bFileHasGates);
 
 	// Version 3 files also have the level's own objects. Older files leave them as they are.
 	const bool bFileHasLevelObjects = SaveFile.Version >= 3;
@@ -142,8 +148,11 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 		}
 
 		const int32 TypeIndex = Layout.FindObjectType(SaveObject.Type);
-		if (TypeIndex == INDEX_NONE || !Layout.SpawnObjectAt(TypeIndex, Transform)) {
+		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform) : nullptr;
+		if (!Actor) {
 			++SkippedCount;
+		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor); Gate && !SaveObject.PlaneSize.IsZero()) {
+			Gate->SetPlaneSize(SaveObject.PlaneSize);
 		}
 	}
 
