@@ -77,6 +77,8 @@ public:
 private:
 	void SpawnAgent();
 	FString name;
+
+	UPROPERTY()
 	float internalTimer = 0.f;
 	float currentSpawnDelay = spawnDelay;
 
