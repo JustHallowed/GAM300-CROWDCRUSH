@@ -4,8 +4,36 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "StructUtils/InstancedStruct.h"
+#include "MassEntityTypes.h"
 #include "MassEntityConfigAsset.h"
 #include "SpawnerWaypoint.generated.h"
+
+UENUM()
+enum class EControllerNameMode : uint8
+{
+    SET,
+    NAME
+};
+
+USTRUCT()
+struct FControllerEntry
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, Category = "Controller")
+    TInstancedStruct<FMassFragment> Fragment;
+
+	UPROPERTY(EditAnywhere, Category = "Controller")
+	TSubclassOf<AActor> ActorClass;
+
+    UPROPERTY(EditAnywhere, Category = "Controller")
+    EControllerNameMode Mode = EControllerNameMode::SET;
+
+    UPROPERTY(EditAnywhere, Category = "Controller")
+    FString Name;
+};
+
 
 UCLASS()
 class GAM300_API ASpawnerWaypoint : public AActor
@@ -39,6 +67,10 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "EntityConfig")
 	TObjectPtr<UMassEntityConfigAsset> EntityConfig;
+
+	UPROPERTY(EditAnywhere, Category = "EntityConfig")
+    TArray<FControllerEntry> Controllers;
+
 
 private:
 	void SpawnAgent();
