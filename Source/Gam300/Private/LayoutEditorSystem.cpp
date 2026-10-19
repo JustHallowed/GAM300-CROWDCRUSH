@@ -194,8 +194,7 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 
 void ULayoutEditorSystem::AddObject(AActor* Actor, int32 TypeIndex, const FString& BaseName) {
 	Actor->Tags.AddUnique(LayoutObjectTag);
-	// BP_CCPawn puts the gizmo on Selectable actors clicked in the world. Level objects are left out so clicking
-	// the ground doesn't grab the floor; they are selected from the list instead.
+	// Level objects aren't tagged Selectable, but BP_CCPawn still lets them be clicked
 	if (!ObjectTypes[TypeIndex].bLevelObject) {
 		Actor->Tags.AddUnique(GizmoSelectableTag);
 	}

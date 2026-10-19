@@ -41,7 +41,7 @@ private:
 	/** Notes the frame the gizmo moved to a different object. */
 	void TrackGizmoTarget();
 
-	/** Ctrl is held, from ImGui or from the player's input. */
+	/** Check if Ctrl is held. */
 	bool IsCtrlDown() const;
 
 	/** Menu bar along the top: File / Create / Window menus, Play/Pause and Exit. */

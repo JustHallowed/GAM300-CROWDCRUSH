@@ -416,10 +416,10 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		}
 	} else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 		// Clicking the gizmo starts a drag and keeps the selection, so a whole multi-selection can be moved without Ctrl.
-		// Clicking a placed object selects it, clicking anything else clears the selection.
-		// Level objects (floors, ramps...) are only selected from the list, so clicking the ground doesn't grab the floor.
+		// Clicking any object in the list (placed or the level's own) selects it, clicking anything else clears the selection.
+		// Level objects count too: BP_CCPawn puts the gizmo on them when clicked, so the selection has to follow.
 		// BP_CCPawn handles the gizmo for world clicks itself, so only the list selection changes here.
-		AActor* ClickedObject = (Layout.FindObject(HitActor) != INDEX_NONE && !Layout.IsLevelObject(HitActor)) ? HitActor : nullptr;
+		AActor* ClickedObject = Layout.FindObject(HitActor) != INDEX_NONE ? HitActor : nullptr;
 		if (IsGizmoClick()) {
 			return;
 		}
@@ -440,11 +440,10 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 }
 
 bool UImGuiSystem::IsCtrlDown() const {
-	// The ImGui plugin only forwards keys while its window has keyboard focus. In PIE it still saw Ctrl after clicks
-	// in the 3D view, but the player's input (what BP_CCPawn reads) is checked too in case another window takes focus.
-	const APlayerController* PlayerController = GetWorld()->GetFirstPlayerController();
-	return ImGui::GetIO().KeyCtrl
-		|| (PlayerController && (PlayerController->IsInputKeyDown(EKeys::LeftControl) || PlayerController->IsInputKeyDown(EKeys::RightControl)));
+	// Only ImGui's state: it sees Ctrl both over the panels and over the 3D view. The player's input (what BP_CCPawn reads)
+	// isn't used: when Ctrl is released over an ImGui panel the plugin takes the key-up, so the player controller kept
+	// reporting Ctrl as held and the next plain click in the world still added to the selection.
+	return ImGui::GetIO().KeyCtrl;
 }
 
 void UImGuiSystem::TrackGizmoTarget() {
@@ -560,7 +559,7 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 
 	ImGui::SameLine();
 	ImGui::TextDisabled("(?)");
-	ImGui::SetItemTooltip("Click a placed object in the world to select it.\nThe map's own objects are selected from this list.\nCtrl+click (in the world or the list) to select several.\nThe Delete key removes the selected objects.");
+	ImGui::SetItemTooltip("Click an object in the world or in this list to select it.\nCtrl+click (in the world or the list) to select several.\nThe Delete key removes the selected objects.");
 
 	// A gate's settings are only shown when it is the only object selected
 	if (SelectedActors.Num() == 1) {
