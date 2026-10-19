@@ -2,6 +2,7 @@
 
 
 #include "Waypoint.h"
+#include "WaypointHandlerSubsystem.h"
 
 // Sets default values
 AWaypoint::AWaypoint()
@@ -15,7 +16,21 @@ AWaypoint::AWaypoint()
 void AWaypoint::BeginPlay()
 {
 	Super::BeginPlay();
+	UWorld* world = GetWorld();
+
+	name = world->GetSubsystem<UWaypointHandlerSubsystem>()->RegisterWaypoint<AWaypoint>(this, TEXT(""));
 	
+}
+
+
+
+void AWaypoint::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	Super::EndPlay(EndPlayReason);
+	UWorld* world = GetWorld();
+
+	world->GetSubsystem<UWaypointHandlerSubsystem>()->DeregisterWaypoint<AWaypoint>(name);
+
 }
 
 // Called every frame

@@ -128,6 +128,9 @@ protected:
 
 private:
 	friend class UThroughputAgentProxyProcessor;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FThroughputTriggerTestAccess;
+#endif
 
 	UFUNCTION()
 	void OnPlaneBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp,
