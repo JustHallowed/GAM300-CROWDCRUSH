@@ -21,7 +21,21 @@ protected:
 	virtual void BeginPlay() override;
 
 public:	
+	using callbackFunction = void(*)(void);
+
+
 	// Called every frame
 	virtual void Tick(float DeltaTime) override;
+
+	
+	void AddCallbackOnMove(callbackFunction);
+	void RemoveCallbackOnMove(callbackFunction);
+
+private:
+
+	void OnMove();
+	TArray<callbackFunction> callbackStore;
+	
+	// friend class imgui (to call the on move)
 
 };
