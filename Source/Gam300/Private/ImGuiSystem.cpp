@@ -753,6 +753,7 @@ void UImGuiSystem::DrawSaveLoadSection(ULayoutEditorSystem& Layout) {
 
 	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
 	ImGui::TextWrapped("Folder: %s", TCHAR_TO_UTF8(*FLayoutSaveLoad::GetLayoutDirectory()));
+	ImGui::TextWrapped("Imported models are saved in <name>_Models next to the .json: copy both to share a layout.");
 	ImGui::PopStyleColor();
 }
 

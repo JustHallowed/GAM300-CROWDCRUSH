@@ -50,6 +50,12 @@ public:
 	 */
 	EImportResult ImportModel(const FString& Path);
 
+	/**
+	 * ImportModel without firing OnModelImported (so the UI doesn't start placing it), e.g. when loading a layout.
+	 * OutTypeIndex is the new type, or the existing one if the model was already imported; INDEX_NONE on failure.
+	 */
+	EImportResult ImportModel(const FString& Path, int32& OutTypeIndex);
+
 	/** ImportModel for each file, with one message summing up the results. */
 	void ImportModels(const TArray<FString>& Paths);
 
@@ -61,6 +67,24 @@ public:
 
 	/** True if the type is an imported model (and so can be removed). */
 	bool IsImportedType(int32 TypeIndex) const { return CachedModels.Contains(TypeIndex); }
+
+	/** The imported type whose model has this hash, or INDEX_NONE. */
+	int32 FindModelByHash(const FMD5Hash& Hash) const;
+
+	/** The imported model's hash (invalid if it isn't an imported type, or its file couldn't be read). */
+	FMD5Hash GetModelHash(int32 TypeIndex) const;
+
+	/** The imported model's folder in the cache, or empty if it isn't an imported type or has no complete copy there. */
+	FString GetModelFolder(int32 TypeIndex) const;
+
+	/** File name of the first .gltf/.glb in Folder (alphabetically), or empty if there is none. */
+	static FString FindModelFile(const FString& Folder);
+
+	/**
+	 * Parses a hash written with LexToString. Returns false for anything but exactly 32 hex digits: the engine's
+	 * parser asserts on other text, which a damaged or hand-edited file must not be able to trigger.
+	 */
+	static bool HashFromString(const FString& Text, FMD5Hash& OutHash);
 
 	/** True if Path has a file extension this importer accepts (.gltf, .glb). */
 	static bool IsModelFile(const FString& Path);
@@ -81,8 +105,13 @@ protected:
 private:
 	/** An imported model's copy in the cache */
 	struct FCachedModel {
-		/** Saved/ImportedModels/<type name>, or empty if the copy couldn't be made (the model then lasts this session only) */
+		/**
+		 * Saved/ImportedModels/<type name>, or empty if the copy couldn't be made (the model then lasts this session only).
+		 * Can be a partial copy left after a failed import (see bComplete), kept so RemoveModel can still delete it.
+		 */
 		FString Folder;
+		/** Folder holds a copy that loads (made by a successful import, or loaded at startup) */
+		bool bComplete = false;
 		/** MD5 of the model file and the files it refers to, to recognise the same model imported again */
 		FMD5Hash Hash;
 	};

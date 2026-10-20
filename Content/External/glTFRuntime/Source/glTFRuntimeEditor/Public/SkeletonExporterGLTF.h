@@ -14,6 +14,18 @@ public:
 	FglTFExportContext();
 	virtual ~FglTFExportContext() {};
 
+	virtual FString GenerateJson();
+
+protected:
+	int32 AppendAccessor(const int64 ComponentType, const uint64 Count, const FString& DataType, uint8* Data, uint64 Len, const bool bMinMax = false, FVector AccessorMin = FVector::ZeroVector, FVector AccessorMax = FVector::ZeroVector);
+
+	TSharedPtr<FJsonObject> JsonRoot;
+	TArray<TSharedPtr<FJsonValue>> JsonScenes;
+	TArray<TSharedPtr<FJsonValue>> JsonNodes;
+	TArray<TSharedPtr<FJsonValue>> JsonAccessors;
+	TArray<TSharedPtr<FJsonValue>> JsonBufferViews;
+	TArray<TSharedPtr<FJsonValue>> JsonBuffers;
+};
 
 class FglTFExportContextSkeleton : public FglTFExportContext
 {

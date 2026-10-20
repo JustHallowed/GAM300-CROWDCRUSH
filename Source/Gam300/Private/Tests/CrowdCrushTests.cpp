@@ -24,6 +24,9 @@
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "ModelImportSubsystem.h"
 #include "Waypoint.h"
 #include "ThroughputAgentProxy.h"
 #include "ThroughputTrigger.h"
@@ -297,7 +300,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 3);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 4);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -305,6 +308,10 @@ bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	Object.Location = FVector(1.5, -2.5, 300);
 	Object.Rotation = FRotator(0, 90, 0);
 	Object.Scale = FVector(4, 0.2, 3);
+	FLayoutSaveModel& Model = File.Models.AddDefaulted_GetRef();
+	Model.Name = TEXT("Duck");
+	Model.Hash = TEXT("cf6b1c5e0b67500c2719e8c47b0e0493");
+	Model.File = TEXT("Duck/Duck.glb");
 
 	FString Json;
 	if (!TestTrue(TEXT("Serialises"), FJsonObjectConverter::UStructToJsonObjectString(File, Json))) return false;
@@ -316,6 +323,10 @@ bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Location"), Read.Objects[0].Location.Equals(Object.Location));
 	TestTrue(TEXT("Rotation"), Read.Objects[0].Rotation.Equals(Object.Rotation));
 	TestTrue(TEXT("Scale"), Read.Objects[0].Scale.Equals(Object.Scale));
+	if (!TestEqual(TEXT("Model count"), Read.Models.Num(), 1)) return false;
+	TestEqual(TEXT("Model name"), Read.Models[0].Name, Model.Name);
+	TestEqual(TEXT("Model hash"), Read.Models[0].Hash, Model.Hash);
+	TestEqual(TEXT("Model file"), Read.Models[0].File, Model.File);
 
 	FLayoutSaveFile Garbage;
 	TestFalse(TEXT("Garbage is rejected"), FJsonObjectConverter::JsonObjectStringToUStruct(TEXT("this is not json"), &Garbage));
@@ -430,6 +441,111 @@ bool FCrowdCrushLayoutVersions::RunTest(const FString& Parameters) {
 	Files.Write(TEXT("CrowdCrushTest_Empty"), CrowdCrushTests::LayoutJson(2, TEXT("")));
 	TestTrue(TEXT("Load empty"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_Empty"), Message));
 	TestEqual(TEXT("Empty layout clears the objects"), Layout->GetObjects().Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutImportedModels, "CrowdCrush.Layout.SaveLoad.ImportedModels", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutImportedModels::RunTest(const FString& Parameters) {
+	using EImportResult = UModelImportSubsystem::EImportResult;
+
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	UModelImportSubsystem* ModelImport = TestWorld.World->GetSubsystem<UModelImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Model import exists"), ModelImport)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Models"));
+	IFileManager& FileManager = IFileManager::Get();
+
+	// One triangle, with its buffer (3 indices, padding, 3 positions) inside the file
+	const FString ModelPath = FPaths::ConvertRelativePathToFull(FPaths::AutomationTransientDir() / TEXT("CrowdCrushTestTriangle.gltf"));
+	FFileHelper::SaveStringToFile(TEXT(R"({
+		"asset": {"version": "2.0"},
+		"scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+		"meshes": [{"primitives": [{"attributes": {"POSITION": 1}, "indices": 0}]}],
+		"buffers": [{"byteLength": 44, "uri": "data:application/octet-stream;base64,AAABAAIAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAA="}],
+		"bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 6}, {"buffer": 0, "byteOffset": 8, "byteLength": 36}],
+		"accessors": [
+			{"bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR"},
+			{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}
+		]
+	})"), *ModelPath);
+
+	// The test world loads the user's real cache: only types this test imported are removed again, whatever happens
+	TArray<int32> TestTypes;
+	ON_SCOPE_EXIT {
+		for (const int32 TypeIndex : TestTypes) {
+			ModelImport->RemoveModel(TypeIndex);
+		}
+		const FString ModelDir = FLayoutSaveLoad::GetModelDirectory(Name);
+		for (const TCHAR* Suffix : {TEXT(""), TEXT(".tmp"), TEXT(".old")}) {
+			FileManager.DeleteDirectory(*(ModelDir + Suffix), false, true);
+		}
+		FileManager.Delete(*ModelPath, false, true, true);
+	};
+
+	// AlreadyImported: left in the cache by a run that crashed. It's this test's triangle, so it's used and removed too.
+	int32 Type = INDEX_NONE;
+	const EImportResult Result = ModelImport->ImportModel(ModelPath, Type);
+	if (Type != INDEX_NONE) {
+		TestTypes.Add(Type);
+	}
+	if (!TestTrue(TEXT("Imported: ") + ModelImport->GetLastMessage(), Result == EImportResult::Imported || Result == EImportResult::AlreadyImported)) return false;
+	const FMD5Hash Hash = ModelImport->GetModelHash(Type);
+	TestTrue(TEXT("Model has a hash"), Hash.IsValid());
+
+	Layout->SpawnObjectAt(Type, FTransform(FVector(0, 0, 100)));
+	Layout->SpawnObjectAt(Type, FTransform(FVector(500, 0, 100)));
+	if (!TestEqual(TEXT("Two models placed"), Layout->GetObjects().Num(), 2)) return false;
+
+	FString Message;
+	const bool bSaved = FLayoutSaveLoad::Save(*Layout, Name, Message);
+	if (!TestTrue(TEXT("Save: ") + Message, bSaved)) return false;
+
+	// The file lists the model once, with its hash and a copy next to the layout
+	FString Json;
+	FLayoutSaveFile SaveFile;
+	FFileHelper::LoadFileToString(Json, *(FLayoutSaveLoad::GetLayoutDirectory() / (Name + TEXT(".json"))));
+	if (!TestTrue(TEXT("Saved file parses"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &SaveFile))) return false;
+	if (!TestEqual(TEXT("One model in the file"), SaveFile.Models.Num(), 1)) return false;
+	TestEqual(TEXT("Model hash saved"), SaveFile.Models[0].Hash, LexToString(Hash));
+	TestTrue(TEXT("Model copied next to the layout"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectory(Name) / SaveFile.Models[0].File));
+
+	// Removed from the palette: loading brings it back from the layout's copy
+	ModelImport->RemoveModel(Type);
+	TestFalse(TEXT("Model removed"), ModelImport->IsImportedType(Type));
+	TestEqual(TEXT("Its objects went with it"), Layout->GetObjects().Num(), 0);
+
+	const bool bLoaded = FLayoutSaveLoad::Load(*Layout, Name, Message);
+	if (!TestTrue(TEXT("Load: ") + Message, bLoaded)) return false;
+	if (!TestEqual(TEXT("Both objects back"), Layout->GetObjects().Num(), 2)) return false;
+	const int32 LoadedType = Layout->GetObjects()[0].TypeIndex;
+	if (ModelImport->IsImportedType(LoadedType)) {
+		TestTypes.Add(LoadedType);
+	}
+	TestTrue(TEXT("Objects use the re-imported model"), ModelImport->IsImportedType(LoadedType) && LoadedType != Type);
+	TestTrue(TEXT("Same model"), ModelImport->GetModelHash(LoadedType) == Hash);
+	TestTrue(TEXT("Message says the model was added: ") + Message, Message.Contains(TEXT("added to the palette from the layout")));
+
+	// Saving again while the cache copy is fine replaces the model folder without leaving temporary folders behind
+	const bool bResaved = FLayoutSaveLoad::Save(*Layout, Name, Message);
+	TestTrue(TEXT("Save again: ") + Message, bResaved);
+	TestTrue(TEXT("Model still next to the layout"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectory(Name) / SaveFile.Models[0].File));
+	TestFalse(TEXT("No .tmp left"), FileManager.DirectoryExists(*(FLayoutSaveLoad::GetModelDirectory(Name) + TEXT(".tmp"))));
+	TestFalse(TEXT("No .old left"), FileManager.DirectoryExists(*(FLayoutSaveLoad::GetModelDirectory(Name) + TEXT(".old"))));
+
+	// The cache copy is lost (e.g. copying into the cache failed on this computer): saving again keeps the layout's
+	// own copy, which is now the only one
+	FileManager.DeleteDirectory(*ModelImport->GetModelFolder(LoadedType), false, true);
+	const bool bSavedWithoutCache = FLayoutSaveLoad::Save(*Layout, Name, Message);
+	TestTrue(TEXT("Save without a cache copy: ") + Message, bSavedWithoutCache);
+	TestTrue(TEXT("Layout's copy kept"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectory(Name) / SaveFile.Models[0].File));
+
+	// Loading again finds the model in the palette instead of importing a second copy
+	const int32 TypeCount = Layout->GetObjectTypes().Num();
+	FLayoutSaveLoad::Load(*Layout, Name, Message);
+	TestEqual(TEXT("No new type"), Layout->GetObjectTypes().Num(), TypeCount);
+	TestEqual(TEXT("Same objects"), Layout->GetObjects().Num(), 2);
+	TestEqual(TEXT("Same type"), Layout->GetObjects()[0].TypeIndex, LoadedType);
 	return true;
 }
 

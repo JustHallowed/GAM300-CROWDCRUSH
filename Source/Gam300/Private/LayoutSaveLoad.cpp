@@ -2,17 +2,44 @@
 
 #include "LayoutSaveLoad.h"
 
+#include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "ModelImportSubsystem.h"
 
 namespace {
 	/** Full path of <LayoutName>.json */
 	FString GetLayoutFilePath(const FString& LayoutName) {
 		return FLayoutSaveLoad::GetLayoutDirectory() / (FLayoutSaveLoad::CleanLayoutName(LayoutName) + TEXT(".json"));
+	}
+
+	/** Reads a layout file into OutFile. Returns false if it's missing or not a layout file. */
+	bool ReadLayoutFile(const FString& FilePath, FLayoutSaveFile& OutFile) {
+		FString JsonText;
+		return FFileHelper::LoadFileToString(JsonText, *FilePath) && FJsonObjectConverter::JsonObjectStringToUStruct(JsonText, &OutFile);
+	}
+
+	/**
+	 * Full path of a model file saved with the layout, or empty if it has none or the file isn't there. Only files
+	 * inside the layout's model folder count, so a layout from someone else can't point at other files.
+	 */
+	FString GetSavedModelPath(const FString& LayoutName, const FLayoutSaveModel& Model) {
+		if (Model.File.IsEmpty()) {
+			return FString();
+		}
+		const FString ModelDir = FLayoutSaveLoad::GetModelDirectory(LayoutName);
+		const FString ModelPath = FPaths::ConvertRelativePathToFull(ModelDir / Model.File);
+		return FPaths::IsUnderDirectory(ModelPath, ModelDir) && FPaths::FileExists(ModelPath) ? ModelPath : FString();
+	}
+
+	/** Renames a folder in one step: fails, changing nothing, if To exists or something in From is in use. */
+	bool MoveFolder(const FString& To, const FString& From) {
+		return IFileManager::Get().Move(*To, *From, /*bReplace*/ false, /*bEvenIfReadOnly*/ false, /*bAttributes*/ false, /*bDoNotRetryOrError*/ true);
 	}
 }
 
@@ -22,6 +49,10 @@ FString FLayoutSaveLoad::CleanLayoutName(const FString& LayoutName) {
 
 FString FLayoutSaveLoad::GetLayoutDirectory() {
 	return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Layouts"));
+}
+
+FString FLayoutSaveLoad::GetModelDirectory(const FString& LayoutName) {
+	return GetLayoutDirectory() / (CleanLayoutName(LayoutName) + TEXT("_Models"));
 }
 
 TArray<FString> FLayoutSaveLoad::FindSavedLayouts() {
@@ -42,9 +73,11 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 	}
 
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
+	UModelImportSubsystem* ModelImport = UWorld::GetSubsystem<UModelImportSubsystem>(Layout.GetWorld());
 
 	// Copy every placed object into the save struct, using its current transform so gizmo moves are saved
 	FLayoutSaveFile SaveFile;
+	TArray<int32> ModelTypeIndices;	//Imported models that placed objects use, in the order first used
 	for (const FLayoutObject& Object : Layout.GetObjects()) {
 		if (!IsValid(Object.Actor) || !Types.IsValidIndex(Object.TypeIndex)) {
 			continue;
@@ -58,23 +91,118 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 		if (Types[Object.TypeIndex].bLevelObject) {
 			SaveObject.LevelActor = Object.Actor->GetName();
 		}
+		if (ModelImport && ModelImport->IsImportedType(Object.TypeIndex)) {
+			ModelTypeIndices.AddUnique(Object.TypeIndex);
+		}
+	}
+
+	// The model folder is replaced in steps that each either fully happen or not at all (folder renames):
+	// <name>_Models.tmp is built first, then the old folder is renamed to .old, .tmp takes its place, the layout file is
+	// written, and only then is .old deleted. Any failure puts the old folder back, so the file and its models match.
+	IFileManager& FileManager = IFileManager::Get();
+	const FString FilePath = GetLayoutFilePath(LayoutName);
+	const FString ModelDir = GetModelDirectory(LayoutName);
+	const FString NewModelDir = ModelDir + TEXT(".tmp");
+	const FString OldModelDir = ModelDir + TEXT(".old");
+
+	// Left over from a save that was interrupted. If it stopped after setting the old folder aside but before the new
+	// one was in place, the .old folder is still the one the layout file uses: put it back.
+	FileManager.DeleteDirectory(*NewModelDir, false, true);
+	if (FileManager.DirectoryExists(*OldModelDir) && !FileManager.DirectoryExists(*ModelDir)) {
+		MoveFolder(ModelDir, OldModelDir);
+	}
+	FileManager.DeleteDirectory(*OldModelDir, false, true);
+
+	// The layout as saved before, whose model copies are used for models that have no complete copy in the cache
+	// (e.g. loaded from this layout on a computer where copying it into the cache failed)
+	FLayoutSaveFile PreviousFile;
+	ReadLayoutFile(FilePath, PreviousFile);
+
+	TArray<FString> ModelsNotCopied;
+	for (const int32 TypeIndex : ModelTypeIndices) {
+		const FString& TypeName = Types[TypeIndex].Name;
+		FLayoutSaveModel& SaveModel = SaveFile.Models.AddDefaulted_GetRef();
+		SaveModel.Name = TypeName;
+		const FMD5Hash Hash = ModelImport->GetModelHash(TypeIndex);
+		if (Hash.IsValid()) {
+			SaveModel.Hash = LexToString(Hash);
+		}
+
+		// Where to copy the model from: its cache folder, or else this layout's previous copy of the same model
+		// (same hash, or same name if there's no hash)
+		FString SourceFolder = ModelImport->GetModelFolder(TypeIndex);
+		FString ModelFile = SourceFolder.IsEmpty() ? FString() : UModelImportSubsystem::FindModelFile(SourceFolder);
+		if (ModelFile.IsEmpty()) {
+			const FLayoutSaveModel* Previous = PreviousFile.Models.FindByPredicate([&SaveModel](const FLayoutSaveModel& Model) {
+				return SaveModel.Hash.IsEmpty() ? Model.Name == SaveModel.Name : Model.Hash == SaveModel.Hash;
+			});
+			const FString PreviousPath = Previous ? GetSavedModelPath(LayoutName, *Previous) : FString();
+			if (!PreviousPath.IsEmpty()) {
+				SourceFolder = FPaths::GetPath(PreviousPath);
+				ModelFile = FPaths::GetCleanFilename(PreviousPath);
+			}
+		}
+
+		// Imported type names are valid folder names (they are the cache folders' names)
+		const FString CopyFolder = NewModelDir / TypeName;
+		if (!ModelFile.IsEmpty() && FPlatformFileManager::Get().GetPlatformFile().CopyDirectoryTree(*CopyFolder, *SourceFolder, true)) {
+			SaveModel.File = TypeName / ModelFile;
+		} else {
+			// Saved without its files: it then only loads where it's in the palette. No half-copied folder is kept.
+			FileManager.DeleteDirectory(*CopyFolder, false, true);
+			ModelsNotCopied.Add(TypeName);
+		}
 	}
 
 	// Unreal's reflection converts the whole struct to JSON in one call
 	FString JsonText;
 	if (!FJsonObjectConverter::UStructToJsonObjectString(SaveFile, JsonText)) {
+		FileManager.DeleteDirectory(*NewModelDir, false, true);
 		OutMessage = TEXT("Could not convert the layout to JSON");
 		return false;
 	}
 
-	const FString FilePath = GetLayoutFilePath(LayoutName);
-	IFileManager::Get().MakeDirectory(*GetLayoutDirectory(), true);
-	if (!FFileHelper::SaveStringToFile(JsonText, *FilePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)) {
-		OutMessage = FString::Printf(TEXT("Could not write %s"), *FilePath);
+	// Set the old model folder aside and put the new one in its place (with no models there's no new one)
+	const FString ModelDirName = FPaths::GetCleanFilename(ModelDir);
+	const bool bHadModelDir = FileManager.DirectoryExists(*ModelDir);
+	if (bHadModelDir && !MoveFolder(OldModelDir, ModelDir)) {
+		// e.g. a file in it is open in another program
+		FileManager.DeleteDirectory(*NewModelDir, false, true);
+		OutMessage = FString::Printf(TEXT("Could not save: %s is in use (close any program using a file in it and save again)"), *ModelDirName);
+		return false;
+	}
+	auto RestoreOldModelDir = [&] {
+		if (bHadModelDir) {
+			MoveFolder(ModelDir, OldModelDir);
+		}
+	};
+	if (FileManager.DirectoryExists(*NewModelDir) && !MoveFolder(ModelDir, NewModelDir)) {
+		RestoreOldModelDir();
+		FileManager.DeleteDirectory(*NewModelDir, false, true);
+		OutMessage = FString::Printf(TEXT("Could not save: couldn't create %s"), *ModelDirName);
 		return false;
 	}
 
+	IFileManager::Get().MakeDirectory(*GetLayoutDirectory(), true);
+	if (!FFileHelper::SaveStringToFile(JsonText, *FilePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)) {
+		FileManager.DeleteDirectory(*ModelDir, false, true);
+		RestoreOldModelDir();
+		OutMessage = FString::Printf(TEXT("Could not write %s"), *FilePath);
+		return false;
+	}
+	FileManager.DeleteDirectory(*OldModelDir, false, true);	// If this fails, the next save clears it
+
+	const int32 CopiedCount = SaveFile.Models.Num() - ModelsNotCopied.Num();
 	OutMessage = FString::Printf(TEXT("Saved %d objects to %s"), SaveFile.Objects.Num(), *FPaths::GetCleanFilename(FilePath));
+	if (CopiedCount > 0) {
+		OutMessage += FString::Printf(TEXT(", with %d imported models in %s"), CopiedCount, *ModelDirName);
+	}
+	if (!ModelsNotCopied.IsEmpty()) {
+		// The layout is saved; shown as a failure so the user notices these models aren't in it
+		OutMessage += FString::Printf(TEXT(". These models couldn't be copied with it, so it only shows them where they're already imported: %s"),
+			*FString::Join(ModelsNotCopied, TEXT(", ")));
+		return false;
+	}
 	return true;
 }
 
@@ -98,6 +226,38 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 	if (SaveFile.Version > FLayoutSaveFile().Version) {
 		OutMessage = FString::Printf(TEXT("%s was saved by a newer version of the editor"), *FileName);
 		return false;
+	}
+
+	// Imported models: the one in the palette with the same hash (it may have been renamed), otherwise import the copy
+	// saved with the layout. Done before anything is deleted. A model found neither way falls back to its name below.
+	UModelImportSubsystem* ModelImport = UWorld::GetSubsystem<UModelImportSubsystem>(Layout.GetWorld());
+	TMap<FString, int32> ModelTypes;	//Saved model name -> its type index now
+	TArray<FString> AddedModels, FailedModels, ModelsUsedByName, MissingModels;
+	for (const FLayoutSaveModel& SaveModel : SaveFile.Models) {
+		FMD5Hash Hash;
+		int32 TypeIndex = ModelImport && UModelImportSubsystem::HashFromString(SaveModel.Hash, Hash) ? ModelImport->FindModelByHash(Hash) : INDEX_NONE;
+
+		const FString ModelPath = GetSavedModelPath(LayoutName, SaveModel);
+		bool bImportFailed = false;
+		if (TypeIndex == INDEX_NONE && ModelImport && !ModelPath.IsEmpty()) {
+			// Its error goes to the Add section's message. AlreadyImported: a model saved without a hash was in the palette.
+			const UModelImportSubsystem::EImportResult Result = ModelImport->ImportModel(ModelPath, TypeIndex);
+			bImportFailed = TypeIndex == INDEX_NONE;
+			if (Result != UModelImportSubsystem::EImportResult::AlreadyImported && TypeIndex != INDEX_NONE) {
+				AddedModels.Add(Layout.GetObjectTypes()[TypeIndex].Name);
+			}
+		}
+
+		if (TypeIndex != INDEX_NONE) {
+			ModelTypes.Add(SaveModel.Name, TypeIndex);
+		} else if (Layout.FindObjectType(SaveModel.Name) != INDEX_NONE) {
+			// Objects get whatever type has that name now, which may be another model: say so
+			ModelsUsedByName.Add(SaveModel.Name);
+		} else if (bImportFailed) {
+			FailedModels.Add(SaveModel.Name);
+		} else {
+			MissingModels.Add(SaveModel.Name);
+		}
 	}
 
 	// Version 1 files were saved before waypoints were part of the layout: keep the current ones instead of leaving none
@@ -141,7 +301,8 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 			continue;
 		}
 
-		const int32 TypeIndex = Layout.FindObjectType(SaveObject.Type);
+		const int32* ModelTypeIndex = ModelTypes.Find(SaveObject.Type);
+		const int32 TypeIndex = ModelTypeIndex ? *ModelTypeIndex : Layout.FindObjectType(SaveObject.Type);
 		if (TypeIndex == INDEX_NONE || !Layout.SpawnObjectAt(TypeIndex, Transform)) {
 			++SkippedCount;
 		}
@@ -150,6 +311,18 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 	OutMessage = FString::Printf(TEXT("Loaded %d objects from %s"), SaveFile.Objects.Num() - SkippedCount - MissingLevelObjectCount, *FileName);
 	if (SkippedCount > 0) {
 		OutMessage += FString::Printf(TEXT(" (%d skipped: unknown type)"), SkippedCount);
+	}
+	if (!AddedModels.IsEmpty()) {
+		OutMessage += FString::Printf(TEXT(" (added to the palette from the layout: %s)"), *FString::Join(AddedModels, TEXT(", ")));
+	}
+	if (!ModelsUsedByName.IsEmpty()) {
+		OutMessage += FString::Printf(TEXT(" (used the palette's model of the same name, which may differ: %s)"), *FString::Join(ModelsUsedByName, TEXT(", ")));
+	}
+	if (!FailedModels.IsEmpty()) {
+		OutMessage += FString::Printf(TEXT(" (couldn't load the copy saved with the layout, see the Add section: %s)"), *FString::Join(FailedModels, TEXT(", ")));
+	}
+	if (!MissingModels.IsEmpty()) {
+		OutMessage += FString::Printf(TEXT(" (models not in the palette and not saved with the layout: %s)"), *FString::Join(MissingModels, TEXT(", ")));
 	}
 	if (MissingLevelObjectCount > 0) {
 		OutMessage += FString::Printf(TEXT(" (%d map objects were deleted earlier: restart to get them back)"), MissingLevelObjectCount);

@@ -319,6 +319,16 @@ UStaticMesh* UModelImportSubsystem::LoadMesh(const FString& Path, FString& OutEr
 }
 
 UModelImportSubsystem::EImportResult UModelImportSubsystem::ImportModel(const FString& Path) {
+	int32 TypeIndex = INDEX_NONE;
+	const EImportResult Result = ImportModel(Path, TypeIndex);
+	if (TypeIndex != INDEX_NONE) {
+		OnModelImported.Broadcast(TypeIndex);
+	}
+	return Result;
+}
+
+UModelImportSubsystem::EImportResult UModelImportSubsystem::ImportModel(const FString& Path, int32& OutTypeIndex) {
+	OutTypeIndex = INDEX_NONE;
 	ULayoutEditorSystem* Layout = GetLayout();
 	if (!Layout) {
 		SetMessage(TEXT("Can't import models in this world"), true);
@@ -337,14 +347,11 @@ UModelImportSubsystem::EImportResult UModelImportSubsystem::ImportModel(const FS
 
 	// The same model imported again: reuse its type instead of adding a copy
 	const FMD5Hash Hash = HashModel(Path, ReferencedFiles);
-	if (Hash.IsValid()) {
-		for (const TPair<int32, FCachedModel>& Cached : CachedModels) {
-			if (Cached.Value.Hash == Hash) {
-				SetMessage(FString::Printf(TEXT("%s is already imported as %s"), *FileName, *Layout->GetObjectTypes()[Cached.Key].Name), false);
-				OnModelImported.Broadcast(Cached.Key);
-				return EImportResult::AlreadyImported;
-			}
-		}
+	const int32 ExistingTypeIndex = FindModelByHash(Hash);
+	if (ExistingTypeIndex != INDEX_NONE) {
+		SetMessage(FString::Printf(TEXT("%s is already imported as %s"), *FileName, *Layout->GetObjectTypes()[ExistingTypeIndex].Name), false);
+		OutTypeIndex = ExistingTypeIndex;
+		return EImportResult::AlreadyImported;
 	}
 
 	// Load from the original first, so nothing is copied if the file can't be loaded
@@ -383,6 +390,7 @@ UModelImportSubsystem::EImportResult UModelImportSubsystem::ImportModel(const FS
 		}
 		Result = EImportResult::ImportedWithWarning;
 	} else {
+		Cached.bComplete = true;
 		// The import-time hash: re-hashing an incomplete copy at startup would give a different one
 		SaveCachedHash(Cached.Folder, Hash);
 
@@ -394,7 +402,7 @@ UModelImportSubsystem::EImportResult UModelImportSubsystem::ImportModel(const FS
 		}
 	}
 
-	OnModelImported.Broadcast(TypeIndex);
+	OutTypeIndex = TypeIndex;
 	return Result;
 }
 
@@ -488,22 +496,19 @@ void UModelImportSubsystem::LoadCachedModels() {
 			continue;
 		}
 
-		TArray<FString> Files;
-		FileManager.FindFiles(Files, *(Folder / TEXT("*")), true, false);
-		Files.Sort();
-		const FString* ModelFile = Files.FindByPredicate(&UModelImportSubsystem::IsModelFile);
-		const FString ModelPath = ModelFile ? Folder / *ModelFile : FString();
+		const FString ModelFile = FindModelFile(Folder);
+		const FString ModelPath = ModelFile.IsEmpty() ? FString() : Folder / ModelFile;
 
 		// Locked right now (antivirus, a sync tool, another copy of the app still writing it): try again next start.
 		// Only the model file is checked; a locked buffer or texture fails the load below, and the folder is then
 		// usually left in place too because a folder with an open file in it can't be moved.
-		if (ModelFile && !CanReadFile(ModelPath)) {
+		if (!ModelFile.IsEmpty() && !CanReadFile(ModelPath)) {
 			Skipped.Add(FString::Printf(TEXT("%s (in use)"), *TypeName));
 			continue;
 		}
 
 		FString Error = TEXT("no .gltf or .glb in it");
-		UStaticMesh* Mesh = ModelFile ? LoadMesh(ModelPath, Error) : nullptr;
+		UStaticMesh* Mesh = ModelFile.IsEmpty() ? nullptr : LoadMesh(ModelPath, Error);
 		if (!Mesh) {
 			// Readable but not a loadable model: moved aside rather than deleted (the user's file stays), so it neither
 			// fails again every start nor blocks the name
@@ -524,6 +529,7 @@ void UModelImportSubsystem::LoadCachedModels() {
 		const int32 TypeIndex = Layout->AddObjectType(TypeName, Mesh, FVector::OneVector, /*bSolidUnderneath*/ false);
 		FCachedModel& Cached = CachedModels.Add(TypeIndex);
 		Cached.Folder = Folder;
+		Cached.bComplete = true;
 		Cached.Hash = LoadCachedHash(Folder, ModelPath);
 	}
 
@@ -635,19 +641,11 @@ FMD5Hash UModelImportSubsystem::HashModel(const FString& Path, const TArray<FStr
 }
 
 FMD5Hash UModelImportSubsystem::LoadCachedHash(const FString& Folder, const FString& ModelPath) {
+	// A damaged or edited file is re-hashed below
 	FString HashText;
 	FMD5Hash Hash;
 	if (FFileHelper::LoadFileToString(HashText, *(Folder / HashFileName))) {
-		// Only exactly 32 hex digits: the engine's parser asserts on anything else, which would crash every start
-		// if the file were edited or damaged. Anything else is re-hashed below.
-		HashText.TrimStartAndEndInline();
-		bool bValidText = HashText.Len() == 32;
-		for (int32 i = 0; bValidText && i < HashText.Len(); ++i) {
-			bValidText = CheckTCharIsHex(HashText[i]);
-		}
-		if (bValidText) {
-			LexFromString(Hash, *HashText);
-		}
+		HashFromString(HashText, Hash);
 	}
 
 	// Cached before hashes were saved, or the file was lost: hash the copy and save it for next time
@@ -698,6 +696,49 @@ FString UModelImportSubsystem::MakeTypeName(const FString& BaseName) {
 
 FString UModelImportSubsystem::GetCacheRoot() {
 	return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("ImportedModels"));
+}
+
+bool UModelImportSubsystem::HashFromString(const FString& Text, FMD5Hash& OutHash) {
+	const FString Trimmed = Text.TrimStartAndEnd();
+	if (Trimmed.Len() != 32) {
+		return false;
+	}
+	for (const TCHAR Char : Trimmed) {
+		if (!CheckTCharIsHex(Char)) {
+			return false;
+		}
+	}
+	LexFromString(OutHash, *Trimmed);
+	return true;
+}
+
+int32 UModelImportSubsystem::FindModelByHash(const FMD5Hash& Hash) const {
+	if (Hash.IsValid()) {
+		for (const TPair<int32, FCachedModel>& Cached : CachedModels) {
+			if (Cached.Value.Hash == Hash) {
+				return Cached.Key;
+			}
+		}
+	}
+	return INDEX_NONE;
+}
+
+FMD5Hash UModelImportSubsystem::GetModelHash(int32 TypeIndex) const {
+	const FCachedModel* Cached = CachedModels.Find(TypeIndex);
+	return Cached ? Cached->Hash : FMD5Hash();
+}
+
+FString UModelImportSubsystem::GetModelFolder(int32 TypeIndex) const {
+	const FCachedModel* Cached = CachedModels.Find(TypeIndex);
+	return Cached && Cached->bComplete ? Cached->Folder : FString();
+}
+
+FString UModelImportSubsystem::FindModelFile(const FString& Folder) {
+	TArray<FString> Files;
+	IFileManager::Get().FindFiles(Files, *(Folder / TEXT("*")), true, false);
+	Files.Sort();
+	const FString* ModelFile = Files.FindByPredicate(&UModelImportSubsystem::IsModelFile);
+	return ModelFile ? *ModelFile : FString();
 }
 
 bool UModelImportSubsystem::IsModelFile(const FString& Path) {
