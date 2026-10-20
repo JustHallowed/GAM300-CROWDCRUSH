@@ -10,6 +10,8 @@
 #include "UObject/ConstructorHelpers.h"
 #include "Waypoint.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogLayoutEditor, Log, All);
+
 namespace {
 	const FName LayoutObjectTag(TEXT("LayoutObject"));
 
@@ -108,21 +110,51 @@ void ULayoutEditorSystem::HandleLevelRemoved(ULevel* Level, UWorld* World) {
 	});
 }
 
-void ULayoutEditorSystem::AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale) {
+int32 ULayoutEditorSystem::AddObjectType(const FString& Name, UStaticMesh* Mesh, const FVector& Scale, bool bSolidUnderneath) {
+	if (!Mesh) {
+		// e.g. a built-in shape missing from a bad cook: say so rather than have it quietly vanish from the palette
+		UE_LOG(LogLayoutEditor, Warning, TEXT("Object type %s has no mesh and isn't added"), *Name);
+		return INDEX_NONE;
+	}
+
 	FLayoutObjectType& Type = ObjectTypes.AddDefaulted_GetRef();
 	Type.Name = Name;
 	Type.Mesh = Mesh;
 	Type.Scale = Scale;
+	Type.bSolidUnderneath = bSolidUnderneath;
 
 	NextIdPerType.Add(0);
+	return ObjectTypes.Num() - 1;
 }
 
-void ULayoutEditorSystem::AddObjectType(const TCHAR* Name, TSubclassOf<AActor> ActorClass) {
+void ULayoutEditorSystem::AddObjectType(const FString& Name, TSubclassOf<AActor> ActorClass) {
 	FLayoutObjectType& Type = ObjectTypes.AddDefaulted_GetRef();
 	Type.Name = Name;
 	Type.ActorClass = ActorClass;
 
 	NextIdPerType.Add(0);
+}
+
+void ULayoutEditorSystem::RemoveObjectType(int32 TypeIndex) {
+	if (!ObjectTypes.IsValidIndex(TypeIndex) || ObjectTypes[TypeIndex].bLevelObject || ObjectTypes[TypeIndex].bRemoved) {
+		return;
+	}
+
+	OnObjectTypeRemoved.Broadcast(TypeIndex);
+	DestroyObjectsWhere([TypeIndex](const FLayoutObject& Object) { return Object.TypeIndex == TypeIndex; });
+
+	// The entry stays in the array (objects and UIs refer to types by index), it's just no longer offered or found
+	FLayoutObjectType& Type = ObjectTypes[TypeIndex];
+	Type.bRemoved = true;
+	Type.Mesh = nullptr;	// Lets the imported mesh be garbage collected
+}
+
+int32 ULayoutEditorSystem::GetObjectCountOfType(int32 TypeIndex) const {
+	int32 Count = 0;
+	for (const FLayoutObject& Object : Objects) {
+		Count += (Object.TypeIndex == TypeIndex);
+	}
+	return Count;
 }
 
 AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw) {
@@ -147,6 +179,9 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	}
 
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
+	if (Type.bRemoved) {
+		return nullptr;
+	}
 
 	if (Type.ActorClass) {
 		FActorSpawnParameters SpawnParams;
@@ -174,7 +209,8 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	Actor->GetStaticMeshComponent()->SetStaticMesh(Type.Mesh);
 	// Treat the inside of the object as solid for navigation. Without this, a box taller than an agent
 	// (e.g. a Box scaled up with the gizmo) gets walkable navmesh inside it, trapping agents there.
-	Actor->GetStaticMeshComponent()->bFillCollisionUnderneathForNavmesh = true;
+	// Off for imported models, which may have openings agents walk under (see FLayoutObjectType::bSolidUnderneath).
+	Actor->GetStaticMeshComponent()->bFillCollisionUnderneathForNavmesh = Type.bSolidUnderneath;
 	Actor->FinishSpawning(Transform);
 
 	AddObject(Actor, TypeIndex);
@@ -212,17 +248,7 @@ void ULayoutEditorSystem::DeleteAllObjects(bool bIncludeWaypoints) {
 		return !ObjectTypes[TypeIndex].bLevelObject && (bIncludeWaypoints || !IsWaypointType(TypeIndex));
 	};
 
-	for (const FLayoutObject& Object : Objects)
-	{
-		if (ShouldDelete(Object.TypeIndex) && IsValid(Object.Actor))
-		{
-			// Unbind first so each Destroy() doesn't search the whole array again
-			Object.Actor->OnDestroyed.RemoveDynamic(this, &ULayoutEditorSystem::HandleObjectDestroyed);
-			Object.Actor->Destroy();
-		}
-	}
-
-	Objects.RemoveAll([&ShouldDelete](const FLayoutObject& Object) { return ShouldDelete(Object.TypeIndex); });
+	DestroyObjectsWhere([&ShouldDelete](const FLayoutObject& Object) { return ShouldDelete(Object.TypeIndex); });
 
 	// Start naming from Wall_1 again for the next layout
 	for (int32 TypeIndex = 0; TypeIndex < NextIdPerType.Num(); ++TypeIndex) {
@@ -230,6 +256,20 @@ void ULayoutEditorSystem::DeleteAllObjects(bool bIncludeWaypoints) {
 			NextIdPerType[TypeIndex] = 0;
 		}
 	}
+}
+
+void ULayoutEditorSystem::DestroyObjectsWhere(TFunctionRef<bool(const FLayoutObject&)> ShouldDestroy) {
+	Objects.RemoveAll([this, &ShouldDestroy](const FLayoutObject& Object) {
+		if (!ShouldDestroy(Object)) {
+			return false;
+		}
+		if (IsValid(Object.Actor)) {
+			// Unbind first: HandleObjectDestroyed would otherwise change Objects while RemoveAll walks it
+			Object.Actor->OnDestroyed.RemoveDynamic(this, &ULayoutEditorSystem::HandleObjectDestroyed);
+			Object.Actor->Destroy();
+		}
+		return true;
+	});
 }
 
 int32 ULayoutEditorSystem::FindObject(const AActor* Actor) const {
@@ -264,7 +304,7 @@ int32 ULayoutEditorSystem::GetPlacedObjectCount() const {
 }
 
 int32 ULayoutEditorSystem::FindObjectType(const FString& TypeName) const {
-	return ObjectTypes.IndexOfByPredicate([&TypeName](const FLayoutObjectType& Type) { return Type.Name == TypeName; });
+	return ObjectTypes.IndexOfByPredicate([&TypeName](const FLayoutObjectType& Type) { return !Type.bRemoved && Type.Name == TypeName; });
 }
 
 bool ULayoutEditorSystem::IsWaypointType(int32 TypeIndex) const {

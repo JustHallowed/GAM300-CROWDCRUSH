@@ -34,6 +34,21 @@ struct FLayoutObjectType {
 	 */
 	UPROPERTY()
 	bool bLevelObject = false;
+
+	/**
+	 * The navmesh treats everything under the object as solid (bFillCollisionUnderneathForNavmesh), so no walkable
+	 * navmesh is made inside it. Right for boxes and walls; off for imported models, which may be arches or gantries
+	 * that agents walk under.
+	 */
+	UPROPERTY()
+	bool bSolidUnderneath = true;
+
+	/**
+	 * Removed (by the user, e.g. an imported model). Kept in the array because objects and the UI refer to types by
+	 * index; it isn't in the palette and FindObjectType doesn't find it.
+	 */
+	UPROPERTY()
+	bool bRemoved = false;
 };
 
 /** An object the user has placed while the application is running, or one of the level's own objects. */
@@ -51,6 +66,9 @@ struct FLayoutObject {
 	FString Name;
 };
 
+/** Fired when a type is removed from the palette, with its index in ULayoutEditorSystem::GetObjectTypes(). */
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnObjectTypeRemoved, int32 /*TypeIndex*/);
+
 /**
  * Owns the objects placed in the layout at runtime and the commands that change them.
  * Contains no UI code: the ImGui panels (and later Qt) call these functions.
@@ -64,6 +82,26 @@ public:
 
 	const TArray<FLayoutObjectType>& GetObjectTypes() const { return ObjectTypes; }
 	const TArray<FLayoutObject>& GetObjects() const { return Objects; }
+
+	/**
+	 * Adds a placeable type showing Mesh, scaled by Scale (the built-in shapes are 1 m, so Scale is their size in metres;
+	 * imported models use their own size). See FLayoutObjectType::bSolidUnderneath.
+	 * Returns its index in GetObjectTypes(), or INDEX_NONE if Mesh is null.
+	 */
+	int32 AddObjectType(const FString& Name, UStaticMesh* Mesh, const FVector& Scale = FVector::OneVector, bool bSolidUnderneath = true);
+
+	/**
+	 * Destroys every object of the type and takes the type out of the palette (see FLayoutObjectType::bRemoved).
+	 * Any type except the level's own objects can be removed; the UI only offers it for imported models.
+	 * OnObjectTypeRemoved fires first, while the objects still exist.
+	 */
+	void RemoveObjectType(int32 TypeIndex);
+
+	/** Fired by RemoveObjectType before the type's objects are destroyed, so UIs can let go of them (gizmo, placing mode). */
+	FOnObjectTypeRemoved OnObjectTypeRemoved;
+
+	/** Number of objects of the given type currently placed. */
+	int32 GetObjectCountOfType(int32 TypeIndex) const;
 
 	/** Spawns an object of the given type standing on Location. Returns the new actor, or null on failure. */
 	AActor* SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw = 0.f);
@@ -110,8 +148,10 @@ protected:
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 private:
-	void AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale);
-	void AddObjectType(const TCHAR* Name, TSubclassOf<AActor> ActorClass);
+	void AddObjectType(const FString& Name, TSubclassOf<AActor> ActorClass);
+
+	/** Destroys the placed objects ShouldDestroy returns true for and removes them from Objects. */
+	void DestroyObjectsWhere(TFunctionRef<bool(const FLayoutObject&)> ShouldDestroy);
 
 	/** Tags Actor as selectable, tracks it in Objects and names it, e.g. Wall_3 (or BaseName_3 if BaseName is set). */
 	void AddObject(AActor* Actor, int32 TypeIndex, const FString& BaseName = FString());

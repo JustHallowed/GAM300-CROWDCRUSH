@@ -76,3 +76,6 @@ Plugins/**/Intermediate/*
 DerivedDataCache/*
 
 actions-runner/*
+
+# Sample glTF models downloaded for testing runtime model import
+TestModels/

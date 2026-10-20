@@ -16,9 +16,11 @@ public class Gam300 : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[] { "ImGui", "Json", "JsonUtilities" });
 
-		// Uncomment if you are using Slate UI
-		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
-		
+		// Runtime model import (UModelImportSubsystem): glTFRuntime loads the models, Slate for the drag-and-drop
+		// target on the game viewport, HTTP only for URL-decoding file names the way glTFRuntime does.
+		// The Windows Open dialog (GetOpenFileNameW) needs comdlg32.lib, which UBT links for every Windows target.
+		PrivateDependencyModuleNames.AddRange(new string[] { "glTFRuntime", "Slate", "SlateCore", "HTTP" });
+
 		// Uncomment if you are using online features
 		// PrivateDependencyModuleNames.Add("OnlineSubsystem");
 

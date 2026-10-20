@@ -14,6 +14,7 @@
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
 #include "Materials/MaterialInterface.h"
+#include "ModelImportSubsystem.h"
 #include "UObject/ConstructorHelpers.h"
 
 #include <imgui.h>
@@ -126,6 +127,13 @@ UImGuiSystem::UImGuiSystem() {
 void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
 
+	if (UModelImportSubsystem* ModelImport = InWorld.GetSubsystem<UModelImportSubsystem>()) {
+		ModelImport->OnModelImported.AddUObject(this, &UImGuiSystem::HandleModelImported);
+	}
+	if (ULayoutEditorSystem* Layout = InWorld.GetSubsystem<ULayoutEditorSystem>()) {
+		Layout->OnObjectTypeRemoved.AddUObject(this, &UImGuiSystem::HandleObjectTypeRemoved);
+	}
+
 	if (!SelectionOutlineMaterial) {
 		UE_LOG(LogImGuiSystem, Warning, TEXT("M_SelectionOutline not found, selected objects won't be outlined"));
 		return;
@@ -138,6 +146,19 @@ void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 		Volume->bUnbound = true;
 		Volume->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.f, SelectionOutlineMaterial));
 	}
+}
+
+void UImGuiSystem::Deinitialize() {
+	if (UWorld* World = GetWorld()) {
+		if (UModelImportSubsystem* ModelImport = World->GetSubsystem<UModelImportSubsystem>()) {
+			ModelImport->OnModelImported.RemoveAll(this);
+		}
+		if (ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>()) {
+			Layout->OnObjectTypeRemoved.RemoveAll(this);
+		}
+	}
+
+	Super::Deinitialize();
 }
 
 void UImGuiSystem::Tick(float DeltaTime) {
@@ -253,24 +274,40 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 
 	// Palette: pick a type, then left-click in the world to place it
 	if (ImGui::CollapsingHeader("Add", ImGuiTreeNodeFlags_DefaultOpen)) {
+		UModelImportSubsystem* ModelImport = GetWorld()->GetSubsystem<UModelImportSubsystem>();
+		const ImGuiStyle& Style = ImGui::GetStyle();
+		// Buttons go on one row and wrap at the window's edge, so imported models don't make the window wider
+		const float RowRight = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
 		bool bFirstButton = true;
 		for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
-			// Level objects were already in the map; they can't be placed
-			if (Types[TypeIndex].bLevelObject) {
+			// Level objects were already in the map; they can't be placed. Removed imported models are gone.
+			if (Types[TypeIndex].bLevelObject || Types[TypeIndex].bRemoved) {
 				continue;
+			}
+
+			const FString& Name = Types[TypeIndex].Name;
+			const bool bRemovable = ModelImport && ModelImport->IsImportedType(TypeIndex);
+			// Width of the button (and its "x"), to wrap to a new row before it rather than overflow the window
+			float Width = ImGui::CalcTextSize(TCHAR_TO_UTF8(*Name)).x + Style.FramePadding.x * 2.f;
+			if (bRemovable) {
+				Width += Style.ItemSpacing.x + ImGui::GetFrameHeight();
 			}
 
 			if (!bFirstButton) {
 				ImGui::SameLine();
+				if (ImGui::GetCursorScreenPos().x + Width > RowRight) {
+					ImGui::NewLine();
+				}
 			}
 			bFirstButton = false;
 
+			ImGui::PushID(TypeIndex);
 			const bool bActive = (PlacingTypeIndex == TypeIndex);
 			if (bActive) {
 				ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
 			}
 
-			if (ImGui::Button(TCHAR_TO_UTF8(*Types[TypeIndex].Name))) {
+			if (ImGui::Button(TCHAR_TO_UTF8(*Name))) {
 				// Clicking the active type again stops placing
 				PlacingTypeIndex = bActive ? INDEX_NONE : TypeIndex;
 			}
@@ -278,6 +315,24 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 			if (bActive) {
 				ImGui::PopStyleColor();
 			}
+
+			// Imported models can be removed (asks first, see below)
+			if (bRemovable) {
+				ImGui::SameLine();
+				if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0.f))) {
+					RemovingTypeIndex = TypeIndex;
+					ImGui::OpenPopup("Remove model?");
+				}
+				if (ImGui::IsItemHovered()) {
+					ImGui::SetTooltip("Remove %s", TCHAR_TO_UTF8(*Name));
+				}
+			}
+
+			// Inside the ID scope so OpenPopup above finds it
+			if (bRemovable && RemovingTypeIndex == TypeIndex) {
+				DrawRemoveModelPopup(Layout, *ModelImport);
+			}
+			ImGui::PopID();
 		}
 
 		ImGui::SliderFloat("Rotation", &PlacementYaw, 0.f, 360.f, "%.0f deg");
@@ -289,6 +344,28 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 			}
 		} else {
 			ImGui::TextDisabled("Pick a type, then left-click in the world");
+		}
+
+		// Imported models become new buttons above (and placing starts, see HandleModelImported).
+		// They are kept in Saved/ImportedModels and are there again on the next start.
+		if (ModelImport) {
+			if (ImGui::Button("Import model...")) {
+				FString Path;
+				if (ModelImport->OpenFileDialog(Path)) {
+					ModelImport->ImportModel(Path);
+				}
+			}
+			ImGui::SameLine();
+			// Not onto an ImGui window: ImGui takes the mouse there, so the drop doesn't reach the game
+			ImGui::TextDisabled("or drag a .gltf/.glb onto the world view");
+
+			if (!ModelImport->GetLastMessage().IsEmpty()) {
+				// Wrapped: messages about several files or the cache can be longer than the window is wide
+				const ImVec4 Color = ModelImport->IsLastMessageError() ? ImVec4(1.f, 0.4f, 0.4f, 1.f) : ImVec4(0.4f, 1.f, 0.4f, 1.f);
+				ImGui::PushStyleColor(ImGuiCol_Text, Color);
+				ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*ModelImport->GetLastMessage()));
+				ImGui::PopStyleColor();
+			}
 		}
 	}
 
@@ -540,13 +617,7 @@ void UImGuiSystem::DeleteWithGizmo(ULayoutEditorSystem& Layout, AActor* Actor) {
 	}
 
 	// Hide the gizmo first so it isn't left holding a destroyed actor
-	if (APawn* Pawn = GetEditorPawn(GetWorld())) {
-		const AActor* GizmoTarget = nullptr;
-		if (!GetGizmoTarget(Pawn, GizmoTarget) || GizmoTarget == Actor) {
-			DeactivateGizmo(Pawn);
-		}
-	}
-
+	HideGizmoIf([Actor](const AActor* GizmoTarget) { return GizmoTarget == Actor; });
 	Layout.DeleteObject(Actor);
 }
 
@@ -556,12 +627,67 @@ void UImGuiSystem::DeleteAllWithGizmo(ULayoutEditorSystem& Layout) {
 }
 
 void UImGuiSystem::HideGizmoIfOnPlacedObject(const ULayoutEditorSystem& Layout) {
+	HideGizmoIf([&Layout](const AActor* GizmoTarget) { return Layout.FindObject(GizmoTarget) != INDEX_NONE; });
+}
+
+void UImGuiSystem::HideGizmoIf(TFunctionRef<bool(const AActor* GizmoTarget)> ShouldHide) {
 	if (APawn* Pawn = GetEditorPawn(GetWorld())) {
+		// If the pawn's target can't be read, hide it anyway: better than leaving it on an actor about to be destroyed
 		const AActor* GizmoTarget = nullptr;
-		if (!GetGizmoTarget(Pawn, GizmoTarget) || Layout.FindObject(GizmoTarget) != INDEX_NONE) {
+		if (!GetGizmoTarget(Pawn, GizmoTarget) || ShouldHide(GizmoTarget)) {
 			DeactivateGizmo(Pawn);
 		}
 	}
+}
+
+void UImGuiSystem::HandleModelImported(int32 TypeIndex) {
+	// A model imported from the button or by drag-and-drop is ready to place straight away
+	PlacingTypeIndex = TypeIndex;
+}
+
+void UImGuiSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
+	if (PlacingTypeIndex == TypeIndex) {
+		PlacingTypeIndex = INDEX_NONE;
+	}
+
+	// Only if the gizmo is on an object of this type: its objects are about to be destroyed, the rest stay
+	if (const ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
+		HideGizmoIf([Layout, TypeIndex](const AActor* GizmoTarget) {
+			const int32 ObjectIndex = Layout->FindObject(GizmoTarget);
+			return ObjectIndex != INDEX_NONE && Layout->GetObjects()[ObjectIndex].TypeIndex == TypeIndex;
+		});
+	}
+}
+
+void UImGuiSystem::DrawRemoveModelPopup(ULayoutEditorSystem& Layout, UModelImportSubsystem& ModelImport) {
+	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	if (!ImGui::BeginPopupModal("Remove model?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		return;
+	}
+
+	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
+	if (Types.IsValidIndex(RemovingTypeIndex)) {
+		ImGui::Text("Remove %s? It won't load on the next start.", TCHAR_TO_UTF8(*Types[RemovingTypeIndex].Name));
+		const int32 ObjectCount = Layout.GetObjectCountOfType(RemovingTypeIndex);
+		if (ObjectCount == 1) {
+			ImGui::Text("Its placed object is deleted too.");
+		} else if (ObjectCount > 1) {
+			ImGui::Text("Its %d placed objects are deleted too.", ObjectCount);
+		}
+	}
+
+	if (ImGui::Button("Remove")) {
+		// HandleObjectTypeRemoved lets go of the gizmo and placing mode before the objects are destroyed
+		ModelImport.RemoveModel(RemovingTypeIndex);
+		RemovingTypeIndex = INDEX_NONE;
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::SameLine();
+	if (ImGui::Button("Cancel")) {
+		RemovingTypeIndex = INDEX_NONE;
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::EndPopup();
 }
 
 void UImGuiSystem::DrawSaveLoadSection(ULayoutEditorSystem& Layout) {
