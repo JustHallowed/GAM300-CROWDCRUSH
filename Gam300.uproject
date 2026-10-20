@@ -57,5 +57,8 @@
 			"Name": "ImGui",
 			"Enabled": true
 		}
+	],
+	"AdditionalPluginDirectories": [
+		"Content/External"
 	]
 }
