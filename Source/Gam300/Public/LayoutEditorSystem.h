@@ -100,6 +100,12 @@ public:
 	/** Fired by RemoveObjectType before the type's objects are destroyed, so UIs can let go of them (gizmo, placing mode). */
 	FOnObjectTypeRemoved OnObjectTypeRemoved;
 
+private:
+	/** Index of an empty entry in ObjectTypes (a removed one is reused, otherwise a new one is added) and its id counter. */
+	int32 AddTypeSlot();
+
+public:
+
 	/** Number of objects of the given type currently placed. */
 	int32 GetObjectCountOfType(int32 TypeIndex) const;
 

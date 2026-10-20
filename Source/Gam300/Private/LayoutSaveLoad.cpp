@@ -231,6 +231,10 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 	// Imported models: the one in the palette with the same hash (it may have been renamed), otherwise import the copy
 	// saved with the layout. Done before anything is deleted. A model found neither way falls back to its name below.
 	UModelImportSubsystem* ModelImport = UWorld::GetSubsystem<UModelImportSubsystem>(Layout.GetWorld());
+	if (ModelImport) {
+		// Saved models still loading in the background must be in the palette before the lookups below
+		ModelImport->FlushPendingLoads();
+	}
 	TMap<FString, int32> ModelTypes;	//Saved model name -> its type index now
 	TArray<FString> AddedModels, FailedModels, ModelsUsedByName, MissingModels;
 	for (const FLayoutSaveModel& SaveModel : SaveFile.Models) {

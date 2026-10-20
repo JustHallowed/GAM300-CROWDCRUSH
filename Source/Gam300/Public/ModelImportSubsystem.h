@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Containers/Ticker.h"
 #include "CoreMinimal.h"
 #include "Misc/SecureHash.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -89,6 +90,12 @@ public:
 	/** True if Path has a file extension this importer accepts (.gltf, .glb). */
 	static bool IsModelFile(const FString& Path);
 
+	/**
+	 * Saved models are loaded one per frame after startup (see BeginLoadCachedModels). This loads the rest right now.
+	 * Called before anything that needs the whole palette (importing, loading a layout); does nothing when none are left.
+	 */
+	void FlushPendingLoads();
+
 	/** Result of the last import, removal or startup load, for the UI */
 	const FString& GetLastMessage() const { return LastMessage; }
 	bool IsLastMessageError() const { return bLastMessageIsError; }
@@ -119,8 +126,19 @@ private:
 	/** Loads the model at Path as one static mesh. Returns null and sets OutError on failure. */
 	UStaticMesh* LoadMesh(const FString& Path, FString& OutError);
 
-	/** Adds every model in Saved/ImportedModels to the palette. */
-	void LoadCachedModels();
+	/**
+	 * Lists the models in Saved/ImportedModels (oldest import first) and starts adding them to the palette, one per frame,
+	 * so a few large models don't freeze the start of the game.
+	 */
+	void BeginLoadCachedModels();
+
+	/** Adds the next listed model to the palette. Returns false when none are left (and reports the outcome). */
+	bool LoadNextCachedModel();
+
+	/** Logs and shows what the startup load skipped or moved aside. */
+	void FinishLoadCachedModels();
+
+	void StopLoadTicker();
 
 	ULayoutEditorSystem* GetLayout() const;
 
@@ -146,6 +164,10 @@ private:
 	static FMD5Hash LoadCachedHash(const FString& Folder, const FString& ModelPath);
 	static void SaveCachedHash(const FString& Folder, const FMD5Hash& Hash);
 
+	/** When the model was imported (UTC ticks, saved next to it); the folder's creation time if there is no valid file. Orders the palette at startup. */
+	static int64 LoadImportTime(const FString& Folder);
+	static void SaveImportTime(const FString& Folder);
+
 	/** A palette name made from a file name: something the UI can show and Windows can use as a folder name */
 	static FString MakeTypeName(const FString& BaseName);
 
@@ -159,6 +181,12 @@ private:
 	/** Invisible full-viewport widget that accepts files dropped from Explorer, and the viewport it was added to */
 	TSharedPtr<SWidget> DropTarget;
 	TWeakObjectPtr<UGameViewportClient> DropTargetViewport;
+
+	/** Startup load in progress: the cached model folders (type names) not loaded yet, and what went wrong so far */
+	TArray<FString> PendingFolders;
+	int32 PendingTotal = 0;
+	TArray<FString> BrokenModels, SkippedModels;
+	FTSTicker::FDelegateHandle LoadTickerHandle;
 
 	FString LastMessage;
 	bool bLastMessageIsError = false;

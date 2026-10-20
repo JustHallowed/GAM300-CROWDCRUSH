@@ -207,6 +207,17 @@ bool FCrowdCrushLayoutTypes::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Unknown type"), Layout->FindObjectType(TEXT("Spaceship")), (int32)INDEX_NONE);
 	TestTrue(TEXT("Waypoint is a waypoint type"), Layout->IsWaypointType(Layout->FindObjectType(TEXT("Waypoint"))));
 	TestFalse(TEXT("Wall is not a waypoint type"), Layout->IsWaypointType(Layout->FindObjectType(TEXT("Wall"))));
+
+	// A removed type's entry is reused, so adding and removing types doesn't grow the list
+	UStaticMesh* Mesh = Layout->GetObjectTypes()[Layout->FindObjectType(TEXT("Wall"))].Mesh;
+	const int32 First = Layout->AddObjectType(TEXT("TestType1"), Mesh);
+	const int32 TypeCount = Layout->GetObjectTypes().Num();
+	Layout->RemoveObjectType(First);
+	TestEqual(TEXT("Removed type is not found"), Layout->FindObjectType(TEXT("TestType1")), (int32)INDEX_NONE);
+	const int32 Second = Layout->AddObjectType(TEXT("TestType2"), Mesh);
+	TestEqual(TEXT("Removed entry reused"), Second, First);
+	TestEqual(TEXT("List didn't grow"), Layout->GetObjectTypes().Num(), TypeCount);
+	TestEqual(TEXT("Reused entry has the new name"), Layout->FindObjectType(TEXT("TestType2")), Second);
 	return true;
 }
 

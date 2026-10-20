@@ -32,6 +32,8 @@ DEFINE_LOG_CATEGORY_STATIC(LogModelImport, Log, All);
 namespace {
 	/** Next to each cached model: the hash computed at import, so it stays the same even if the copy is incomplete */
 	const TCHAR* const HashFileName = TEXT("ModelHash.md5");
+	/** Next to each cached model: when it was imported (UTC ticks), to keep the palette in import order */
+	const TCHAR* const ImportTimeFileName = TEXT("ImportTime.txt");
 
 	/**
 	 * Covers the game viewport and accepts .gltf/.glb files dragged in from Explorer. The Windows window already passes
@@ -99,7 +101,7 @@ namespace {
 		constexpr uint32 GlbMagic = 0x46546C67;		// "glTF"
 		constexpr uint32 JsonChunkType = 0x4E4F534A;	// "JSON"
 		const uint32 JsonLength = Header[3];
-		if (Header[0] != GlbMagic || Header[4] != JsonChunkType || JsonLength > Reader->TotalSize() - sizeof(Header)) {
+		if (Header[0] != GlbMagic || Header[4] != JsonChunkType || JsonLength > static_cast<uint64>(Reader->TotalSize()) - sizeof(Header)) {
 			return false;
 		}
 
@@ -204,7 +206,7 @@ bool UModelImportSubsystem::DoesSupportWorldType(const EWorldType::Type WorldTyp
 void UModelImportSubsystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
 
-	LoadCachedModels();
+	BeginLoadCachedModels();
 
 	if (UGameViewportClient* GameViewport = InWorld.GetGameViewport()) {
 		DropTarget = SNew(SModelDropTarget, this);
@@ -215,6 +217,9 @@ void UModelImportSubsystem::OnWorldBeginPlay(UWorld& InWorld) {
 }
 
 void UModelImportSubsystem::Deinitialize() {
+	StopLoadTicker();
+	PendingFolders.Reset();
+
 	// The viewport may already be gone when the world is torn down; its widgets go with it then
 	if (DropTarget.IsValid() && DropTargetViewport.IsValid()) {
 		DropTargetViewport->RemoveViewportWidgetContent(DropTarget.ToSharedRef());
@@ -329,6 +334,8 @@ UModelImportSubsystem::EImportResult UModelImportSubsystem::ImportModel(const FS
 
 UModelImportSubsystem::EImportResult UModelImportSubsystem::ImportModel(const FString& Path, int32& OutTypeIndex) {
 	OutTypeIndex = INDEX_NONE;
+	// The hash check below must see every saved model, or a model still waiting to load would be added a second time
+	FlushPendingLoads();
 	ULayoutEditorSystem* Layout = GetLayout();
 	if (!Layout) {
 		SetMessage(TEXT("Can't import models in this world"), true);
@@ -393,6 +400,7 @@ UModelImportSubsystem::EImportResult UModelImportSubsystem::ImportModel(const FS
 		Cached.bComplete = true;
 		// The import-time hash: re-hashing an incomplete copy at startup would give a different one
 		SaveCachedHash(Cached.Folder, Hash);
+		SaveImportTime(Cached.Folder);
 
 		if (bMissingFiles) {
 			SetMessage(FString::Printf(TEXT("Imported %s as %s, but some files it uses are missing or outside its folder: it may look different next time"), *FileName, *TypeName), true);
@@ -460,42 +468,80 @@ void UModelImportSubsystem::RemoveModel(int32 TypeIndex) {
 	SetMessage(FString::Printf(TEXT("Removed %s"), *TypeName), false);
 }
 
-void UModelImportSubsystem::LoadCachedModels() {
-	ULayoutEditorSystem* Layout = GetLayout();
-	if (!Layout) {
+void UModelImportSubsystem::BeginLoadCachedModels() {
+	if (!GetLayout()) {
 		return;
+	}
+
+	IFileManager& FileManager = IFileManager::Get();
+	const FString CacheRoot = GetCacheRoot();
+
+	// Removed models whose folder couldn't be deleted last time (see DeleteCacheFolder)
+	FileManager.DeleteDirectory(*(CacheRoot + TEXT("_Removed")), false, true);
+
+	// Oldest import first, so the palette is in the order the models were imported
+	TArray<FString> FolderNames;
+	FileManager.FindFiles(FolderNames, *(CacheRoot / TEXT("*")), false, true);
+	TArray<TPair<int64, FString>> Folders;
+	for (const FString& FolderName : FolderNames) {
+		Folders.Emplace(LoadImportTime(CacheRoot / FolderName), FolderName);
+	}
+	Folders.Sort([](const TPair<int64, FString>& A, const TPair<int64, FString>& B) {
+		return A.Key != B.Key ? A.Key < B.Key : A.Value < B.Value;
+	});
+
+	PendingFolders.Reset();
+	for (const TPair<int64, FString>& Entry : Folders) {
+		PendingFolders.Add(Entry.Value);
+	}
+	PendingTotal = PendingFolders.Num();
+	BrokenModels.Reset();
+	SkippedModels.Reset();
+
+	if (PendingFolders.IsEmpty()) {
+		return;
+	}
+
+	// One model per frame: loading a model builds its collision, which takes long for large ones. FTSTicker keeps going
+	// while the game is paused, like the layout editor.
+	LoadTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float) {
+		if (LoadNextCachedModel()) {
+			return true;
+		}
+		LoadTickerHandle.Reset();
+		return false;
+	}));
+}
+
+bool UModelImportSubsystem::LoadNextCachedModel() {
+	ULayoutEditorSystem* Layout = GetLayout();
+	if (!Layout || PendingFolders.IsEmpty()) {
+		FinishLoadCachedModels();
+		return false;
 	}
 
 	IFileManager& FileManager = IFileManager::Get();
 	const FString CacheRoot = GetCacheRoot();
 	const FString BrokenRoot = CacheRoot + TEXT("_Broken");
 
-	// Removed models whose folder couldn't be deleted last time (see DeleteCacheFolder)
-	FileManager.DeleteDirectory(*(CacheRoot + TEXT("_Removed")), false, true);
-
-	// Oldest first, so the palette is in the order the models were imported
-	TArray<FString> FolderNames;
-	FileManager.FindFiles(FolderNames, *(CacheRoot / TEXT("*")), false, true);
-	TArray<TPair<FDateTime, FString>> Folders;
-	for (const FString& FolderName : FolderNames) {
-		Folders.Emplace(FileManager.GetStatData(*(CacheRoot / FolderName)).CreationTime, FolderName);
-	}
-	Folders.Sort([](const TPair<FDateTime, FString>& A, const TPair<FDateTime, FString>& B) {
-		return A.Key != B.Key ? A.Key < B.Key : A.Value < B.Value;
-	});
-
-	TArray<FString> Broken, Skipped;
-	for (const TPair<FDateTime, FString>& Entry : Folders) {
-		const FString& TypeName = Entry.Value;
-		const FString Folder = CacheRoot / TypeName;
-
-		// A folder name that isn't a clean type name (made by hand), or that another type already has (e.g. a built-in
-		// type added later): left alone and reported, so the user can rename the folder
-		if (MakeTypeName(TypeName) != TypeName || Layout->FindObjectType(TypeName) != INDEX_NONE) {
-			Skipped.Add(FString::Printf(TEXT("%s (name not usable or already taken; rename its folder)"), *TypeName));
-			continue;
+	const FString TypeName = PendingFolders[0];
+	PendingFolders.RemoveAt(0);
+	const FString Folder = CacheRoot / TypeName;
+	if (!FileManager.DirectoryExists(*Folder)) {
+		// Removed or moved since the list was made
+		if (PendingFolders.IsEmpty()) {
+			FinishLoadCachedModels();
+			return false;
 		}
+		return true;
+	}
+	SetMessage(FString::Printf(TEXT("Loading saved models %d/%d: %s"), PendingTotal - PendingFolders.Num(), PendingTotal, *TypeName), false);
 
+	// A folder name that isn't a clean type name (made by hand), or that another type already has (e.g. a built-in
+	// type added later): left alone and reported, so the user can rename the folder
+	if (MakeTypeName(TypeName) != TypeName || Layout->FindObjectType(TypeName) != INDEX_NONE) {
+		SkippedModels.Add(FString::Printf(TEXT("%s (name not usable or already taken; rename its folder)"), *TypeName));
+	} else {
 		const FString ModelFile = FindModelFile(Folder);
 		const FString ModelPath = ModelFile.IsEmpty() ? FString() : Folder / ModelFile;
 
@@ -503,35 +549,44 @@ void UModelImportSubsystem::LoadCachedModels() {
 		// Only the model file is checked; a locked buffer or texture fails the load below, and the folder is then
 		// usually left in place too because a folder with an open file in it can't be moved.
 		if (!ModelFile.IsEmpty() && !CanReadFile(ModelPath)) {
-			Skipped.Add(FString::Printf(TEXT("%s (in use)"), *TypeName));
-			continue;
-		}
-
-		FString Error = TEXT("no .gltf or .glb in it");
-		UStaticMesh* Mesh = ModelFile.IsEmpty() ? nullptr : LoadMesh(ModelPath, Error);
-		if (!Mesh) {
-			// Readable but not a loadable model: moved aside rather than deleted (the user's file stays), so it neither
-			// fails again every start nor blocks the name
-			FString BrokenName = TypeName;
-			for (int32 Suffix = 2; FileManager.DirectoryExists(*(BrokenRoot / BrokenName)); ++Suffix) {
-				BrokenName = FString::Printf(TEXT("%s (%d)"), *TypeName, Suffix);
-			}
-			if (MoveFolder(Folder, BrokenRoot / BrokenName)) {
-				UE_LOG(LogModelImport, Warning, TEXT("Couldn't load the saved model %s (%s), moved it to %s"), *TypeName, *Error, *(BrokenRoot / BrokenName));
-				Broken.Add(TypeName);
+			SkippedModels.Add(FString::Printf(TEXT("%s (in use)"), *TypeName));
+		} else {
+			FString Error = TEXT("no .gltf or .glb in it");
+			UStaticMesh* Mesh = ModelFile.IsEmpty() ? nullptr : LoadMesh(ModelPath, Error);
+			if (!Mesh) {
+				// Readable but not a loadable model: moved aside rather than deleted (the user's file stays), so it neither
+				// fails again every start nor blocks the name
+				FString BrokenName = TypeName;
+				for (int32 Suffix = 2; FileManager.DirectoryExists(*(BrokenRoot / BrokenName)); ++Suffix) {
+					BrokenName = FString::Printf(TEXT("%s (%d)"), *TypeName, Suffix);
+				}
+				if (MoveFolder(Folder, BrokenRoot / BrokenName)) {
+					UE_LOG(LogModelImport, Warning, TEXT("Couldn't load the saved model %s (%s), moved it to %s"), *TypeName, *Error, *(BrokenRoot / BrokenName));
+					BrokenModels.Add(TypeName);
+				} else {
+					UE_LOG(LogModelImport, Warning, TEXT("Couldn't load the saved model %s (%s), and couldn't move it aside"), *TypeName, *Error);
+					SkippedModels.Add(FString::Printf(TEXT("%s (%s)"), *TypeName, *Error));
+				}
 			} else {
-				UE_LOG(LogModelImport, Warning, TEXT("Couldn't load the saved model %s (%s), and couldn't move it aside"), *TypeName, *Error);
-				Skipped.Add(FString::Printf(TEXT("%s (%s)"), *TypeName, *Error));
+				const int32 TypeIndex = Layout->AddObjectType(TypeName, Mesh, FVector::OneVector, /*bSolidUnderneath*/ false);
+				FCachedModel& Cached = CachedModels.Add(TypeIndex);
+				Cached.Folder = Folder;
+				Cached.bComplete = true;
+				Cached.Hash = LoadCachedHash(Folder, ModelPath);
 			}
-			continue;
 		}
-
-		const int32 TypeIndex = Layout->AddObjectType(TypeName, Mesh, FVector::OneVector, /*bSolidUnderneath*/ false);
-		FCachedModel& Cached = CachedModels.Add(TypeIndex);
-		Cached.Folder = Folder;
-		Cached.bComplete = true;
-		Cached.Hash = LoadCachedHash(Folder, ModelPath);
 	}
+
+	if (PendingFolders.IsEmpty()) {
+		FinishLoadCachedModels();
+		return false;
+	}
+	return true;
+}
+
+void UModelImportSubsystem::FinishLoadCachedModels() {
+	const FString CacheRoot = GetCacheRoot();
+	const FString BrokenRoot = CacheRoot + TEXT("_Broken");
 
 	if (!CachedModels.IsEmpty()) {
 		UE_LOG(LogModelImport, Log, TEXT("Loaded %d imported models from %s"), CachedModels.Num(), *CacheRoot);
@@ -539,15 +594,38 @@ void UModelImportSubsystem::LoadCachedModels() {
 
 	// Shown in the panel, not only the log, since models the user expects are missing or named differently
 	TArray<FString> Lines;
-	if (!Broken.IsEmpty()) {
+	if (!BrokenModels.IsEmpty()) {
 		Lines.Add(FString::Printf(TEXT("Couldn't load saved models, moved to %s (move a folder back into %s to try again): %s"),
-			*BrokenRoot, *CacheRoot, *FString::Join(Broken, TEXT(", "))));
+			*BrokenRoot, *CacheRoot, *FString::Join(BrokenModels, TEXT(", "))));
 	}
-	if (!Skipped.IsEmpty()) {
-		Lines.Add(FString::Printf(TEXT("Saved models not loaded this time: %s"), *FString::Join(Skipped, TEXT(", "))));
+	if (!SkippedModels.IsEmpty()) {
+		Lines.Add(FString::Printf(TEXT("Saved models not loaded this time: %s"), *FString::Join(SkippedModels, TEXT(", "))));
 	}
 	if (!Lines.IsEmpty()) {
 		SetMessage(FString::Join(Lines, TEXT("\n")), true);
+	} else if (PendingTotal > 0) {
+		// Replaces the "Loading saved models n/N" progress
+		SetMessage(FString::Printf(TEXT("Loaded %d saved models"), PendingTotal), false);
+	}
+
+	PendingFolders.Reset();
+	PendingTotal = 0;
+	BrokenModels.Reset();
+	SkippedModels.Reset();
+}
+
+void UModelImportSubsystem::FlushPendingLoads() {
+	if (PendingFolders.IsEmpty()) {
+		return;
+	}
+	StopLoadTicker();
+	while (LoadNextCachedModel()) {}
+}
+
+void UModelImportSubsystem::StopLoadTicker() {
+	if (LoadTickerHandle.IsValid()) {
+		FTSTicker::GetCoreTicker().RemoveTicker(LoadTickerHandle);
+		LoadTickerHandle.Reset();
 	}
 }
 
@@ -661,6 +739,19 @@ void UModelImportSubsystem::SaveCachedHash(const FString& Folder, const FMD5Hash
 	if (Hash.IsValid()) {
 		FFileHelper::SaveStringToFile(LexToString(Hash), *(Folder / HashFileName));
 	}
+}
+
+int64 UModelImportSubsystem::LoadImportTime(const FString& Folder) {
+	FString Text;
+	if (FFileHelper::LoadFileToString(Text, *(Folder / ImportTimeFileName)) && Text.TrimStartAndEnd().IsNumeric()) {
+		return FCString::Atoi64(*Text);
+	}
+	// Cached before import times were saved, or the file was lost
+	return IFileManager::Get().GetStatData(*Folder).CreationTime.GetTicks();
+}
+
+void UModelImportSubsystem::SaveImportTime(const FString& Folder) {
+	FFileHelper::SaveStringToFile(LexToString(FDateTime::UtcNow().GetTicks()), *(Folder / ImportTimeFileName));
 }
 
 FString UModelImportSubsystem::MakeTypeName(const FString& BaseName) {

@@ -117,22 +117,34 @@ int32 ULayoutEditorSystem::AddObjectType(const FString& Name, UStaticMesh* Mesh,
 		return INDEX_NONE;
 	}
 
-	FLayoutObjectType& Type = ObjectTypes.AddDefaulted_GetRef();
+	const int32 TypeIndex = AddTypeSlot();
+	FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 	Type.Name = Name;
 	Type.Mesh = Mesh;
 	Type.Scale = Scale;
 	Type.bSolidUnderneath = bSolidUnderneath;
-
-	NextIdPerType.Add(0);
-	return ObjectTypes.Num() - 1;
+	return TypeIndex;
 }
 
 void ULayoutEditorSystem::AddObjectType(const FString& Name, TSubclassOf<AActor> ActorClass) {
-	FLayoutObjectType& Type = ObjectTypes.AddDefaulted_GetRef();
+	FLayoutObjectType& Type = ObjectTypes[AddTypeSlot()];
 	Type.Name = Name;
 	Type.ActorClass = ActorClass;
+}
 
+int32 ULayoutEditorSystem::AddTypeSlot() {
+	// A removed type's entry is free again (its objects were destroyed and the UI let go of it), so importing and
+	// removing models over and over doesn't grow the list. It shows at the old position in the palette.
+	const int32 FreeIndex = ObjectTypes.IndexOfByPredicate([](const FLayoutObjectType& Type) { return Type.bRemoved; });
+	if (FreeIndex != INDEX_NONE) {
+		ObjectTypes[FreeIndex] = FLayoutObjectType();
+		NextIdPerType[FreeIndex] = 0;
+		return FreeIndex;
+	}
+
+	ObjectTypes.AddDefaulted();
 	NextIdPerType.Add(0);
+	return ObjectTypes.Num() - 1;
 }
 
 void ULayoutEditorSystem::RemoveObjectType(int32 TypeIndex) {
