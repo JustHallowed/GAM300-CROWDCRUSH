@@ -27,7 +27,7 @@ public:
 	int32 NumberOfAgents = 1000;
 
 	UPROPERTY(EditAnywhere, Category = "Crowd")
-	float Spawn	Radius = 2000.f;
+	float SpawnRadius = 2000.f;
 
 	UPROPERTY(EditAnywhere, Category = "Crowd")
 	//FMassEntityConfig EntityConfig;

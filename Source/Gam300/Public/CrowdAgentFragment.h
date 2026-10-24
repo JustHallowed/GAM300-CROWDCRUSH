@@ -5,20 +5,14 @@
 
 #include "CrowdAgentFragment.generated.h"
 
+class ACrowdSpawner;
+
 USTRUCT()
 struct GAM300_API FCrowdAgentFragment : public FMassFragment { 
 	GENERATED_BODY()
 
 	UPROPERTY()
-	FVector SpawnOrigin = FVector::ZeroVector;
-
-	UPROPERTY()
 	int32 CrowdID{};
-
-	/*
-	UPROPERTY()
-	float SpawnRadius{};
-	*/
 
 	// Index into UCrowdAgentProcessor's waypoint list, INDEX_NONE before the first pick
 	UPROPERTY()
@@ -31,8 +25,12 @@ struct GAM300_API FCrowdAgentFragment : public FMassFragment {
 	UPROPERTY()
 	bool bMovingToWaypoint = false;
 
+	UPROPERTY()
+	bool bWander = false;
+
 	// UCrowdAgentProcessor's path version when the current path was found. A mismatch means the navmesh
 	// has been rebuilt (a wall was placed or moved) or the waypoints changed since, so the path is re-planned.
 	UPROPERTY()
 	int32 PathVersion{};
+
 };

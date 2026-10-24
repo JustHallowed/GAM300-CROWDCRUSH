@@ -1,5 +1,3 @@
-// Fill out your copyright notice in the Description page of Project Settings.
-
 #pragma once
 
 #include <string>
@@ -7,9 +5,6 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "WaypointHandlerSubsystem.generated.h"
 
-/**
- * 
- */
 UCLASS()
 class GAM300_API UWaypointHandlerSubsystem : public UWorldSubsystem
 {
@@ -67,17 +62,17 @@ public:
 	}
 
 	template <typename WaypointType>
-	const TMap<std::string, AActor*>& GetWaypointsOfType() {
+	const TMap<FString, AActor*>* GetWaypointsOfType() const {
 		return waypointStore.Find(ANSI_TO_TCHAR(typeid(WaypointType).name()));
 	}
 
 	template <typename WaypointType>
-	const TMap<std::string, AActor*>& GetWaypointsOfSet(const std::string& setName) {
-		return setStore.Find(ANSI_TO_TCHAR((setName + typeid(WaypointType).name()).c_str()));
+	const TMap<FString, AActor*>* GetWaypointsOfSet(const std::string& setName) const {
+		return GetWaypointsOfSet<WaypointType>(FString(ANSI_TO_TCHAR(setName.c_str())));
 	}
 
 	template <typename WaypointType>
-	const TMap<std::string, AActor*>& GetWaypointsOfSet(const FString& setName) {
+	const TMap<FString, AActor*>* GetWaypointsOfSet(const FString& setName) const {
 		return setStore.Find(setName + ANSI_TO_TCHAR(typeid(WaypointType).name()));
 	}
 
@@ -93,11 +88,17 @@ public:
 
 	template <typename WaypointType>
 	void CreateWaypointSet(const FString& setName, const TArray<FString>& nameList) {
-		auto& map = setStore.FindOrAdd(setName + ANSI_TO_TCHAR(typeid(WaypointType).name()));
-		map->Empty(nameList.Num());
+		const FString TypeName{ ANSI_TO_TCHAR(typeid(WaypointType).name()) };
+
+		auto const* Registered{ waypointStore.Find(TypeName)};
+		if (!Registered) { UE_LOG(LogCore, Warning, TEXT("CreateWaypointSet: no waypoints registered for type %s"), *TypeName) };
+
+		auto& map = setStore.FindOrAdd(setName + TypeName);
+		map.Empty(nameList.Num());
 
 		for (FString& name : nameList) {
-			map->Add(name, waypointStore.Find(ANSI_TO_TCHAR(typeid(WaypointType).name()))->Find(name));
+			if(AActor* const* Actor = Registered->Find(name)) map.Add(name, *Actor);
+			else UE_LOG(LogCore, Warning, TEXT("CreateWaypointSet: waypoint '%s' not found for type %s"), *name, *TypeName);
 		}
 	}
 

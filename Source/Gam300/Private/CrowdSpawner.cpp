@@ -87,7 +87,6 @@ void ACrowdSpawner::SpawnCrowd() {
 
 		// Init per-agent data
 		Crowd.CrowdID = i;
-		Crowd.SpawnOrigin = SpawnOrigin;
 
 		FNavLocation Projected;
 		FVector Location{ NavOrigin.Location };
