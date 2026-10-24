@@ -19,21 +19,15 @@ namespace {
 
 	// Crossfade (s) each time the reverb is (re)activated (when and how often: CrowdAudio::ShouldApplyReverb)
 	constexpr float ReverbFadeTime{ 0.3f };
-	// Reverb level (UReverbEffect::Gain, 0-1): the engine default 0.32 is barely audible on a crowd bed; how much of it
-	// is heard is then set by the wet level (SpaceMaxWet x enclosure). The audio mixer's reverb reads no other level:
-	// LateGain is unused and ReflectionsGain only counts with early reflections, which UReverbEffect bypasses.
-	constexpr float ReverbGain{ 1.f };
 	// How far below the camera (cm) the floor is looked for (see CrowdAudio::ProbeOrigin)
 	constexpr float FloorSearchDistance{ 10000.f };
 	// A probe origin that moved further than this (cm) since the last frame (the camera rose above MaxListenerHeight,
 	// or flew over a step in the floor) gets the whole fan retraced, so the rays aren't from different places
 	constexpr float ProbeOriginJump{ 100.f };
-	// The ray counts the settings page allows; the ini isn't clamped
-	constexpr int32 MaxHorizontalRays{ 64 };
 
-	CrowdAudio::FSpaceMapping MakeSpaceMapping(const UCrowdAudioSettings& Settings) {
-		return CrowdAudio::MakeSpaceMapping(Settings.SpaceSmallSize, Settings.SpaceLargeSize, Settings.SpaceProbeRadius,
-			Settings.SpaceMinDecay, Settings.SpaceMaxDecay, Settings.SpaceMaxWet);
+	CrowdAudio::FSpaceMapping MakeSpaceMapping(const CrowdAudio::FSpaceTuning& Tuning) {
+		return CrowdAudio::MakeSpaceMapping(Tuning.SmallSize, Tuning.LargeSize, Tuning.ProbeRadius,
+			Tuning.MinDecay, Tuning.MaxDecay, Tuning.MaxWet);
 	}
 
 	// Full send into the world reverb whatever the distance: how much reverb is heard is set by the reverb's own
@@ -295,6 +289,35 @@ float UCrowdAudioSubsystem::UpdateVoices(const UCrowdAudioSettings& Settings, fl
 	return GainSum;
 }
 
+CrowdAudio::FSpaceTuning UCrowdAudioSubsystem::GetProjectSpaceTuning() {
+	const UCrowdAudioSettings& Settings{ *UCrowdAudioSettings::Get() };
+	CrowdAudio::FSpaceTuning Tuning;
+	Tuning.bEnabled = Settings.bSpaceReverb;
+	Tuning.ProbeRadius = Settings.SpaceProbeRadius;
+	Tuning.HorizontalRays = Settings.SpaceHorizontalRays;
+	Tuning.RaysPerTick = Settings.SpaceRaysPerTick;
+	Tuning.SmallSize = Settings.SpaceSmallSize;
+	Tuning.LargeSize = Settings.SpaceLargeSize;
+	Tuning.MinDecay = Settings.SpaceMinDecay;
+	Tuning.MaxDecay = Settings.SpaceMaxDecay;
+	Tuning.MaxWet = Settings.SpaceMaxWet;
+	Tuning.AttackTime = Settings.SpaceAttackTime;
+	Tuning.ReleaseTime = Settings.SpaceReleaseTime;
+	Tuning.Gain = CrowdAudio::DefaultReverbGain;
+	return CrowdAudio::ClampSpaceTuning(Tuning);
+}
+
+CrowdAudio::FSpaceTuning UCrowdAudioSubsystem::GetSpaceTuning() const {
+	return SpaceOverride.bOverrideTuning ? SpaceOverride.Tuning : GetProjectSpaceTuning();
+}
+
+void UCrowdAudioSubsystem::SetSpaceOverride(const CrowdAudio::FSpaceOverride& Override) {
+	SpaceOverride = Override;
+	SpaceOverride.Tuning = CrowdAudio::ClampSpaceTuning(Override.Tuning);
+	SpaceOverride.ForcedDecay = FMath::Clamp(Override.ForcedDecay, 0.1f, 20.f);
+	SpaceOverride.ForcedWet = FMath::Clamp(Override.ForcedWet, 0.f, 1.f);
+}
+
 FName UCrowdAudioSubsystem::GetReverbTag() const {
 	return FName(TEXT("CrowdAudioSpace"), GetWorld() ? int32(GetWorld()->GetUniqueID()) : 0);
 }
@@ -317,8 +340,11 @@ void UCrowdAudioSubsystem::ResetSpace() {
 	bSpaceInitialised = false;
 }
 
-void UCrowdAudioSubsystem::ApplyReverb(const CrowdAudio::FReverbTarget& Target) {
-	if (!CrowdAudio::ShouldApplyReverb(bReverbActive, SecondsSinceReverbApplied, AppliedReverb, Target)) return;
+void UCrowdAudioSubsystem::ApplyReverb(const CrowdAudio::FReverbTarget& Target, float Gain) {
+	// A gain change (debug override) goes out at once, like a big decay or wet change
+	const bool bGainChanged{ bReverbActive && FMath::Abs(Gain - AppliedGain) > CrowdAudio::ReverbMinWetChange
+		&& SecondsSinceReverbApplied >= CrowdAudio::ReverbUpdateInterval };
+	if (!bGainChanged && !CrowdAudio::ShouldApplyReverb(bReverbActive, SecondsSinceReverbApplied, AppliedReverb, Target)) return;
 
 	// The inactive one of the two effects: the engine reads (copies) a reverb's settings only when it is handed a
 	// different object, so new settings go into the other one. Made in code, so nothing has to be cooked for the .exe.
@@ -328,9 +354,9 @@ void UCrowdAudioSubsystem::ApplyReverb(const CrowdAudio::FReverbTarget& Target) 
 		// Outer is the transient package, not this subsystem: the audio device keeps a reference to the last reverb until
 		// its next update, which would keep the old world alive past a map change (reported as a leaked world)
 		Effect = NewObject<UReverbEffect>(GetTransientPackage(), NAME_None, RF_Transient);
-		Effect->Gain = ReverbGain;
 	}
-	// Only the tail changes; sweeping the delay lines during every crossfade could be heard
+	// Only the level and the tail change; sweeping the delay lines during every crossfade could be heard
+	Effect->Gain = Gain;
 	Effect->DecayTime = Target.DecayTime;
 	// Priority 1: wins over an AudioVolume reverb of a lower priority (default 0); a volume of priority 1 or more overrides it
 	UGameplayStatics::ActivateReverbEffect(GetWorld(), Effect, GetReverbTag(), 1.f, Target.Wet, ReverbFadeTime);
@@ -339,6 +365,7 @@ void UCrowdAudioSubsystem::ApplyReverb(const CrowdAudio::FReverbTarget& Target) 
 
 	bReverbActive = true;
 	AppliedReverb = Target;
+	AppliedGain = Gain;
 	SecondsSinceReverbApplied = 0.f;
 }
 
@@ -379,10 +406,11 @@ float UCrowdAudioSubsystem::TraceProbeRay(const FVector& Start, const FVector& E
 	return Hit.bStartPenetrating ? CrowdAudio::ProbeStartedInside : Hit.Distance;
 }
 
-void UCrowdAudioSubsystem::TraceProbe(const UCrowdAudioSettings& Settings, const FVector& Listener) {
-	const int32 NumHorizontal{ FMath::Clamp(Settings.SpaceHorizontalRays, 1, MaxHorizontalRays) };
+void UCrowdAudioSubsystem::TraceProbe(const CrowdAudio::FSpaceTuning& Tuning, const FVector& Listener) {
+	// Tuning is clamped (GetSpaceTuning), so there is at least one horizontal ray
+	const int32 NumHorizontal{ Tuning.HorizontalRays };
 	const int32 NumRays{ NumHorizontal + 1 };
-	const float MaxDistance{ FMath::Max(Settings.SpaceProbeRadius, 1.f) * 100.f };
+	const float MaxDistance{ Tuning.ProbeRadius * 100.f };
 	if (ProbeDistances.Num() != NumRays) {
 		// Only the ray buffer starts over; the smoothed space carries on, so changing the ray count doesn't jump
 		ProbeDistances.Init(CrowdAudio::ProbeNoHit, NumRays);
@@ -397,7 +425,7 @@ void UCrowdAudioSubsystem::TraceProbe(const UCrowdAudioSettings& Settings, const
 	bProbeFromFloor = !Origin.Equals(Listener);
 
 	// The whole fan the first time (and after a jump), then a few rays per frame
-	const int32 NumTraces{ bProbeFilled ? FMath::Clamp(Settings.SpaceRaysPerTick, 1, NumRays) : NumRays };
+	const int32 NumTraces{ bProbeFilled ? FMath::Min(Tuning.RaysPerTick, NumRays) : NumRays };
 	for (int32 i{}; i < NumTraces; ++i) {
 		const int32 Ray{ NextProbeRay };
 		NextProbeRay = (NextProbeRay + 1) % NumRays;
@@ -409,7 +437,7 @@ void UCrowdAudioSubsystem::TraceProbe(const UCrowdAudioSettings& Settings, const
 		TConstArrayView<float>(ProbeDistances).Left(NumHorizontal), ProbeDistances[NumHorizontal], MaxDistance);
 }
 
-void UCrowdAudioSubsystem::SmoothSpace(const UCrowdAudioSettings& Settings, float DeltaTime) {
+void UCrowdAudioSubsystem::SmoothSpace(const CrowdAudio::FSpaceTuning& Tuning, float DeltaTime) {
 	if (!bSpaceInitialised) {
 		bSpaceInitialised = true;
 		SmoothedSpace = MeasuredSpace;
@@ -418,12 +446,12 @@ void UCrowdAudioSubsystem::SmoothSpace(const UCrowdAudioSettings& Settings, floa
 	// Attack is for going into a more enclosed space, release for coming out. Enclosure rises going in, but the size
 	// falls (smaller room than outside), so the size gets the two the other way round; otherwise leaving a room the
 	// size would grow fast while the enclosure falls slowly, briefly sounding like a big hall.
-	SmoothedSpace.Enclosure = CrowdAudio::StepToward(SmoothedSpace.Enclosure, MeasuredSpace.Enclosure, DeltaTime, Settings.SpaceAttackTime, Settings.SpaceReleaseTime);
-	SmoothedSpace.Size = CrowdAudio::StepToward(SmoothedSpace.Size, MeasuredSpace.Size, DeltaTime, Settings.SpaceReleaseTime, Settings.SpaceAttackTime);
+	SmoothedSpace.Enclosure = CrowdAudio::StepToward(SmoothedSpace.Enclosure, MeasuredSpace.Enclosure, DeltaTime, Tuning.AttackTime, Tuning.ReleaseTime);
+	SmoothedSpace.Size = CrowdAudio::StepToward(SmoothedSpace.Size, MeasuredSpace.Size, DeltaTime, Tuning.ReleaseTime, Tuning.AttackTime);
 }
 
-void UCrowdAudioSubsystem::UpdateSpace(const UCrowdAudioSettings& Settings, float DeltaTime) {
-	if (!Settings.bSpaceReverb) {
+void UCrowdAudioSubsystem::UpdateSpace(const CrowdAudio::FSpaceTuning& Tuning, float DeltaTime) {
+	if (!Tuning.bEnabled) {
 		ResetSpace();
 		return;
 	}
@@ -431,9 +459,15 @@ void UCrowdAudioSubsystem::UpdateSpace(const UCrowdAudioSettings& Settings, floa
 	FVector Listener;
 	if (!GetListenerLocation(Listener)) return;
 
-	TraceProbe(Settings, Listener);
-	SmoothSpace(Settings, DeltaTime);
-	ApplyReverb(CrowdAudio::MapToReverb(SmoothedSpace, MakeSpaceMapping(Settings)));
+	TraceProbe(Tuning, Listener);
+	SmoothSpace(Tuning, DeltaTime);
+	CrowdAudio::FReverbTarget Target{ CrowdAudio::MapToReverb(SmoothedSpace, MakeSpaceMapping(Tuning)) };
+	// Debug override: a fixed reverb whatever the space (still measured, for the readouts)
+	if (SpaceOverride.bForceReverb) {
+		Target.DecayTime = SpaceOverride.ForcedDecay;
+		Target.Wet = SpaceOverride.ForcedWet;
+	}
+	ApplyReverb(Target, Tuning.Gain);
 }
 
 float UCrowdAudioSubsystem::UpdateIntensity(const UCrowdAudioSettings& Settings, float DeltaTime) {
@@ -515,6 +549,6 @@ void UCrowdAudioSubsystem::Tick(float DeltaTime) {
 	const float VoiceGain{ UpdateVoices(Settings, DeltaTime) };
 	const float TargetIntensity{ UpdateIntensity(Settings, DeltaTime) };
 	// Before the ambience, which may stop for silence: the reverb is world-wide and follows the camera regardless
-	UpdateSpace(Settings, DeltaTime);
+	UpdateSpace(GetSpaceTuning(), DeltaTime);
 	UpdateAmbience(Settings, TargetIntensity, VoiceGain);
 }

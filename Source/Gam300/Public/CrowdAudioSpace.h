@@ -37,6 +37,51 @@ namespace CrowdAudio {
 	inline constexpr float ReverbMinWetChange{ 0.01f };
 	inline constexpr float ReverbMinDecayChange{ 0.05f };
 
+	/**
+	 * Reverb level (UReverbEffect::Gain, 0-1) unless overridden: the engine default 0.32 is barely audible on a crowd
+	 * bed; how much of it is heard is then set by the wet level. The audio mixer's reverb reads no other level:
+	 * LateGain is unused and ReflectionsGain only counts with early reflections, which UReverbEffect bypasses.
+	 */
+	inline constexpr float DefaultReverbGain{ 1.f };
+
+	/**
+	 * Everything the space reverb is tuned with, in the units of UCrowdAudioSettings (m, s): taken from the project
+	 * settings, or from the debug override (see FSpaceOverride).
+	 */
+	struct FSpaceTuning {
+		bool bEnabled{};
+		float ProbeRadius{};
+		int32 HorizontalRays{};
+		int32 RaysPerTick{};
+		float SmallSize{};
+		float LargeSize{};
+		float MinDecay{};
+		float MaxDecay{};
+		float MaxWet{};
+		float AttackTime{};
+		float ReleaseTime{};
+		float Gain{};
+	};
+
+	/**
+	 * Runtime debug override from the ImGui Crowd Audio window, for one play session (never saved): replaces the
+	 * project tuning, and can pin the reverb to a fixed decay / wet whatever the space measures.
+	 */
+	struct FSpaceOverride {
+		bool bOverrideTuning{};
+		FSpaceTuning Tuning;
+		bool bForceReverb{};
+		float ForcedDecay{ 2.f };
+		float ForcedWet{ 0.5f };
+	};
+
+	/**
+	 * Tuning brought into the ranges the settings page allows (the ini and the override aren't checked): 1-64 rays
+	 * and 1-65 per frame (64 horizontal plus the one up), probe radius at least 2 m, decays 0.1-20 s, wet and gain
+	 * 0-1, smoothing times not negative. Pairs may still be in either order (see MakeSpaceMapping).
+	 */
+	GAM300_API FSpaceTuning ClampSpaceTuning(const FSpaceTuning& Tuning);
+
 	/** What the rays around the listener found. */
 	struct FSpaceProbe {
 		// Median horizontal distance (cm) to what the rays hit; rays that hit nothing count as the full probe distance.

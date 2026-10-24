@@ -4,11 +4,13 @@
 
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "CrowdAudioSubsystem.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
+#include "HAL/IConsoleManager.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "LayoutEditorSystem.h"
@@ -163,10 +165,14 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	ImGui::Begin("CrowdCrush");
 	ImGui::Text("FPS: %.1f (%.2f ms)", DeltaTime > 0.f ? 1.f / DeltaTime : 0.f, DeltaTime * 1000.f);
 	ImGui::Checkbox("Show ImGui demo window", &bShowDemoWindow);
+	ImGui::Checkbox("Show crowd audio reverb window", &bShowCrowdAudioWindow);
 	ImGui::End();
 
 	if (bShowDemoWindow) {
 		ImGui::ShowDemoWindow(&bShowDemoWindow);
+	}
+	if (bShowCrowdAudioWindow) {
+		DrawCrowdAudioWindow();
 	}
 #endif
 
@@ -434,6 +440,113 @@ void UImGuiSystem::DrawAgentSettingsSection() {
 	if (ImGui::Button("Reset agent settings")) {
 		SettingsSubsystem->ResetSettings();
 	}
+}
+
+void UImGuiSystem::DrawCrowdAudioWindow() {
+#if !UE_BUILD_SHIPPING
+	UCrowdAudioSubsystem* Audio = GetWorld()->GetSubsystem<UCrowdAudioSubsystem>();
+	if (!Audio) {
+		return;
+	}
+
+	ImGui::SetNextWindowSize(ImVec2(400.f, 0.f), ImGuiCond_FirstUseEver);
+	if (!ImGui::Begin("Crowd Audio Reverb", &bShowCrowdAudioWindow)) {
+		ImGui::End();
+		return;
+	}
+
+	// What the probe measures right now and the reverb it gives
+	const CrowdAudio::FSpaceTuning InUse = Audio->GetSpaceTuning();
+	if (InUse.bEnabled) {
+		const CrowdAudio::FSpaceProbe& Measured = Audio->GetMeasuredSpace();
+		const CrowdAudio::FReverbTarget& Applied = Audio->GetAppliedReverb();
+		ImGui::Text("Rays: %d/%d hit, %s%s", Measured.HorizontalHits, InUse.HorizontalRays,
+			Measured.bCeiling ? "ceiling" : "no ceiling", Audio->IsProbingFromFloor() ? ", from the floor below" : "");
+		ImGui::Text("Space: enclosure %.2f, size %.1f m", Audio->GetSpaceEnclosure(), Audio->GetSpaceSize());
+		ImGui::Text("Reverb: decay %.2f s, wet %.2f%s", Applied.DecayTime, Applied.Wet, Audio->IsReverbActive() ? "" : " (not active)");
+	}
+	else {
+		ImGui::TextDisabled("Space reverb is off");
+	}
+
+	// The same as typing crowd.audio.debug 1 in the console
+	if (IConsoleVariable* DebugDraw = IConsoleManager::Get().FindConsoleVariable(TEXT("crowd.audio.debug"))) {
+		bool bDraw = DebugDraw->GetInt() != 0;
+		if (ImGui::Checkbox("Draw probe rays and readouts", &bDraw)) {
+			DebugDraw->Set(bDraw ? 1 : 0, ECVF_SetByConsole);
+		}
+		ImGui::SetItemTooltip("crowd.audio.debug: the rays in the world (green hit, red miss), radii and on-screen readouts.");
+	}
+
+	ImGui::Separator();
+
+	// Edited on a copy and applied in one go, like the agent settings; the subsystem clamps the values
+	CrowdAudio::FSpaceOverride Override = Audio->GetSpaceOverride();
+	bool bChanged = false;
+
+	if (ImGui::Checkbox("Override project settings", &Override.bOverrideTuning)) {
+		bChanged = true;
+		// Start from the values in use, so ticking it changes nothing until a slider moves
+		if (Override.bOverrideTuning) {
+			Override.Tuning = UCrowdAudioSubsystem::GetProjectSpaceTuning();
+		}
+	}
+	ImGui::SetItemTooltip("For this play session only: nothing is saved, and Project Settings -> Crowd Audio -> Space Reverb is unchanged.");
+
+	CrowdAudio::FSpaceTuning& Tuning = Override.Tuning;
+	if (!Override.bOverrideTuning) {
+		// Shown greyed out with the project's values
+		Tuning = UCrowdAudioSubsystem::GetProjectSpaceTuning();
+	}
+	ImGui::BeginDisabled(!Override.bOverrideTuning);
+
+	bChanged |= ImGui::Checkbox("Space reverb on", &Tuning.bEnabled);
+
+	bChanged |= ImGui::SliderFloat("Max wet", &Tuning.MaxWet, 0.f, 1.f, "%.2f");
+	ImGui::SetItemTooltip("Reverb volume with walls all around. Less the fewer sides have walls, none in the open.");
+
+	bChanged |= ImGui::SliderFloat("Reverb gain", &Tuning.Gain, 0.f, 1.f, "%.2f");
+	ImGui::SetItemTooltip("Level of the reverb effect itself (UReverbEffect Gain). Engine default 0.32, ours 1.");
+
+	bChanged |= ImGui::DragFloatRange2("Decay small / big", &Tuning.MinDecay, &Tuning.MaxDecay, 0.05f, 0.1f, 20.f, "%.1f s", "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("Reverb tail of a small room / a big hall.");
+
+	bChanged |= ImGui::DragFloatRange2("Room small / big", &Tuning.SmallSize, &Tuning.LargeSize, 0.1f, 0.5f, 60.f, "%.1f m", "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("Median wall distance at which the room counts as small (shortest tail) / big (longest).\nBoth capped at the probe radius.");
+
+	bChanged |= ImGui::SliderFloat("Attack (going in)", &Tuning.AttackTime, 0.f, 10.f, "%.1f s");
+	ImGui::SetItemTooltip("How slowly the reverb follows going into a more enclosed space. 0 = instant.");
+
+	bChanged |= ImGui::SliderFloat("Release (coming out)", &Tuning.ReleaseTime, 0.f, 10.f, "%.1f s");
+	ImGui::SetItemTooltip("How slowly the reverb follows coming out into a more open space. 0 = instant.");
+
+	bChanged |= ImGui::SliderFloat("Probe radius", &Tuning.ProbeRadius, 2.f, 60.f, "%.0f m");
+	ImGui::SetItemTooltip("Rays longer than this count as hitting nothing.");
+
+	bChanged |= ImGui::SliderInt("Horizontal rays", &Tuning.HorizontalRays, 4, 64);
+	bChanged |= ImGui::SliderInt("Rays per frame", &Tuning.RaysPerTick, 1, 65);
+
+	ImGui::EndDisabled();
+
+	ImGui::Separator();
+
+	bChanged |= ImGui::Checkbox("Force reverb", &Override.bForceReverb);
+	ImGui::SetItemTooltip("Use this decay and wet whatever the space measures (to audition a reverb). The space is still measured.");
+	ImGui::BeginDisabled(!Override.bForceReverb);
+	bChanged |= ImGui::SliderFloat("Forced decay", &Override.ForcedDecay, 0.1f, 20.f, "%.1f s");
+	bChanged |= ImGui::SliderFloat("Forced wet", &Override.ForcedWet, 0.f, 1.f, "%.2f");
+	ImGui::EndDisabled();
+
+	if (bChanged) {
+		Audio->SetSpaceOverride(Override);
+	}
+
+	if (ImGui::Button("Reset to project settings")) {
+		Audio->SetSpaceOverride(CrowdAudio::FSpaceOverride());
+	}
+
+	ImGui::End();
+#endif
 }
 
 void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const {

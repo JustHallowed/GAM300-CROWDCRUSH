@@ -54,6 +54,22 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Crowd Audio")
 	float GetSpaceSize() const { return SmoothedSpace.Size / 100.f; }
 
+	/** The space-reverb tuning from the project settings (Project Settings -> Crowd Audio -> Space Reverb), clamped. */
+	static CrowdAudio::FSpaceTuning GetProjectSpaceTuning();
+	/** The tuning in use: the debug override's if it overrides, otherwise the project's. */
+	CrowdAudio::FSpaceTuning GetSpaceTuning() const;
+
+	/** Debug override for this play session (the ImGui Crowd Audio window). Never saved. */
+	const CrowdAudio::FSpaceOverride& GetSpaceOverride() const { return SpaceOverride; }
+	void SetSpaceOverride(const CrowdAudio::FSpaceOverride& Override);
+
+	/** What the probe rays measured last (unsmoothed), and the reverb last sent to the engine. */
+	const CrowdAudio::FSpaceProbe& GetMeasuredSpace() const { return MeasuredSpace; }
+	const CrowdAudio::FReverbTarget& GetAppliedReverb() const { return AppliedReverb; }
+	bool IsReverbActive() const { return bReverbActive; }
+	/** True if the camera is high above the floor and the rays start from the floor below it instead. */
+	bool IsProbingFromFloor() const { return bProbeFromFloor; }
+
 	/**
 	 * True if UCrowdAudioProcessor should collect voice candidates: discrete voices on and a sound to play. False
 	 * once the voice sounds turned out not to load (missing / not cooked), so agents don't hold silent voices.
@@ -110,9 +126,9 @@ private:
 	 * Traces a few of the rays around the listener, smooths what they found and sets the world's reverb from it. Runs
 	 * even while the crowd is silent: the reverb is world-wide, so it has to follow the camera for every sound.
 	 */
-	void UpdateSpace(const UCrowdAudioSettings& Settings, float DeltaTime);
+	void UpdateSpace(const CrowdAudio::FSpaceTuning& Tuning, float DeltaTime);
 	/** Refreshes some (or, after a reset or a jump of the origin, all) of the probe rays from around Listener. */
-	void TraceProbe(const UCrowdAudioSettings& Settings, const FVector& Listener);
+	void TraceProbe(const CrowdAudio::FSpaceTuning& Tuning, const FVector& Listener);
 	/** Rays ignore the player's pawn and the actors it owns (the gizmo). */
 	FCollisionQueryParams MakeProbeQuery() const;
 	/** Distance (cm) of a ray's hit, CrowdAudio::ProbeNoHit, or CrowdAudio::ProbeStartedInside. */
@@ -120,8 +136,9 @@ private:
 	/** How far below the listener (cm) the floor is, negative if none was found. */
 	float FindFloorDistance(const FVector& Listener, const FCollisionQueryParams& Query) const;
 	/** Moves SmoothedSpace towards MeasuredSpace. */
-	void SmoothSpace(const UCrowdAudioSettings& Settings, float DeltaTime);
-	void ApplyReverb(const CrowdAudio::FReverbTarget& Target);
+	void SmoothSpace(const CrowdAudio::FSpaceTuning& Tuning, float DeltaTime);
+	/** Activates Target with the effect level Gain, unless it was applied recently (CrowdAudio::ShouldApplyReverb). */
+	void ApplyReverb(const CrowdAudio::FReverbTarget& Target, float Gain);
 	void DeactivateReverb();
 	/** Space reverb switched off: the reverb goes, and the next measurement starts from scratch. */
 	void ResetSpace();
@@ -138,7 +155,7 @@ private:
 	/** Acquire / release radii and a marker above every agent with a voice. */
 	void DrawDebugVoices(const UCrowdAudioSettings& Settings, const FVector& Listener) const;
 	/** The space-probe rays from where they were traced. */
-	void DrawDebugSpaceRays(const UCrowdAudioSettings& Settings, const FVector& Listener) const;
+	void DrawDebugSpaceRays(const CrowdAudio::FSpaceTuning& Tuning, const FVector& Listener) const;
 	/** On-screen lines: score / intensity / voices, and the measured space and its reverb. */
 	void DrawDebugReadouts(const UCrowdAudioSettings& Settings) const;
 #endif
@@ -193,7 +210,10 @@ private:
 	int32 ActiveReverbEffect{};
 	bool bReverbActive{};
 	CrowdAudio::FReverbTarget AppliedReverb;
+	float AppliedGain{};
 	float SecondsSinceReverbApplied{};
+
+	CrowdAudio::FSpaceOverride SpaceOverride;
 
 	bool bVoiceAssetsLoaded{};
 	// The "voice sounds failed to load" warning is logged once per world

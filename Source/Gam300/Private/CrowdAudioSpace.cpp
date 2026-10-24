@@ -1,6 +1,22 @@
 #include "CrowdAudioSpace.h"
 
 namespace CrowdAudio {
+	FSpaceTuning ClampSpaceTuning(const FSpaceTuning& Tuning) {
+		FSpaceTuning Clamped{ Tuning };
+		Clamped.HorizontalRays = FMath::Clamp(Tuning.HorizontalRays, 1, 64);
+		Clamped.RaysPerTick = FMath::Clamp(Tuning.RaysPerTick, 1, 65);
+		Clamped.ProbeRadius = FMath::Max(Tuning.ProbeRadius, 2.f);
+		Clamped.SmallSize = FMath::Max(Tuning.SmallSize, 0.f);
+		Clamped.LargeSize = FMath::Max(Tuning.LargeSize, 0.f);
+		Clamped.MinDecay = FMath::Clamp(Tuning.MinDecay, 0.1f, 20.f);
+		Clamped.MaxDecay = FMath::Clamp(Tuning.MaxDecay, 0.1f, 20.f);
+		Clamped.MaxWet = FMath::Clamp(Tuning.MaxWet, 0.f, 1.f);
+		Clamped.AttackTime = FMath::Max(Tuning.AttackTime, 0.f);
+		Clamped.ReleaseTime = FMath::Max(Tuning.ReleaseTime, 0.f);
+		Clamped.Gain = FMath::Clamp(Tuning.Gain, 0.f, 1.f);
+		return Clamped;
+	}
+
 	FVector ProbeDirection(int32 Index, int32 NumHorizontal) {
 		if (NumHorizontal <= 0 || Index >= NumHorizontal) return FVector::UpVector;
 		const float Yaw{ 2.f * UE_PI * Index / NumHorizontal };

@@ -60,7 +60,8 @@ void UCrowdAudioSubsystem::DrawDebug(const UCrowdAudioSettings& Settings) const 
 
 	DrawDebugAmbienceRadii(Settings, Listener);
 	if (WantsDiscreteCandidates()) DrawDebugVoices(Settings, Listener);
-	if (Settings.bSpaceReverb) DrawDebugSpaceRays(Settings, Listener);
+	const CrowdAudio::FSpaceTuning Tuning{ GetSpaceTuning() };
+	if (Tuning.bEnabled) DrawDebugSpaceRays(Tuning, Listener);
 	DrawDebugReadouts(Settings);
 }
 
@@ -88,13 +89,13 @@ void UCrowdAudioSubsystem::DrawDebugVoices(const UCrowdAudioSettings& Settings, 
 	}
 }
 
-void UCrowdAudioSubsystem::DrawDebugSpaceRays(const UCrowdAudioSettings& Settings, const FVector& Listener) const {
+void UCrowdAudioSubsystem::DrawDebugSpaceRays(const CrowdAudio::FSpaceTuning& Tuning, const FVector& Listener) const {
 	if (ProbeDistances.Num() < 2) return;
 	// Green where a ray hit something (with a dot on the hit), red where it reached the probe radius, a short magenta
 	// stub where it started inside geometry (counted as no hit). Traced from ProbeOriginLocation, with a yellow line
 	// down to it when the camera is high above the floor.
 	const int32 NumHorizontal{ ProbeDistances.Num() - 1 };
-	const float MaxDistance{ FMath::Max(Settings.SpaceProbeRadius, 1.f) * 100.f };
+	const float MaxDistance{ Tuning.ProbeRadius * 100.f };
 	if (bProbeFromFloor) DrawDebugLine(GetWorld(), Listener, ProbeOriginLocation, FColor::Yellow, false, -1.f, SDPG_World, 1.f);
 	for (int32 Ray{}; Ray < ProbeDistances.Num(); ++Ray) {
 		const float Distance{ ProbeDistances[Ray] };
@@ -120,7 +121,7 @@ void UCrowdAudioSubsystem::DrawDebugReadouts(const UCrowdAudioSettings& Settings
 			Score, NearScore, Intensity, NearIntensity, Settings.Radius, Settings.NearRadius, *Voices));
 
 	FString Space{ TEXT("Space reverb  off") };
-	if (Settings.bSpaceReverb && ProbeDistances.Num() > 1) {
+	if (GetSpaceTuning().bEnabled && ProbeDistances.Num() > 1) {
 		// The latest measurement (hits, ceiling), then the smoothed space and the reverb last sent to the engine
 		const int32 NumHorizontal{ ProbeDistances.Num() - 1 };
 		const FString CeilingText{ MeasuredSpace.bCeiling
@@ -129,6 +130,9 @@ void UCrowdAudioSubsystem::DrawDebugReadouts(const UCrowdAudioSettings& Settings
 			MeasuredSpace.HorizontalHits, NumHorizontal, *CeilingText, bProbeFromFloor ? TEXT(", probing from the floor below") : TEXT(""),
 			SmoothedSpace.Enclosure, GetSpaceSize(), AppliedReverb.SizeAlpha * 100.f, AppliedReverb.DecayTime, AppliedReverb.Wet);
 	}
+	// So a debug override isn't mistaken for the project tuning
+	if (SpaceOverride.bOverrideTuning) Space += TEXT("  [tuning overridden]");
+	if (SpaceOverride.bForceReverb) Space += TEXT("  [reverb forced]");
 	GEngine->AddOnScreenDebugMessage(SpaceReadoutKey, 0.f, FColor::Cyan, Space);
 }
 #endif

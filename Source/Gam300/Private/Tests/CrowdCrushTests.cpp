@@ -1351,7 +1351,36 @@ bool FCrowdCrushAudioReverbThrottle::RunTest(const FString& Parameters) {
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSmoothing, "CrowdCrush.Audio.Smoothing", CC_TEST_FLAGS)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSpaceTuningClamp, "CrowdCrush.Audio.SpaceTuningClamp", CC_TEST_FLAGS)
+bool FCrowdCrushAudioSpaceTuningClamp::RunTest(const FString& Parameters) {
+	// Values nobody would set on the settings page, as a hand-edited ini or the debug override could give
+	CrowdAudio::FSpaceTuning Bad;
+	Bad.HorizontalRays = -1;
+	Bad.RaysPerTick = 0;
+	Bad.ProbeRadius = 0.f;
+	Bad.MinDecay = 0.f;
+	Bad.MaxDecay = 100.f;
+	Bad.MaxWet = 2.f;
+	Bad.AttackTime = -1.f;
+	Bad.Gain = -0.5f;
+	const CrowdAudio::FSpaceTuning Clamped = CrowdAudio::ClampSpaceTuning(Bad);
+	TestEqual(TEXT("At least one horizontal ray"), Clamped.HorizontalRays, 1);
+	TestEqual(TEXT("At least one ray per frame"), Clamped.RaysPerTick, 1);
+	TestEqual(TEXT("Probe radius at least 2 m"), Clamped.ProbeRadius, 2.f);
+	TestEqual(TEXT("Decay at least 0.1 s"), Clamped.MinDecay, 0.1f);
+	TestEqual(TEXT("Decay at most 20 s"), Clamped.MaxDecay, 20.f);
+	TestEqual(TEXT("Wet at most 1"), Clamped.MaxWet, 1.f);
+	TestEqual(TEXT("Smoothing not negative"), Clamped.AttackTime, 0.f);
+	TestEqual(TEXT("Gain not negative"), Clamped.Gain, 0.f);
+
+	Bad.HorizontalRays = 1000;
+	Bad.RaysPerTick = 1000;
+	TestEqual(TEXT("At most 64 horizontal rays"), CrowdAudio::ClampSpaceTuning(Bad).HorizontalRays, 64);
+	TestEqual(TEXT("At most 65 rays per frame"), CrowdAudio::ClampSpaceTuning(Bad).RaysPerTick, 65);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSmoothing,"CrowdCrush.Audio.Smoothing", CC_TEST_FLAGS)
 bool FCrowdCrushAudioSmoothing::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Zero time constant is instant"), CrowdAudio::StepToward(0.f, 1.f, 0.01f, 0.f, 2.f), 1.f);
 	TestEqual(TEXT("Zero release is instant when falling"), CrowdAudio::StepToward(1.f, 0.f, 0.01f, 2.f, 0.f), 0.f);
