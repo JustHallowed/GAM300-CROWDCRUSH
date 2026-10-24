@@ -19,12 +19,15 @@ protected:
 	// Called when the game starts or when spawned
 	virtual void BeginPlay() override;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Crowd")
+	TObjectPtr<USceneComponent> SceneRoot;
+
 public:	
 	UPROPERTY(EditAnywhere, Category = "Crowd")
 	int32 NumberOfAgents = 1000;
 
 	UPROPERTY(EditAnywhere, Category = "Crowd")
-	float WanderRadius = 2000.f;
+	float Spawn	Radius = 2000.f;
 
 	UPROPERTY(EditAnywhere, Category = "Crowd")
 	//FMassEntityConfig EntityConfig;

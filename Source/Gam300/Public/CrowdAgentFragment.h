@@ -15,8 +15,10 @@ struct GAM300_API FCrowdAgentFragment : public FMassFragment {
 	UPROPERTY()
 	int32 CrowdID{};
 
+	/*
 	UPROPERTY()
-	float WanderRadius{};
+	float SpawnRadius{};
+	*/
 
 	// Index into UCrowdAgentProcessor's waypoint list, INDEX_NONE before the first pick
 	UPROPERTY()
