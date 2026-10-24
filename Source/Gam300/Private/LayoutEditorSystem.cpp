@@ -7,6 +7,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Waypoint.h"
 
@@ -17,6 +18,23 @@ namespace {
 
 	/** BP_CCPawn only activates the transform gizmo on actors with this tag */
 	const FName GizmoSelectableTag(TEXT("Selectable"));
+
+	/**
+	 * Gets an actor class ready to be edited in the game. A throughput gate's plane is hidden and ignores clicks by default:
+	 * show its outline and arrow and let it be clicked. This overrides bShowPlaneInGame on gates placed in the level too.
+	 */
+	void PrepareForEditing(AActor& Actor) {
+		if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
+			Gate->SetShowPlaneInGame(true);
+			Gate->SetClickable(true);
+		}
+	}
+
+	/** How far above Location an actor class's pivot goes so it stands on the floor. Waypoints have their pivot at their feet. */
+	double GetPivotHeight(TSubclassOf<AActor> ActorClass) {
+		const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(ActorClass->GetDefaultObject());
+		return Gate ? Gate->GetPlaneHalfHeight() : 0.0;
+	}
 }
 
 ULayoutEditorSystem::ULayoutEditorSystem() {
@@ -31,7 +49,8 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	AddObjectType(TEXT("Pillar"), CylinderMesh.Object, FVector(0.6, 0.6, 3.0));
 	AddObjectType(TEXT("Barrier"), CubeMesh.Object, FVector(2.0, 0.1, 1.0));
 	AddObjectType(TEXT("Box"), CubeMesh.Object, FVector(1.0, 1.0, 1.0));
-	AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
+	WaypointTypeIndex = AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
+	GateTypeIndex = AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass());
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();
@@ -66,10 +85,14 @@ void ULayoutEditorSystem::OnWorldBeginPlay(UWorld& InWorld) {
 }
 
 void ULayoutEditorSystem::AddLevelActors(const ULevel& Level) {
-	const int32 WaypointTypeIndex = FindObjectType(TEXT("Waypoint"));
 	for (AActor* Actor : Level.Actors) {
-		if (AWaypoint* Waypoint = Cast<AWaypoint>(Actor); IsValid(Waypoint) && FindObject(Waypoint) == INDEX_NONE) {
-			AddObject(Waypoint, WaypointTypeIndex);
+		if (!IsValid(Actor) || FindObject(Actor) != INDEX_NONE) {
+			continue;
+		}
+		if (Actor->IsA<AWaypoint>()) {
+			AddObject(Actor, WaypointTypeIndex);
+		} else if (Actor->IsA<AThroughputTrigger>()) {
+			AddObject(Actor, GateTypeIndex);
 		}
 	}
 
@@ -126,10 +149,12 @@ int32 ULayoutEditorSystem::AddObjectType(const FString& Name, UStaticMesh* Mesh,
 	return TypeIndex;
 }
 
-void ULayoutEditorSystem::AddObjectType(const FString& Name, TSubclassOf<AActor> ActorClass) {
-	FLayoutObjectType& Type = ObjectTypes[AddTypeSlot()];
+int32 ULayoutEditorSystem::AddObjectType(const FString& Name, TSubclassOf<AActor> ActorClass) {
+	const int32 TypeIndex = AddTypeSlot();
+	FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 	Type.Name = Name;
 	Type.ActorClass = ActorClass;
+	return TypeIndex;
 }
 
 int32 ULayoutEditorSystem::AddTypeSlot() {
@@ -177,9 +202,9 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 
 	// Basic shapes have their pivot at the centre, so lift by half the height to stand on Location, otherwise half of its body will be inside the ground.
-	// Actor classes (waypoints) already have their pivot at their feet.
-	const double HalfHeight = Type.Mesh && !Type.ActorClass ? Type.Mesh->GetBounds().BoxExtent.Z * Type.Scale.Z : 0.0;
-	const FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, HalfHeight), Type.Scale);
+	const double PivotHeight = Type.ActorClass ? GetPivotHeight(Type.ActorClass)
+		: Type.Mesh ? Type.Mesh->GetBounds().BoxExtent.Z : 0.0;
+	const FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, PivotHeight * Type.Scale.Z), Type.Scale);
 
 	return SpawnObjectAt(TypeIndex, Transform);
 }
@@ -238,6 +263,8 @@ void ULayoutEditorSystem::AddObject(AActor* Actor, int32 TypeIndex, const FStrin
 	}
 	Actor->OnDestroyed.AddUniqueDynamic(this, &ULayoutEditorSystem::HandleObjectDestroyed);
 
+	PrepareForEditing(*Actor);
+
 	FLayoutObject& Object = Objects.AddDefaulted_GetRef();
 	Object.Actor = Actor;
 	Object.TypeIndex = TypeIndex;
@@ -255,9 +282,13 @@ bool ULayoutEditorSystem::DeleteObject(AActor* Actor) {
 	return true;
 }
 
-void ULayoutEditorSystem::DeleteAllObjects(bool bIncludeWaypoints) {
-	auto ShouldDelete = [this, bIncludeWaypoints](int32 TypeIndex) {
-		return !ObjectTypes[TypeIndex].bLevelObject && (bIncludeWaypoints || !IsWaypointType(TypeIndex));
+void ULayoutEditorSystem::DeleteAllObjects() {
+	DeleteAllObjectsExcept([](int32) { return false; });
+}
+
+void ULayoutEditorSystem::DeleteAllObjectsExcept(TFunctionRef<bool(int32 TypeIndex)> KeepType) {
+	auto ShouldDelete = [this, &KeepType](int32 TypeIndex) {
+		return !ObjectTypes[TypeIndex].bLevelObject && !KeepType(TypeIndex);
 	};
 
 	DestroyObjectsWhere([&ShouldDelete](const FLayoutObject& Object) { return ShouldDelete(Object.TypeIndex); });
@@ -330,6 +361,11 @@ int32 ULayoutEditorSystem::GetWaypointCount() const {
 		Count += IsWaypointType(Object.TypeIndex);
 	}
 	return Count;
+}
+
+bool ULayoutEditorSystem::IsGateType(int32 TypeIndex) const {
+	return ObjectTypes.IsValidIndex(TypeIndex) && ObjectTypes[TypeIndex].ActorClass
+		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<AThroughputTrigger>();
 }
 
 bool ULayoutEditorSystem::DoesSupportWorldType(const EWorldType::Type WorldType) const {

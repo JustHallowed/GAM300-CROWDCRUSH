@@ -7,7 +7,10 @@
 
 class ULayoutEditorSystem;
 
-/** One placed object as stored in a layout file. */
+/**
+ * One placed object as stored in a layout file. Only the type and transform are stored: actor classes (waypoints,
+ * throughput gates) come back with their class defaults, so e.g. a gate's Plane Size set in the level isn't kept.
+ */
 USTRUCT()
 struct FLayoutSaveObject {
 	GENERATED_BODY()
@@ -55,7 +58,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 4;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4: imported models, copied to <name>_Models
+	int32 Version = 5;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4: imported models, copied to <name>_Models. 5: throughput gates
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;

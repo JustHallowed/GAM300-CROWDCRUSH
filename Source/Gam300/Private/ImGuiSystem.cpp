@@ -15,6 +15,7 @@
 #include "LayoutSaveLoad.h"
 #include "Materials/MaterialInterface.h"
 #include "ModelImportSubsystem.h"
+#include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
 
 #include <imgui.h>
@@ -211,9 +212,19 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		return;
 	}
 
+	// Throughput gates can be clicked to select them, but objects are placed through them onto the floor behind
+	TArray<AActor*> IgnoredActors;
+	if (PlacingTypeIndex != INDEX_NONE) {
+		for (const FLayoutObject& Object : Layout.GetObjects()) {
+			if (Layout.IsGateType(Object.TypeIndex)) {
+				IgnoredActors.Add(Object.Actor);
+			}
+		}
+	}
+
 	FVector Location;
 	AActor* HitActor = nullptr;
-	const bool bHit = TraceUnderMouse(Location, HitActor);
+	const bool bHit = TraceUnderMouse(Location, HitActor, IgnoredActors);
 
 	if (PlacingTypeIndex != INDEX_NONE) {
 		const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
@@ -437,6 +448,7 @@ void UImGuiSystem::DrawLayoutEditorWindow(ULayoutEditorSystem& Layout) {
 		ImGui::TextDisabled("Click a placed object in the world to select it.\nThe map's own objects are selected from this list.\nThe Delete key removes the selected object.");
 	}
 
+	DrawThroughputSection(Layout);
 	DrawSaveLoadSection(Layout);
 
 	ImGui::End();
@@ -574,7 +586,7 @@ void UImGuiSystem::UpdateSelectionOutline() {
 	OutlinedActor = Selected;
 }
 
-bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor) const {
+bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, const TArray<AActor*>& IgnoredActors) const {
 	OutActor = nullptr;
 
 	const APlayerController* PlayerController = GetWorld()->GetFirstPlayerController();
@@ -584,8 +596,10 @@ bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor) cons
 		return false;
 	}
 
+	FCollisionQueryParams QueryParams;
+	QueryParams.AddIgnoredActors(IgnoredActors);
 	FHitResult Hit;
-	if (GetWorld()->LineTraceSingleByChannel(Hit, RayOrigin, RayOrigin + RayDirection * TraceDistance, ECC_Visibility)) {
+	if (GetWorld()->LineTraceSingleByChannel(Hit, RayOrigin, RayOrigin + RayDirection * TraceDistance, ECC_Visibility, QueryParams)) {
 		OutLocation = Hit.ImpactPoint;
 		OutActor = Hit.GetActor();
 		return true;
@@ -688,6 +702,72 @@ void UImGuiSystem::DrawRemoveModelPopup(ULayoutEditorSystem& Layout, UModelImpor
 		ImGui::CloseCurrentPopup();
 	}
 	ImGui::EndPopup();
+}
+
+void UImGuiSystem::DrawThroughputSection(const ULayoutEditorSystem& Layout) {
+	if (!ImGui::CollapsingHeader("Throughput", ImGuiTreeNodeFlags_DefaultOpen)) {
+		return;
+	}
+
+	struct FGateRow {
+		const FString* Name;
+		AThroughputTrigger* Gate;
+	};
+	TArray<FGateRow> Rows;
+	for (const FLayoutObject& Object : Layout.GetObjects()) {
+		if (Layout.IsGateType(Object.TypeIndex) && IsValid(Object.Actor)) {
+			Rows.Add({ &Object.Name, CastChecked<AThroughputTrigger>(Object.Actor) });
+		}
+	}
+
+	if (Rows.IsEmpty()) {
+		ImGui::TextDisabled("No throughput gates. Add one across an opening:\nit counts agents walking through along its arrow.");
+		return;
+	}
+
+	TArray<const FString*> RaisedGates;
+	if (ImGui::BeginTable("ThroughputTable", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+		ImGui::TableSetupColumn("Gate");
+		ImGui::TableSetupColumn("Count", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableSetupColumn("Flow", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableHeadersRow();
+
+		for (const FGateRow& Row : Rows) {
+			ImGui::PushID(Row.Gate);
+			ImGui::TableNextRow();
+
+			ImGui::TableNextColumn();
+			if (ImGui::Selectable(TCHAR_TO_UTF8(**Row.Name), SelectedActor.Get() == Row.Gate, ImGuiSelectableFlags_SpanAllColumns)) {
+				SelectWithGizmo(Row.Gate);
+			}
+
+			ImGui::TableNextColumn();
+			ImGui::Text("%d", Row.Gate->GetCount());
+
+			ImGui::TableNextColumn();
+			ImGui::Text("%.1f /min", Row.Gate->GetFlowRate());
+
+			ImGui::PopID();
+
+			// A navmesh query per gate each frame while this section is open: cheap for the handful of gates a station has
+			if (Row.Gate->HasGapUnderneath()) {
+				RaisedGates.Add(Row.Name);
+			}
+		}
+		ImGui::EndTable();
+	}
+
+	// The plane is centred on the gate, so scaling its height with the gizmo lifts its bottom edge off the floor
+	for (const FString* Name : RaisedGates) {
+		ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "%s: bottom is off the floor, it may miss agents.\nMove it down or make it taller.", TCHAR_TO_UTF8(**Name));
+	}
+
+	if (ImGui::Button("Reset counts")) {
+		for (const FGateRow& Row : Rows) {
+			Row.Gate->ResetCounts();
+		}
+	}
+	ImGui::TextDisabled("Only agents walking along the green arrow are counted.\nScale a gate with the gizmo to cover the whole opening.");
 }
 
 void UImGuiSystem::DrawSaveLoadSection(ULayoutEditorSystem& Layout) {

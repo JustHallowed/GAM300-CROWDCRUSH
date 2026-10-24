@@ -24,7 +24,7 @@ struct FLayoutObjectType {
 	UPROPERTY()
 	FVector Scale = FVector::OneVector;
 
-	/** If set, this actor class is spawned instead of a mesh, standing on its pivot (e.g. waypoints). */
+	/** If set, this actor class is spawned instead of a mesh (e.g. waypoints, throughput gates). */
 	UPROPERTY()
 	TSubclassOf<AActor> ActorClass;
 
@@ -119,10 +119,13 @@ public:
 	bool DeleteObject(AActor* Actor);
 
 	/**
-	 * Destroys every placed object, or every one except the waypoints. Names start again from _1 afterwards.
+	 * Destroys every placed object. Names start again from _1 afterwards.
 	 * Level objects (floors, ramps...) are never removed here, only one at a time with DeleteObject.
 	 */
-	void DeleteAllObjects(bool bIncludeWaypoints = true);
+	void DeleteAllObjects();
+
+	/** Like DeleteAllObjects, but keeps the objects of every type KeepType returns true for (e.g. the waypoints). */
+	void DeleteAllObjectsExcept(TFunctionRef<bool(int32 TypeIndex)> KeepType);
 
 	/** Index into GetObjects() for Actor, or INDEX_NONE if it is not a placed object. */
 	int32 FindObject(const AActor* Actor) const;
@@ -145,6 +148,9 @@ public:
 	/** Number of placed waypoints (including the level's own, see OnWorldBeginPlay). */
 	int32 GetWaypointCount() const;
 
+	/** True if objects of this type are throughput gates (AThroughputTrigger) counting the agents walking through them. */
+	bool IsGateType(int32 TypeIndex) const;
+
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
@@ -154,15 +160,18 @@ protected:
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 private:
-	void AddObjectType(const FString& Name, TSubclassOf<AActor> ActorClass);
+	int32 AddObjectType(const FString& Name, TSubclassOf<AActor> ActorClass);
 
 	/** Destroys the placed objects ShouldDestroy returns true for and removes them from Objects. */
 	void DestroyObjectsWhere(TFunctionRef<bool(const FLayoutObject&)> ShouldDestroy);
 
-	/** Tags Actor as selectable, tracks it in Objects and names it, e.g. Wall_3 (or BaseName_3 if BaseName is set). */
+	/**
+	 * Tags Actor as selectable, tracks it in Objects and names it, e.g. Wall_3 (or BaseName_3 if BaseName is set).
+	 * Also makes throughput gates visible and clickable in the game, including ones placed in the level.
+	 */
 	void AddObject(AActor* Actor, int32 TypeIndex, const FString& BaseName = FString());
 
-	/** Adds Level's waypoints and static mesh actors that aren't in the layout yet. */
+	/** Adds Level's waypoints, throughput gates and static mesh actors that aren't in the layout yet. */
 	void AddLevelActors(const ULevel& Level);
 
 	/** World Partition streams parts of the level in and out while playing; keep their objects in the list in step. */
@@ -183,4 +192,6 @@ private:
 	TArray<int32> NextIdPerType;
 
 	int32 LevelObjectTypeIndex = INDEX_NONE;
+	int32 WaypointTypeIndex = INDEX_NONE;
+	int32 GateTypeIndex = INDEX_NONE;
 };

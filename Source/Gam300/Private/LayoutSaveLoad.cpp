@@ -38,7 +38,7 @@ namespace {
 	}
 
 	/** Renames a folder in one step: fails, changing nothing, if To exists or something in From is in use. */
-	bool MoveFolder(const FString& To, const FString& From) {
+	bool RenameFolder(const FString& To, const FString& From) {
 		return IFileManager::Get().Move(*To, *From, /*bReplace*/ false, /*bEvenIfReadOnly*/ false, /*bAttributes*/ false, /*bDoNotRetryOrError*/ true);
 	}
 }
@@ -109,7 +109,7 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 	// one was in place, the .old folder is still the one the layout file uses: put it back.
 	FileManager.DeleteDirectory(*NewModelDir, false, true);
 	if (FileManager.DirectoryExists(*OldModelDir) && !FileManager.DirectoryExists(*ModelDir)) {
-		MoveFolder(ModelDir, OldModelDir);
+		RenameFolder(ModelDir, OldModelDir);
 	}
 	FileManager.DeleteDirectory(*OldModelDir, false, true);
 
@@ -165,7 +165,7 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 	// Set the old model folder aside and put the new one in its place (with no models there's no new one)
 	const FString ModelDirName = FPaths::GetCleanFilename(ModelDir);
 	const bool bHadModelDir = FileManager.DirectoryExists(*ModelDir);
-	if (bHadModelDir && !MoveFolder(OldModelDir, ModelDir)) {
+	if (bHadModelDir && !RenameFolder(OldModelDir, ModelDir)) {
 		// e.g. a file in it is open in another program
 		FileManager.DeleteDirectory(*NewModelDir, false, true);
 		OutMessage = FString::Printf(TEXT("Could not save: %s is in use (close any program using a file in it and save again)"), *ModelDirName);
@@ -173,10 +173,10 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 	}
 	auto RestoreOldModelDir = [&] {
 		if (bHadModelDir) {
-			MoveFolder(ModelDir, OldModelDir);
+			RenameFolder(ModelDir, OldModelDir);
 		}
 	};
-	if (FileManager.DirectoryExists(*NewModelDir) && !MoveFolder(ModelDir, NewModelDir)) {
+	if (FileManager.DirectoryExists(*NewModelDir) && !RenameFolder(ModelDir, NewModelDir)) {
 		RestoreOldModelDir();
 		FileManager.DeleteDirectory(*NewModelDir, false, true);
 		OutMessage = FString::Printf(TEXT("Could not save: couldn't create %s"), *ModelDirName);
@@ -264,9 +264,13 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 		}
 	}
 
-	// Version 1 files were saved before waypoints were part of the layout: keep the current ones instead of leaving none
+	// Files saved before waypoints (version 1) or throughput gates (before version 5) were part of the layout:
+	// keep the current ones instead of leaving none
 	const bool bFileHasWaypoints = SaveFile.Version >= 2;
-	Layout.DeleteAllObjects(bFileHasWaypoints);
+	const bool bFileHasGates = SaveFile.Version >= 5;
+	Layout.DeleteAllObjectsExcept([&Layout, bFileHasWaypoints, bFileHasGates](int32 TypeIndex) {
+		return (!bFileHasWaypoints && Layout.IsWaypointType(TypeIndex)) || (!bFileHasGates && Layout.IsGateType(TypeIndex));
+	});
 
 	// Version 3 files also have the level's own objects. Older files leave them as they are.
 	const bool bFileHasLevelObjects = SaveFile.Version >= 3;

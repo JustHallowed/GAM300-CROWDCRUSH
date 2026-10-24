@@ -54,6 +54,9 @@ private:
 	/** Asks before removing the imported model RemovingTypeIndex, and removes it. */
 	void DrawRemoveModelPopup(ULayoutEditorSystem& Layout, UModelImportSubsystem& ModelImport);
 
+	/** "Throughput" section: count and flow rate of every throughput gate in the layout, and a button to reset them. */
+	void DrawThroughputSection(const ULayoutEditorSystem& Layout);
+
 	/** The Save / Load part of the Layout Editor window. */
 	void DrawSaveLoadSection(ULayoutEditorSystem& Layout);
 
@@ -63,8 +66,8 @@ private:
 	/** Moves the silhouette outline (Custom Depth) to the selected actor when the selection changes. */
 	void UpdateSelectionOutline();
 
-	/** Finds what is under the mouse cursor. Falls back to the ground plane (Z = 0) if nothing is hit. */
-	bool TraceUnderMouse(FVector& OutLocation, AActor*& OutActor) const;
+	/** Finds what is under the mouse cursor, looking through IgnoredActors. Falls back to the ground plane (Z = 0) if nothing is hit. */
+	bool TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, const TArray<AActor*>& IgnoredActors = {}) const;
 
 	/** Selects Actor and moves the transform gizmo onto it (or hides the gizmo when Actor is null). */
 	void SelectWithGizmo(AActor* Actor);
