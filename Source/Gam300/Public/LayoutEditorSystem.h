@@ -72,17 +72,20 @@ public:
 	/** Spawns an object of the given type standing on Location. Returns the new actor, or null on failure. */
 	AActor* SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw = 0.f);
 
-	/** Spawns an object with an exact transform, e.g. when loading a layout. Returns the new actor, or null on failure. */
-	AActor* SpawnObjectAt(int32 TypeIndex, const FTransform& Transform);
+	/**
+	 * Spawns an object with an exact transform, e.g. when loading a layout. Returns the new actor, or null on failure.
+	 * BeforeBeginPlay can set up an actor-class object before its BeginPlay runs (e.g. a crowd spawner's agent count).
+	 */
+	AActor* SpawnObjectAt(int32 TypeIndex, const FTransform& Transform, TFunction<void(AActor&)> BeforeBeginPlay = nullptr);
 
 	/** Destroys a placed object. Returns false if Actor was not placed through this system. */
 	bool DeleteObject(AActor* Actor);
 
 	/**
-	 * Destroys every placed object, optionally keeping the waypoints and/or throughput gates. Names start again from _1 afterwards.
-	 * Level objects (floors, ramps...) are never removed here, only one at a time with DeleteObject.
+	 * Destroys every placed object, optionally keeping the waypoints, throughput gates and/or crowd spawners. Names start again
+	 * from _1 afterwards. Level objects (floors, ramps...) are never removed here, only one at a time with DeleteObject.
 	 */
-	void DeleteAllObjects(bool bIncludeWaypoints = true, bool bIncludeGates = true);
+	void DeleteAllObjects(bool bIncludeWaypoints = true, bool bIncludeGates = true, bool bIncludeSpawners = true);
 
 	/** Index into GetObjects() for Actor, or INDEX_NONE if it is not a placed object. */
 	int32 FindObject(const AActor* Actor) const;
@@ -105,15 +108,24 @@ public:
 	/** True if objects of this type are throughput gates. */
 	bool IsGateType(int32 TypeIndex) const;
 
+	/** True if objects of this type are crowd spawners. */
+	bool IsSpawnerType(int32 TypeIndex) const;
+
 	/** Number of placed waypoints (including the level's own, see OnWorldBeginPlay). */
 	int32 GetWaypointCount() const;
+
+	/**
+	 * Area covered by the station being built: every object except the level's own static meshes (a new map's sky sphere
+	 * or landscape would make it kilometres wide), with crowd spawners' spawn radius. Invalid if nothing is placed.
+	 */
+	FBox GetLayoutBounds() const;
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
-	/** Adds the objects already in the level (waypoints, throughput gates and static meshes) to the layout, so they can be moved, deleted and saved too. */
+	/** Adds the objects already in the level (waypoints, throughput gates, crowd spawners and static meshes) to the layout, so they can be moved, deleted and saved too. */
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 private:
@@ -123,7 +135,7 @@ private:
 	/** Tags Actor as selectable, tracks it in Objects and names it, e.g. Wall_3 (or BaseName_3 if BaseName is set). */
 	void AddObject(AActor* Actor, int32 TypeIndex, const FString& BaseName = FString());
 
-	/** Adds Level's waypoints, throughput gates and static mesh actors that aren't in the layout yet. */
+	/** Adds Level's waypoints, throughput gates, crowd spawners and static mesh actors that aren't in the layout yet. */
 	void AddLevelActors(const ULevel& Level);
 
 	/** World Partition streams parts of the level in and out while playing; keep their objects in the list in step. */
@@ -144,4 +156,7 @@ private:
 	TArray<int32> NextIdPerType;
 
 	int32 LevelObjectTypeIndex = INDEX_NONE;
+
+	/** Set in OnWorldBeginPlay: from then on, levels that stream in are added (see HandleLevelAdded). */
+	bool bAddStreamedLevels = false;
 };

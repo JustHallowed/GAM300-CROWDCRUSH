@@ -83,6 +83,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Heatmap")
 	void SetHeatmapVisible(bool bVisible);
 
+	// Moves and resizes the measured area 
+	void SetArea(const FVector& Center, const FVector& HalfSize);
+
 	// Displayed density (people/m^2) at a world location, 0 if outside the area
 	UFUNCTION(BlueprintPure, Category = "Heatmap")
 	float GetDensityAt(const FVector& WorldLocation) const;

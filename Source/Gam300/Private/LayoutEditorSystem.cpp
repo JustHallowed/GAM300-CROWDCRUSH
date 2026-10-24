@@ -3,6 +3,7 @@
 #include "LayoutEditorSystem.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "CrowdSpawner.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -33,6 +34,7 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
 	// The gate's plane is centred on its pivot, so lift it by half its height to stand it on the floor
 	AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass(), 0.5 * GetDefault<AThroughputTrigger>()->PlaneSize.Y);
+	AddObjectType(TEXT("Crowd Spawner"), ACrowdSpawner::StaticClass());
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();
@@ -59,6 +61,7 @@ void ULayoutEditorSystem::Deinitialize() {
 void ULayoutEditorSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
 
+	bAddStreamedLevels = true;
 	for (const ULevel* Level : InWorld.GetLevels()) {
 		if (Level && Level->bIsVisible) {
 			AddLevelActors(*Level);
@@ -78,6 +81,13 @@ void ULayoutEditorSystem::AddLevelActors(const ULevel& Level) {
 	for (AActor* Actor : Level.Actors) {
 		if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor); IsValid(Gate) && FindObject(Gate) == INDEX_NONE) {
 			AddObject(Gate, GateTypeIndex);
+		}
+	}
+
+	const int32 SpawnerTypeIndex = FindObjectType(TEXT("Crowd Spawner"));
+	for (AActor* Actor : Level.Actors) {
+		if (ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(Actor); IsValid(Spawner) && FindObject(Spawner) == INDEX_NONE) {
+			AddObject(Spawner, SpawnerTypeIndex);
 		}
 	}
 
@@ -101,8 +111,7 @@ void ULayoutEditorSystem::AddLevelActors(const ULevel& Level) {
 }
 
 void ULayoutEditorSystem::HandleLevelAdded(ULevel* Level, UWorld* World) {
-	// Before BeginPlay, OnWorldBeginPlay adds every loaded level at once
-	if (Level && World == GetWorld() && World->HasBegunPlay()) {
+	if (Level && World == GetWorld() && bAddStreamedLevels) {
 		AddLevelActors(*Level);
 	}
 }
@@ -151,7 +160,7 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 	return SpawnObjectAt(TypeIndex, Transform);
 }
 
-AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Transform) {
+AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Transform, TFunction<void(AActor&)> BeforeBeginPlay) {
 	UWorld* World = GetWorld();
 	if (!World || !ObjectTypes.IsValidIndex(TypeIndex)) {
 		return nullptr;
@@ -160,12 +169,15 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 
 	if (Type.ActorClass) {
-		FActorSpawnParameters SpawnParams;
-		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		AActor* Actor = World->SpawnActor<AActor>(Type.ActorClass, Transform, SpawnParams);
+		// Deferred so BeforeBeginPlay runs before BeginPlay (in FinishSpawning)
+		AActor* Actor = World->SpawnActorDeferred<AActor>(Type.ActorClass, Transform, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
 		if (!Actor) {
 			return nullptr;
 		}
+		if (BeforeBeginPlay) {
+			BeforeBeginPlay(*Actor);
+		}
+		Actor->FinishSpawning(Transform);
 		AddObject(Actor, TypeIndex);
 		return Actor;
 	}
@@ -222,11 +234,12 @@ bool ULayoutEditorSystem::DeleteObject(AActor* Actor) {
 	return true;
 }
 
-void ULayoutEditorSystem::DeleteAllObjects(bool bIncludeWaypoints, bool bIncludeGates) {
-	auto ShouldDelete = [this, bIncludeWaypoints, bIncludeGates](int32 TypeIndex) {
+void ULayoutEditorSystem::DeleteAllObjects(bool bIncludeWaypoints, bool bIncludeGates, bool bIncludeSpawners) {
+	auto ShouldDelete = [this, bIncludeWaypoints, bIncludeGates, bIncludeSpawners](int32 TypeIndex) {
 		return !ObjectTypes[TypeIndex].bLevelObject
 			&& (bIncludeWaypoints || !IsWaypointType(TypeIndex))
-			&& (bIncludeGates || !IsGateType(TypeIndex));
+			&& (bIncludeGates || !IsGateType(TypeIndex))
+			&& (bIncludeSpawners || !IsSpawnerType(TypeIndex));
 	};
 
 	for (const FLayoutObject& Object : Objects)
@@ -294,12 +307,38 @@ bool ULayoutEditorSystem::IsGateType(int32 TypeIndex) const {
 		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<AThroughputTrigger>();
 }
 
+bool ULayoutEditorSystem::IsSpawnerType(int32 TypeIndex) const {
+	return ObjectTypes.IsValidIndex(TypeIndex) && ObjectTypes[TypeIndex].ActorClass
+		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<ACrowdSpawner>();
+}
+
 int32 ULayoutEditorSystem::GetWaypointCount() const {
 	int32 Count = 0;
 	for (const FLayoutObject& Object : Objects) {
 		Count += IsWaypointType(Object.TypeIndex);
 	}
 	return Count;
+}
+
+FBox ULayoutEditorSystem::GetLayoutBounds() const {
+	FBox Bounds(ForceInit);
+	for (const FLayoutObject& Object : Objects) {
+		const AActor* Actor = Object.Actor;
+		if (!IsValid(Actor) || Object.TypeIndex == LevelObjectTypeIndex) {
+			continue;
+		}
+
+		FBox ActorBounds = Actor->GetComponentsBoundingBox(true);
+		if (!ActorBounds.IsValid) {
+			ActorBounds = FBox(Actor->GetActorLocation(), Actor->GetActorLocation());
+		}
+		// A spawner puts agents anywhere within its radius
+		if (const ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(Actor)) {
+			ActorBounds = ActorBounds.ExpandBy(FVector(Spawner->WanderRadius, Spawner->WanderRadius, 0.0));
+		}
+		Bounds += ActorBounds;
+	}
+	return Bounds;
 }
 
 bool ULayoutEditorSystem::DoesSupportWorldType(const EWorldType::Type WorldType) const {

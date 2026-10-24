@@ -2,6 +2,7 @@
 
 #include "LayoutSaveLoad.h"
 
+#include "CrowdSpawner.h"
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
 #include "JsonObjectConverter.h"
@@ -62,6 +63,10 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 		if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Object.Actor)) {
 			SaveObject.PlaneSize = Gate->PlaneSize;
 		}
+		if (const ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(Object.Actor)) {
+			SaveObject.NumberOfAgents = Spawner->NumberOfAgents;
+			SaveObject.SpawnRadius = Spawner->WanderRadius;
+		}
 	}
 
 	// Unreal's reflection converts the whole struct to JSON in one call
@@ -104,11 +109,12 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 		return false;
 	}
 
-	// Older files were saved before waypoints (version 1) or gates (versions 1-3) were part of the layout:
-	// keep the current ones instead of leaving none
+	// Older files were saved before waypoints (version 1), gates (versions 1-3) or crowd spawners (versions 1-4) were part
+	// of the layout: keep the current ones instead of leaving none. Deleted spawners take their agents with them.
 	const bool bFileHasWaypoints = SaveFile.Version >= 2;
 	const bool bFileHasGates = SaveFile.Version >= 4;
-	Layout.DeleteAllObjects(bFileHasWaypoints, bFileHasGates);
+	const bool bFileHasSpawners = SaveFile.Version >= 5;
+	Layout.DeleteAllObjects(bFileHasWaypoints, bFileHasGates, bFileHasSpawners);
 
 	// Version 3 files also have the level's own objects. Older files leave them as they are.
 	const bool bFileHasLevelObjects = SaveFile.Version >= 3;
@@ -148,7 +154,17 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 		}
 
 		const int32 TypeIndex = Layout.FindObjectType(SaveObject.Type);
-		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform) : nullptr;
+		// A spawner spawns its agents in BeginPlay, so its settings are set before that
+		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject](AActor& NewActor) {
+			if (ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(&NewActor)) {
+				if (SaveObject.NumberOfAgents >= 0) {
+					Spawner->NumberOfAgents = SaveObject.NumberOfAgents;
+				}
+				if (SaveObject.SpawnRadius >= 0.f) {
+					Spawner->WanderRadius = SaveObject.SpawnRadius;
+				}
+			}
+		}) : nullptr;
 		if (!Actor) {
 			++SkippedCount;
 		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor); Gate && !SaveObject.PlaneSize.IsZero()) {

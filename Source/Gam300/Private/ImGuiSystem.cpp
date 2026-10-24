@@ -5,11 +5,13 @@
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "CrowdSettingsSubsystem.h"
+#include "CrowdSpawner.h"
 #include "CrowdSimulationSubsystem.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/ViewportSplitScreen.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -561,10 +563,12 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 	ImGui::TextDisabled("(?)");
 	ImGui::SetItemTooltip("Click an object in the world or in this list to select it.\nCtrl+click (in the world or the list) to select several.\nThe Delete key removes the selected objects.");
 
-	// A gate's settings are only shown when it is the only object selected
+	// A gate's or spawner's settings are only shown when it is the only object selected
 	if (SelectedActors.Num() == 1) {
 		if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(GetPrimarySelection())) {
 			DrawSelectedGateSettings(*Gate);
+		} else if (ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(GetPrimarySelection())) {
+			DrawSelectedSpawnerSettings(*Spawner);
 		}
 	}
 
@@ -661,6 +665,35 @@ void UImGuiSystem::DrawSelectedGateSettings(AThroughputTrigger& Gate) {
 	ImGui::Separator();
 }
 
+void UImGuiSystem::DrawSelectedSpawnerSettings(ACrowdSpawner& Spawner) {
+	ImGui::SeparatorText("Crowd spawner");
+
+	ImGui::Text("%d agents", Spawner.GetAgentCount());
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Respawn")) {
+		Spawner.Respawn();
+	}
+	ImGui::SetItemTooltip("Removes this spawner's agents and spawns them again around where it is now, within the spawn radius.");
+
+	// Only the number is changed while dragging; agents are added or removed once the field is let go, not every frame
+	ImGui::DragInt("Agents", &Spawner.NumberOfAgents, 1.f, 0, 5000, "%d", ImGuiSliderFlags_AlwaysClamp);
+	if (ImGui::IsItemDeactivatedAfterEdit()) {
+		Spawner.SetNumberOfAgents(Spawner.NumberOfAgents);
+	}
+	ImGui::SetItemTooltip("Drag, or double-click to type. Agents are added or removed when you let go.");
+
+	float RadiusMetres = Spawner.WanderRadius / 100.f;
+	if (ImGui::SliderFloat("Spawn radius", &RadiusMetres, 1.f, 50.f, "%.1f m", ImGuiSliderFlags_AlwaysClamp)) {
+		Spawner.WanderRadius = RadiusMetres * 100.f;
+	}
+	ImGui::SetItemTooltip("Agents start at random walkable spots within this distance (the circle on the floor).\nApplies to agents added from now on: press Respawn to spread out the current ones.");
+
+	if (!Spawner.IsOnNavmesh()) {
+		ImGui::TextColored(WarningColor, "Not on the walkable floor: it can't spawn agents here");
+	}
+	ImGui::Separator();
+}
+
 void UImGuiSystem::DrawPerformanceWindow() {
 	if (!bShowPerformanceWindow) {
 		return;
@@ -741,6 +774,16 @@ void UImGuiSystem::DrawAgentSettingsWindow() {
 		return;
 	}
 
+	// Every spawner's agents, so the cost of adding spawners can be watched
+	int32 AgentCount = 0;
+	int32 SpawnerCount = 0;
+	for (TActorIterator<ACrowdSpawner> It(GetWorld()); It; ++It) {
+		AgentCount += It->GetAgentCount();
+		++SpawnerCount;
+	}
+	ImGui::Text("%d agents from %d spawner%s", AgentCount, SpawnerCount, SpawnerCount == 1 ? "" : "s");
+	ImGui::Separator();
+
 	// Edited on a copy and applied in one go, so the subsystem can keep the values valid (e.g. max wait >= min wait)
 	FCrowdSettings Settings = SettingsSubsystem->GetSettings();
 	bool bChanged = false;
@@ -800,6 +843,32 @@ void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) con
 		const int32 ObjectIndex = Layout.FindObject(Actor);
 		if (ObjectIndex == INDEX_NONE) {
 			continue;
+		}
+
+		// A spawner's agents start within its spawn radius: show it as a circle on the floor
+		if (const ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(Actor)) {
+			constexpr int32 CircleSegments = 64;
+			const FVector Centre = Spawner->GetActorLocation();
+			TArray<ImVec2, TInlineAllocator<CircleSegments + 1>> Points;
+			auto DrawPoints = [&Points, DrawList]() {
+				if (Points.Num() > 1) {
+					DrawList->AddPolyline(Points.GetData(), Points.Num(), HighlightColor, 2.f);
+				}
+				Points.Reset();
+			};
+			for (int32 Segment = 0; Segment <= CircleSegments; ++Segment) {
+				const double Angle = UE_TWO_PI * Segment / CircleSegments;
+				const FVector Point = Centre + Spawner->WanderRadius * FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+				FVector2D ScreenPoint;
+				if (PlayerController->ProjectWorldLocationToScreen(Point, ScreenPoint)) {
+					const FVector2D ImGuiPoint = ViewportScreenPos + ScreenPoint * PixelToImGui;
+					Points.Emplace(float(ImGuiPoint.X), float(ImGuiPoint.Y));
+				} else {
+					// Behind the camera: end the line here and start a new one where the circle comes back into view
+					DrawPoints();
+				}
+			}
+			DrawPoints();
 		}
 
 		FVector Origin;

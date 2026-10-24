@@ -6,6 +6,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "ImGuiSystem.generated.h"
 
+class ACrowdSpawner;
 class AThroughputTrigger;
 class ULayoutEditorSystem;
 class UMaterialInterface;
@@ -65,7 +66,7 @@ private:
 	/** Play / Pause button for the whole simulation (UCrowdSimulationSubsystem), in the menu bar. */
 	void DrawPlayPauseButton();
 
-	/** "Agents" panel: sliders for the live crowd settings (UCrowdSettingsSubsystem). */
+	/** "Agents" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
 	void DrawAgentSettingsWindow();
 
 	/** "Performance" panel: frame rate. */
@@ -80,7 +81,10 @@ private:
 	/** Saves the layout under the name in the Layouts panel. */
 	void SaveLayout(ULayoutEditorSystem& Layout);
 
-	/** Draws each selected object's name above it on screen. The outline itself is drawn by M_SelectionOutline. */
+	/**
+	 * Draws each selected object's name above it on screen, and a selected crowd spawner's spawn radius as a circle.
+	 * The outline itself is drawn by M_SelectionOutline.
+	 */
 	void DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const;
 
 	/** Moves the silhouette outline (Custom Depth) to the selected actors when the selection changes. */
@@ -94,6 +98,9 @@ private:
 
 	/** Count, flow rate, size and direction of the selected throughput gate, in the Objects panel. */
 	void DrawSelectedGateSettings(AThroughputTrigger& Gate);
+
+	/** Agent count, spawn radius and Respawn for the selected crowd spawner, in the Objects panel. */
+	void DrawSelectedSpawnerSettings(ACrowdSpawner& Spawner);
 
 	/** Selects only Actor and moves the transform gizmo onto it (or clears the selection and hides the gizmo when Actor is null). */
 	void SelectWithGizmo(AActor* Actor);
