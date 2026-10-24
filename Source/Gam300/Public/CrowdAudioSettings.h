@@ -159,6 +159,52 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Discrete Voices|Footsteps", meta = (ClampMin = "0.0", Units = "m/s"))
 	float FootstepMinSpeed = 0.3f;
 
+	// Probe the space around the camera with rays (walls, ceiling) and set the reverb from it: a small closed room gets a
+	// short reverb, a big hall a long one, open air almost none. Walls placed in the layout editor count.
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb")
+	bool bSpaceReverb = true;
+
+	// Rays longer than this (m) count as hitting nothing
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "2.0", Units = "m"))
+	float SpaceProbeRadius = 30.f;
+
+	// Rays spread around the horizon (one more goes straight up to find a ceiling)
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "4", ClampMax = "64"))
+	int32 SpaceHorizontalRays = 16;
+
+	// Rays traced per frame (plus a floor check below the camera); the whole fan is refreshed over a few frames to keep
+	// the cost low. At most 65: 64 horizontal rays plus the one up.
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "1", ClampMax = "65"))
+	int32 SpaceRaysPerTick = 4;
+
+	// Median wall distance (m) at or below which the room counts as small (shortest reverb)
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "0.5", Units = "m"))
+	float SpaceSmallSize = 3.f;
+
+	// Median wall distance (m) at or above which the room counts as a big hall (longest reverb). Capped at
+	// SpaceProbeRadius, the furthest a ray can measure.
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "1.0", Units = "m"))
+	float SpaceLargeSize = 20.f;
+
+	// Reverb tail (s) of a small / big room
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "0.1", ClampMax = "20.0", Units = "s"))
+	float SpaceMinDecay = 0.6f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "0.1", ClampMax = "20.0", Units = "s"))
+	float SpaceMaxDecay = 4.f;
+
+	// Reverb volume in a fully enclosed space; less the fewer sides have walls, none in the open
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SpaceMaxWet = 0.5f;
+
+	// Seconds (time constant) for the space to follow a change, going into / out of a more enclosed space.
+	// Slow on purpose, so walking through a door fades the reverb rather than switching it.
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "0.0", Units = "s"))
+	float SpaceAttackTime = 1.f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "0.0", Units = "s"))
+	float SpaceReleaseTime = 2.f;
+
 	/** True if the discrete voices have something to play in the current mode. */
 	bool HasDiscreteSound() const;
 };

@@ -85,6 +85,12 @@ namespace CrowdAudio {
 		return bWanted ? FMath::Min(Gain + Step, 1.f) : FMath::Max(Gain - Step, 0.f);
 	}
 
+	float StepToward(float Current, float Target, float DeltaTime, float Attack, float Release) {
+		const float TimeConstant{ Target > Current ? Attack : Release };
+		if (TimeConstant <= 0.f) return Target;
+		return Current + (Target - Current) * (1.f - FMath::Exp(-DeltaTime / TimeConstant));
+	}
+
 	int32 AdvanceStepPhase(float& Phase, float Speed, float MinSpeed, float Stride, float DeltaTime) {
 		if (Stride <= 0.f || DeltaTime <= 0.f || Speed < MinSpeed || Speed <= 0.f) return 0;
 		// Phase counts strides: the whole part is the steps taken, the fraction carries over, so the cadence follows

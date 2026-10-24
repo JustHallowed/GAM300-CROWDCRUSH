@@ -79,6 +79,12 @@ namespace CrowdAudio {
 	GAM300_API float StepGain(float Gain, bool bWanted, float FadeInTime, float FadeOutTime, float DeltaTime);
 
 	/**
+	 * Exponential smoothing towards Target with separate rise (Attack) and fall (Release) time constants; 0 or less is
+	 * instant. Used for the ambience intensity and the measured space.
+	 */
+	GAM300_API float StepToward(float Current, float Target, float DeltaTime, float Attack, float Release);
+
+	/**
 	 * Footstep cadence from distance walked: Phase advances by Speed * DeltaTime / Stride and every whole stride is
 	 * one step. Returns the number of steps taken this update (more than 1 after a long frame). Below MinSpeed the
 	 * agent counts as standing: no steps and the phase is kept. Speeds and lengths in cm(/s).

@@ -3,13 +3,16 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "CrowdAudioVoices.h"
+#include "CrowdAudioSpace.h"
 #include "CrowdAudioSubsystem.generated.h"
 
 class UAudioComponent;
 class UCrowdAudioSettings;
+class UReverbEffect;
 class USoundAttenuation;
 class USoundBase;
 class USoundConcurrency;
+struct FCollisionQueryParams;
 
 /**
  * Ambient crowd audio: one looping, non-spatial sound whose loudness follows how many Mass agents are near the camera.
@@ -22,6 +25,9 @@ class USoundConcurrency;
  * each voice keeps its agent while it stays among the nearest, fades in and out, and plays either a loop or one
  * footstep per stride walked. The ambience is ducked a little while voices play so the nearest agents aren't
  * heard twice.
+ *
+ * It also probes the space around the camera with rays and sets the world's reverb from it (UpdateSpace): short and
+ * quiet in the open, long and strong in a big enclosed hall. The ambience and voices send fully into it.
  *
  * Not tickable while paused: the game pause stops world time, and the sound pauses with the world.
  */
@@ -39,6 +45,14 @@ public:
 	/** Smoothed intensity currently driving the sound, 0-1. */
 	UFUNCTION(BlueprintPure, Category = "Crowd Audio")
 	float GetIntensity() const { return Intensity; }
+
+	/** Smoothed 0-1: 0 = open air, 1 = walls all around (see CrowdAudio::SummariseProbe). 0 while space reverb is off. */
+	UFUNCTION(BlueprintPure, Category = "Crowd Audio")
+	float GetSpaceEnclosure() const { return SmoothedSpace.Enclosure; }
+
+	/** Smoothed median distance (m) from the listener to the surrounding walls. 0 while space reverb is off. */
+	UFUNCTION(BlueprintPure, Category = "Crowd Audio")
+	float GetSpaceSize() const { return SmoothedSpace.Size / 100.f; }
 
 	/**
 	 * True if UCrowdAudioProcessor should collect voice candidates: discrete voices on and a sound to play. False
@@ -64,7 +78,17 @@ protected:
 	virtual void Deinitialize() override;
 
 private:
+	// Ambience (CrowdAudioSubsystem.cpp)
+
+	/** Smooths Intensity / NearIntensity towards the latest scores. Returns the unsmoothed target intensity. */
+	float UpdateIntensity(const UCrowdAudioSettings& Settings, float DeltaTime);
+	/** Starts, stops and drives the ambience from the intensity, ducked by VoiceGain (see UpdateVoices). */
+	void UpdateAmbience(const UCrowdAudioSettings& Settings, float TargetIntensity, float VoiceGain);
+	/** The 2D ambience component, created on first use; null if the sound didn't load or there is no audio device. */
+	UAudioComponent* GetOrCreateAmbienceComponent(const UCrowdAudioSettings& Settings);
 	void StopSound();
+
+	// Discrete voices (CrowdAudioSubsystem.cpp)
 
 	/**
 	 * Fades, moves and (re)starts the discrete voices. Returns the sum of the gains of the voices actually making
@@ -80,9 +104,43 @@ private:
 	UAudioComponent* GetOrCreateVoiceComponent(int32 Index, USoundBase* Sound, const UCrowdAudioSettings& Settings);
 	void PlayFootstep(CrowdAudio::FVoiceSlot& Slot, UAudioComponent& Component, const UCrowdAudioSettings& Settings);
 
+	// Space reverb (CrowdAudioSubsystem.cpp)
+
+	/**
+	 * Traces a few of the rays around the listener, smooths what they found and sets the world's reverb from it. Runs
+	 * even while the crowd is silent: the reverb is world-wide, so it has to follow the camera for every sound.
+	 */
+	void UpdateSpace(const UCrowdAudioSettings& Settings, float DeltaTime);
+	/** Refreshes some (or, after a reset or a jump of the origin, all) of the probe rays from around Listener. */
+	void TraceProbe(const UCrowdAudioSettings& Settings, const FVector& Listener);
+	/** Rays ignore the player's pawn and the actors it owns (the gizmo). */
+	FCollisionQueryParams MakeProbeQuery() const;
+	/** Distance (cm) of a ray's hit, CrowdAudio::ProbeNoHit, or CrowdAudio::ProbeStartedInside. */
+	float TraceProbeRay(const FVector& Start, const FVector& End, const FCollisionQueryParams& Query) const;
+	/** How far below the listener (cm) the floor is, negative if none was found. */
+	float FindFloorDistance(const FVector& Listener, const FCollisionQueryParams& Query) const;
+	/** Moves SmoothedSpace towards MeasuredSpace. */
+	void SmoothSpace(const UCrowdAudioSettings& Settings, float DeltaTime);
+	void ApplyReverb(const CrowdAudio::FReverbTarget& Target);
+	void DeactivateReverb();
+	/** Space reverb switched off: the reverb goes, and the next measurement starts from scratch. */
+	void ResetSpace();
+	/** Per world, so worlds sharing an audio device (multi-client PIE) don't replace or remove each other's reverb. */
+	FName GetReverbTag() const;
+
 #if !UE_BUILD_SHIPPING
-	/** crowd.audio.debug 1: radius spheres around the camera, voice markers and a score / intensity / voices readout. */
+	// Debug view, console crowd.audio.debug 1 (CrowdAudioSubsystemDebug.cpp)
+
+	/** Draws everything below if the console variable is on. */
 	void DrawDebug(const UCrowdAudioSettings& Settings) const;
+	/** Translucent spheres for the ambience radius and near radius around the listener. */
+	void DrawDebugAmbienceRadii(const UCrowdAudioSettings& Settings, const FVector& Listener) const;
+	/** Acquire / release radii and a marker above every agent with a voice. */
+	void DrawDebugVoices(const UCrowdAudioSettings& Settings, const FVector& Listener) const;
+	/** The space-probe rays from where they were traced. */
+	void DrawDebugSpaceRays(const UCrowdAudioSettings& Settings, const FVector& Listener) const;
+	/** On-screen lines: score / intensity / voices, and the measured space and its reverb. */
+	void DrawDebugReadouts(const UCrowdAudioSettings& Settings) const;
 #endif
 
 	UPROPERTY(Transient)
@@ -112,6 +170,30 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<USoundConcurrency> VoiceConcurrency;
+
+	// Space detection: the latest hit distance (cm, negative = no hit) of each ray of the fan (the last one points up),
+	// refreshed a few rays per frame
+	TArray<float> ProbeDistances;
+	int32 NextProbeRay{};
+	// False until the whole fan has been traced from the current origin: the next update then traces every ray
+	bool bProbeFilled{};
+	// Where the fan was last traced from, and whether that is the floor below a high camera rather than the camera
+	FVector ProbeOriginLocation{ FVector::ZeroVector };
+	bool bProbeFromFloor{};
+	// What the fan measured last, and the smoothed space the reverb follows
+	CrowdAudio::FSpaceProbe MeasuredSpace;
+	CrowdAudio::FSpaceProbe SmoothedSpace;
+	bool bSpaceInitialised{};
+
+	// Two effects used in turn: the engine only re-reads a reverb when it is handed a different object or wet level,
+	// so a decay change on the same object would never be heard. New settings always go into the inactive one.
+	UPROPERTY(Transient)
+	TObjectPtr<UReverbEffect> ReverbEffects[2];
+
+	int32 ActiveReverbEffect{};
+	bool bReverbActive{};
+	CrowdAudio::FReverbTarget AppliedReverb;
+	float SecondsSinceReverbApplied{};
 
 	bool bVoiceAssetsLoaded{};
 	// The "voice sounds failed to load" warning is logged once per world

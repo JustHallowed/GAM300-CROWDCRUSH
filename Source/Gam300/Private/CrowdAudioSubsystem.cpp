@@ -9,53 +9,40 @@
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundConcurrency.h"
-#include "DrawDebugHelpers.h"
-#include "Engine/Engine.h"
+#include "Sound/ReverbEffect.h"
+#include "GameFramework/Pawn.h"
+#include "NavigationSystem.h"
 
 namespace {
 	// Scores (and voice candidates) older than this (s of world time) mean the crowd processor isn't running, e.g. no agents
 	constexpr double StaleScoreTime{ 1.0 };
 
-#if !UE_BUILD_SHIPPING
-	TAutoConsoleVariable<int32> CVarCrowdAudioDebug(
-		TEXT("crowd.audio.debug"), 0,
-		TEXT("1 = draw the crowd audio radii around the camera (ambience and discrete voice acquire / release), a marker on every agent with a voice, and show the current score / intensity / active voices."),
-		ECVF_Default);
+	// Crossfade (s) each time the reverb is (re)activated (when and how often: CrowdAudio::ShouldApplyReverb)
+	constexpr float ReverbFadeTime{ 0.3f };
+	// Reverb level (UReverbEffect::Gain, 0-1): the engine default 0.32 is barely audible on a crowd bed; how much of it
+	// is heard is then set by the wet level (SpaceMaxWet x enclosure). The audio mixer's reverb reads no other level:
+	// LateGain is unused and ReflectionsGain only counts with early reflections, which UReverbEffect bypasses.
+	constexpr float ReverbGain{ 1.f };
+	// How far below the camera (cm) the floor is looked for (see CrowdAudio::ProbeOrigin)
+	constexpr float FloorSearchDistance{ 10000.f };
+	// A probe origin that moved further than this (cm) since the last frame (the camera rose above MaxListenerHeight,
+	// or flew over a step in the floor) gets the whole fan retraced, so the rays aren't from different places
+	constexpr float ProbeOriginJump{ 100.f };
+	// The ray counts the settings page allows; the ini isn't clamped
+	constexpr int32 MaxHorizontalRays{ 64 };
 
-	// DrawDebugHelpers has no solid sphere, so build a UV sphere mesh. The engine's debug mesh material is
-	// probably single sided, so every triangle is added with both windings to be visible from inside the sphere.
-	void DrawTranslucentSphere(const UWorld* World, const FVector& Centre, float Radius, const FColor& Color) {
-		constexpr int32 Rings{ 12 };
-		constexpr int32 Segments{ 24 };
-
-		TArray<FVector> Verts;
-		TArray<int32> Indices;
-		Verts.Reserve((Rings + 1) * (Segments + 1));
-		Indices.Reserve(Rings * Segments * 12);
-
-		for (int32 Ring{}; Ring <= Rings; ++Ring) {
-			const float Phi{ UE_PI * Ring / Rings };
-			for (int32 Segment{}; Segment <= Segments; ++Segment) {
-				const float Theta{ 2.f * UE_PI * Segment / Segments };
-				Verts.Add(Centre + Radius * FVector(FMath::Sin(Phi) * FMath::Cos(Theta), FMath::Sin(Phi) * FMath::Sin(Theta), FMath::Cos(Phi)));
-			}
-		}
-
-		const auto AddTriangle = [&Indices](int32 A, int32 B, int32 C) {
-			Indices.Add(A); Indices.Add(B); Indices.Add(C);
-			Indices.Add(A); Indices.Add(C); Indices.Add(B);
-		};
-		for (int32 Ring{}; Ring < Rings; ++Ring) {
-			for (int32 Segment{}; Segment < Segments; ++Segment) {
-				const int32 A{ Ring * (Segments + 1) + Segment };
-				const int32 B{ A + Segments + 1 };
-				AddTriangle(A, B, A + 1);
-				AddTriangle(A + 1, B, B + 1);
-			}
-		}
-		DrawDebugMesh(World, Verts, Indices, Color, false, -1.f, SDPG_World);
+	CrowdAudio::FSpaceMapping MakeSpaceMapping(const UCrowdAudioSettings& Settings) {
+		return CrowdAudio::MakeSpaceMapping(Settings.SpaceSmallSize, Settings.SpaceLargeSize, Settings.SpaceProbeRadius,
+			Settings.SpaceMinDecay, Settings.SpaceMaxDecay, Settings.SpaceMaxWet);
 	}
-#endif
+
+	// Full send into the world reverb whatever the distance: how much reverb is heard is set by the reverb's own
+	// volume, which follows the space (UCrowdAudioSubsystem::UpdateSpace)
+	void EnableFullReverbSend(FSoundAttenuationSettings& Attenuation) {
+		Attenuation.bEnableReverbSend = true;
+		Attenuation.ReverbSendMethod = EReverbSendMethod::Manual;
+		Attenuation.ManualReverbSendLevel = 1.f;
+	}
 }
 
 bool UCrowdAudioSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const {
@@ -67,6 +54,7 @@ TStatId UCrowdAudioSubsystem::GetStatId() const {
 }
 
 void UCrowdAudioSubsystem::Deinitialize() {
+	DeactivateReverb();
 	StopSound();
 	if (AudioComponent) {
 		AudioComponent->DestroyComponent();
@@ -136,48 +124,6 @@ void UCrowdAudioSubsystem::SubmitDiscreteCandidates(TConstArrayView<CrowdAudio::
 	CrowdAudio::AssignVoices(VoiceSlots, Candidates);
 }
 
-#if !UE_BUILD_SHIPPING
-void UCrowdAudioSubsystem::DrawDebug(const UCrowdAudioSettings& Settings) const {
-	FVector Listener;
-	if (!GetListenerLocation(Listener)) return;
-
-	// Translucent solid sphere (alpha 40 / 255) plus a faint wireframe so the outline reads from outside and inside
-	DrawTranslucentSphere(GetWorld(), Listener, Settings.Radius * 100.f, FColor(0, 255, 255, 40));
-	DrawTranslucentSphere(GetWorld(), Listener, Settings.NearRadius * 100.f, FColor(255, 160, 0, 60));
-	DrawDebugSphere(GetWorld(), Listener, Settings.Radius * 100.f, 24, FColor::Cyan, false, -1.f, SDPG_World, 2.f);
-	DrawDebugSphere(GetWorld(), Listener, Settings.NearRadius * 100.f, 16, FColor::Orange, false, -1.f, SDPG_World, 2.f);
-
-	const bool bVoices{ WantsDiscreteCandidates() };
-	if (bVoices) {
-		// Acquire radius (green) and release radius (dark green), then a marker above every agent with a voice:
-		// bright when fully faded in, dark while fading
-		const float Acquire{ Settings.DiscreteRadius * 100.f };
-		DrawDebugSphere(GetWorld(), Listener, Acquire, 16, FColor::Green, false, -1.f, SDPG_World, 1.f);
-		DrawDebugSphere(GetWorld(), Listener, Acquire * Settings.DiscreteReleaseScale, 16, FColor(0, 110, 0), false, -1.f, SDPG_World, 1.f);
-		for (int32 i{}; i < VoiceSlots.Num(); ++i) {
-			const UAudioComponent* Component{ VoiceComponents.IsValidIndex(i) ? VoiceComponents[i].Get() : nullptr };
-			if (!VoiceSlots[i].Entity.IsSet() || !Component) continue;
-			const FColor Color{ FMath::Lerp(FLinearColor(0.05f, 0.05f, 0.05f), FLinearColor::Green, VoiceSlots[i].Gain).ToFColor(true) };
-			const FVector Location{ Component->GetComponentLocation() };
-			DrawDebugLine(GetWorld(), Location, Location + FVector(0., 0., 200.), Color, false, -1.f, SDPG_World, 2.f);
-			DrawDebugSphere(GetWorld(), Location + FVector(0., 0., 200.), 15.f, 8, Color, false, -1.f, SDPG_World, 2.f);
-		}
-	}
-
-	if (GEngine) {
-		const FString Voices{ bVoices ? FString::Printf(TEXT("  voices %d/%d"), GetNumActiveVoices(), VoiceSlots.Num()) : FString() };
-		// Fixed key: the message is replaced every frame instead of stacking up
-		GEngine->AddOnScreenDebugMessage(uint64(0xC20D0A), 0.f, FColor::Cyan,
-			FString::Printf(TEXT("Crowd audio  score %.1f (near %.1f)  intensity %.2f (near %.2f)  radius %.0f m / near %.0f m%s"),
-				Score, NearScore, Intensity, NearIntensity, Settings.Radius, Settings.NearRadius, *Voices));
-	}
-}
-#endif
-
-void UCrowdAudioSubsystem::StopSound() {
-	if (AudioComponent && AudioComponent->IsPlaying()) AudioComponent->Stop();
-}
-
 void UCrowdAudioSubsystem::ResizeVoicePool(int32 NumVoices) {
 	NumVoices = FMath::Max(NumVoices, 0);
 	if (VoiceSlots.Num() == NumVoices && VoiceComponents.Num() == NumVoices) return;
@@ -235,6 +181,7 @@ UAudioComponent* UCrowdAudioSubsystem::GetOrCreateVoiceComponent(int32 Index, US
 		Attenuation.FalloffDistance = FMath::Max(Settings.DiscreteRadius * Settings.DiscreteReleaseScale * 100.f - 100.f, 100.f);
 		Attenuation.NonSpatializedRadiusStart = 150.f;
 		Attenuation.NonSpatializedRadiusEnd = 50.f;
+		EnableFullReverbSend(Attenuation);
 		Component->bOverrideAttenuation = true;
 	}
 	VoiceComponents[Index] = Component;
@@ -348,55 +295,226 @@ float UCrowdAudioSubsystem::UpdateVoices(const UCrowdAudioSettings& Settings, fl
 	return GainSum;
 }
 
+FName UCrowdAudioSubsystem::GetReverbTag() const {
+	return FName(TEXT("CrowdAudioSpace"), GetWorld() ? int32(GetWorld()->GetUniqueID()) : 0);
+}
+
+void UCrowdAudioSubsystem::DeactivateReverb() {
+	if (!bReverbActive) return;
+	bReverbActive = false;
+	if (GetWorld()) UGameplayStatics::DeactivateReverbEffect(GetWorld(), GetReverbTag());
+}
+
+void UCrowdAudioSubsystem::ResetSpace() {
+	DeactivateReverb();
+	// Outside DeactivateReverb's early return: also reset when nothing was active yet (no listener, switched off and on
+	// before the first application)
+	ProbeDistances.Reset();
+	NextProbeRay = 0;
+	bProbeFilled = false;
+	bProbeFromFloor = false;
+	MeasuredSpace = SmoothedSpace = CrowdAudio::FSpaceProbe{};
+	bSpaceInitialised = false;
+}
+
+void UCrowdAudioSubsystem::ApplyReverb(const CrowdAudio::FReverbTarget& Target) {
+	if (!CrowdAudio::ShouldApplyReverb(bReverbActive, SecondsSinceReverbApplied, AppliedReverb, Target)) return;
+
+	// The inactive one of the two effects: the engine reads (copies) a reverb's settings only when it is handed a
+	// different object, so new settings go into the other one. Made in code, so nothing has to be cooked for the .exe.
+	ActiveReverbEffect = 1 - ActiveReverbEffect;
+	TObjectPtr<UReverbEffect>& Effect{ ReverbEffects[ActiveReverbEffect] };
+	if (!Effect) {
+		// Outer is the transient package, not this subsystem: the audio device keeps a reference to the last reverb until
+		// its next update, which would keep the old world alive past a map change (reported as a leaked world)
+		Effect = NewObject<UReverbEffect>(GetTransientPackage(), NAME_None, RF_Transient);
+		Effect->Gain = ReverbGain;
+	}
+	// Only the tail changes; sweeping the delay lines during every crossfade could be heard
+	Effect->DecayTime = Target.DecayTime;
+	// Priority 1: wins over an AudioVolume reverb of a lower priority (default 0); a volume of priority 1 or more overrides it
+	UGameplayStatics::ActivateReverbEffect(GetWorld(), Effect, GetReverbTag(), 1.f, Target.Wet, ReverbFadeTime);
+	UE_LOG(LogTemp, Verbose, TEXT("CrowdAudioSubsystem: space enclosure %.2f size %.1f m -> reverb decay %.2f s wet %.2f"),
+		SmoothedSpace.Enclosure, GetSpaceSize(), Target.DecayTime, Target.Wet);
+
+	bReverbActive = true;
+	AppliedReverb = Target;
+	SecondsSinceReverbApplied = 0.f;
+}
+
+float UCrowdAudioSubsystem::FindFloorDistance(const FVector& Listener, const FCollisionQueryParams& Query) const {
+	// The walkable floor from the navmesh first: a trace from a camera above the station often lands on top of a wall
+	// or barrier, and the rays from 1.7 m above that would pass over every other wall (open air). The nearest navmesh
+	// in a tall box can also be above the camera (a floor overhead); that, or no navmesh, falls back to the trace.
+	if (const UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) }) {
+		FNavLocation Floor;
+		if (NavSys->ProjectPointToNavigation(Listener, Floor, FVector(50.f, 50.f, FloorSearchDistance)) && Floor.Location.Z <= Listener.Z) {
+			return float(Listener.Z - Floor.Location.Z);
+		}
+	}
+	FHitResult Hit;
+	if (!GetWorld()->LineTraceSingleByChannel(Hit, Listener, Listener - FVector(0., 0., FloorSearchDistance), ECC_Visibility, Query)
+		|| Hit.bStartPenetrating) {
+		return -1.f;
+	}
+	return Hit.Distance;
+}
+
+FCollisionQueryParams UCrowdAudioSubsystem::MakeProbeQuery() const {
+	// The player's pawn is at the listener and would block the rays, and so would the gizmo it owns. Mass agents have no
+	// collision, and the throughput planes and their proxies ignore Visibility, so the crowd itself is never hit.
+	FCollisionQueryParams Query{ SCENE_QUERY_STAT(CrowdAudioSpace), false };
+	if (const APlayerController* Controller{ GetWorld()->GetFirstPlayerController() }) {
+		if (const APawn* Pawn{ Controller->GetPawn() }) {
+			Query.AddIgnoredActor(Pawn);
+			Query.AddIgnoredActors(Pawn->Children);
+		}
+	}
+	return Query;
+}
+
+float UCrowdAudioSubsystem::TraceProbeRay(const FVector& Start, const FVector& End, const FCollisionQueryParams& Query) const {
+	FHitResult Hit;
+	if (!GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Query)) return CrowdAudio::ProbeNoHit;
+	return Hit.bStartPenetrating ? CrowdAudio::ProbeStartedInside : Hit.Distance;
+}
+
+void UCrowdAudioSubsystem::TraceProbe(const UCrowdAudioSettings& Settings, const FVector& Listener) {
+	const int32 NumHorizontal{ FMath::Clamp(Settings.SpaceHorizontalRays, 1, MaxHorizontalRays) };
+	const int32 NumRays{ NumHorizontal + 1 };
+	const float MaxDistance{ FMath::Max(Settings.SpaceProbeRadius, 1.f) * 100.f };
+	if (ProbeDistances.Num() != NumRays) {
+		// Only the ray buffer starts over; the smoothed space carries on, so changing the ray count doesn't jump
+		ProbeDistances.Init(CrowdAudio::ProbeNoHit, NumRays);
+		NextProbeRay = 0;
+		bProbeFilled = false;
+	}
+
+	const FCollisionQueryParams Query{ MakeProbeQuery() };
+	const FVector Origin{ CrowdAudio::ProbeOrigin(Listener, FindFloorDistance(Listener, Query)) };
+	if (FVector::DistSquared(Origin, ProbeOriginLocation) > FMath::Square(ProbeOriginJump)) bProbeFilled = false;
+	ProbeOriginLocation = Origin;
+	bProbeFromFloor = !Origin.Equals(Listener);
+
+	// The whole fan the first time (and after a jump), then a few rays per frame
+	const int32 NumTraces{ bProbeFilled ? FMath::Clamp(Settings.SpaceRaysPerTick, 1, NumRays) : NumRays };
+	for (int32 i{}; i < NumTraces; ++i) {
+		const int32 Ray{ NextProbeRay };
+		NextProbeRay = (NextProbeRay + 1) % NumRays;
+		ProbeDistances[Ray] = TraceProbeRay(Origin, Origin + CrowdAudio::ProbeDirection(Ray, NumHorizontal) * MaxDistance, Query);
+	}
+	bProbeFilled = true;
+
+	MeasuredSpace = CrowdAudio::SummariseProbe(
+		TConstArrayView<float>(ProbeDistances).Left(NumHorizontal), ProbeDistances[NumHorizontal], MaxDistance);
+}
+
+void UCrowdAudioSubsystem::SmoothSpace(const UCrowdAudioSettings& Settings, float DeltaTime) {
+	if (!bSpaceInitialised) {
+		bSpaceInitialised = true;
+		SmoothedSpace = MeasuredSpace;
+		return;
+	}
+	// Attack is for going into a more enclosed space, release for coming out. Enclosure rises going in, but the size
+	// falls (smaller room than outside), so the size gets the two the other way round; otherwise leaving a room the
+	// size would grow fast while the enclosure falls slowly, briefly sounding like a big hall.
+	SmoothedSpace.Enclosure = CrowdAudio::StepToward(SmoothedSpace.Enclosure, MeasuredSpace.Enclosure, DeltaTime, Settings.SpaceAttackTime, Settings.SpaceReleaseTime);
+	SmoothedSpace.Size = CrowdAudio::StepToward(SmoothedSpace.Size, MeasuredSpace.Size, DeltaTime, Settings.SpaceReleaseTime, Settings.SpaceAttackTime);
+}
+
+void UCrowdAudioSubsystem::UpdateSpace(const UCrowdAudioSettings& Settings, float DeltaTime) {
+	if (!Settings.bSpaceReverb) {
+		ResetSpace();
+		return;
+	}
+	SecondsSinceReverbApplied += DeltaTime;
+	FVector Listener;
+	if (!GetListenerLocation(Listener)) return;
+
+	TraceProbe(Settings, Listener);
+	SmoothSpace(Settings, DeltaTime);
+	ApplyReverb(CrowdAudio::MapToReverb(SmoothedSpace, MakeSpaceMapping(Settings)));
+}
+
+float UCrowdAudioSubsystem::UpdateIntensity(const UCrowdAudioSettings& Settings, float DeltaTime) {
+	const bool bFresh{ GetWorld()->GetTimeSeconds() - LastScoreTime < StaleScoreTime };
+	const auto Normalise = [&Settings](float InScore, float ScoreForFull) {
+		return FMath::Pow(FMath::Clamp(InScore / ScoreForFull, 0.f, 1.f), Settings.IntensityExponent);
+	};
+	const float TargetIntensity{ bFresh ? Normalise(Score, Settings.ScoreForFull) : 0.f };
+	const float TargetNear{ bFresh ? Normalise(NearScore, Settings.NearScoreForFull) : 0.f };
+
+	// Fast rise, slow fall, so the sound doesn't jump when the camera flies around or agents walk past
+	Intensity = CrowdAudio::StepToward(Intensity, TargetIntensity, DeltaTime, Settings.AttackTime, Settings.ReleaseTime);
+	NearIntensity = CrowdAudio::StepToward(NearIntensity, TargetNear, DeltaTime, Settings.AttackTime, Settings.ReleaseTime);
+	return TargetIntensity;
+}
+
+UAudioComponent* UCrowdAudioSubsystem::GetOrCreateAmbienceComponent(const UCrowdAudioSettings& Settings) {
+	if (AudioComponent) return AudioComponent;
+	USoundBase* Sound{ Settings.AmbienceSound.LoadSynchronous() };
+	if (!Sound) return nullptr;
+	// Non-spatial 2D sound that is not destroyed when it stops, so it can be restarted
+	AudioComponent = UGameplayStatics::CreateSound2D(GetWorld(), Sound, 0.f, 1.f, 0.f, nullptr, false, false);
+	if (!AudioComponent) return nullptr;
+	// A 2D sound with no attenuation sends only its sound class's Default2DReverbSendAmount (0 by default) to the
+	// reverb. Attenuation that neither attenuates nor spatialises keeps it 2D but gives it the full reverb send;
+	// bAllowSpatialization has to be on, otherwise the component ignores its attenuation altogether.
+	FSoundAttenuationSettings& Attenuation{ AudioComponent->AttenuationOverrides };
+	Attenuation.bAttenuate = false;
+	Attenuation.bSpatialize = false;
+	EnableFullReverbSend(Attenuation);
+	AudioComponent->bOverrideAttenuation = true;
+	AudioComponent->bAllowSpatialization = true;
+	return AudioComponent;
+}
+
+void UCrowdAudioSubsystem::StopSound() {
+	if (AudioComponent && AudioComponent->IsPlaying()) AudioComponent->Stop();
+}
+
+void UCrowdAudioSubsystem::UpdateAmbience(const UCrowdAudioSettings& Settings, float TargetIntensity, float VoiceGain) {
+	if (Intensity < Settings.SilenceThreshold && TargetIntensity < Settings.SilenceThreshold) {
+		StopSound();
+		return;
+	}
+	UAudioComponent* Component{ GetOrCreateAmbienceComponent(Settings) };
+	if (!Component) return;
+
+	// The nearest agents are also in the score, so the ambience dips a little in proportion to how many voices play.
+	// VoiceGain / pool size is the audible fraction of the pool (0-1), so AmbienceDuck is the dip with every voice at full gain.
+	const float Duck{ VoiceSlots.IsEmpty() ? 0.f : Settings.AmbienceDuck * VoiceGain / VoiceSlots.Num() };
+
+	static const FName IntensityParam{ TEXT("Intensity") };
+	static const FName NearIntensityParam{ TEXT("NearIntensity") };
+	static const FName SpaceEnclosureParam{ TEXT("SpaceEnclosure") };
+	static const FName SpaceSizeParam{ TEXT("SpaceSize") };
+	Component->SetFloatParameter(IntensityParam, Intensity);
+	Component->SetFloatParameter(NearIntensityParam, NearIntensity);
+	// For a MetaSound that wants to shape the sound by the space too (the reverb itself is set by UpdateSpace)
+	Component->SetFloatParameter(SpaceEnclosureParam, GetSpaceEnclosure());
+	Component->SetFloatParameter(SpaceSizeParam, GetSpaceSize());
+	Component->SetVolumeMultiplier(Settings.MasterVolume * (Settings.bScaleVolumeWithIntensity ? Intensity : 1.f) * (1.f - Duck));
+	if (!Component->IsPlaying()) Component->Play();
+}
+
 void UCrowdAudioSubsystem::Tick(float DeltaTime) {
-	const UCrowdAudioSettings* Settings{ UCrowdAudioSettings::Get() };
-	if (!Settings->bEnabled) {
+	const UCrowdAudioSettings& Settings{ *UCrowdAudioSettings::Get() };
+	if (!Settings.bEnabled) {
 		Intensity = NearIntensity = 0.f;
 		StopSound();
 		StopVoices();
+		ResetSpace();
 		return;
 	}
 
 #if !UE_BUILD_SHIPPING
-	if (CVarCrowdAudioDebug.GetValueOnGameThread() != 0) DrawDebug(*Settings);
+	DrawDebug(Settings);
 #endif
 
-	const float VoiceGain{ UpdateVoices(*Settings, DeltaTime) };
-
-	const bool bFresh{ GetWorld()->GetTimeSeconds() - LastScoreTime < StaleScoreTime };
-	const auto Normalise = [Settings](float InScore, float ScoreForFull) {
-		return FMath::Pow(FMath::Clamp(InScore / ScoreForFull, 0.f, 1.f), Settings->IntensityExponent);
-	};
-	const float TargetIntensity{ bFresh ? Normalise(Score, Settings->ScoreForFull) : 0.f };
-	const float TargetNear{ bFresh ? Normalise(NearScore, Settings->NearScoreForFull) : 0.f };
-
-	// Fast rise, slow fall, so the sound doesn't jump when the camera flies around or agents walk past
-	const auto Follow = [Settings, DeltaTime](float Current, float Target) {
-		const float TimeConstant{ Target > Current ? Settings->AttackTime : Settings->ReleaseTime };
-		return Current + (Target - Current) * (1.f - FMath::Exp(-DeltaTime / TimeConstant));
-	};
-	Intensity = Follow(Intensity, TargetIntensity);
-	NearIntensity = Follow(NearIntensity, TargetNear);
-
-	if (Intensity < Settings->SilenceThreshold && TargetIntensity < Settings->SilenceThreshold) {
-		StopSound();
-		return;
-	}
-
-	if (!AudioComponent) {
-		USoundBase* Sound{ Settings->AmbienceSound.LoadSynchronous() };
-		if (!Sound) return;
-		// Non-spatial 2D sound that is not destroyed when it stops, so it can be restarted
-		AudioComponent = UGameplayStatics::CreateSound2D(GetWorld(), Sound, 0.f, 1.f, 0.f, nullptr, false, false);
-		if (!AudioComponent) return;
-	}
-
-	// The nearest agents are also in the score, so the ambience dips a little in proportion to how many voices play.
-	// VoiceGain / pool size is the audible fraction of the pool (0-1), so AmbienceDuck is the dip with every voice at full gain.
-	const float Duck{ VoiceSlots.IsEmpty() ? 0.f : Settings->AmbienceDuck * VoiceGain / VoiceSlots.Num() };
-
-	AudioComponent->SetFloatParameter(TEXT("Intensity"), Intensity);
-	AudioComponent->SetFloatParameter(TEXT("NearIntensity"), NearIntensity);
-	AudioComponent->SetVolumeMultiplier(Settings->MasterVolume * (Settings->bScaleVolumeWithIntensity ? Intensity : 1.f) * (1.f - Duck));
-	if (!AudioComponent->IsPlaying()) AudioComponent->Play();
+	const float VoiceGain{ UpdateVoices(Settings, DeltaTime) };
+	const float TargetIntensity{ UpdateIntensity(Settings, DeltaTime) };
+	// Before the ambience, which may stop for silence: the reverb is world-wide and follows the camera regardless
+	UpdateSpace(Settings, DeltaTime);
+	UpdateAmbience(Settings, TargetIntensity, VoiceGain);
 }
