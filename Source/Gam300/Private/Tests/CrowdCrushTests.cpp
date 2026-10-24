@@ -597,10 +597,11 @@ bool FCrowdCrushLayoutImportedModels::RunTest(const FString& Parameters) {
 	if (!TestTrue(TEXT("Load: ") + Message, bLoaded)) return false;
 	if (!TestEqual(TEXT("Both objects back"), Layout->GetObjects().Num(), 2)) return false;
 	const int32 LoadedType = Layout->GetObjects()[0].TypeIndex;
+	// The re-import usually takes over the removed model's palette slot, so it may have the same index as before
 	if (ModelImport->IsImportedType(LoadedType)) {
-		TestTypes.Add(LoadedType);
+		TestTypes.AddUnique(LoadedType);
 	}
-	TestTrue(TEXT("Objects use the re-imported model"), ModelImport->IsImportedType(LoadedType) && LoadedType != Type);
+	TestTrue(TEXT("Objects use the re-imported model"), ModelImport->IsImportedType(LoadedType));
 	TestTrue(TEXT("Same model"), ModelImport->GetModelHash(LoadedType) == Hash);
 	TestTrue(TEXT("Message says the model was added: ") + Message, Message.Contains(TEXT("added to the palette from the layout")));
 
