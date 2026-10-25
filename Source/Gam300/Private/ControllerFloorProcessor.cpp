@@ -2,11 +2,13 @@
 
 #include "ControllerFloorProcessor.h"
 #include "WaypointHandlerSubsystem.h"
+#include "CrowdSettingsSubsystem.h"
 #include "ControllerStorageFragment.h"
 #include "ControllerIndexFragment.h"
 #include "ControllerFloorFragment.h"
 #include "CrowdAgentFragment.h"
 #include "MassCommonFragments.h"
+
 
 UControllerFloorProcessor::UControllerFloorProcessor() {
 }
@@ -69,6 +71,8 @@ void UControllerFloorProcessor::UpdateAllAgents(FMassEntityManager& entityManage
 		auto entityHandles{ context.GetEntities() };
 		int32 numEntities{ context.GetNumEntities() };
 
+		const FCrowdSettings& settings{ UCrowdSettingsSubsystem::Get(world) };
+
 		for (int32 i{}; i < numEntities; ++i) {
 
 			FMassMoveTargetFragment& moveFrag = moveTargets[i];
@@ -79,7 +83,7 @@ void UControllerFloorProcessor::UpdateAllAgents(FMassEntityManager& entityManage
 
 					bool bPathFound{ RequestPath(*world, *navSys,
 						transforms[i].GetTransform().GetLocation(), crowdFragments[i].Destination,
-						radii[i].Radius, heights[i].Height, 150.f, 
+						radii[i].Radius, heights[i].Height, settings.WalkingSpeed * 100.f, 
 						cachedPaths[i], shortPaths[i], moveTargets[i])};
 
 					if (bPathFound)
