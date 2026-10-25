@@ -8,7 +8,7 @@
 #include "StructUtils/InstancedStruct.h"
 #include "MassEntityTypes.h"
 #include "MassEntityConfigAsset.h"
-#include "BaseControllerFragment.h"
+#include "ControllerBaseFragment.h"
 #include "SpawnerWaypoint.generated.h"
 
 UENUM()
@@ -24,7 +24,7 @@ struct FControllerEntry
     GENERATED_BODY()
 
     UPROPERTY(EditAnywhere, Category = "Controller", meta = (ExcludeBaseStruct))
-    TInstancedStruct<FBaseControllerFragment> Fragment;
+    TInstancedStruct<FControllerBaseFragment> Fragment;
 
 	UPROPERTY(EditAnywhere, Category = "Controller")
 	TSubclassOf<ABaseWaypoint> ActorClass;

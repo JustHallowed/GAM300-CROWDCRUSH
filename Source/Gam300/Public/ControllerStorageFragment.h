@@ -2,10 +2,13 @@
 
 #include "CoreMinimal.h"
 #include "MassEntityTypes.h"
+#include "SpawnerWaypoint.h"
 #include "ControllerStorageFragment.generated.h"
 
 USTRUCT()
-struct FControllerStorageFragment : public FMassFragment
+struct FControllerStorageFragment : public FMassConstSharedFragment
 {
 	GENERATED_BODY()
+
+	TArray<FControllerEntry> ControllerList;
 };

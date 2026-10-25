@@ -4,6 +4,7 @@
 
 #include <string>
 #include "CoreMinimal.h"
+#include "Mass/EntityHandle.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "WaypointHandlerSubsystem.generated.h"
 
@@ -18,94 +19,91 @@ public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
-	template<typename WaypointType>
-	std::string RegisterWaypoint(AActor* waypoint, const std::string& name) {
-		FString tname = ANSI_TO_TCHAR(typeid(WaypointType).name());
-		auto& map = waypointStore.FindOrAdd(tname);
-		if (name.empty()) {
-			int size = map.Num();
-			map.Add(tname + TEXT("_") + FString::FromInt(size), waypoint);
-			UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *tname, *(tname + TEXT("_") + FString::FromInt(size)));
-			return std::string(typeid(WaypointType).name()) + "_" + std::to_string(size);
-		}
-		else {
-			map.Add(ANSI_TO_TCHAR(name.c_str()), waypoint);
-			UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *tname, ANSI_TO_TCHAR(name.c_str()));
-			return name;
-		}
+	static FString GetTypeKey(const UClass* waypointClass) {
+		return waypointClass->GetPathName();
+	}
 
+
+	FString RegisterWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& name) {
+		const FString typeKey{ GetTypeKey(waypointClass) };
+		auto& map{ waypointStore.FindOrAdd(typeKey) };
+
+		const FString finalName{ name.IsEmpty() ? waypointClass->GetName() + TEXT("_") + FString::FromInt(map.Num()) : name };
+		map.Add(finalName, waypoint);
+
+		UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *typeKey, *finalName);
+		return finalName;
 	}
 
 	template<typename WaypointType>
 	FString RegisterWaypoint(AActor* waypoint, const FString& name) {
-		FString tname = ANSI_TO_TCHAR(typeid(WaypointType).name());
-		auto& map = waypointStore.FindOrAdd(tname);
-
-		if (name.IsEmpty()) {
-			int size = map.Num();
-			map.Add(tname + TEXT("_") + FString::FromInt(size), waypoint);
-			UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *tname, *(tname + TEXT("_") + FString::FromInt(size)));
-			return tname + TEXT("_") + FString::FromInt(size);
-		}
-		else {
-			map.Add(name, waypoint);
-			UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *tname, *name);
-			return name;
-		}
+		return RegisterWaypoint(WaypointType::StaticClass(), waypoint, name);
 	}
 
-	template<typename WaypointType>
-	void DeregisterWaypoint(const std::string& name) {
-		waypointStore.FindOrAdd(ANSI_TO_TCHAR(typeid(WaypointType).name())).Remove(ANSI_TO_TCHAR(name.c_str()));
-		UE_LOG(LogCore, Display, TEXT("Removed waypoint of type: %s, name: %s"), ANSI_TO_TCHAR(typeid(WaypointType).name()), ANSI_TO_TCHAR(name.c_str()));
+	void DeregisterWaypoint(const UClass* waypointClass, const FString& name) {
+		waypointStore.FindChecked(GetTypeKey(waypointClass)).Remove(name);
+		UE_LOG(LogCore, Display, TEXT("Removed waypoint of type: %s, name: %s"), *GetTypeKey(waypointClass), *name);
 	}
 
 	template<typename WaypointType>
 	void DeregisterWaypoint(const FString& name) {
-		waypointStore.FindOrAdd(ANSI_TO_TCHAR(typeid(WaypointType).name())).Remove(name);
-		UE_LOG(LogCore, Display, TEXT("Removed waypoint of type: %s, name: %s"), ANSI_TO_TCHAR(typeid(WaypointType).name()), *name);
+		DeregisterWaypoint(WaypointType::StaticClass(), name);
+	}
+
+
+	AActor* GetWaypointByName(const UClass* waypointClass, const FString& name) const {
+		return waypointStore.FindChecked(GetTypeKey(waypointClass)).FindChecked(name);
 	}
 
 	template <typename WaypointType>
-	const TMap<std::string, AActor*>& GetWaypointsOfType() {
-		return waypointStore.Find(ANSI_TO_TCHAR(typeid(WaypointType).name()));
+	AActor* GetWaypointByName(const FString& name) const {
+		return GetWaypointByName(WaypointType::StaticClass(), name);
+	}
+
+	const TMap<FString, AActor*>& GetWaypointsOfType(const UClass* waypointClass) const {
+		return waypointStore.FindChecked(GetTypeKey(waypointClass));
 	}
 
 	template <typename WaypointType>
-	const TMap<std::string, AActor*>& GetWaypointsOfSet(const std::string& setName) {
-		return setStore.Find(ANSI_TO_TCHAR((setName + typeid(WaypointType).name()).c_str()));
+	const TMap<FString, AActor*>& GetWaypointsOfType() const {
+		return GetWaypointsOfType(WaypointType::StaticClass());
+	}
+
+	const TArray<AActor*>& GetWaypointsOfSet(const UClass* waypointClass, const FString& setName) const {
+		return setStore.FindChecked(setName + GetTypeKey(waypointClass));
 	}
 
 	template <typename WaypointType>
-	const TMap<std::string, AActor*>& GetWaypointsOfSet(const FString& setName) {
-		return setStore.Find(setName + ANSI_TO_TCHAR(typeid(WaypointType).name()));
+	const TArray<AActor*>& GetWaypointsOfSet(const FString& setName) const {
+		return GetWaypointsOfSet(WaypointType::StaticClass(), setName);
 	}
 
-	template <typename WaypointType>
-	void CreateWaypointSet(const std::string& setName, const TArray<FString>& nameList) {
-		auto& map = setStore.FindOrAdd(ANSI_TO_TCHAR((setName + typeid(WaypointType).name()).c_str()));
-		map->Empty(nameList.Num());
+	void CreateWaypointSet(const UClass* waypointClass, const FString& setName, const TArray<FString>& nameList) {
+		const TMap<FString, AActor*>& source{ waypointStore.FindChecked(GetTypeKey(waypointClass)) };
 
-		for (FString& name : nameList) {
-			map->Add(name, waypointStore.Find(ANSI_TO_TCHAR(typeid(WaypointType).name()))->Find(name));
+		TArray<AActor*>& set{ setStore.FindOrAdd(setName + GetTypeKey(waypointClass)) };
+		set.Empty(nameList.Num());
+
+		for (const FString& name : nameList) {
+			set.Add(source.FindChecked(name));
 		}
 	}
 
 	template <typename WaypointType>
 	void CreateWaypointSet(const FString& setName, const TArray<FString>& nameList) {
-		auto& map = setStore.FindOrAdd(setName + ANSI_TO_TCHAR(typeid(WaypointType).name()));
-		map->Empty(nameList.Num());
-
-		for (FString& name : nameList) {
-			map->Add(name, waypointStore.Find(ANSI_TO_TCHAR(typeid(WaypointType).name()))->Find(name));
-		}
+		CreateWaypointSet(WaypointType::StaticClass(), setName, nameList);
 	}
 
+	void MovedWaypoint(AActor* waypoint);
+	void AddAgentToWaypoint(AActor* waypoint, FMassEntityHandle agent);
+	void RemoveAgentFromWaypoint(AActor* waypoint, FMassEntityHandle agent);
+
 private:
-	//   type          name     pointr
+	//   class path    name     pointer
 	TMap<FString, TMap<FString, AActor*>> waypointStore;
 
-	//   type + setname     waypoint names
-	TMap<FString, TMap<FString, AActor*>> setStore;
+	//   set name        pointer
+	TMap<FString, TArray<AActor*>> setStore;
 
+	TMap<AActor*, TArray<FMassEntityHandle>> agentStore;
 };

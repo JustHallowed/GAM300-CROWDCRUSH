@@ -11,6 +11,7 @@
 #include "MassNavigationFragments.h"
 #include "NavigationSystem.h"
 #include "ControllerStorageFragment.h"
+#include "CrowdAgentFragment.h"
 #include "WaypointHandlerSubsystem.h"
 
 // Sets default values
@@ -78,6 +79,8 @@ void ASpawnerWaypoint::SpawnAgent()
 
 	if (!entityConfig) return;
 
+	if (controllers.IsEmpty() || !controllers[0].Fragment.IsValid()) return;  // shouldnt be needed by right
+
 	const FMassEntityTemplate& entityTemplate{ entityConfig->GetOrCreateEntityTemplate(*world) };
 
 	TArray<FMassEntityHandle> entities;
@@ -85,15 +88,29 @@ void ASpawnerWaypoint::SpawnAgent()
 	spawnerSubsystem->SpawnEntities(entityTemplate, batchCount, entities);
 
 	FMassEntityManager& entityManager{ spawnerSubsystem->GetEntityManagerChecked() };
-	entityManager.AddElementToEntities(entities, FControllerStorageFragment::StaticStruct());
 
-	UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(world) };
+	// Add the first controller into the entity
+	entityManager.AddElementToEntities(entities, controllers[0].Fragment.GetScriptStruct());
 
-	for (int32 i{}; i < entities.Num(); ++i) {
-		FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, entities[i]) };
+	FControllerStorageFragment controllerStorage; controllerStorage.ControllerList = controllers;
+	FConstSharedStruct shared{ entityManager.GetOrCreateConstSharedFragment(controllerStorage) };
+	for (FMassEntityHandle handle : entities) {
+		entityManager.AddConstSharedFragmentToEntity(handle, shared);
+	}
+
+	
+	for (FMassEntityHandle handle : entities) {
+		FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, handle) };
 		if (!entityView.IsValid()) continue;
 
 		FTransformFragment& transform{ entityView.GetFragmentData<FTransformFragment>() };
+		FMassMoveTargetFragment& moveTarget{ entityView.GetFragmentData<FMassMoveTargetFragment>() };
+
 		transform.GetMutableTransform().SetLocation(GetActorLocation());
+
+		// Be stationary on spawn
+		moveTarget.Center = GetActorLocation();
+		moveTarget.DistanceToGoal = 0.f;
+		moveTarget.CreateNewAction(EMassMovementAction::Stand, *world);
 	}
 }

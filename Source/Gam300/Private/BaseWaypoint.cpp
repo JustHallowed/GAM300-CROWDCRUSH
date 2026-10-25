@@ -24,15 +24,3 @@ void ABaseWaypoint::Tick(float DeltaTime)
 	Super::Tick(DeltaTime);
 
 }
-
-void ABaseWaypoint::AddCallbackOnMove(callbackFunction func){
-	callbackStore.Add(func);
-}
-
-void ABaseWaypoint::RemoveCallbackOnMove(callbackFunction func){
-	callbackStore.Remove(func);
-}
-
-void ABaseWaypoint::OnMove() {
-	for (callbackFunction func : callbackStore) func();
-}

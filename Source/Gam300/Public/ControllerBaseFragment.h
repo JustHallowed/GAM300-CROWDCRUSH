@@ -2,10 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "MassEntityTypes.h"
-#include "BaseControllerFragment.generated.h"
+#include "ControllerBaseFragment.generated.h"
 
 USTRUCT()
-struct FBaseControllerFragment : public FMassFragment
+struct FControllerBaseFragment : public FMassFragment
 {
 	GENERATED_BODY()
 };
