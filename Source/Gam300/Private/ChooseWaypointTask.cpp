@@ -28,13 +28,6 @@ EStateTreeRunStatus FChooseWaypointTask::EnterState(FStateTreeExecutionContext& 
 	}
 	if (!bFound) return EStateTreeRunStatus::Failed;
 
-	// Per-agent arrival scatter, so agents don't stack on the exact same point
-	const float ArrivalSpread{ UCrowdSettingsSubsystem::Get(World).ArrivalSpread * 100.f };
-	FNavLocation Spot;
-	if (ArrivalSpread > 0.f && NavSys->GetRandomReachablePointInRadius(Destination.Location, ArrivalSpread, Spot)) {
-		Destination = Spot;
-	}
-
 	Data.Destination.EndOfPathPosition = Destination.Location;
-	return EStateTreeRunStatus::Running;
+	return EStateTreeRunStatus::Succeeded;
 }

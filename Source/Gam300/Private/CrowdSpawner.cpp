@@ -67,7 +67,7 @@ void ACrowdSpawner::SpawnPending() {
 
 void ACrowdSpawner::SpawnAgents(int32 Count) {
 	UWorld* World{ GetWorld() };
-	if (!World || bSpawned || SpawnRadius < 0.f) return;	
+	if (!World || Count <= 0 || SpawnRadius < 0.f) return;	
 
 	UMassSpawnerSubsystem* SpawnerSubsystem{ World->GetSubsystem<UMassSpawnerSubsystem>() };
 
