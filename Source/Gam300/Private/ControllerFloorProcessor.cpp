@@ -5,6 +5,8 @@
 #include "ControllerStorageFragment.h"
 #include "ControllerIndexFragment.h"
 #include "ControllerFloorFragment.h"
+#include "CrowdAgentFragment.h"
+#include "MassCommonFragments.h"
 
 UControllerFloorProcessor::UControllerFloorProcessor() {
 }
@@ -33,7 +35,8 @@ void UControllerFloorProcessor::RegisterStationaryAgents(FMassEntityManager& ent
 
 		auto moveTargets{ context.GetMutableFragmentView<FMassMoveTargetFragment>() };
 		auto controllerIndex{ context.GetMutableFragmentView<FControllerIndexFragment>() };
-		auto controllerStorage{ context.GetConstSharedFragment<FControllerStorageFragment>() };
+		auto& controllerStorage{ context.GetConstSharedFragment<FControllerStorageFragment>() };
+		auto crowdFragments{ context.GetMutableFragmentView<FCrowdAgentFragment>() };
 		auto entityHandles{ context.GetEntities() };
 		int32 numEntities{ context.GetNumEntities() };
 
@@ -44,14 +47,89 @@ void UControllerFloorProcessor::RegisterStationaryAgents(FMassEntityManager& ent
 				if (moveFrag.DistanceToGoal == 0.f) {
 					AActor* destination = waypoint->ChooseRandomWaypoint(controllerStorage.ControllerList[controllerIndex[i].Index]);
 					waypoint->AddAgentToWaypoint(destination, entityHandles[i]);
+					crowdFragments[i].Destination = destination->GetActorLocation();
 				}
 			} 
 		}
 		});
 }
 
-void UControllerFloorProcessor::UpdateAllAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
+void UControllerFloorProcessor::UpdateAllAgents(FMassEntityManager& entityManager, FMassExecutionContext& context, UWorld* world, UNavigationSystemV1* navSys) {
+	entityQuery.ForEachEntityChunk(context, [&](FMassExecutionContext& context) {
+
+		auto radii{ context.GetFragmentView<FAgentRadiusFragment>() };
+		auto heights{ context.GetFragmentView<FAgentHeightFragment>() };
+		auto moveTargets{ context.GetMutableFragmentView<FMassMoveTargetFragment>() };
+		auto cachedPaths{ context.GetMutableFragmentView<FMassNavMeshCachedPathFragment>() };
+		auto shortPaths{ context.GetMutableFragmentView<FMassNavMeshShortPathFragment>() };
+		auto controllerIndex{ context.GetMutableFragmentView<FControllerIndexFragment>() };
+		auto crowdFragments{ context.GetMutableFragmentView<FCrowdAgentFragment>() };
+		auto transforms{ context.GetFragmentView<FTransformFragment>() };
+		auto& controllerStorage{ context.GetConstSharedFragment<FControllerStorageFragment>() };
+		auto entityHandles{ context.GetEntities() };
+		int32 numEntities{ context.GetNumEntities() };
+
+		for (int32 i{}; i < numEntities; ++i) {
+
+			FMassMoveTargetFragment& moveFrag = moveTargets[i];
+
+			// If no route/waypoint relocated, requestpath again
+			if (moveFrag.GetCurrentAction() == EMassMovementAction::Stand) {
+				if (moveFrag.DistanceToGoal == 0.f || moveFrag.DistanceToGoal == -1.f) {
+
+					bool bPathFound{ RequestPath(*world, *navSys,
+						transforms[i].GetTransform().GetLocation(), crowdFragments[i].Destination,
+						radii[i].Radius, heights[i].Height, 150.f, 
+						cachedPaths[i], shortPaths[i], moveTargets[i])};
+
+					if (bPathFound)
+						crowdFragments[i].bMovingToWaypoint = true;
+					continue;
+				}
+			}
+
+			// Else, do normal pathfinding algorithm
+			if (crowdFragments[i].bMovingToWaypoint) {
+				if (!shortPaths[i].IsDone()) continue;
+
+				if (shortPaths[i].bPartialResult) {
+					ContinuePath(radii[i].Radius, cachedPaths[i], shortPaths[i]);
+					continue;
+				}
+
+				// It's done moving, mark this fragment for deletion
+				controllerIndex[i].bDone = true;
+			}
+			
+
+		}
+		});
+
 }
 
-void UControllerFloorProcessor::DeregisterFinishedAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
+void UControllerFloorProcessor::DeregisterFinishedAgents(FMassEntityManager& entityManager, FMassExecutionContext& context, UWorld*, UNavigationSystemV1*) {
+
+	entityQuery.ForEachEntityChunk(context, [&](FMassExecutionContext& context) {
+
+		auto controllerIndex{ context.GetMutableFragmentView<FControllerIndexFragment>() };
+		auto& controllerStorage{ context.GetConstSharedFragment<FControllerStorageFragment>() };
+		auto entityHandles{ context.GetEntities() };
+		int32 numEntities{ context.GetNumEntities() };
+
+		for (int32 i{}; i < numEntities; ++i) {
+			if (controllerIndex[i].bDone) {
+
+				controllerIndex[i].bDone = false;
+				controllerIndex[i].Index++;
+
+				context.Defer().RemoveFragment<FControllerFloorFragment>(entityHandles[i]);
+				context.Defer().PushCommand<FMassDeferredAddCommand>([entityHandle = entityHandles[i], scriptStruct = controllerStorage.ControllerList[controllerIndex[i].Index].Fragment.GetScriptStruct()](FMassEntityManager& entityManager) {
+					entityManager.AddFragmentToEntity(entityHandle, scriptStruct);
+					});
+
+
+
+			}
+		}
+		});
 }

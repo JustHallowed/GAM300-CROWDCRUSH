@@ -24,10 +24,12 @@ void UControllerLoopProcessor::Execute(FMassEntityManager& entityManager, FMassE
 }
 
 void UControllerLoopProcessor::RegisterStationaryAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
+	/*Intentionally empty*/
 }
 
 void UControllerLoopProcessor::UpdateAllAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
 }
 
 void UControllerLoopProcessor::DeregisterFinishedAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
+	/*Intentionally empty*/
 }

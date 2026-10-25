@@ -91,8 +91,8 @@ void ASpawnerWaypoint::SpawnAgent()
 	FMassEntityManager& entityManager{ spawnerSubsystem->GetEntityManagerChecked() };
 
 	// Add the first controller into the entity
-	entityManager.AddElementToEntities(entities, controllers[0].Fragment.GetScriptStruct());
-	entityManager.AddElementToEntities(entities, FControllerIndexFragment::StaticStruct());
+	entityManager.BatchAddElementToEntities(entities, controllers[0].Fragment.GetScriptStruct());
+	entityManager.BatchAddElementToEntities(entities, FControllerIndexFragment::StaticStruct());
 
 	FControllerStorageFragment controllerStorage; controllerStorage.ControllerList = controllers;
 	FConstSharedStruct shared{ entityManager.GetOrCreateConstSharedFragment(controllerStorage) };

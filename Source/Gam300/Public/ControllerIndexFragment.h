@@ -12,4 +12,7 @@ struct FControllerIndexFragment : public FMassFragment
 	// Position of the entity's current controller within the shared controller sequence
 	UPROPERTY()
 	int32 Index = 0;
+
+	UPROPERTY()
+	bool bDone = false;
 };

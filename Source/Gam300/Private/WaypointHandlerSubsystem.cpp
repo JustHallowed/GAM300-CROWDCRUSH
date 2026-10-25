@@ -5,6 +5,7 @@
 #include "MassSpawnerSubsystem.h"
 #include "MassNavigationFragments.h"
 #include "WaypointHandlerSubsystem.h"
+#include "CrowdAgentFragment.h"
 
 void UWaypointHandlerSubsystem::Initialize(FSubsystemCollectionBase& ) {
 	UE_LOG(LogCore, Display, TEXT("Waypoint Handler Initialized"))
@@ -26,8 +27,9 @@ void UWaypointHandlerSubsystem::MovedWaypoint(AActor* waypoint) {
 			if (!entityView.IsValid()) continue;
 
 			FMassMoveTargetFragment& moveTarget{ entityView.GetFragmentData<FMassMoveTargetFragment>() };
+			FCrowdAgentFragment& crowdFragment{ entityView.GetFragmentData<FCrowdAgentFragment>() };
 
-			moveTarget.Center = waypoint->GetActorLocation();
+			crowdFragment.Destination = waypoint->GetActorLocation();
 			moveTarget.DistanceToGoal = -1.f;
 			moveTarget.CreateNewAction(EMassMovementAction::Stand, *world);
 		}
