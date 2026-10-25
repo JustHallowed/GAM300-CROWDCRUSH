@@ -11,8 +11,10 @@
 #include "NavigationSystem.h"
 
 // Sets default values
-ACrowdSpawner::ACrowdSpawner()
-{
+ACrowdSpawner::ACrowdSpawner() {
+	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
+	SetRootComponent(SceneRoot);
+
  	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
 	PrimaryActorTick.bCanEverTick = false;
 }
@@ -44,27 +46,37 @@ void ACrowdSpawner::HandleNavigationGenerationFinished(ANavigationData* NavData)
 }
 
 void ACrowdSpawner::SpawnCrowd() {
-	UWorld* World{ GetWorld() };
-
-	if (!World || bSpawned) return;
+	if (bSpawned) return;
+	SpawnAgents(NumberOfAgents);
 	bSpawned = true;
+}
+
+void ACrowdSpawner::NotifyAgentDespawned() {
+	++PendingRespawns;
+	if (bRespawnQueued) return;
+	bRespawnQueued = true;
+	GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ACrowdSpawner::SpawnPending);
+}
+
+void ACrowdSpawner::SpawnPending() {
+	bRespawnQueued = false;
+	const int32 Count{ PendingRespawns };
+	PendingRespawns = 0;
+	SpawnAgents(Count);
+}
+
+void ACrowdSpawner::SpawnAgents(int32 Count) {
+	UWorld* World{ GetWorld() };
+	if (!World || Count <= 0 || SpawnRadius < 0.f) return;	
 
 	UMassSpawnerSubsystem* SpawnerSubsystem{ World->GetSubsystem<UMassSpawnerSubsystem>() };
 
-	if (!SpawnerSubsystem) return;
+	if (!SpawnerSubsystem) { UE_LOG(LogTemp, Error, TEXT("CrowdSpawner: Missing Mass SpawnerSubsystem")); return; }
+	if (!EntityConfig) { UE_LOG(LogTemp, Error, TEXT("CrowdSpawner: Missing EntityConfig")); return; }
 
-	if (!EntityConfig) return;
-
-	const FMassEntityTemplate& EntityTemplate{ EntityConfig->GetOrCreateEntityTemplate(*World) };
-
-	TArray<FMassEntityHandle> Entities;
-
-	SpawnerSubsystem->SpawnEntities(EntityTemplate, NumberOfAgents, Entities);
-
-	FMassEntityManager& EntityManager{ SpawnerSubsystem->GetEntityManagerChecked() };
-
-	const FVector SpawnOrigin{ GetActorLocation() };
 	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
+	
+	const FVector SpawnOrigin{ GetActorLocation() };
 
 	// Spawn only where agents can walk to from the spawner, so none start on a disconnected
 	// navmesh island (e.g. ground enclosed inside a platform mesh)
@@ -74,26 +86,28 @@ void ACrowdSpawner::SpawnCrowd() {
 		UE_LOG(LogTemp, Warning, TEXT("CrowdSpawner: %s is not near the navmesh, agents may spawn off it"), *GetActorNameOrLabel());
 	}
 
-	for (int32 i{}; i < Entities.Num(); ++i) {
-		FMassEntityView EntityView{ FMassEntityView::TryMakeView(EntityManager, Entities[i]) };
+	const FMassEntityTemplate& EntityTemplate{ EntityConfig->GetOrCreateEntityTemplate(*World) };
+
+	TArray<FMassEntityHandle> Entities;
+	SpawnerSubsystem->SpawnEntities(EntityTemplate, Count, Entities);
+
+	FMassEntityManager& EntityManager{ SpawnerSubsystem->GetEntityManagerChecked() };
+	for (const FMassEntityHandle& Entity : Entities) {
+		FMassEntityView EntityView{ FMassEntityView::TryMakeView(EntityManager, Entity) };
 		if (!EntityView.IsValid()) continue;
 
 		FCrowdAgentFragment& Crowd{ EntityView.GetFragmentData<FCrowdAgentFragment>() };
 		FTransformFragment& Transform{ EntityView.GetFragmentData<FTransformFragment>() };
 		FMassMoveTargetFragment& MoveTarget{ EntityView.GetFragmentData<FMassMoveTargetFragment>() };
+		
+		// Init per-agent data
+		Crowd.CrowdID = NextCrowdID++;
+		Crowd.Spawner = this;
 
-		Crowd.CrowdID = i;
-		Crowd.SpawnOrigin = SpawnOrigin;
-		Crowd.WanderRadius = WanderRadius;
-
-		// Stagger the first waypoint pick so agents don't all set off on the same frame.
-		// UCrowdAgentProcessor handles all movement from here.
-		Crowd.IdleTimeLeft = FMath::FRandRange(0.f, 1.f);
-
-		// Agents have to start on the navmesh or pathfinding fails
-		FVector Location{ SpawnOrigin + FVector(FMath::FRandRange(-WanderRadius, WanderRadius), FMath::FRandRange(-WanderRadius, WanderRadius), 0.f) };
 		FNavLocation Projected;
-		if (bHasNavOrigin && NavSys->GetRandomReachablePointInRadius(NavOrigin.Location, WanderRadius, Projected)) {
+		FVector Location{ NavOrigin.Location };
+
+		if (NavSys->GetRandomReachablePointInRadius(NavOrigin.Location, SpawnRadius, Projected)) {
 			Location = Projected.Location;
 		}
 		Transform.GetMutableTransform().SetLocation(Location);
