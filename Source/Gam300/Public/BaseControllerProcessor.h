@@ -4,7 +4,15 @@
 
 #include "CoreMinimal.h"
 #include "MassProcessor.h"
+#include "MassCommonTypes.h" 
 #include "MassEntityQuery.h"
+#include "Engine/World.h"                    
+#include "NavigationSystem.h"                
+#include "NavigationData.h"                  
+#include "NavCorridor.h"                     
+#include "MassNavigationFragments.h"         
+#include "MassNavMeshNavigationFragments.h"
+#include "MassExecutionContext.h"
 #include "BaseControllerProcessor.generated.h"
 
 class ANavigationData;
@@ -31,9 +39,9 @@ public:
 	static void ContinuePath(float AgentRadius, float LaneOffset, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath);
 
 protected:
-	virtual void RegisterStationaryAgents() {};
-	virtual void UpdateAllAgents() {};
-	virtual void DeregisterFinishedAgents() {};
+	virtual void RegisterStationaryAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {};
+	virtual void UpdateAllAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {};
+	virtual void DeregisterFinishedAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {};
 
 	FMassEntityQuery entityQuery;
 };

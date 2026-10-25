@@ -13,16 +13,21 @@ void UControllerQueueProcessor::ConfigureQueries(const TSharedRef<FMassEntityMan
 }
 
 void UControllerQueueProcessor::Execute(FMassEntityManager& entityManager, FMassExecutionContext& context) {
-	RegisterStationaryAgents();
-	UpdateAllAgents();
-	DeregisterFinishedAgents();
+	UWorld* world{ context.GetWorld() };
+	UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(world) };
+	if (!world || !navSys) return;
+
+
+	RegisterStationaryAgents(entityManager, context, world, navSys);
+	UpdateAllAgents(entityManager, context, world, navSys);
+	DeregisterFinishedAgents(entityManager, context, world, navSys);
 }
 
-void UControllerQueueProcessor::RegisterStationaryAgents() {
+void UControllerQueueProcessor::RegisterStationaryAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
 }
 
-void UControllerQueueProcessor::UpdateAllAgents() {
+void UControllerQueueProcessor::UpdateAllAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
 }
 
-void UControllerQueueProcessor::DeregisterFinishedAgents() {
+void UControllerQueueProcessor::DeregisterFinishedAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
 }

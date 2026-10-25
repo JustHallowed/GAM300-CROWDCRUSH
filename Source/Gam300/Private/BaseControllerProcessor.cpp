@@ -1,14 +1,8 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
-#include "Engine/World.h"                    
-#include "NavigationSystem.h"                
-#include "NavigationData.h"                  
-#include "NavCorridor.h"                     
-#include "MassNavigationFragments.h"         
-#include "MassNavMeshNavigationFragments.h"
 #include "ControllerStorageFragment.h"
 #include "ControllerIndexFragment.h"
-#include "MassCommonTypes.h" 
+#include "WaypointHandlerSubsystem.h"
 #include "BaseControllerProcessor.h"
 
 namespace {
@@ -79,3 +73,4 @@ void UBaseControllerProcessor::ContinuePath(float AgentRadius, float LaneOffset,
 	ShortPath.RequestShortPath(CachedPath.Corridor, CachedPath.NavPathNextStartIndex, FMassNavMeshCachedPathFragment::NumLeadingPoints, 10.f);
 	CachedPath.NavPathNextStartIndex += (uint16)FMath::Max(ShortPath.NumPoints - FMassNavMeshShortPathFragment::NumPointsBeyondUpdate - FMassNavMeshCachedPathFragment::NumLeadingPoints, 0);
 }
+

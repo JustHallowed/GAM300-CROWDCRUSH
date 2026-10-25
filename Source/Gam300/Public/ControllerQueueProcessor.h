@@ -20,7 +20,7 @@ public:
 protected:
 	virtual void Execute(FMassEntityManager& entityManager, FMassExecutionContext& context) override;
 
-	virtual void RegisterStationaryAgents() override;
-	virtual void UpdateAllAgents() override;
-	virtual void DeregisterFinishedAgents() override;
+	virtual void RegisterStationaryAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) override;
+	virtual void UpdateAllAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) override;
+	virtual void DeregisterFinishedAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) override;
 };

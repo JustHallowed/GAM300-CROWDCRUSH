@@ -8,6 +8,8 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "WaypointHandlerSubsystem.generated.h"
 
+struct FControllerEntry;
+
 /**
  * 
  */
@@ -97,6 +99,7 @@ public:
 	void MovedWaypoint(AActor* waypoint);
 	void AddAgentToWaypoint(AActor* waypoint, FMassEntityHandle agent);
 	void RemoveAgentFromWaypoint(AActor* waypoint, FMassEntityHandle agent);
+	AActor* ChooseRandomWaypoint(const FControllerEntry& controllerEntry);
 
 private:
 	//   class path    name     pointer

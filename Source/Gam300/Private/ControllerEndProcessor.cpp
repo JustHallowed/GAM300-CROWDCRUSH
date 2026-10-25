@@ -13,16 +13,27 @@ void UControllerEndProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
 }
 
 void UControllerEndProcessor::Execute(FMassEntityManager& entityManager, FMassExecutionContext& context) {
-	RegisterStationaryAgents();
-	UpdateAllAgents();
-	DeregisterFinishedAgents();
+	UWorld* world{ context.GetWorld() };
+	UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(world) };
+	if (!world || !navSys) return;
+
+
+	RegisterStationaryAgents(entityManager, context, world, navSys);
+	UpdateAllAgents(entityManager, context, world, navSys);
+	DeregisterFinishedAgents(entityManager, context, world, navSys);
 }
 
-void UControllerEndProcessor::RegisterStationaryAgents() {
+void UControllerEndProcessor::RegisterStationaryAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
+	/* intentionally empty */
 }
 
-void UControllerEndProcessor::UpdateAllAgents() {
+void UControllerEndProcessor::UpdateAllAgents(FMassEntityManager& entityManager, FMassExecutionContext& context, UWorld*, UNavigationSystemV1*) {
+	entityQuery.ForEachEntityChunk(context, [](FMassExecutionContext& context) {
+		context.Defer().DestroyEntities(context.GetEntities());
+		});
 }
 
-void UControllerEndProcessor::DeregisterFinishedAgents() {
+void UControllerEndProcessor::DeregisterFinishedAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {
+	/* intentionally empty */
 }
+
