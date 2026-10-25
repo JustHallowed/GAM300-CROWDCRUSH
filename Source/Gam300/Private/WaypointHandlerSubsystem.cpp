@@ -1,10 +1,11 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
+#include "WaypointHandlerSubsystem.h"
+
 #include "SpawnerWaypoint.h"
 #include "MassEntityView.h"
 #include "MassSpawnerSubsystem.h"
 #include "MassNavigationFragments.h"
-#include "WaypointHandlerSubsystem.h"
 #include "CrowdAgentFragment.h"
 
 void UWaypointHandlerSubsystem::Initialize(FSubsystemCollectionBase& ) {

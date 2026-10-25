@@ -1,14 +1,16 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
+#include "BaseControllerProcessor.h"
+
 #include "ControllerStorageFragment.h"
 #include "ControllerIndexFragment.h"
 #include "WaypointHandlerSubsystem.h"
-#include "BaseControllerProcessor.h"
 #include "MassCommonFragments.h"
 #include "CrowdAgentFragment.h"
 
 
-namespace {
+// Named, not anonymous: unity builds compile this file together with CrowdAgentProcessor.cpp, which has the same names
+namespace ControllerPath {
 	// Same values as the engine's FMassNavMeshPathFollowTask defaults
 	constexpr float CorridorWidth{ 600.f };
 	constexpr float OffsetFromBoundaries{ 10.f };
@@ -52,7 +54,7 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 
 	// An agent can be off the navmesh, e.g. inside a wall placed on top of it: start from the nearest walkable point
 	FNavLocation StartOnNav;
-	const FVector PathStart{ NavSys.ProjectPointToNavigation(Start, StartOnNav, AgentProjectExtent, NavData) ? StartOnNav.Location : Start };
+	const FVector PathStart{ NavSys.ProjectPointToNavigation(Start, StartOnNav, ControllerPath::AgentProjectExtent, NavData) ? StartOnNav.Location : Start };
 
 	const FPathFindingQuery Query(&NavSys, *NavData, PathStart, End);
 	const FPathFindingResult Result{ NavData->FindPath(AgentProps, Query) };
@@ -66,8 +68,8 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	CachedPath.Corridor = MakeShared<FNavCorridor>();
 
 	FNavCorridorParams CorridorParams;
-	CorridorParams.SetFromWidth(CorridorWidth);
-	CorridorParams.PathOffsetFromBoundaries = OffsetFromBoundaries;
+	CorridorParams.SetFromWidth(ControllerPath::CorridorWidth);
+	CorridorParams.PathOffsetFromBoundaries = ControllerPath::OffsetFromBoundaries;
 	CachedPath.Corridor->BuildFromPath(*CachedPath.NavPath, NavData->GetDefaultQueryFilter(), CorridorParams);
 
 	ShortPath.RequestShortPath(CachedPath.Corridor, /*NavCorridorStartIndex*/0, /*NumLeadingPoints*/0, 10.f);
