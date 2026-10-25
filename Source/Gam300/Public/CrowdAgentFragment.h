@@ -12,6 +12,9 @@ struct GAM300_API FCrowdAgentFragment : public FMassFragment {
 	GENERATED_BODY()
 
 	UPROPERTY()
+	TWeakObjectPtr<ACrowdSpawner> Spawner;
+
+	UPROPERTY()
 	int32 CrowdID{};
 
 	// Index into UCrowdAgentProcessor's waypoint list, INDEX_NONE before the first pick

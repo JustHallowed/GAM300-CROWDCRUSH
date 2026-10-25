@@ -46,8 +46,27 @@ void ACrowdSpawner::HandleNavigationGenerationFinished(ANavigationData* NavData)
 }
 
 void ACrowdSpawner::SpawnCrowd() {
+	if (bSpawned) return;
+	SpawnAgents(NumberOfAgents);
+	bSpawned = true;
+}
+
+void ACrowdSpawner::NotifyAgentDespawned() {
+	++PendingRespawns;
+	if (bRespawnQueued) return;
+	bRespawnQueued = true;
+	GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ACrowdSpawner::SpawnPending);
+}
+
+void ACrowdSpawner::SpawnPending() {
+	bRespawnQueued = false;
+	const int32 Count{ PendingRespawns };
+	PendingRespawns = 0;
+	SpawnAgents(Count);
+}
+
+void ACrowdSpawner::SpawnAgents(int32 Count) {
 	UWorld* World{ GetWorld() };
-	
 	if (!World || bSpawned || SpawnRadius < 0.f) return;	
 
 	UMassSpawnerSubsystem* SpawnerSubsystem{ World->GetSubsystem<UMassSpawnerSubsystem>() };
@@ -70,23 +89,20 @@ void ACrowdSpawner::SpawnCrowd() {
 	const FMassEntityTemplate& EntityTemplate{ EntityConfig->GetOrCreateEntityTemplate(*World) };
 
 	TArray<FMassEntityHandle> Entities;
-
-	SpawnerSubsystem->SpawnEntities(EntityTemplate, NumberOfAgents, Entities);
+	SpawnerSubsystem->SpawnEntities(EntityTemplate, Count, Entities);
 
 	FMassEntityManager& EntityManager{ SpawnerSubsystem->GetEntityManagerChecked() };
-
-	int32 InitializedCount{};
-
-	for (int32 i{}; i < Entities.Num(); ++i) {
-		FMassEntityView EntityView{ FMassEntityView::TryMakeView(EntityManager, Entities[i]) };
+	for (const FMassEntityHandle& Entity : Entities) {
+		FMassEntityView EntityView{ FMassEntityView::TryMakeView(EntityManager, Entity) };
 		if (!EntityView.IsValid()) continue;
 
 		FCrowdAgentFragment& Crowd{ EntityView.GetFragmentData<FCrowdAgentFragment>() };
 		FTransformFragment& Transform{ EntityView.GetFragmentData<FTransformFragment>() };
 		FMassMoveTargetFragment& MoveTarget{ EntityView.GetFragmentData<FMassMoveTargetFragment>() };
-
+		
 		// Init per-agent data
-		Crowd.CrowdID = i;
+		Crowd.CrowdID = NextCrowdID++;
+		Crowd.Spawner = this;
 
 		FNavLocation Projected;
 		FVector Location{ NavOrigin.Location };
@@ -102,6 +118,4 @@ void ACrowdSpawner::SpawnCrowd() {
 		MoveTarget.DistanceToGoal = 0.f;
 		MoveTarget.CreateNewAction(EMassMovementAction::Stand, *World);
 	}
-
-	bSpawned = true;
 }

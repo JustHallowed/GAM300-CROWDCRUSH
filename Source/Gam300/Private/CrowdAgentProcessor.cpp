@@ -55,6 +55,7 @@ void UCrowdAgentProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>
 }
 
 void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) {
+	return; /*
 	UWorld* World{ ExecutionContext.GetWorld() };
 	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
 	if (!World || !NavSys) return;
@@ -179,7 +180,7 @@ void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 				}
 			}
 		}
-	);
+	); */
 }
 
 void UCrowdAgentProcessor::HandleNavigationGenerationFinished(ANavigationData* NavData) {

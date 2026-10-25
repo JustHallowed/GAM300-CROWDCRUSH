@@ -5,6 +5,7 @@
 #include "MassEntityConfigAsset.h"
 #include "CrowdSpawner.generated.h"
 
+class AWaypoint;
 class ANavigationData;
 
 UCLASS()
@@ -15,6 +16,7 @@ public:
 	// Sets default values for this actor's properties
 	ACrowdSpawner();
 
+	void NotifyAgentDespawned();
 protected:
 	// Called when the game starts or when spawned
 	virtual void BeginPlay() override;
@@ -30,15 +32,23 @@ public:
 	float SpawnRadius = 2000.f;
 
 	UPROPERTY(EditAnywhere, Category = "Crowd")
-	//FMassEntityConfig EntityConfig;
 	TObjectPtr<UMassEntityConfigAsset> EntityConfig;
 
+
+	UPROPERTY(EditAnywhere, Category = "Crowd")
+	TArray<TObjectPtr<AWaypoint>> Waypoints;
 private:
 	void SpawnCrowd();
+
+	void SpawnAgents(int32 Count);
+
+	void SpawnPending();
 
 	// With a Dynamic navmesh the navmesh may still be building when play starts: spawn once it's ready
 	UFUNCTION()
 	void HandleNavigationGenerationFinished(ANavigationData* NavData);
 
-	bool bSpawned = false;
+private:
+	bool bSpawned = false, bRespawnQueued = false;
+	int32 PendingRespawns = 0, NextCrowdID = 0;
 };
