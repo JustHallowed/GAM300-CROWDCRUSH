@@ -1,7 +1,4 @@
-// Fill out your copyright notice in the Description page of Project Settings.
-
 #include "ImGuiSystem.h"
-
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "CrowdSettingsSubsystem.h"
@@ -348,20 +345,20 @@ void UImGuiSystem::BuildDefaultDockLayout(ImGuiID DockspaceId) {
 	ImGui::DockBuilderAddNode(DockspaceId, ImGuiDockNodeFlags_DockSpace);
 	ImGui::DockBuilderSetNodeSize(DockspaceId, MainViewport->WorkSize);
 
-	// Columns on the left and right; what is left in the middle is the 3D view
+	// Panel column on the right (split into top and bottom); the rest of the screen is the 3D view
 	ImGuiID Middle = DockspaceId;
-	ImGuiID Left = ImGui::DockBuilderSplitNode(Middle, ImGuiDir_Left, 0.2f, nullptr, &Middle);
-	ImGuiID Right = ImGui::DockBuilderSplitNode(Middle, ImGuiDir_Right, 0.25f, nullptr, &Middle);
-	const ImGuiID LeftBottom = ImGui::DockBuilderSplitNode(Left, ImGuiDir_Down, 0.7f, nullptr, &Left);
-	ImGuiID RightBottom = ImGui::DockBuilderSplitNode(Right, ImGuiDir_Down, 0.55f, nullptr, &Right);
-	const ImGuiID RightBottomMost = ImGui::DockBuilderSplitNode(RightBottom, ImGuiDir_Down, 0.45f, nullptr, &RightBottom);
+	ImGuiID Right = ImGui::DockBuilderSplitNode(Middle, ImGuiDir_Right, 0.2f, nullptr, &Middle);
+	const ImGuiID RightBottom = ImGui::DockBuilderSplitNode(Right, ImGuiDir_Down, 0.42f, nullptr, &Right);
 
-	ImGui::DockBuilderDockWindow(PlaceWindowName, Left);
-	ImGui::DockBuilderDockWindow(ObjectsWindowName, LeftBottom);
+	// Docking order is the tab order
 	ImGui::DockBuilderDockWindow(AgentsWindowName, Right);
+	ImGui::DockBuilderDockWindow(ObjectsWindowName, Right);
 	ImGui::DockBuilderDockWindow(LayoutsWindowName, RightBottom);
-	ImGui::DockBuilderDockWindow(PerformanceWindowName, RightBottomMost);
+	ImGui::DockBuilderDockWindow(PlaceWindowName, RightBottom);
 	ImGui::DockBuilderFinish(DockspaceId);
+
+	// Performance in the top-left corner of the 3D view
+	bPlacePerformanceWindow = true;
 }
 
 void UImGuiSystem::FitGameViewToCentralNode(ImGuiID DockspaceId) {
@@ -718,9 +715,11 @@ void UImGuiSystem::DrawPerformanceWindow() {
 		return;
 	}
 
-	// Panel layouts saved before this panel existed don't have a place for it: put it in as a tab next to Layouts
-	if (const ImGuiWindow* LayoutsWindow = ImGui::FindWindowByName(LayoutsWindowName); LayoutsWindow && LayoutsWindow->DockId) {
-		ImGui::SetNextWindowDockID(LayoutsWindow->DockId, ImGuiCond_FirstUseEver);
+	if (bPlacePerformanceWindow) {
+		ImGui::SetNextWindowDockID(0);	// Undocked
+		ImGui::SetNextWindowPos(ImGui::GetMainViewport()->WorkPos);
+		ImGui::SetNextWindowSize(ImVec2(250.f, 60.f));
+		bPlacePerformanceWindow = false;
 	}
 	if (!ImGui::Begin(PerformanceWindowName, &bShowPerformanceWindow)) {
 		ImGui::End();

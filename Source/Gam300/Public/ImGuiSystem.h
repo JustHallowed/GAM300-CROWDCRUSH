@@ -1,7 +1,4 @@
-// Fill out your copyright notice in the Description page of Project Settings.
-
 #pragma once
-
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "ImGuiSystem.generated.h"
@@ -48,7 +45,7 @@ private:
 	/** Menu bar along the top: File / Create / Window menus, Play/Pause and Exit. */
 	void DrawMainMenuBar(ULayoutEditorSystem& Layout);
 
-	/** Docks the panels into their default places: Place and Objects on the left, Agents and Layouts on the right. */
+	/** Docks the panels into their default places: Agents/Objects and Layouts/Place tabbed on the right, Performance floating top-left. */
 	void BuildDefaultDockLayout(unsigned int DockspaceId);
 
 	/** Makes the game draw the 3D view only inside the dockspace's empty middle area (the area no panel covers). */
@@ -143,6 +140,9 @@ private:
 
 	/** Window > Reset Layout: put every panel back in its default place on the next frame. */
 	bool bResetDockLayout = false;
+
+	/** Set by the default layout: the Performance panel floats, so it is moved to its place when next drawn. */
+	bool bPlacePerformanceWindow = false;
 
 	/** Set from the menu bar; the popup is opened outside the menu bar so it has the same ID as DrawExitPopup. */
 	bool bOpenExitPopup = false;
