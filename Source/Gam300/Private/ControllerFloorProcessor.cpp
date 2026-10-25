@@ -107,12 +107,13 @@ void UControllerFloorProcessor::UpdateAllAgents(FMassEntityManager& entityManage
 
 }
 
-void UControllerFloorProcessor::DeregisterFinishedAgents(FMassEntityManager& entityManager, FMassExecutionContext& context, UWorld*, UNavigationSystemV1*) {
+void UControllerFloorProcessor::DeregisterFinishedAgents(FMassEntityManager& entityManager, FMassExecutionContext& context, UWorld* world, UNavigationSystemV1*) {
 
 	entityQuery.ForEachEntityChunk(context, [&](FMassExecutionContext& context) {
 
 		auto controllerIndex{ context.GetMutableFragmentView<FControllerIndexFragment>() };
 		auto& controllerStorage{ context.GetConstSharedFragment<FControllerStorageFragment>() };
+		auto moveTargets{ context.GetMutableFragmentView<FMassMoveTargetFragment>() };
 		auto entityHandles{ context.GetEntities() };
 		int32 numEntities{ context.GetNumEntities() };
 
@@ -122,13 +123,16 @@ void UControllerFloorProcessor::DeregisterFinishedAgents(FMassEntityManager& ent
 				controllerIndex[i].bDone = false;
 				controllerIndex[i].Index++;
 
-				context.Defer().RemoveFragment<FControllerFloorFragment>(entityHandles[i]);
+				moveTargets[i].DistanceToGoal = 0.f;
+				moveTargets[i].CreateNewAction(EMassMovementAction::Stand, *world);
+
 				context.Defer().PushCommand<FMassDeferredAddCommand>([entityHandle = entityHandles[i], scriptStruct = controllerStorage.ControllerList[controllerIndex[i].Index].Fragment.GetScriptStruct()](FMassEntityManager& entityManager) {
+					entityManager.RemoveFragmentFromEntity(entityHandle, FControllerFloorFragment::StaticStruct());
 					entityManager.AddFragmentToEntity(entityHandle, scriptStruct);
+
+					UE_LOG(LogTemp, Display, TEXT("[CONTROLLER LOG] Changing to fragment: %s"), *scriptStruct->GetName());
 					});
-
-
-
+				
 			}
 		}
 		});
