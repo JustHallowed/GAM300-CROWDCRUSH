@@ -15,7 +15,10 @@ DEFINE_LOG_CATEGORY_STATIC(LogProjectSystem, Log, All);
 
 namespace {
 	const TCHAR* MenuMap = TEXT("/Game/CrowdCrush/MainMenu");
-	const TCHAR* EmptyMap = TEXT("/Game/CrowdCrush/EmptyStationOpenWorld");
+	const TCHAR* EmptyMap = TEXT("/Game/CrowdCrush/EmptyStationOpenWorldNoPartition");
+	// New Project's level before EmptyMap. Projects made with it keep it: their layouts name its level objects, and
+	// loading one in EmptyMap would delete EmptyMap's floor as a level object missing from the file.
+	const TCHAR* OldEmptyMap = TEXT("/Game/CrowdCrush/EmptyStationOpenWorld");
 
 	// Every level in this folder is a project. New station levels go here and appear in the menu by themselves.
 	const TCHAR* StationFolder = TEXT("/Game/Stations");
@@ -75,7 +78,7 @@ TArray<FProjectInfo> UProjectSystem::GetProjects() const {
 	for (const FProjectInfo& Saved : SavedProjects) {
 		if (FProjectInfo* Level = Projects.FindByPredicate([&Saved](const FProjectInfo& Project) { return Project.Name == Saved.Name; })) {
 			Level->LastOpened = Saved.LastOpened;
-		} else if (Saved.MapPath == EmptyMap) {
+		} else if (Saved.MapPath == EmptyMap || Saved.MapPath == OldEmptyMap) {
 			Projects.Add(Saved);
 		}
 	}
