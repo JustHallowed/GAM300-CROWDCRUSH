@@ -13,6 +13,20 @@ MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, run
 - Agents: **Mass** (`ACrowdSpawner` + `UCrowdAgentProcessor`). The older actor agents (`ATestCharacter` + `ATestAIController`, Blueprint `testcharbp`) are still in `test1`/`HeatmapTest` but are legacy.
 - C++: `Source/Gam300/`. Blueprints: `Content/CustomBlueprints/` (`testcharbp`, `waypointbp` = child of `AWaypoint`), `Content/CrowdCrush/` (game mode + camera pawn). Mass config: `Content/Mass/Config/DA_CrowdAgent`.
 
+## Code organisation: features become plugins
+
+Features are meant to live in their own plugins: **CrowdSim** (agents, spawner, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **LayoutEditor** (layout editor, save/load, ImGui panel). `Gam300` stays as a thin game module with the legacy `Test*` code and the automation tests. Dependencies only go one way: LayoutEditor → CrowdSim; CrowdAnalytics and CrowdAudio depend on neither.
+
+The move is planned for a later stage — until then all code stays in `Source/Gam300`. Step-by-step plan (target layout, `.uplugin`/`Build.cs` templates, the `CoreRedirects` every moved class/struct/enum needs, checks): **[Docs/PluginMigration.md](Docs/PluginMigration.md)**. Don't start the migration unasked.
+
+Writing code now, keep it easy to split:
+- One feature per set of files; include another feature's header only when needed — each cross-include becomes a plugin dependency. Nothing in CrowdSim may include LayoutEditor, ImGui or analytics headers (no cycles).
+- No new hard-coded `/Game/...` asset paths in C++ — use a `UPROPERTY` on the actor or a settings class. Existing ones are listed in the migration doc.
+- Don't build new features on the legacy `Test*` classes; they stay behind in `Gam300`.
+- A new feature that fits none of the four plugins gets its own plugin in the plan — add it to the doc's target layout.
+
+After the migration (update this section then): new code goes in its plugin with that plugin's `<MODULE>_API` macro; new module dependencies go in that plugin's `Build.cs` (and the engine/project plugin in its `.uplugin` `"Plugins"`); moving or renaming a reflected type needs a new `CoreRedirects` entry; a new plugin or module needs a full build with the editor closed.
+
 ## Environment
 
 - Claude Code runs in WSL2; the editor runs on Windows. WSL uses mirrored networking, so the editor's MCP server is reachable on `localhost:8000`.
