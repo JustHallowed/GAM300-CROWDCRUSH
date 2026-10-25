@@ -7,6 +7,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Components/StaticMeshComponent.h"
+#include "CrowdAudioSettings.h"
+#include "CrowdAudioSpace.h"
+#include "CrowdAudioVoices.h"
 #include "CrowdSettingsSubsystem.h"
 #include "DensityHeatmap.h"
 #include "Engine/Engine.h"
@@ -24,6 +27,7 @@
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "Misc/FileHelper.h"
+#include "Sound/SoundBase.h"
 #include "Waypoint.h"
 #include "ThroughputAgentProxy.h"
 #include "ThroughputTrigger.h"
@@ -919,6 +923,518 @@ bool FCrowdCrushHeatmapMass::RunTest(const FString& Parameters) {
 	Entities.DestroyEntity(First);
 	Heatmap->Tick(1.f);
 	TestEqual(TEXT("Destroyed entity removed"), Heatmap->GetDensityAt(CellCentre), 3.f, 0.01f);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Crowd audio: discrete voices (pure helpers in CrowdAudioVoices, no audio device needed)
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace CrowdCrushTests {
+	/** Voice candidate for entity Index at Distance cm from the listener, not voiced yet. */
+	CrowdAudio::FCandidate AudioCandidate(int32 Index, double Distance, float Speed = 0.f) {
+		CrowdAudio::FCandidate Candidate;
+		// Serial 1: a handle with serial 0 counts as unset, which AssignVoices treats as a free slot
+		Candidate.Entity = FMassEntityHandle(Index, 1);
+		Candidate.Location = FVector(Distance, 0, 0);
+		Candidate.RankKey = CrowdAudio::RankKey(FMath::Square(Distance), false, 1.f);
+		Candidate.Speed = Speed;
+		return Candidate;
+	}
+
+	const CrowdAudio::FVoiceSlot* FindVoice(const TArray<CrowdAudio::FVoiceSlot>& Slots, int32 Index) {
+		return Slots.FindByPredicate([Index](const CrowdAudio::FVoiceSlot& Slot) { return Slot.Entity == FMassEntityHandle(Index, 1); });
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioNearest, "CrowdCrush.Audio.NearestSelection", CC_TEST_FLAGS)
+bool FCrowdCrushAudioNearest::RunTest(const FString& Parameters) {
+	// 100 agents at 1..100 m in a scrambled order: the 8 nearest are kept, sorted nearest first
+	TArray<CrowdAudio::FCandidate> Heap;
+	for (int32 i = 0; i < 100; ++i) {
+		// 37 shares no factor with 100, so this visits every distance 1..100 exactly once, out of order
+		const int32 Metres = (i * 37) % 100 + 1;
+		CrowdAudio::InsertNearest(Heap, CrowdCrushTests::AudioCandidate(Metres, Metres * 100.0), 8);
+	}
+	TestEqual(TEXT("Heap never grows past the limit"), Heap.Num(), 8);
+	CrowdAudio::FinishNearest(Heap);
+	for (int32 i = 0; i < Heap.Num(); ++i) {
+		TestEqual(FString::Printf(TEXT("Candidate %d is the %d. nearest"), i, i + 1), Heap[i].Entity.Index, i + 1);
+	}
+
+	// Fewer agents than voices: all of them are kept
+	TArray<CrowdAudio::FCandidate> Few;
+	CrowdAudio::InsertNearest(Few, CrowdCrushTests::AudioCandidate(1, 500.0), 8);
+	CrowdAudio::InsertNearest(Few, CrowdCrushTests::AudioCandidate(2, 200.0), 8);
+	CrowdAudio::FinishNearest(Few);
+	if (TestEqual(TEXT("Both kept"), Few.Num(), 2)) TestEqual(TEXT("Nearest first"), Few[0].Entity.Index, 2);
+
+	// No voices: nothing is kept
+	TArray<CrowdAudio::FCandidate> None;
+	CrowdAudio::InsertNearest(None, CrowdCrushTests::AudioCandidate(1, 100.0), 0);
+	TestEqual(TEXT("Zero voices keeps nothing"), None.Num(), 0);
+
+	// Tie with the worst kept candidate: the one that was in first stays, so equal agents don't swap voices
+	TArray<CrowdAudio::FCandidate> Tie;
+	CrowdAudio::InsertNearest(Tie, CrowdCrushTests::AudioCandidate(1, 300.0), 1);
+	CrowdAudio::InsertNearest(Tie, CrowdCrushTests::AudioCandidate(2, 300.0), 1);
+	if (TestEqual(TEXT("Tie keeps one"), Tie.Num(), 1)) TestEqual(TEXT("Tie: first in wins"), Tie[0].Entity.Index, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioCandidateBand, "CrowdCrush.Audio.CandidateBand", CC_TEST_FLAGS)
+bool FCrowdCrushAudioCandidateBand::RunTest(const FString& Parameters) {
+	// Acquire 8 m, release 10 m (squared, cm)
+	const double Acquire = FMath::Square(800.0);
+	const double Release = FMath::Square(1000.0);
+	TestTrue(TEXT("New agent inside the acquire radius"), CrowdAudio::IsVoiceCandidate(FMath::Square(799.0), false, Acquire, Release));
+	TestFalse(TEXT("New agent exactly at the acquire radius"), CrowdAudio::IsVoiceCandidate(Acquire, false, Acquire, Release));
+	TestFalse(TEXT("New agent in the release band"), CrowdAudio::IsVoiceCandidate(FMath::Square(900.0), false, Acquire, Release));
+	TestTrue(TEXT("Voiced agent in the release band keeps competing"), CrowdAudio::IsVoiceCandidate(FMath::Square(900.0), true, Acquire, Release));
+	TestTrue(TEXT("Voiced agent just inside the release radius"), CrowdAudio::IsVoiceCandidate(FMath::Square(999.0), true, Acquire, Release));
+	TestFalse(TEXT("Voiced agent exactly at the release radius"), CrowdAudio::IsVoiceCandidate(Release, true, Acquire, Release));
+	TestFalse(TEXT("Voiced agent beyond the release radius"), CrowdAudio::IsVoiceCandidate(FMath::Square(1100.0), true, Acquire, Release));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioStickiness, "CrowdCrush.Audio.Stickiness", CC_TEST_FLAGS)
+bool FCrowdCrushAudioStickiness::RunTest(const FString& Parameters) {
+	const double Five = FMath::Square(500.0);
+	TestTrue(TEXT("A voiced agent ranks better than an unvoiced one at the same distance"),
+		CrowdAudio::RankKey(Five, true, 0.8f) < CrowdAudio::RankKey(Five, false, 0.8f));
+	TestEqual(TEXT("Stickiness 1 is no bias"), CrowdAudio::RankKey(Five, true, 1.f), Five);
+
+	// With stickiness 0.8 a voiced agent at 5 m ranks like an agent at 4 m
+	const double Voiced = CrowdAudio::RankKey(Five, true, 0.8f);
+	TestTrue(TEXT("Keeps the voice against a newcomer at 4.5 m"), Voiced < CrowdAudio::RankKey(FMath::Square(450.0), false, 0.8f));
+	TestTrue(TEXT("Loses it to a newcomer at 3.9 m"), Voiced > CrowdAudio::RankKey(FMath::Square(390.0), false, 0.8f));
+
+	// One voice: agent 1 at 5 m holds it while agent 2 hovers at 4.5 m, so nothing flips back and forth
+	TArray<CrowdAudio::FCandidate> Heap;
+	CrowdAudio::FCandidate Holder = CrowdCrushTests::AudioCandidate(1, 500.0);
+	Holder.RankKey = CrowdAudio::RankKey(FMath::Square(500.0), true, 0.8f);
+	CrowdAudio::InsertNearest(Heap, CrowdCrushTests::AudioCandidate(2, 450.0), 1);
+	CrowdAudio::InsertNearest(Heap, Holder, 1);
+	CrowdAudio::FinishNearest(Heap);
+	if (TestEqual(TEXT("One kept"), Heap.Num(), 1)) TestEqual(TEXT("The voiced agent keeps it"), Heap[0].Entity.Index, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioAssignment, "CrowdCrush.Audio.VoiceAssignment", CC_TEST_FLAGS)
+bool FCrowdCrushAudioAssignment::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::AudioCandidate;
+	using CrowdCrushTests::FindVoice;
+
+	TArray<CrowdAudio::FVoiceSlot> Slots;
+	Slots.SetNum(2);
+
+	// Two agents take the two free slots and are (re)started
+	CrowdAudio::AssignVoices(Slots, { AudioCandidate(1, 100.0), AudioCandidate(2, 200.0) });
+	const CrowdAudio::FVoiceSlot* One = FindVoice(Slots, 1);
+	const CrowdAudio::FVoiceSlot* Two = FindVoice(Slots, 2);
+	if (!TestNotNull(TEXT("Agent 1 voiced"), One) || !TestNotNull(TEXT("Agent 2 voiced"), Two)) return false;
+	TestTrue(TEXT("New voice is wanted and needs a start"), One->bWanted && One->bNeedsStart);
+	const int32 SlotOfOne = int32(One - Slots.GetData());
+
+	// Next sample: agent 1 keeps the same slot, its position moves on and From is the previous sample
+	Slots[SlotOfOne].bNeedsStart = false;
+	Slots[SlotOfOne].Gain = 1.f;
+	CrowdAudio::AssignVoices(Slots, { AudioCandidate(2, 200.0), AudioCandidate(1, 150.0) });
+	TestEqual(TEXT("Agent 1 kept its slot"), int32(FindVoice(Slots, 1) - Slots.GetData()), SlotOfOne);
+	TestFalse(TEXT("Kept voice isn't restarted"), Slots[SlotOfOne].bNeedsStart);
+	TestEqual(TEXT("From = previous sample"), Slots[SlotOfOne].From.X, 100.0);
+	TestEqual(TEXT("To = this sample"), Slots[SlotOfOne].To.X, 150.0);
+
+	// Agent 2 drops out: its slot fades out but keeps the agent; agent 1 stays wanted
+	CrowdAudio::AssignVoices(Slots, { AudioCandidate(1, 150.0) });
+	const CrowdAudio::FVoiceSlot* Leaving = FindVoice(Slots, 2);
+	if (!TestNotNull(TEXT("Agent 2 still on its slot while fading"), Leaving)) return false;
+	TestFalse(TEXT("Agent 2 not wanted"), Leaving->bWanted);
+	TestTrue(TEXT("Agent 1 still wanted"), FindVoice(Slots, 1)->bWanted);
+
+	// Agent 2 comes back before it faded out: same slot, the fade reverses, no restart
+	const int32 SlotOfTwo = int32(Leaving - Slots.GetData());
+	Slots[SlotOfTwo].bNeedsStart = false;
+	Slots[SlotOfTwo].Gain = 0.4f;
+	CrowdAudio::AssignVoices(Slots, { AudioCandidate(1, 150.0), AudioCandidate(2, 300.0) });
+	TestEqual(TEXT("Agent 2 back on its slot"), int32(FindVoice(Slots, 2) - Slots.GetData()), SlotOfTwo);
+	TestTrue(TEXT("Wanted again"), Slots[SlotOfTwo].bWanted);
+	TestFalse(TEXT("Not restarted"), Slots[SlotOfTwo].bNeedsStart);
+	TestEqual(TEXT("Gain kept, so the fade just reverses"), Slots[SlotOfTwo].Gain, 0.4f);
+
+	// Pool full of wanted voices: a third agent gets nothing
+	CrowdAudio::AssignVoices(Slots, { AudioCandidate(1, 150.0), AudioCandidate(2, 300.0), AudioCandidate(3, 400.0) });
+	TestNull(TEXT("No slot for a third agent"), FindVoice(Slots, 3));
+
+	// Agent 2 drops out for agent 3 while still loud: its slot isn't stolen (that would cut it off), agent 3 waits
+	CrowdAudio::AssignVoices(Slots, { AudioCandidate(1, 150.0), AudioCandidate(3, 120.0) });
+	TestNull(TEXT("Agent 3 waits while the fading voice is loud"), FindVoice(Slots, 3));
+	if (!TestNotNull(TEXT("Agent 2 keeps fading on its slot"), FindVoice(Slots, 2))) return false;
+	TestFalse(TEXT("Agent 2 not wanted"), FindVoice(Slots, 2)->bWanted);
+	TestEqual(TEXT("Its gain is untouched"), Slots[SlotOfTwo].Gain, 0.4f);
+
+	// Once it has nearly faded out, agent 3 takes the slot (no free one) and starts silent
+	Slots[SlotOfTwo].Gain = 0.5f * CrowdAudio::MaxStealGain;
+	CrowdAudio::AssignVoices(Slots, { AudioCandidate(1, 150.0), AudioCandidate(3, 120.0) });
+	const CrowdAudio::FVoiceSlot* Three = FindVoice(Slots, 3);
+	if (!TestNotNull(TEXT("Agent 3 stole the quiet fading slot"), Three)) return false;
+	TestEqual(TEXT("Stolen slot is agent 2's"), int32(Three - Slots.GetData()), SlotOfTwo);
+	TestNull(TEXT("Agent 2 lost its voice"), FindVoice(Slots, 2));
+	TestTrue(TEXT("Stolen voice restarts"), Three->bNeedsStart);
+	TestEqual(TEXT("Stolen voice fades in from silence"), Three->Gain, 0.f);
+	TestEqual(TEXT("New voice starts where its agent is"), Three->From.X, 120.0);
+
+	// Several quiet fading slots: the quietest is taken
+	TArray<CrowdAudio::FVoiceSlot> Fading;
+	Fading.SetNum(3);
+	const float FadingGains[] = { 0.6f * CrowdAudio::MaxStealGain, 0.2f * CrowdAudio::MaxStealGain, 0.4f * CrowdAudio::MaxStealGain };
+	for (int32 i = 0; i < 3; ++i) {
+		Fading[i].Entity = FMassEntityHandle(10 + i, 1);
+		Fading[i].Gain = FadingGains[i];
+	}
+	CrowdAudio::AssignVoices(Fading, { AudioCandidate(20, 100.0) });
+	const CrowdAudio::FVoiceSlot* Newcomer = FindVoice(Fading, 20);
+	if (TestNotNull(TEXT("Newcomer got a fading slot"), Newcomer)) TestEqual(TEXT("The quietest one"), int32(Newcomer - Fading.GetData()), 1);
+	TestNotNull(TEXT("The louder fading voices keep their agents"), FindVoice(Fading, 10));
+	TestNotNull(TEXT("The louder fading voices keep their agents (2)"), FindVoice(Fading, 12));
+
+	// One loud and one quiet fading slot, two newcomers: only the quiet slot is taken, the loud one keeps fading
+	TArray<CrowdAudio::FVoiceSlot> Mixed;
+	Mixed.SetNum(2);
+	Mixed[0].Entity = FMassEntityHandle(10, 1);
+	Mixed[0].Gain = 0.5f;
+	Mixed[1].Entity = FMassEntityHandle(11, 1);
+	Mixed[1].Gain = 0.5f * CrowdAudio::MaxStealGain;
+	CrowdAudio::AssignVoices(Mixed, { AudioCandidate(20, 100.0), AudioCandidate(21, 200.0) });
+	const CrowdAudio::FVoiceSlot* First = FindVoice(Mixed, 20);
+	if (TestNotNull(TEXT("Nearest newcomer took the quiet slot"), First)) TestEqual(TEXT("Quiet slot"), int32(First - Mixed.GetData()), 1);
+	TestNull(TEXT("Second newcomer waits"), FindVoice(Mixed, 21));
+	if (TestNotNull(TEXT("Loud fading voice not stolen"), FindVoice(Mixed, 10))) TestEqual(TEXT("Loud voice gain untouched"), Mixed[0].Gain, 0.5f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioGainFade, "CrowdCrush.Audio.GainFade", CC_TEST_FLAGS)
+bool FCrowdCrushAudioGainFade::RunTest(const FString& Parameters) {
+	// 0.5 s fade in, 1 s fade out, 0.25 s steps (exact in binary)
+	float Gain = 0.f;
+	Gain = CrowdAudio::StepGain(Gain, true, 0.5f, 1.f, 0.25f);
+	TestEqual(TEXT("Half way in"), Gain, 0.5f);
+	Gain = CrowdAudio::StepGain(Gain, true, 0.5f, 1.f, 0.25f);
+	TestEqual(TEXT("Fully in"), Gain, 1.f);
+	Gain = CrowdAudio::StepGain(Gain, true, 0.5f, 1.f, 0.25f);
+	TestEqual(TEXT("Clamped at 1"), Gain, 1.f);
+
+	Gain = CrowdAudio::StepGain(Gain, false, 0.5f, 1.f, 0.25f);
+	TestEqual(TEXT("Fading out uses the fade-out time"), Gain, 0.75f);
+	Gain = CrowdAudio::StepGain(Gain, true, 0.5f, 1.f, 0.0625f);
+	TestEqual(TEXT("Reverses from where it was"), Gain, 0.875f);
+	Gain = CrowdAudio::StepGain(Gain, false, 0.5f, 1.f, 5.f);
+	TestEqual(TEXT("Clamped at 0"), Gain, 0.f);
+
+	TestEqual(TEXT("Zero fade-in is instant"), CrowdAudio::StepGain(0.f, true, 0.f, 1.f, 0.01f), 1.f);
+	TestEqual(TEXT("Zero fade-out is instant"), CrowdAudio::StepGain(1.f, false, 0.5f, 0.f, 0.01f), 0.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioFootsteps, "CrowdCrush.Audio.FootstepCadence", CC_TEST_FLAGS)
+bool FCrowdCrushAudioFootsteps::RunTest(const FString& Parameters) {
+	// 150 cm/s with a 75 cm stride is 2 steps per second; 0.125 s ticks advance the phase by exactly 0.25
+	float Phase = 0.f;
+	int32 Steps = 0;
+	TArray<int32> StepTicks;
+	for (int32 Tick = 1; Tick <= 8; ++Tick) {
+		const int32 Fired = CrowdAudio::AdvanceStepPhase(Phase, 150.f, 30.f, 75.f, 0.125f);
+		TestTrue(TEXT("Never more than one step per short tick"), Fired <= 1);
+		Steps += Fired;
+		if (Fired > 0) StepTicks.Add(Tick);
+	}
+	TestEqual(TEXT("2 steps in 1 s"), Steps, 2);
+	TestTrue(TEXT("Steps on ticks 4 and 8"), StepTicks == TArray<int32>{ 4, 8 });
+	TestEqual(TEXT("Phase wraps to 0"), Phase, 0.f);
+
+	// Standing (below the minimum speed): no steps, phase kept
+	Phase = 0.6f;
+	TestEqual(TEXT("No steps below min speed"), CrowdAudio::AdvanceStepPhase(Phase, 20.f, 30.f, 75.f, 1.f), 0);
+	TestEqual(TEXT("Phase kept while standing"), Phase, 0.6f);
+
+	// A long frame fires every step it covered: 2 s at 150 cm/s is 4 strides (the subsystem still plays only one)
+	Phase = 0.f;
+	TestEqual(TEXT("Long frame fires 4 steps"), CrowdAudio::AdvanceStepPhase(Phase, 150.f, 30.f, 75.f, 2.f), 4);
+
+	// Phase carries over between ticks: 0.6 + 0.5 is one step with 0.1 left
+	Phase = 0.6f;
+	TestEqual(TEXT("Carry-over fires one step"), CrowdAudio::AdvanceStepPhase(Phase, 150.f, 30.f, 75.f, 0.25f), 1);
+	TestEqual(TEXT("Remainder kept"), Phase, 0.1f, 1e-5f);
+
+	TestEqual(TEXT("Zero stride never steps"), CrowdAudio::AdvanceStepPhase(Phase, 150.f, 30.f, 0.f, 1.f), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioFootstepPick, "CrowdCrush.Audio.FootstepPick", CC_TEST_FLAGS)
+bool FCrowdCrushAudioFootstepPick::RunTest(const FString& Parameters) {
+	const float Randoms[] = { 0.f, 0.25f, 0.5f, 0.999f, 1.f };
+
+	TestEqual(TEXT("No sounds: nothing picked"), CrowdAudio::PickOtherIndex(INDEX_NONE, 0, 0.5f), int32(INDEX_NONE));
+	for (const float R : Randoms) {
+		TestEqual(FString::Printf(TEXT("One sound is always it (first step, r=%.3f)"), R), CrowdAudio::PickOtherIndex(INDEX_NONE, 1, R), 0);
+		TestEqual(FString::Printf(TEXT("One sound is always it (repeat, r=%.3f)"), R), CrowdAudio::PickOtherIndex(0, 1, R), 0);
+		// Two sounds alternate whatever the random number
+		TestEqual(FString::Printf(TEXT("Two sounds: after 0 comes 1 (r=%.3f)"), R), CrowdAudio::PickOtherIndex(0, 2, R), 1);
+		TestEqual(FString::Printf(TEXT("Two sounds: after 1 comes 0 (r=%.3f)"), R), CrowdAudio::PickOtherIndex(1, 2, R), 0);
+		// Never the last one, and always in range
+		const int32 Other = CrowdAudio::PickOtherIndex(2, 4, R);
+		TestTrue(FString::Printf(TEXT("Four sounds: not the last one, in range (r=%.3f)"), R), Other != 2 && Other >= 0 && Other < 4);
+	}
+
+	// First step (no last sound): every sound can be picked, spread over the random range
+	TestEqual(TEXT("First step, r=0"), CrowdAudio::PickOtherIndex(INDEX_NONE, 4, 0.f), 0);
+	TestEqual(TEXT("First step, r=0.5"), CrowdAudio::PickOtherIndex(INDEX_NONE, 4, 0.5f), 2);
+	TestEqual(TEXT("First step, r=1 stays in range"), CrowdAudio::PickOtherIndex(INDEX_NONE, 4, 1.f), 3);
+	// Skips over the last one: 3 sounds, last 1, the upper half of the range gives 2
+	TestEqual(TEXT("Skips the last one"), CrowdAudio::PickOtherIndex(1, 3, 0.75f), 2);
+	TestEqual(TEXT("Below the last one unchanged"), CrowdAudio::PickOtherIndex(1, 3, 0.25f), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSpaceProbeGeometry, "CrowdCrush.Audio.SpaceProbeGeometry", CC_TEST_FLAGS)
+bool FCrowdCrushAudioSpaceProbeGeometry::RunTest(const FString& Parameters) {
+	// Fan: even spread starting along +X, then straight up
+	TestTrue(TEXT("Ray 0 points along +X"), CrowdAudio::ProbeDirection(0, 8).Equals(FVector::ForwardVector, 1e-4));
+	TestTrue(TEXT("Ray 2 of 8 points along +Y"), CrowdAudio::ProbeDirection(2, 8).Equals(FVector::RightVector, 1e-4));
+	TestTrue(TEXT("Last ray points up"), CrowdAudio::ProbeDirection(8, 8).Equals(FVector::UpVector, 1e-4));
+	TestTrue(TEXT("Past the last ray: up"), CrowdAudio::ProbeDirection(9, 8).Equals(FVector::UpVector, 1e-4));
+	TestTrue(TEXT("No horizontal rays: up"), CrowdAudio::ProbeDirection(0, 0).Equals(FVector::UpVector, 1e-4));
+
+	// Origin: a low camera probes from itself, a high one from ear height above the floor below it
+	const FVector Camera(100., 200., 1000.);
+	TestTrue(TEXT("No floor found: from the camera"), CrowdAudio::ProbeOrigin(Camera, -1.f).Equals(Camera));
+	TestTrue(TEXT("At the height limit: from the camera"), CrowdAudio::ProbeOrigin(Camera, CrowdAudio::MaxListenerHeight).Equals(Camera));
+	TestTrue(TEXT("Just above the limit: from the floor"), CrowdAudio::ProbeOrigin(Camera, CrowdAudio::MaxListenerHeight + 1.f)
+		.Equals(FVector(100., 200., 1000. - CrowdAudio::MaxListenerHeight - 1. + CrowdAudio::EarHeight), 1e-3));
+	TestTrue(TEXT("High camera: ear height above the floor"),
+		CrowdAudio::ProbeOrigin(Camera, 800.f).Equals(FVector(100., 200., 200. + CrowdAudio::EarHeight)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSpaceSummary, "CrowdCrush.Audio.SpaceSummary", CC_TEST_FLAGS)
+bool FCrowdCrushAudioSpaceSummary::RunTest(const FString& Parameters) {
+	const float Max = 3000.f;
+
+	// A closed room: every ray hits at 400 cm, ceiling at 300
+	const TArray<float> Closed{ 400.f, 400.f, 400.f, 400.f };
+	CrowdAudio::FSpaceProbe Probe = CrowdAudio::SummariseProbe(Closed, 300.f, Max);
+	TestEqual(TEXT("Closed: size"), Probe.Size, 400.f);
+	TestEqual(TEXT("Closed: fully enclosed"), Probe.Enclosure, 1.f);
+	TestEqual(TEXT("Closed: every ray hit"), Probe.HorizontalHits, 4);
+	TestTrue(TEXT("Closed: ceiling found"), Probe.bCeiling);
+
+	// Walls on every side but no ceiling (a station built in the layout editor): still fully enclosed
+	TestEqual(TEXT("Walls all round, no ceiling: enclosed"), CrowdAudio::SummariseProbe(Closed, -1.f, Max).Enclosure, 1.f);
+
+	// Walls on only some sides and no ceiling: open sky counts for less, fully so at half the rays
+	const TArray<float> Half{ 500.f, -1.f, 500.f, -1.f };
+	TestEqual(TEXT("Half, no ceiling: scaled by open sky"), CrowdAudio::SummariseProbe(Half, -1.f, Max).Enclosure, 0.5f * CrowdAudio::OpenSkyEnclosure);
+	TestFalse(TEXT("Ceiling out of range is no ceiling"), CrowdAudio::SummariseProbe(Half, Max + 1.f, Max).bCeiling);
+	TestEqual(TEXT("Ceiling out of range: scaled by open sky"), CrowdAudio::SummariseProbe(Half, Max + 1.f, Max).Enclosure, 0.5f * CrowdAudio::OpenSkyEnclosure);
+	const TArray<float> ThreeQuarters{ 500.f, 500.f, 500.f, -1.f };
+	TestEqual(TEXT("Three quarters, no ceiling: half way to no penalty"), CrowdAudio::SummariseProbe(ThreeQuarters, -1.f, Max).Enclosure,
+		0.75f * FMath::Lerp(CrowdAudio::OpenSkyEnclosure, 1.f, 0.5f), 1e-5f);
+
+	// Half the rays hit with a ceiling: half enclosed, no open-sky penalty; size is the median, misses counting as the probe distance
+	Probe = CrowdAudio::SummariseProbe(Half, 300.f, Max);
+	TestEqual(TEXT("Half with a ceiling: enclosure"), Probe.Enclosure, 0.5f);
+	TestEqual(TEXT("Half: median between a hit and a miss"), Probe.Size, 1750.f);
+	TestEqual(TEXT("Half: two hits"), Probe.HorizontalHits, 2);
+
+	// Nothing hit: open air, size at the probe distance, also with a ceiling
+	const TArray<float> Open{ -1.f, -1.f, -1.f, -1.f };
+	Probe = CrowdAudio::SummariseProbe(Open, -1.f, Max);
+	TestEqual(TEXT("Open: size is the probe distance"), Probe.Size, Max);
+	TestEqual(TEXT("Open: not enclosed"), Probe.Enclosure, 0.f);
+	TestFalse(TEXT("Open: no ceiling"), Probe.bCeiling);
+	TestEqual(TEXT("Only a ceiling: not enclosed"), CrowdAudio::SummariseProbe(Open, 300.f, Max).Enclosure, 0.f);
+
+	const TArray<float> AtMax{ Max, Max, Max, Max };
+	TestEqual(TEXT("A hit at exactly the probe distance is a miss"), CrowdAudio::SummariseProbe(AtMax, 300.f, Max).Enclosure, 0.f);
+	// A ray that started inside geometry is no hit either, not a tiny room
+	const TArray<float> Inside{ CrowdAudio::ProbeStartedInside, CrowdAudio::ProbeStartedInside, 400.f, 400.f };
+	Probe = CrowdAudio::SummariseProbe(Inside, 300.f, Max);
+	TestEqual(TEXT("Started inside: a miss"), Probe.HorizontalHits, 2);
+	TestEqual(TEXT("Started inside: counts as the probe distance"), Probe.Size, 0.5f * (400.f + Max));
+
+	// The median ignores a pillar next to the camera and the open ends of a corridor
+	const TArray<float> Pillar{ 100.f, 800.f, 800.f, 800.f, 800.f };
+	TestEqual(TEXT("Pillar doesn't shrink the room"), CrowdAudio::SummariseProbe(Pillar, 300.f, Max).Size, 800.f);
+	// A 3 m wide corridor along X: a ray at angle a from the corridor hits a wall at 150 / |sin a|, along it nothing
+	TArray<float> Corridor;
+	for (int32 Ray = 0; Ray < 16; ++Ray) {
+		const float Sin = FMath::Abs(FMath::Sin(2.f * UE_PI * Ray / 16));
+		const float Distance = Sin > 1e-3f ? 150.f / Sin : -1.f;
+		Corridor.Add(Distance < Max ? Distance : -1.f);
+	}
+	TestEqual(TEXT("Corridor reads as narrow"), CrowdAudio::SummariseProbe(Corridor, 300.f, Max).Size, 150.f * UE_SQRT_2, 1.f);
+
+	Probe = CrowdAudio::SummariseProbe(TConstArrayView<float>(), 300.f, Max);
+	TestEqual(TEXT("No rays: not enclosed"), Probe.Enclosure, 0.f);
+	TestEqual(TEXT("No rays: size is the probe distance"), Probe.Size, Max);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSpaceMapping, "CrowdCrush.Audio.SpaceMapping", CC_TEST_FLAGS)
+bool FCrowdCrushAudioSpaceMapping::RunTest(const FString& Parameters) {
+	// From the settings: metres to cm, sizes capped at the probe radius
+	CrowdAudio::FSpaceMapping Mapping = CrowdAudio::MakeSpaceMapping(3.f, 20.f, 30.f, 0.5f, 4.5f, 0.5f);
+	TestEqual(TEXT("Small size in cm"), Mapping.SmallSize, 300.f);
+	TestEqual(TEXT("Large size in cm"), Mapping.LargeSize, 2000.f);
+	TestEqual(TEXT("Large size capped at the probe radius"), CrowdAudio::MakeSpaceMapping(3.f, 50.f, 30.f, 0.5f, 4.5f, 0.5f).LargeSize, 3000.f);
+
+	// Pairs given the wrong way round (settings aren't cross-checked) are sorted
+	const CrowdAudio::FSpaceMapping Reversed = CrowdAudio::MakeSpaceMapping(20.f, 3.f, 30.f, 4.5f, 0.5f, 0.5f);
+	TestEqual(TEXT("Reversed sizes sorted"), Reversed.SmallSize, 300.f);
+	TestEqual(TEXT("Reversed sizes sorted (large)"), Reversed.LargeSize, 2000.f);
+	TestEqual(TEXT("Reversed decays sorted"), Reversed.MinDecay, 0.5f);
+	TestEqual(TEXT("Reversed decays sorted (max)"), Reversed.MaxDecay, 4.5f);
+	TestEqual(TEXT("Wet clamped to 1"), CrowdAudio::MakeSpaceMapping(3.f, 20.f, 30.f, 0.5f, 4.5f, 2.f).MaxWet, 1.f);
+
+	// A small size beyond the probe radius can't be measured: both sizes end up at the radius
+	const CrowdAudio::FSpaceMapping BeyondProbe = CrowdAudio::MakeSpaceMapping(40.f, 50.f, 30.f, 0.5f, 4.5f, 0.5f);
+	TestEqual(TEXT("Small beyond the probe: capped"), BeyondProbe.SmallSize, 3000.f);
+	TestEqual(TEXT("Large beyond the probe: capped"), BeyondProbe.LargeSize, 3000.f);
+
+	const auto Map = [&Mapping](float Size, float Enclosure) {
+		CrowdAudio::FSpaceProbe Probe;
+		Probe.Size = Size;
+		Probe.Enclosure = Enclosure;
+		return CrowdAudio::MapToReverb(Probe, Mapping);
+	};
+
+	TestEqual(TEXT("Small room: shortest tail"), Map(200.f, 1.f).DecayTime, 0.5f);
+	TestEqual(TEXT("Big hall: longest tail"), Map(5000.f, 1.f).DecayTime, 4.5f);
+	TestEqual(TEXT("Half way: middle tail"), Map(1150.f, 1.f).DecayTime, 2.5f);
+	TestEqual(TEXT("Enclosed: full wet"), Map(1000.f, 1.f).Wet, 0.5f);
+	TestEqual(TEXT("Open air: dry"), Map(1000.f, 0.f).Wet, 0.f);
+	TestEqual(TEXT("Wet follows the enclosure"), Map(1000.f, 0.5f).Wet, 0.25f);
+	TestEqual(TEXT("Enclosure above 1 is clamped"), Map(1000.f, 2.f).Wet, 0.5f);
+
+	// Bigger always means a longer tail
+	float Last = -1.f;
+	for (float Size = 0.f; Size <= 3000.f; Size += 100.f) {
+		const float Decay = Map(Size, 1.f).DecayTime;
+		TestTrue(FString::Printf(TEXT("Tail never shrinks as the room grows (%.0f cm)"), Size), Decay >= Last);
+		Last = Decay;
+	}
+
+	// Degenerate mapping (equal sizes) doesn't divide by zero: it switches at that size
+	Mapping = BeyondProbe;
+	TestEqual(TEXT("Degenerate mapping: below is small"), Map(1000.f, 1.f).SizeAlpha, 0.f);
+	TestEqual(TEXT("Degenerate mapping: at the size is large"), Map(3000.f, 1.f).SizeAlpha, 1.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioReverbThrottle, "CrowdCrush.Audio.ReverbThrottle", CC_TEST_FLAGS)
+bool FCrowdCrushAudioReverbThrottle::RunTest(const FString& Parameters) {
+	CrowdAudio::FReverbTarget Applied;
+	Applied.DecayTime = 2.f;
+	Applied.Wet = 0.5f;
+	CrowdAudio::FReverbTarget Changed = Applied;
+	Changed.Wet = 0.6f;
+	CrowdAudio::FReverbTarget Tiny = Applied;
+	Tiny.Wet += 0.5f * CrowdAudio::ReverbMinWetChange;
+	Tiny.DecayTime += 0.5f * CrowdAudio::ReverbMinDecayChange;
+
+	TestTrue(TEXT("Nothing active: apply at once"), CrowdAudio::ShouldApplyReverb(false, 0.f, Applied, Applied));
+	TestFalse(TEXT("Changed, too soon: wait"), CrowdAudio::ShouldApplyReverb(true, 0.5f * CrowdAudio::ReverbUpdateInterval, Applied, Changed));
+	TestTrue(TEXT("Changed, interval passed: apply"), CrowdAudio::ShouldApplyReverb(true, CrowdAudio::ReverbUpdateInterval, Applied, Changed));
+	TestFalse(TEXT("Tiny change: not worth a crossfade"), CrowdAudio::ShouldApplyReverb(true, 1.f, Applied, Tiny));
+	TestFalse(TEXT("Unchanged: wait for the refresh"), CrowdAudio::ShouldApplyReverb(true, 0.5f * CrowdAudio::ReverbRefreshInterval, Applied, Applied));
+	TestTrue(TEXT("Unchanged: refreshed in case the device dropped it"), CrowdAudio::ShouldApplyReverb(true, CrowdAudio::ReverbRefreshInterval, Applied, Applied));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSpaceTuningClamp, "CrowdCrush.Audio.SpaceTuningClamp", CC_TEST_FLAGS)
+bool FCrowdCrushAudioSpaceTuningClamp::RunTest(const FString& Parameters) {
+	// Values nobody would set on the settings page, as a hand-edited ini or the debug override could give
+	CrowdAudio::FSpaceTuning Bad;
+	Bad.HorizontalRays = -1;
+	Bad.RaysPerTick = 0;
+	Bad.ProbeRadius = 0.f;
+	Bad.MinDecay = 0.f;
+	Bad.MaxDecay = 100.f;
+	Bad.MaxWet = 2.f;
+	Bad.AttackTime = -1.f;
+	Bad.Gain = -0.5f;
+	const CrowdAudio::FSpaceTuning Clamped = CrowdAudio::ClampSpaceTuning(Bad);
+	TestEqual(TEXT("At least one horizontal ray"), Clamped.HorizontalRays, 1);
+	TestEqual(TEXT("At least one ray per frame"), Clamped.RaysPerTick, 1);
+	TestEqual(TEXT("Probe radius at least 2 m"), Clamped.ProbeRadius, 2.f);
+	TestEqual(TEXT("Decay at least 0.1 s"), Clamped.MinDecay, 0.1f);
+	TestEqual(TEXT("Decay at most 20 s"), Clamped.MaxDecay, 20.f);
+	TestEqual(TEXT("Wet at most 1"), Clamped.MaxWet, 1.f);
+	TestEqual(TEXT("Smoothing not negative"), Clamped.AttackTime, 0.f);
+	TestEqual(TEXT("Gain not negative"), Clamped.Gain, 0.f);
+
+	Bad.HorizontalRays = 1000;
+	Bad.RaysPerTick = 1000;
+	TestEqual(TEXT("At most 64 horizontal rays"), CrowdAudio::ClampSpaceTuning(Bad).HorizontalRays, 64);
+	TestEqual(TEXT("At most 65 rays per frame"), CrowdAudio::ClampSpaceTuning(Bad).RaysPerTick, 65);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSmoothing,"CrowdCrush.Audio.Smoothing", CC_TEST_FLAGS)
+bool FCrowdCrushAudioSmoothing::RunTest(const FString& Parameters) {
+	TestEqual(TEXT("Zero time constant is instant"), CrowdAudio::StepToward(0.f, 1.f, 0.01f, 0.f, 2.f), 1.f);
+	TestEqual(TEXT("Zero release is instant when falling"), CrowdAudio::StepToward(1.f, 0.f, 0.01f, 2.f, 0.f), 0.f);
+	TestEqual(TEXT("At the target stays"), CrowdAudio::StepToward(0.5f, 0.5f, 0.1f, 1.f, 1.f), 0.5f);
+	TestEqual(TEXT("No time passed: unchanged"), CrowdAudio::StepToward(0.25f, 1.f, 0.f, 1.f, 1.f), 0.25f);
+
+	// After one time constant it has covered 1 - 1/e of the way
+	TestEqual(TEXT("Rise uses the attack time"), CrowdAudio::StepToward(0.f, 1.f, 1.f, 1.f, 100.f), 1.f - FMath::Exp(-1.f), 1e-5f);
+	TestEqual(TEXT("Fall uses the release time"), CrowdAudio::StepToward(1.f, 0.f, 2.f, 100.f, 2.f), FMath::Exp(-1.f), 1e-5f);
+
+	float Value = 0.f;
+	for (int32 i = 0; i < 100; ++i) {
+		const float Next = CrowdAudio::StepToward(Value, 1.f, 0.1f, 1.f, 1.f);
+		TestTrue(TEXT("Never overshoots, never goes back"), Next >= Value && Next <= 1.f);
+		Value = Next;
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSettingsDefaults, "CrowdCrush.Audio.SettingsDefaults", CC_TEST_FLAGS)
+bool FCrowdCrushAudioSettingsDefaults::RunTest(const FString& Parameters) {
+	// Checked as sane ranges, not exact numbers: the values come from Config/DefaultGame.ini and are tuned there
+	const UCrowdAudioSettings* Settings = UCrowdAudioSettings::Get();
+	if (!TestNotNull(TEXT("Settings exist"), Settings)) return false;
+	TestTrue(TEXT("Max voices 0-32"), Settings->MaxDiscreteVoices >= 0 && Settings->MaxDiscreteVoices <= 32);
+	TestTrue(TEXT("Voice radius positive"), Settings->DiscreteRadius > 0.f);
+	TestTrue(TEXT("Release radius not inside the acquire radius"), Settings->DiscreteReleaseScale >= 1.f);
+	TestTrue(TEXT("Stickiness in (0, 1]"), Settings->DiscreteStickiness > 0.f && Settings->DiscreteStickiness <= 1.f);
+	TestTrue(TEXT("Fade times not negative"), Settings->DiscreteFadeInTime >= 0.f && Settings->DiscreteFadeOutTime >= 0.f);
+	TestTrue(TEXT("Ambience duck 0-1"), Settings->AmbienceDuck >= 0.f && Settings->AmbienceDuck <= 1.f);
+	TestTrue(TEXT("Footstep stride positive"), Settings->FootstepStrideLength > 0.f);
+	TestTrue(TEXT("Footstep min speed not negative"), Settings->FootstepMinSpeed >= 0.f);
+	TestTrue(TEXT("Space rays 4-64, per tick at least 1"), Settings->SpaceHorizontalRays >= 4 && Settings->SpaceHorizontalRays <= 64 && Settings->SpaceRaysPerTick >= 1);
+	TestTrue(TEXT("Space probe radius positive"), Settings->SpaceProbeRadius > 0.f);
+	// Small below both large and the probe radius, or the mapping collapses and the decay is stuck at its minimum
+	TestTrue(TEXT("Space small size below large size and probe radius"),
+		Settings->SpaceSmallSize < FMath::Min(Settings->SpaceLargeSize, Settings->SpaceProbeRadius));	TestTrue(TEXT("Space decay ordered and positive"), Settings->SpaceMinDecay > 0.f && Settings->SpaceMinDecay <= Settings->SpaceMaxDecay);
+	TestTrue(TEXT("Space wet 0-1"), Settings->SpaceMaxWet >= 0.f && Settings->SpaceMaxWet <= 1.f);
+
+	// The voices stay inert until there is something to play in the current mode. A fresh object, so the project
+	// settings aren't touched; the sound is never loaded (HasDiscreteSound only checks that a path is set).
+	UCrowdAudioSettings* Test = NewObject<UCrowdAudioSettings>(GetTransientPackage());
+	const TSoftObjectPtr<USoundBase> SomeSound{ FSoftObjectPath(TEXT("/Game/Audio/CrowdAudio.CrowdAudio")) };
+	Test->DiscreteSound.Reset();
+	Test->FootstepSounds.Reset();
+	Test->DiscreteVoiceMode = ECrowdAudioVoiceMode::Loop;
+	TestFalse(TEXT("No sound: inert"), Test->HasDiscreteSound());
+	Test->FootstepSounds.Add(SomeSound);
+	TestFalse(TEXT("Loop mode ignores footstep sounds"), Test->HasDiscreteSound());
+	Test->DiscreteVoiceMode = ECrowdAudioVoiceMode::Footsteps;
+	TestTrue(TEXT("Footsteps mode plays footstep sounds"), Test->HasDiscreteSound());
+	Test->FootstepSounds.Reset();
+	Test->DiscreteSound = SomeSound;
+	TestTrue(TEXT("Footsteps mode falls back to the discrete sound"), Test->HasDiscreteSound());
 	return true;
 }
 

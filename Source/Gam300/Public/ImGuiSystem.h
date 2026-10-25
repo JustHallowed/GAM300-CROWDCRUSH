@@ -40,6 +40,12 @@ private:
 	/** "Agents" section: sliders for the live crowd settings (UCrowdSettingsSubsystem). */
 	void DrawAgentSettingsSection();
 
+	/**
+	 * Debug window (not in Shipping): live space / reverb readout and a session-only override of the space-reverb
+	 * tuning (UCrowdAudioSubsystem::SetSpaceOverride). Opened from the CrowdCrush debug window.
+	 */
+	void DrawCrowdAudioWindow();
+
 	/** The Save / Load part of the Layout Editor window. */
 	void DrawSaveLoadSection(ULayoutEditorSystem& Layout);
 
@@ -64,6 +70,7 @@ private:
 	void HideGizmoIfOnPlacedObject(const ULayoutEditorSystem& Layout);
 
 	bool bShowDemoWindow = false;
+	bool bShowCrowdAudioWindow = false;
 
 	/** Type placed by left-clicking in the world, or INDEX_NONE when not placing. */
 	int32 PlacingTypeIndex = INDEX_NONE;
