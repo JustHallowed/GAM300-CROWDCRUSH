@@ -76,11 +76,13 @@ AThroughputTrigger::AThroughputTrigger()
 
 	Plane = CreateDefaultSubobject<UBoxComponent>(TEXT("Plane"));
 	Plane->SetBoxExtent(FVector(PlaneHalfThickness, 0.5f * PlaneSize.X, 0.5f * PlaneSize.Y));
-	// Only overlaps the agents' proxy spheres, which are Pawns
+	// Only overlaps the agents' proxy spheres, which are Pawns. Blocks Visibility traces (never anything that moves)
+	// so the gate can be clicked and selected in the runtime layout editor.
 	Plane->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 	Plane->SetCollisionObjectType(ECC_WorldDynamic);
 	Plane->SetCollisionResponseToAllChannels(ECR_Ignore);
 	Plane->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+	Plane->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	Plane->SetGenerateOverlapEvents(true);
 	Plane->SetCanEverAffectNavigation(false);
 	Plane->ShapeColor = FColor(25, 255, 50);
@@ -241,6 +243,7 @@ void AThroughputTrigger::ApplyPlaneSize()
 
 	// The arrow's and label's locations are still in the scaled space of the plane, so world distances are divided by the scale
 	const FVector Scale = Plane->GetComponentScale().GetAbs().ComponentMax(FVector(UE_KINDA_SMALL_NUMBER));
+	AppliedScale = Plane->GetComponentScale();
 
 	// The arrow sits on the side agents come from and ends at the plane
 	Direction->SetRelativeLocation(FVector(-Direction->ArrowLength * Direction->ArrowSize / Scale.X, 0.0, 0.0));
@@ -274,7 +277,18 @@ void AThroughputTrigger::BeginPlay()
 	PendingCrossings.Reset();
 	Plane->OnComponentBeginOverlap.AddDynamic(this, &AThroughputTrigger::OnPlaneBeginOverlap);
 	Plane->OnComponentEndOverlap.AddDynamic(this, &AThroughputTrigger::OnPlaneEndOverlap);
+	// The runtime gizmo can scale the gate while playing, which OnConstruction doesn't see
+	Plane->TransformUpdated.AddUObject(this, &AThroughputTrigger::OnPlaneTransformUpdated);
 	ActiveTriggers.AddUnique(this);
+}
+
+void AThroughputTrigger::OnPlaneTransformUpdated(USceneComponent* UpdatedComponent, EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport)
+{
+	// Moving or rotating doesn't change anything; scaling moves the label and floor arrow
+	if (!Plane->GetComponentScale().Equals(AppliedScale))
+	{
+		ApplyPlaneSize();
+	}
 }
 
 void AThroughputTrigger::EndPlay(const EEndPlayReason::Type EndPlayReason)

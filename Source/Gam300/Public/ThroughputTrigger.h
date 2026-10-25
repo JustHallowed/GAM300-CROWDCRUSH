@@ -153,6 +153,12 @@ private:
 	// Applies PlaneSize to the trigger box and places the label to match
 	void ApplyPlaneSize();
 
+	// Re-applies the plane size when the actor is scaled while playing (e.g. by the runtime gizmo)
+	void OnPlaneTransformUpdated(USceneComponent* UpdatedComponent, EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport);
+
+	// Scale ApplyPlaneSize last placed the label and floor arrow for
+	FVector AppliedScale = FVector::OneVector;
+
 	void ApplyShowPlaneInGame();
 
 	// Applies bShowTint and TintColor to the tint panel

@@ -26,6 +26,15 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	FString LevelActor;	//Level objects only: the actor's name in the level, found again on load instead of spawning a new one
+
+	UPROPERTY()
+	FVector2D PlaneSize = FVector2D::ZeroVector;	//Throughput gates only: width and height in cm before scaling. Zero keeps the default
+
+	UPROPERTY()
+	int32 NumberOfAgents = -1;	//Crowd spawners only: how many agents it spawns. -1 keeps the default
+
+	UPROPERTY()
+	float SpawnRadius = -1.f;	//Crowd spawners only: its SpawnRadius in cm. -1 keeps the default
 };
 
 /**
@@ -37,7 +46,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 3;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too
+	int32 Version = 5;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4: the level's throughput gates too. 5: crowd spawners too
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;

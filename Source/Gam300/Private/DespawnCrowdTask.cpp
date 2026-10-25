@@ -56,7 +56,7 @@ EStateTreeRunStatus FDespawnCrowdTask::Tick(FStateTreeExecutionContext& Context,
 	}
 
 	if (ACrowdSpawner * Spawner{ Context.GetExternalData(CrowdHandle).Spawner.Get() }) {
-		Spawner->NotifyAgentDespawned();
+		Spawner->NotifyAgentDespawned(MassContext.GetEntity());
 	}
 
 	FMassEntityManager& EntityManager = MassContext.GetEntityManager();

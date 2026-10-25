@@ -14,10 +14,10 @@ public class Gam300 : ModuleRules
 			"MassNavMeshNavigation", "NavCorridor", "NavigationSystem", "AIModule", "DeveloperSettings", "StateTreeModule", "MassSignals"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "ImGui", "Json", "JsonUtilities" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "ImGui", "Json", "JsonUtilities", "AssetRegistry" });
 
 		// Uncomment if you are using Slate UI
-		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "UMG", "Slate", "SlateCore" });	//Using for main menu
 		
 		// Uncomment if you are using online features
 		// PrivateDependencyModuleNames.Add("OnlineSubsystem");

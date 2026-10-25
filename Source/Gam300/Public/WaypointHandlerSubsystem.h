@@ -3,6 +3,7 @@
 #pragma once
 
 #include <string>
+#include <typeinfo>
 #include "CoreMinimal.h"
 #include "Mass/EntityHandle.h"
 #include "Subsystems/WorldSubsystem.h"

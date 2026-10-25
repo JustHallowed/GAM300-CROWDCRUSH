@@ -316,3 +316,18 @@ void ADensityHeatmap::ResetCumulative()
 	}
 	SampledTime = 0.0;
 }
+
+void ADensityHeatmap::SetArea(const FVector& Center, const FVector& HalfSize) {
+	SetActorLocation(Center);
+	Area->SetBoxExtent(HalfSize);
+	Decal->DecalSize = FVector(HalfSize.Z, HalfSize.Y, HalfSize.X);
+	Decal->MarkRenderStateDirty();
+
+	// The grid and its texture are sized to the area, so make them again
+	if (HasActorBegunPlay()) {
+		InitGrid();
+		if (HeatmapMID) 
+			HeatmapMID->SetTextureParameterValue(TextureParamName, HeatmapTexture);
+		UploadTexture();
+	}
+}
