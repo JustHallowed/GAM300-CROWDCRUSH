@@ -10,6 +10,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "NavigationSystem.h"
 #include "UObject/ConstructorHelpers.h"
 
 TArray<AThroughputTrigger*> AThroughputTrigger::ActiveTriggers;
@@ -50,6 +51,11 @@ namespace
 	// The engine's basic shapes are 100 cm across
 	constexpr double BasicShapeSize = 100.0;
 
+	// HasGapUnderneath: a bottom edge more than this above the navmesh starts missing the top of agents' proxy spheres
+	// (centred 40 cm above their feet), and how far above and below the bottom edge the navmesh is looked for
+	constexpr double MaxGapUnderneath = 40.0;
+	const FVector FloorSearchExtent(50.0, 50.0, 300.0);
+
 	/** Purely visual component: no collision, navmesh, shadows or heatmap decal. */
 	void MakeVisualOnly(UStaticMeshComponent& Component)
 	{
@@ -76,13 +82,11 @@ AThroughputTrigger::AThroughputTrigger()
 
 	Plane = CreateDefaultSubobject<UBoxComponent>(TEXT("Plane"));
 	Plane->SetBoxExtent(FVector(PlaneHalfThickness, 0.5f * PlaneSize.X, 0.5f * PlaneSize.Y));
-	// Only overlaps the agents' proxy spheres, which are Pawns. Blocks Visibility traces (never anything that moves)
-	// so the gate can be clicked and selected in the runtime layout editor.
+	// Only overlaps the agents' proxy spheres, which are Pawns
 	Plane->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 	Plane->SetCollisionObjectType(ECC_WorldDynamic);
 	Plane->SetCollisionResponseToAllChannels(ECR_Ignore);
 	Plane->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
-	Plane->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	Plane->SetGenerateOverlapEvents(true);
 	Plane->SetCanEverAffectNavigation(false);
 	Plane->ShapeColor = FColor(25, 255, 50);
@@ -158,6 +162,21 @@ FBox AThroughputTrigger::GetPlaneBounds() const
 	return Plane->Bounds.GetBox();
 }
 
+bool AThroughputTrigger::HasGapUnderneath() const
+{
+	const UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+	if (!NavSys)
+	{
+		return false;
+	}
+
+	const FBox Bounds = GetPlaneBounds();
+	const FVector Bottom(Bounds.GetCenter().X, Bounds.GetCenter().Y, Bounds.Min.Z);
+	FNavLocation Floor;
+	return NavSys->ProjectPointToNavigation(Bottom, Floor, FloorSearchExtent)
+		&& Bottom.Z - Floor.Location.Z > MaxGapUnderneath;
+}
+
 void AThroughputTrigger::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
@@ -215,6 +234,12 @@ void AThroughputTrigger::SetShowFloorArrow(bool bShow)
 	ApplyFloorArrow();
 }
 
+void AThroughputTrigger::SetClickable(bool bClickable)
+{
+	// Still only overlaps Pawns (the agents' proxy spheres) otherwise, and never affects the navmesh
+	Plane->SetCollisionResponseToChannel(ECC_Visibility, bClickable ? ECR_Block : ECR_Ignore);
+}
+
 void AThroughputTrigger::ApplyFloorArrow()
 {
 	// Hides the shaft and head with it
@@ -242,8 +267,8 @@ void AThroughputTrigger::ApplyPlaneSize()
 	Tint->SetRelativeScale3D(FVector(PlaneSize.Y / TintMeshSize, PlaneSize.X / TintMeshSize, 1.0));
 
 	// The arrow's and label's locations are still in the scaled space of the plane, so world distances are divided by the scale
-	const FVector Scale = Plane->GetComponentScale().GetAbs().ComponentMax(FVector(UE_KINDA_SMALL_NUMBER));
-	AppliedScale = Plane->GetComponentScale();
+	const FVector Scale = GetSafePlaneScale();
+	AppliedScale = Scale;
 
 	// The arrow sits on the side agents come from and ends at the plane
 	Direction->SetRelativeLocation(FVector(-Direction->ArrowLength * Direction->ArrowSize / Scale.X, 0.0, 0.0));
@@ -255,6 +280,31 @@ void AThroughputTrigger::ApplyPlaneSize()
 	Label->SetRelativeLocation(FVector(0.0, 0.0, 0.5 * PlaneSize.Y + LabelGap / Scale.Z));
 	Label->SetRelativeRotation(FRotator(0.0, 180.0, 0.0));
 	Label->SetWorldSize(FMath::Clamp(LabelSizePerWidth * PlaneSize.X * Scale.Y, MinLabelSize, MaxLabelSize));
+}
+
+FVector AThroughputTrigger::GetSafePlaneScale() const
+{
+	return Plane->GetComponentScale().GetAbs().ComponentMax(FVector(UE_KINDA_SMALL_NUMBER));
+}
+
+void AThroughputTrigger::OnPlaneTransformUpdated(USceneComponent* Component, EUpdateTransformFlags Flags, ETeleportType Teleport)
+{
+	// Only agents walking through count. The plane's overlaps are updated after this, so a sphere it is dragged
+	// across can no longer end on the far side as a crossing; agents keep counting once the plane stops.
+	// Updates that don't move it (e.g. the gizmo re-applying the same transform) must not drop crossings.
+	const FVector Location = Plane->GetComponentLocation();
+	const FQuat Rotation = Plane->GetComponentQuat();
+	if (!Location.Equals(LastPlaneLocation) || !Rotation.Equals(LastPlaneRotation))
+	{
+		EnteredFromBehind.Reset();
+		LastPlaneLocation = Location;
+		LastPlaneRotation = Rotation;
+	}
+
+	if (!GetSafePlaneScale().Equals(AppliedScale))
+	{
+		ApplyPlaneSize();
+	}
 }
 
 void AThroughputTrigger::ApplyShowPlaneInGame()
@@ -277,18 +327,10 @@ void AThroughputTrigger::BeginPlay()
 	PendingCrossings.Reset();
 	Plane->OnComponentBeginOverlap.AddDynamic(this, &AThroughputTrigger::OnPlaneBeginOverlap);
 	Plane->OnComponentEndOverlap.AddDynamic(this, &AThroughputTrigger::OnPlaneEndOverlap);
-	// The runtime gizmo can scale the gate while playing, which OnConstruction doesn't see
+	LastPlaneLocation = Plane->GetComponentLocation();
+	LastPlaneRotation = Plane->GetComponentQuat();
 	Plane->TransformUpdated.AddUObject(this, &AThroughputTrigger::OnPlaneTransformUpdated);
 	ActiveTriggers.AddUnique(this);
-}
-
-void AThroughputTrigger::OnPlaneTransformUpdated(USceneComponent* UpdatedComponent, EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport)
-{
-	// Moving or rotating doesn't change anything; scaling moves the label and floor arrow
-	if (!Plane->GetComponentScale().Equals(AppliedScale))
-	{
-		ApplyPlaneSize();
-	}
 }
 
 void AThroughputTrigger::EndPlay(const EEndPlayReason::Type EndPlayReason)

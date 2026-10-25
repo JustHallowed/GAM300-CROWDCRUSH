@@ -27,10 +27,14 @@
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "ModelImportSubsystem.h"
 #include "Sound/SoundBase.h"
 #include "Waypoint.h"
 #include "ThroughputAgentProxy.h"
 #include "ThroughputTrigger.h"
+#include "Components/TextRenderComponent.h"
 
 #define CC_TEST_FLAGS (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
 
@@ -38,6 +42,8 @@
 struct FThroughputTriggerTestAccess {
 	static bool HasPendingCrossings(const AThroughputTrigger& Trigger) { return Trigger.HasPendingCrossings(); }
 	static void FlushCrossings(AThroughputTrigger& Trigger) { Trigger.FlushCrossings(); }
+	static double GetFloorArrowZ(const AThroughputTrigger& Trigger) { return Trigger.FloorArrow->GetComponentLocation().Z; }
+	static double GetLabelZ(const AThroughputTrigger& Trigger) { return Trigger.Label->GetComponentLocation().Z; }
 };
 
 namespace CrowdCrushTests {
@@ -202,12 +208,27 @@ bool FCrowdCrushLayoutTypes::RunTest(const FString& Parameters) {
 	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
 	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
 
-	for (const TCHAR* Name : { TEXT("Wall"), TEXT("Pillar"), TEXT("Barrier"), TEXT("Box"), TEXT("Waypoint") }) {
+	for (const TCHAR* Name : { TEXT("Wall"), TEXT("Pillar"), TEXT("Barrier"), TEXT("Box"), TEXT("Floor"), TEXT("Waypoint"), TEXT("Throughput Gate"), TEXT("Crowd Spawner") }) {
 		TestNotEqual(FString::Printf(TEXT("Type %s registered"), Name), Layout->FindObjectType(Name), (int32)INDEX_NONE);
 	}
 	TestEqual(TEXT("Unknown type"), Layout->FindObjectType(TEXT("Spaceship")), (int32)INDEX_NONE);
 	TestTrue(TEXT("Waypoint is a waypoint type"), Layout->IsWaypointType(Layout->FindObjectType(TEXT("Waypoint"))));
 	TestFalse(TEXT("Wall is not a waypoint type"), Layout->IsWaypointType(Layout->FindObjectType(TEXT("Wall"))));
+	TestTrue(TEXT("Throughput Gate is a gate type"), Layout->IsGateType(Layout->FindObjectType(TEXT("Throughput Gate"))));
+	TestFalse(TEXT("Waypoint is not a gate type"), Layout->IsGateType(Layout->FindObjectType(TEXT("Waypoint"))));
+	TestTrue(TEXT("Crowd Spawner is a spawner type"), Layout->IsSpawnerType(Layout->FindObjectType(TEXT("Crowd Spawner"))));
+	TestFalse(TEXT("Throughput Gate is not a spawner type"), Layout->IsSpawnerType(Layout->FindObjectType(TEXT("Throughput Gate"))));
+
+	// A removed type's entry is reused, so adding and removing types doesn't grow the list
+	UStaticMesh* Mesh = Layout->GetObjectTypes()[Layout->FindObjectType(TEXT("Wall"))].Mesh;
+	const int32 First = Layout->AddObjectType(TEXT("TestType1"), Mesh);
+	const int32 TypeCount = Layout->GetObjectTypes().Num();
+	Layout->RemoveObjectType(First);
+	TestEqual(TEXT("Removed type is not found"), Layout->FindObjectType(TEXT("TestType1")), (int32)INDEX_NONE);
+	const int32 Second = Layout->AddObjectType(TEXT("TestType2"), Mesh);
+	TestEqual(TEXT("Removed entry reused"), Second, First);
+	TestEqual(TEXT("List didn't grow"), Layout->GetObjectTypes().Num(), TypeCount);
+	TestEqual(TEXT("Reused entry has the new name"), Layout->FindObjectType(TEXT("TestType2")), Second);
 	return true;
 }
 
@@ -267,8 +288,8 @@ bool FCrowdCrushLayoutSpawnDelete::RunTest(const FString& Parameters) {
 	TestNotNull(TEXT("Waypoint spawned"), WaypointActor);
 	TestEqual(TEXT("Waypoint count"), Layout->GetWaypointCount(), 1);
 
-	// DeleteAllObjects(false) keeps the waypoints, DeleteAllObjects() removes everything
-	Layout->DeleteAllObjects(false);
+	// Keeping the waypoints, then removing everything
+	Layout->DeleteAllObjectsExcept([Layout](int32 TypeIndex) { return Layout->IsWaypointType(TypeIndex); });
 	TestEqual(TEXT("Waypoint kept"), Layout->GetObjects().Num(), 1);
 	TestEqual(TEXT("Waypoint count kept"), Layout->GetWaypointCount(), 1);
 	Layout->DeleteAllObjects();
@@ -278,6 +299,53 @@ bool FCrowdCrushLayoutSpawnDelete::RunTest(const FString& Parameters) {
 	// Naming starts at _1 again
 	Layout->SpawnObject(Wall, FVector::ZeroVector);
 	TestEqual(TEXT("Names restart"), Layout->GetObjects()[0].Name, FString(TEXT("Wall_1")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutGates, "CrowdCrush.Layout.ThroughputGates", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutGates::RunTest(const FString& Parameters) {
+	// A gate already in the level is adopted at BeginPlay, like the level's waypoints
+	AThroughputTrigger* LevelGate = nullptr;
+	CrowdCrushTests::FTestWorld TestWorld([&LevelGate](UWorld& World) {
+		LevelGate = World.SpawnActor<AThroughputTrigger>(FVector(0, 0, 125), FRotator::ZeroRotator);
+	});
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Level gate spawned"), LevelGate)) return false;
+	const int32 Gate = Layout->FindObjectType(TEXT("Throughput Gate"));
+
+	const int32 LevelGateIndex = Layout->FindObject(LevelGate);
+	if (!TestNotEqual(TEXT("Level gate adopted"), LevelGateIndex, (int32)INDEX_NONE)) return false;
+	TestEqual(TEXT("Adopted as a gate"), Layout->GetObjects()[LevelGateIndex].TypeIndex, Gate);
+	TestFalse(TEXT("Not a level object (it can be clicked and deleted)"), Layout->IsLevelObject(LevelGate));
+	TestTrue(TEXT("Level gate shown in game"), LevelGate->bShowPlaneInGame);
+
+	// A placed gate stands on the floor: its plane is centred on the actor, so it's lifted by half its height
+	AThroughputTrigger* Placed = Cast<AThroughputTrigger>(Layout->SpawnObject(Gate, FVector(500, 0, 0), 90.f));
+	if (!TestNotNull(TEXT("Gate placed"), Placed)) return false;
+	TestEqual(TEXT("Plane bottom on the floor"), Placed->GetPlaneBounds().Min.Z, 0.0, 1.0);
+	TestTrue(TEXT("Tagged Selectable"), Placed->ActorHasTag(TEXT("Selectable")));
+	TestTrue(TEXT("Shown in game"), Placed->bShowPlaneInGame);
+	TestEqual(TEXT("Placement rotation"), Placed->GetActorRotation().Yaw, 90.0, 0.1);
+
+	// Clicks (Visibility traces) hit it, so it can be selected in the world
+	FHitResult Hit;
+	const bool bHit = TestWorld.World->LineTraceSingleByChannel(Hit, FVector(500, 0, 1000), FVector(500, 0, -100), ECC_Visibility);
+	TestTrue(TEXT("Click trace hits the gate"), bHit && Hit.GetActor() == Placed);
+
+	// Gizmo scaling resizes the plane, and the floor arrow and label follow its bottom and top edges
+	// (1 cm and 40 cm are FloorArrowHeight and LabelGap in ThroughputTrigger.cpp)
+	Placed->SetActorScale3D(FVector(1, 2, 2));
+	const FBox Scaled = Placed->GetPlaneBounds();
+	TestEqual(TEXT("Scaled plane height"), Scaled.GetSize().Z, 2.0 * Placed->PlaneSize.Y, 1.0);
+	TestEqual(TEXT("Floor arrow at the scaled bottom edge"), FThroughputTriggerTestAccess::GetFloorArrowZ(*Placed), Scaled.Min.Z + 1.0, 1.0);
+	TestEqual(TEXT("Label above the scaled top edge"), FThroughputTriggerTestAccess::GetLabelZ(*Placed), Scaled.Max.Z + 40.0, 1.0);
+
+	// Keeping the gates (as loading a layout saved before gates were part of them does), then removing everything
+	Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector(0, 500, 0));
+	Layout->DeleteAllObjectsExcept([Layout](int32 TypeIndex) { return Layout->IsGateType(TypeIndex); });
+	TestEqual(TEXT("Both gates kept"), Layout->GetObjects().Num(), 2);
+	Layout->DeleteAllObjects();
+	TestEqual(TEXT("Gates deleted with everything else"), Layout->GetObjects().Num(), 0);
 	return true;
 }
 
@@ -301,7 +369,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 5);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 6);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -309,6 +377,10 @@ bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	Object.Location = FVector(1.5, -2.5, 300);
 	Object.Rotation = FRotator(0, 90, 0);
 	Object.Scale = FVector(4, 0.2, 3);
+	FLayoutSaveModel& Model = File.Models.AddDefaulted_GetRef();
+	Model.Name = TEXT("Duck");
+	Model.Hash = TEXT("cf6b1c5e0b67500c2719e8c47b0e0493");
+	Model.File = TEXT("Duck/Duck.glb");
 
 	FString Json;
 	if (!TestTrue(TEXT("Serialises"), FJsonObjectConverter::UStructToJsonObjectString(File, Json))) return false;
@@ -320,6 +392,10 @@ bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Location"), Read.Objects[0].Location.Equals(Object.Location));
 	TestTrue(TEXT("Rotation"), Read.Objects[0].Rotation.Equals(Object.Rotation));
 	TestTrue(TEXT("Scale"), Read.Objects[0].Scale.Equals(Object.Scale));
+	if (!TestEqual(TEXT("Model count"), Read.Models.Num(), 1)) return false;
+	TestEqual(TEXT("Model name"), Read.Models[0].Name, Model.Name);
+	TestEqual(TEXT("Model hash"), Read.Models[0].Hash, Model.Hash);
+	TestEqual(TEXT("Model file"), Read.Models[0].File, Model.File);
 
 	FLayoutSaveFile Garbage;
 	TestFalse(TEXT("Garbage is rejected"), FJsonObjectConverter::JsonObjectStringToUStruct(TEXT("this is not json"), &Garbage));
@@ -434,6 +510,142 @@ bool FCrowdCrushLayoutVersions::RunTest(const FString& Parameters) {
 	Files.Write(TEXT("CrowdCrushTest_Empty"), CrowdCrushTests::LayoutJson(2, TEXT("")));
 	TestTrue(TEXT("Load empty"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_Empty"), Message));
 	TestEqual(TEXT("Empty layout clears the objects"), Layout->GetObjects().Num(), 0);
+
+	// Version 4 files without gates predate throughput gates: the current ones are kept. Version 5 files replace them.
+	// (Two branches both used 4 and 5, see FLayoutSaveLoad::Load: a version 4 file with a gate in it has gates.)
+	const int32 Gate = Layout->FindObjectType(TEXT("Throughput Gate"));
+	Files.Write(TEXT("CrowdCrushTest_V4"), CrowdCrushTests::LayoutJson(4, WallOnly));
+	Files.Write(TEXT("CrowdCrushTest_V5"), CrowdCrushTests::LayoutJson(5, WallOnly));
+	if (!TestNotNull(TEXT("Gate spawned"), Layout->SpawnObject(Gate, FVector::ZeroVector))) return false;
+	TestTrue(TEXT("Load v4"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_V4"), Message));
+	TestEqual(TEXT("v4 keeps the gate"), Layout->GetObjectCountOfType(Gate), 1);
+	TestTrue(TEXT("Load v5"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_V5"), Message));
+	TestEqual(TEXT("v5 replaces the gates"), Layout->GetObjectCountOfType(Gate), 0);
+
+	// A gate round-trips through a file
+	Files.Write(TEXT("CrowdCrushTest_Gate"), CrowdCrushTests::LayoutJson(5, CrowdCrushTests::ObjectJson(TEXT("Throughput Gate"), 100, 200, 125)));
+	TestTrue(TEXT("Load gate"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_Gate"), Message));
+	TestEqual(TEXT("Gate loaded"), Layout->GetObjectCountOfType(Gate), 1);
+
+	// A version 4 file with a gate in it (the ui branch's version 4) replaces the gates
+	Files.Write(TEXT("CrowdCrushTest_V4Gate"), CrowdCrushTests::LayoutJson(4, CrowdCrushTests::ObjectJson(TEXT("Throughput Gate"), 300, 0, 125)));
+	TestTrue(TEXT("Load v4 with a gate"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_V4Gate"), Message));
+	TestEqual(TEXT("v4 with a gate has just that gate"), Layout->GetObjectCountOfType(Gate), 1);
+
+	// Version 5 files without spawners keep the current crowd spawners; version 6 files replace them
+	const int32 Spawner = Layout->FindObjectType(TEXT("Crowd Spawner"));
+	Files.Write(TEXT("CrowdCrushTest_V6"), CrowdCrushTests::LayoutJson(6, WallOnly));
+	if (!TestNotNull(TEXT("Spawner spawned"), Layout->SpawnObject(Spawner, FVector::ZeroVector))) return false;
+	TestTrue(TEXT("Load v5"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_V5"), Message));
+	TestEqual(TEXT("v5 keeps the spawner"), Layout->GetObjectCountOfType(Spawner), 1);
+	TestTrue(TEXT("Load v6"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_V6"), Message));
+	TestEqual(TEXT("v6 replaces the spawners"), Layout->GetObjectCountOfType(Spawner), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutImportedModels, "CrowdCrush.Layout.SaveLoad.ImportedModels", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutImportedModels::RunTest(const FString& Parameters) {
+	using EImportResult = UModelImportSubsystem::EImportResult;
+
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	UModelImportSubsystem* ModelImport = TestWorld.World->GetSubsystem<UModelImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Model import exists"), ModelImport)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Models"));
+	IFileManager& FileManager = IFileManager::Get();
+
+	// One triangle, with its buffer (3 indices, padding, 3 positions) inside the file
+	const FString ModelPath = FPaths::ConvertRelativePathToFull(FPaths::AutomationTransientDir() / TEXT("CrowdCrushTestTriangle.gltf"));
+	FFileHelper::SaveStringToFile(TEXT(R"({
+		"asset": {"version": "2.0"},
+		"scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+		"meshes": [{"primitives": [{"attributes": {"POSITION": 1}, "indices": 0}]}],
+		"buffers": [{"byteLength": 44, "uri": "data:application/octet-stream;base64,AAABAAIAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAA="}],
+		"bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 6}, {"buffer": 0, "byteOffset": 8, "byteLength": 36}],
+		"accessors": [
+			{"bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR"},
+			{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}
+		]
+	})"), *ModelPath);
+
+	// The test world loads the user's real cache: only types this test imported are removed again, whatever happens
+	TArray<int32> TestTypes;
+	ON_SCOPE_EXIT {
+		for (const int32 TypeIndex : TestTypes) {
+			ModelImport->RemoveModel(TypeIndex);
+		}
+		const FString ModelDir = FLayoutSaveLoad::GetModelDirectory(Name);
+		for (const TCHAR* Suffix : {TEXT(""), TEXT(".tmp"), TEXT(".old")}) {
+			FileManager.DeleteDirectory(*(ModelDir + Suffix), false, true);
+		}
+		FileManager.Delete(*ModelPath, false, true, true);
+	};
+
+	// AlreadyImported: left in the cache by a run that crashed. It's this test's triangle, so it's used and removed too.
+	int32 Type = INDEX_NONE;
+	const EImportResult Result = ModelImport->ImportModel(ModelPath, Type);
+	if (Type != INDEX_NONE) {
+		TestTypes.Add(Type);
+	}
+	if (!TestTrue(TEXT("Imported: ") + ModelImport->GetLastMessage(), Result == EImportResult::Imported || Result == EImportResult::AlreadyImported)) return false;
+	const FMD5Hash Hash = ModelImport->GetModelHash(Type);
+	TestTrue(TEXT("Model has a hash"), Hash.IsValid());
+
+	Layout->SpawnObjectAt(Type, FTransform(FVector(0, 0, 100)));
+	Layout->SpawnObjectAt(Type, FTransform(FVector(500, 0, 100)));
+	if (!TestEqual(TEXT("Two models placed"), Layout->GetObjects().Num(), 2)) return false;
+
+	FString Message;
+	const bool bSaved = FLayoutSaveLoad::Save(*Layout, Name, Message);
+	if (!TestTrue(TEXT("Save: ") + Message, bSaved)) return false;
+
+	// The file lists the model once, with its hash and a copy next to the layout
+	FString Json;
+	FLayoutSaveFile SaveFile;
+	FFileHelper::LoadFileToString(Json, *(FLayoutSaveLoad::GetLayoutDirectory() / (Name + TEXT(".json"))));
+	if (!TestTrue(TEXT("Saved file parses"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &SaveFile))) return false;
+	if (!TestEqual(TEXT("One model in the file"), SaveFile.Models.Num(), 1)) return false;
+	TestEqual(TEXT("Model hash saved"), SaveFile.Models[0].Hash, LexToString(Hash));
+	TestTrue(TEXT("Model copied next to the layout"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectory(Name) / SaveFile.Models[0].File));
+
+	// Removed from the palette: loading brings it back from the layout's copy
+	ModelImport->RemoveModel(Type);
+	TestFalse(TEXT("Model removed"), ModelImport->IsImportedType(Type));
+	TestEqual(TEXT("Its objects went with it"), Layout->GetObjects().Num(), 0);
+
+	const bool bLoaded = FLayoutSaveLoad::Load(*Layout, Name, Message);
+	if (!TestTrue(TEXT("Load: ") + Message, bLoaded)) return false;
+	if (!TestEqual(TEXT("Both objects back"), Layout->GetObjects().Num(), 2)) return false;
+	const int32 LoadedType = Layout->GetObjects()[0].TypeIndex;
+	// The re-import usually takes over the removed model's palette slot, so it may have the same index as before
+	if (ModelImport->IsImportedType(LoadedType)) {
+		TestTypes.AddUnique(LoadedType);
+	}
+	TestTrue(TEXT("Objects use the re-imported model"), ModelImport->IsImportedType(LoadedType));
+	TestTrue(TEXT("Same model"), ModelImport->GetModelHash(LoadedType) == Hash);
+	TestTrue(TEXT("Message says the model was added: ") + Message, Message.Contains(TEXT("added to the palette from the layout")));
+
+	// Saving again while the cache copy is fine replaces the model folder without leaving temporary folders behind
+	const bool bResaved = FLayoutSaveLoad::Save(*Layout, Name, Message);
+	TestTrue(TEXT("Save again: ") + Message, bResaved);
+	TestTrue(TEXT("Model still next to the layout"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectory(Name) / SaveFile.Models[0].File));
+	TestFalse(TEXT("No .tmp left"), FileManager.DirectoryExists(*(FLayoutSaveLoad::GetModelDirectory(Name) + TEXT(".tmp"))));
+	TestFalse(TEXT("No .old left"), FileManager.DirectoryExists(*(FLayoutSaveLoad::GetModelDirectory(Name) + TEXT(".old"))));
+
+	// The cache copy is lost (e.g. copying into the cache failed on this computer): saving again keeps the layout's
+	// own copy, which is now the only one
+	FileManager.DeleteDirectory(*ModelImport->GetModelFolder(LoadedType), false, true);
+	const bool bSavedWithoutCache = FLayoutSaveLoad::Save(*Layout, Name, Message);
+	TestTrue(TEXT("Save without a cache copy: ") + Message, bSavedWithoutCache);
+	TestTrue(TEXT("Layout's copy kept"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectory(Name) / SaveFile.Models[0].File));
+
+	// Loading again finds the model in the palette instead of importing a second copy
+	const int32 TypeCount = Layout->GetObjectTypes().Num();
+	FLayoutSaveLoad::Load(*Layout, Name, Message);
+	TestEqual(TEXT("No new type"), Layout->GetObjectTypes().Num(), TypeCount);
+	TestEqual(TEXT("Same objects"), Layout->GetObjects().Num(), 2);
+	TestEqual(TEXT("Same type"), Layout->GetObjects()[0].TypeIndex, LoadedType);
 	return true;
 }
 
@@ -553,6 +765,31 @@ bool FCrowdCrushThroughputWrongWay::RunTest(const FString& Parameters) {
 	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(3, 1), FVector(20, 0, 0), FVector(-200, 0, 0));
 	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
 	TestEqual(TEXT("Retreating from the far half isn't counted"), Trigger->GetCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushThroughputMovedGate, "CrowdCrush.Throughput.Crossing.MovedGate", CC_TEST_FLAGS)
+bool FCrowdCrushThroughputMovedGate::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	AThroughputTrigger* Trigger = TestWorld.World->SpawnActor<AThroughputTrigger>(FVector(200, 0, 0), FRotator::ZeroRotator);
+	AThroughputAgentProxyPool* Pool = TestWorld.World->SpawnActor<AThroughputAgentProxyPool>();
+	if (!TestNotNull(TEXT("Trigger spawned"), Trigger) || !TestNotNull(TEXT("Pool spawned"), Pool)) return false;
+
+	// A standing agent; the gate is dragged against its arrow right over it (as with the layout editor's gizmo).
+	// Seen from the gate, the agent came in from the arrow's side and left on the far side, but it never walked.
+	const FMassEntityHandle Standing(1, 1);
+	CrowdCrushTests::WalkProxy(*Pool, Standing, FVector::ZeroVector, FVector::ZeroVector);
+	for (double X = 200.0; X >= -200.0; X -= 20.0) {
+		Trigger->SetActorLocation(FVector(X, 0, 0));
+		CrowdCrushTests::WalkProxy(*Pool, Standing, FVector::ZeroVector, FVector::ZeroVector);
+	}
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Dragging the gate over a standing agent isn't counted"), Trigger->GetCount(), 0);
+
+	// Once the gate stops, agents walking through it count as usual
+	CrowdCrushTests::WalkProxy(*Pool, FMassEntityHandle(2, 1), FVector(-400, 0, 0), FVector(0, 0, 0));
+	FThroughputTriggerTestAccess::FlushCrossings(*Trigger);
+	TestEqual(TEXT("Walking through the moved gate counts"), Trigger->GetCount(), 1);
 	return true;
 }
 

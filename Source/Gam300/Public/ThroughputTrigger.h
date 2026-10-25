@@ -107,11 +107,24 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Throughput")
 	void SetShowFloorArrow(bool bShow);
 
+	// Lets mouse clicks (Visibility traces) hit the plane, so the runtime layout editor can select it in the world.
+	// Off by default: clicks and traces go through the plane.
+	UFUNCTION(BlueprintCallable, Category = "Throughput")
+	void SetClickable(bool bClickable);
+
 	// Triggers in World that have begun play
 	static void GetTriggers(const UWorld* World, TArray<AThroughputTrigger*>& OutTriggers);
 
 	// World-space bounds of the plane
 	FBox GetPlaneBounds() const;
+
+	// How far the actor's pivot is above the plane's bottom edge, in cm, before the actor's scale (the plane is centred on the actor)
+	double GetPlaneHalfHeight() const { return 0.5 * PlaneSize.Y; }
+
+	// True if the plane's bottom edge is far enough above the navmesh under it that it may miss agents (their proxy
+	// spheres only reach about 80 cm above their feet), e.g. after its height was scaled down about its centre.
+	// False if there is no navmesh near it. Projects onto the navmesh, so call it for a few gates, not every agent.
+	bool HasGapUnderneath() const;
 
 	virtual void OnConstruction(const FTransform& Transform) override;
 
@@ -153,11 +166,13 @@ private:
 	// Applies PlaneSize to the trigger box and places the label to match
 	void ApplyPlaneSize();
 
-	// Re-applies the plane size when the actor is scaled while playing (e.g. by the runtime gizmo)
-	void OnPlaneTransformUpdated(USceneComponent* UpdatedComponent, EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport);
+	// Called whenever the plane is moved, rotated or scaled while playing (e.g. by the layout editor's gizmo):
+	// - drops crossings in progress, since the plane sweeping over standing agents isn't them walking through it;
+	// - on a scale change, re-applies the plane size so the label and floor arrow stay at the plane's edges.
+	void OnPlaneTransformUpdated(USceneComponent* Component, EUpdateTransformFlags Flags, ETeleportType Teleport);
 
-	// Scale ApplyPlaneSize last placed the label and floor arrow for
-	FVector AppliedScale = FVector::OneVector;
+	// The plane's world scale, made positive and never zero (ApplyPlaneSize divides by it)
+	FVector GetSafePlaneScale() const;
 
 	void ApplyShowPlaneInGame();
 
@@ -210,6 +225,13 @@ private:
 
 	// Crossing times within the last RateWindow seconds, oldest first
 	TArray<double> RecentCrossings;
+
+	// Plane scale ApplyPlaneSize last placed the label and arrows for
+	FVector AppliedScale = FVector::OneVector;
+
+	// Plane location and rotation when OnPlaneTransformUpdated last ran, to tell real moves from updates that change nothing
+	FVector LastPlaneLocation = FVector::ZeroVector;
+	FQuat LastPlaneRotation = FQuat::Identity;
 
 	double StatsStartTime = 0.0;
 	int32 Count = 0;

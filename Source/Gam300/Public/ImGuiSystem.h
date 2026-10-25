@@ -7,6 +7,7 @@ class ACrowdSpawner;
 class AThroughputTrigger;
 class ULayoutEditorSystem;
 class UMaterialInterface;
+class UModelImportSubsystem;
 
 /**
  * Draws the in-game ImGui editor every frame: a menu bar along the top and dockable panels around the edges.
@@ -47,6 +48,21 @@ private:
 	 * tuning (UCrowdAudioSubsystem::SetSpaceOverride). Opened from the Window menu.
 	 */
 	void DrawCrowdAudioWindow();
+
+	/** Hides the transform gizmo if ShouldHide returns true for the actor it is on (or if that actor can't be read). */
+	void HideGizmoIf(TFunctionRef<bool(const AActor* GizmoTarget)> ShouldHide);
+
+	/** The user imported a model (UModelImportSubsystem::OnModelImported): start placing it. */
+	void HandleModelImported(int32 TypeIndex);
+
+	/** A type was removed from the palette (ULayoutEditorSystem::OnObjectTypeRemoved): stop placing it and take the gizmo off its objects. */
+	void HandleObjectTypeRemoved(int32 TypeIndex);
+
+	/** Asks before removing the imported model RemovingTypeIndex, and removes it. */
+	void DrawRemoveModelPopup(ULayoutEditorSystem& Layout, UModelImportSubsystem& ModelImport);
+
+	/** "Throughput" section of the Objects panel: count and flow rate of every throughput gate in the layout, and a button to reset them. */
+	void DrawThroughputSection(const ULayoutEditorSystem& Layout);
 
 	/** Menu bar along the top: File / Create / Window menus, Play/Pause and Exit. */
 	void DrawMainMenuBar(ULayoutEditorSystem& Layout);
@@ -160,6 +176,9 @@ private:
 
 	/** Type placed by left-clicking in the world, or INDEX_NONE when not placing. */
 	int32 PlacingTypeIndex = INDEX_NONE;
+
+	/** Imported model the "Remove model?" popup is asking about, or INDEX_NONE. */
+	int32 RemovingTypeIndex = INDEX_NONE;
 
 	/** Yaw in degrees given to newly placed objects. */
 	float PlacementYaw = 0.f;

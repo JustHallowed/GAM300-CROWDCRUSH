@@ -13,11 +13,30 @@
 #include "UObject/ConstructorHelpers.h"
 #include "Waypoint.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogLayoutEditor, Log, All);
+
 namespace {
 	const FName LayoutObjectTag(TEXT("LayoutObject"));
 
 	/** BP_CCPawn only activates the transform gizmo on actors with this tag */
 	const FName GizmoSelectableTag(TEXT("Selectable"));
+
+	/**
+	 * Gets an actor class ready to be edited in the game. A throughput gate's plane is hidden and ignores clicks by default:
+	 * show its outline and arrow and let it be clicked. This overrides bShowPlaneInGame on gates placed in the level too.
+	 */
+	void PrepareForEditing(AActor& Actor) {
+		if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
+			Gate->SetShowPlaneInGame(true);
+			Gate->SetClickable(true);
+		}
+	}
+
+	/** How far above Location an actor class's pivot goes so it stands on the floor. Waypoints have their pivot at their feet. */
+	double GetPivotHeight(TSubclassOf<AActor> ActorClass) {
+		const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(ActorClass->GetDefaultObject());
+		return Gate ? Gate->GetPlaneHalfHeight() : 0.0;
+	}
 }
 
 ULayoutEditorSystem::ULayoutEditorSystem() {
@@ -36,11 +55,10 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	AddObjectType(TEXT("Pillar"), CylinderMesh.Object, FVector(0.6, 0.6, 3.0));
 	AddObjectType(TEXT("Barrier"), CubeMesh.Object, FVector(2.0, 0.1, 1.0));
 	AddObjectType(TEXT("Box"), CubeMesh.Object, FVector(1.0, 1.0, 1.0));
-	AddObjectType(TEXT("Floor"), TemplateFloorMesh.Object, FVector(1.0, 1.0, 0.4), GridMaterial.Object);	// 10 x 10 m slab, 20 cm thick
-	AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
-	// The gate's plane is centred on its pivot, so lift it by half its height to stand it on the floor
-	AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass(), 0.5 * GetDefault<AThroughputTrigger>()->PlaneSize.Y);
-	AddObjectType(TEXT("Crowd Spawner"), ACrowdSpawner::StaticClass());
+	AddObjectType(TEXT("Floor"), TemplateFloorMesh.Object, FVector(1.0, 1.0, 0.4), /*bSolidUnderneath*/ true, GridMaterial.Object);	// 10 x 10 m slab, 20 cm thick
+	WaypointTypeIndex = AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
+	GateTypeIndex = AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass());
+	SpawnerTypeIndex = AddObjectType(TEXT("Crowd Spawner"), ACrowdSpawner::StaticClass());
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();
@@ -76,24 +94,16 @@ void ULayoutEditorSystem::OnWorldBeginPlay(UWorld& InWorld) {
 }
 
 void ULayoutEditorSystem::AddLevelActors(const ULevel& Level) {
-	const int32 WaypointTypeIndex = FindObjectType(TEXT("Waypoint"));
 	for (AActor* Actor : Level.Actors) {
-		if (AWaypoint* Waypoint = Cast<AWaypoint>(Actor); IsValid(Waypoint) && FindObject(Waypoint) == INDEX_NONE) {
-			AddObject(Waypoint, WaypointTypeIndex);
+		if (!IsValid(Actor) || FindObject(Actor) != INDEX_NONE) {
+			continue;
 		}
-	}
-
-	const int32 GateTypeIndex = FindObjectType(TEXT("Throughput Gate"));
-	for (AActor* Actor : Level.Actors) {
-		if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor); IsValid(Gate) && FindObject(Gate) == INDEX_NONE) {
-			AddObject(Gate, GateTypeIndex);
-		}
-	}
-
-	const int32 SpawnerTypeIndex = FindObjectType(TEXT("Crowd Spawner"));
-	for (AActor* Actor : Level.Actors) {
-		if (ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(Actor); IsValid(Spawner) && FindObject(Spawner) == INDEX_NONE) {
-			AddObject(Spawner, SpawnerTypeIndex);
+		if (Actor->IsA<AWaypoint>()) {
+			AddObject(Actor, WaypointTypeIndex);
+		} else if (Actor->IsA<AThroughputTrigger>()) {
+			AddObject(Actor, GateTypeIndex);
+		} else if (Actor->IsA<ACrowdSpawner>()) {
+			AddObject(Actor, SpawnerTypeIndex);
 		}
 	}
 
@@ -133,23 +143,66 @@ void ULayoutEditorSystem::HandleLevelRemoved(ULevel* Level, UWorld* World) {
 	});
 }
 
-void ULayoutEditorSystem::AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale, UMaterialInterface* Material) {
-	FLayoutObjectType& Type = ObjectTypes.AddDefaulted_GetRef();
+int32 ULayoutEditorSystem::AddObjectType(const FString& Name, UStaticMesh* Mesh, const FVector& Scale, bool bSolidUnderneath, UMaterialInterface* Material) {
+	if (!Mesh) {
+		// e.g. a built-in shape missing from a bad cook: say so rather than have it quietly vanish from the palette
+		UE_LOG(LogLayoutEditor, Warning, TEXT("Object type %s has no mesh and isn't added"), *Name);
+		return INDEX_NONE;
+	}
+
+	const int32 TypeIndex = AddTypeSlot();
+	FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 	Type.Name = Name;
 	Type.Mesh = Mesh;
 	Type.Scale = Scale;
+	Type.bSolidUnderneath = bSolidUnderneath;
 	Type.Material = Material;
-
-	NextIdPerType.Add(0);
+	return TypeIndex;
 }
 
-void ULayoutEditorSystem::AddObjectType(const TCHAR* Name, TSubclassOf<AActor> ActorClass, double SpawnHeight) {
-	FLayoutObjectType& Type = ObjectTypes.AddDefaulted_GetRef();
+int32 ULayoutEditorSystem::AddObjectType(const FString& Name, TSubclassOf<AActor> ActorClass) {
+	const int32 TypeIndex = AddTypeSlot();
+	FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 	Type.Name = Name;
 	Type.ActorClass = ActorClass;
-	Type.SpawnHeight = SpawnHeight;
+	return TypeIndex;
+}
 
+int32 ULayoutEditorSystem::AddTypeSlot() {
+	// A removed type's entry is free again (its objects were destroyed and the UI let go of it), so importing and
+	// removing models over and over doesn't grow the list. It shows at the old position in the palette.
+	const int32 FreeIndex = ObjectTypes.IndexOfByPredicate([](const FLayoutObjectType& Type) { return Type.bRemoved; });
+	if (FreeIndex != INDEX_NONE) {
+		ObjectTypes[FreeIndex] = FLayoutObjectType();
+		NextIdPerType[FreeIndex] = 0;
+		return FreeIndex;
+	}
+
+	ObjectTypes.AddDefaulted();
 	NextIdPerType.Add(0);
+	return ObjectTypes.Num() - 1;
+}
+
+void ULayoutEditorSystem::RemoveObjectType(int32 TypeIndex) {
+	if (!ObjectTypes.IsValidIndex(TypeIndex) || ObjectTypes[TypeIndex].bLevelObject || ObjectTypes[TypeIndex].bRemoved) {
+		return;
+	}
+
+	OnObjectTypeRemoved.Broadcast(TypeIndex);
+	DestroyObjectsWhere([TypeIndex](const FLayoutObject& Object) { return Object.TypeIndex == TypeIndex; });
+
+	// The entry stays in the array (objects and UIs refer to types by index), it's just no longer offered or found
+	FLayoutObjectType& Type = ObjectTypes[TypeIndex];
+	Type.bRemoved = true;
+	Type.Mesh = nullptr;	// Lets the imported mesh be garbage collected
+}
+
+int32 ULayoutEditorSystem::GetObjectCountOfType(int32 TypeIndex) const {
+	int32 Count = 0;
+	for (const FLayoutObject& Object : Objects) {
+		Count += (Object.TypeIndex == TypeIndex);
+	}
+	return Count;
 }
 
 AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw) {
@@ -161,9 +214,11 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 
 	// Lift the object so it stands on Location, otherwise part of its body will be inside the ground.
 	// Basic shapes have their pivot in the middle, so they're lifted by half their height.
-	// The floor's pivot is on top, so it's lifted by its whole thickness. Actor classes use their SpawnHeight instead.
-	double Lift = Type.SpawnHeight;
-	if (!Type.ActorClass && Type.Mesh) {
+	// The floor's pivot is on top, so it's lifted by its whole thickness. Actor classes use GetPivotHeight instead.
+	double Lift = 0.0;
+	if (Type.ActorClass) {
+		Lift = GetPivotHeight(Type.ActorClass) * Type.Scale.Z;
+	} else if (Type.Mesh) {
 		const FBoxSphereBounds Bounds = Type.Mesh->GetBounds();
 		Lift = (Bounds.BoxExtent.Z - Bounds.Origin.Z) * Type.Scale.Z;
 	}
@@ -179,6 +234,9 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	}
 
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
+	if (Type.bRemoved) {
+		return nullptr;
+	}
 
 	if (Type.ActorClass) {
 		// Deferred so BeforeBeginPlay runs before BeginPlay (in FinishSpawning)
@@ -212,7 +270,8 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	}
 	// Treat the inside of the object as solid for navigation. Without this, a box taller than an agent
 	// (e.g. a Box scaled up with the gizmo) gets walkable navmesh inside it, trapping agents there.
-	Actor->GetStaticMeshComponent()->bFillCollisionUnderneathForNavmesh = true;
+	// Off for imported models, which may have openings agents walk under (see FLayoutObjectType::bSolidUnderneath).
+	Actor->GetStaticMeshComponent()->bFillCollisionUnderneathForNavmesh = Type.bSolidUnderneath;
 	Actor->FinishSpawning(Transform);
 
 	AddObject(Actor, TypeIndex);
@@ -227,10 +286,7 @@ void ULayoutEditorSystem::AddObject(AActor* Actor, int32 TypeIndex, const FStrin
 	}
 	Actor->OnDestroyed.AddUniqueDynamic(this, &ULayoutEditorSystem::HandleObjectDestroyed);
 
-	// The gate's outline and arrow are hidden in the game by default; while editing the layout they show where it counts
-	if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor)) {
-		Gate->SetShowPlaneInGame(true);
-	}
+	PrepareForEditing(*Actor);
 
 	FLayoutObject& Object = Objects.AddDefaulted_GetRef();
 	Object.Actor = Actor;
@@ -249,25 +305,16 @@ bool ULayoutEditorSystem::DeleteObject(AActor* Actor) {
 	return true;
 }
 
-void ULayoutEditorSystem::DeleteAllObjects(bool bIncludeWaypoints, bool bIncludeGates, bool bIncludeSpawners) {
-	auto ShouldDelete = [this, bIncludeWaypoints, bIncludeGates, bIncludeSpawners](int32 TypeIndex) {
-		return !ObjectTypes[TypeIndex].bLevelObject
-			&& (bIncludeWaypoints || !IsWaypointType(TypeIndex))
-			&& (bIncludeGates || !IsGateType(TypeIndex))
-			&& (bIncludeSpawners || !IsSpawnerType(TypeIndex));
+void ULayoutEditorSystem::DeleteAllObjects() {
+	DeleteAllObjectsExcept([](int32) { return false; });
+}
+
+void ULayoutEditorSystem::DeleteAllObjectsExcept(TFunctionRef<bool(int32 TypeIndex)> KeepType) {
+	auto ShouldDelete = [this, &KeepType](int32 TypeIndex) {
+		return !ObjectTypes[TypeIndex].bLevelObject && !KeepType(TypeIndex);
 	};
 
-	for (const FLayoutObject& Object : Objects)
-	{
-		if (ShouldDelete(Object.TypeIndex) && IsValid(Object.Actor))
-		{
-			// Unbind first so each Destroy() doesn't search the whole array again
-			Object.Actor->OnDestroyed.RemoveDynamic(this, &ULayoutEditorSystem::HandleObjectDestroyed);
-			Object.Actor->Destroy();
-		}
-	}
-
-	Objects.RemoveAll([&ShouldDelete](const FLayoutObject& Object) { return ShouldDelete(Object.TypeIndex); });
+	DestroyObjectsWhere([&ShouldDelete](const FLayoutObject& Object) { return ShouldDelete(Object.TypeIndex); });
 
 	// Start naming from Wall_1 again for the next layout
 	for (int32 TypeIndex = 0; TypeIndex < NextIdPerType.Num(); ++TypeIndex) {
@@ -275,6 +322,20 @@ void ULayoutEditorSystem::DeleteAllObjects(bool bIncludeWaypoints, bool bInclude
 			NextIdPerType[TypeIndex] = 0;
 		}
 	}
+}
+
+void ULayoutEditorSystem::DestroyObjectsWhere(TFunctionRef<bool(const FLayoutObject&)> ShouldDestroy) {
+	Objects.RemoveAll([this, &ShouldDestroy](const FLayoutObject& Object) {
+		if (!ShouldDestroy(Object)) {
+			return false;
+		}
+		if (IsValid(Object.Actor)) {
+			// Unbind first: HandleObjectDestroyed would otherwise change Objects while RemoveAll walks it
+			Object.Actor->OnDestroyed.RemoveDynamic(this, &ULayoutEditorSystem::HandleObjectDestroyed);
+			Object.Actor->Destroy();
+		}
+		return true;
+	});
 }
 
 int32 ULayoutEditorSystem::FindObject(const AActor* Actor) const {
@@ -309,7 +370,7 @@ int32 ULayoutEditorSystem::GetPlacedObjectCount() const {
 }
 
 int32 ULayoutEditorSystem::FindObjectType(const FString& TypeName) const {
-	return ObjectTypes.IndexOfByPredicate([&TypeName](const FLayoutObjectType& Type) { return Type.Name == TypeName; });
+	return ObjectTypes.IndexOfByPredicate([&TypeName](const FLayoutObjectType& Type) { return !Type.bRemoved && Type.Name == TypeName; });
 }
 
 bool ULayoutEditorSystem::IsWaypointType(int32 TypeIndex) const {
