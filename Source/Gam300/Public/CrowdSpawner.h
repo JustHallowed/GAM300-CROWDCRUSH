@@ -15,7 +15,7 @@ class UStaticMeshComponent;
  * Spawns NumberOfAgents Mass agents at random navmesh points reachable from the spawner, within SpawnRadius.
  * Place it in the level, or at runtime from the layout editor (Crowd Spawner type). It keeps track of its agents, so
  * the count can be changed while playing (SetNumberOfAgents), the crowd spawned again around where it is now (Respawn),
- * and deleting the spawner removes its agents. Agents that despawn at their destination (ST_Crowd) are replaced.
+ * and deleting the spawner removes its agents. Agents that despawn (ST_Crowd's Despawn task, work in progress) are replaced.
  */
 UCLASS()
 class GAM300_API ACrowdSpawner : public AActor {
@@ -36,7 +36,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Crowd")
 	TObjectPtr<UMassEntityConfigAsset> EntityConfig;
 
-	// Destinations for this spawner's agents (ST_Crowd's Choose Waypoint). If empty, every waypoint in the level is used.
+	// Destinations for this spawner's agents (ST_Crowd's Choose Waypoint task, work in progress). If empty, every waypoint in the level is used.
 	UPROPERTY(EditAnywhere, Category = "Crowd")
 	TArray<TObjectPtr<AWaypoint>> Waypoints;
 
