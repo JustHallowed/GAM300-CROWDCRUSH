@@ -12,7 +12,7 @@ struct FMassNavMeshCachedPathFragment;
 struct FMassNavMeshShortPathFragment;
 
 /**
- * Same behaviour as ATestAIController, for Mass agents: walk a navmesh path to a random AWaypoint,
+ * Walk a navmesh path to a random AWaypoint,
  * wait there for a few seconds, then pick a different waypoint.
  * Walking speed, waiting time, arrival spread and lanes come live from UCrowdSettingsSubsystem.
  */

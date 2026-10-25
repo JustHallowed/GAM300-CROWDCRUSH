@@ -42,7 +42,3 @@ Listed in the start menu as project *DemoWalk*. A copy of `EmptyStationOpenWorld
 - The engine's `UMassNavMeshPathFollowProcessor` (Tasks group) moves agents along the path.
 - Technical tunables (`MaxPathRequestsPerFrame`, `ArrivalDistance`, `MaxPushPerFrame`, ...): Project Settings → Mass → Processor CDOs.
 - Avoidance (`DA_CrowdAgent` → Obstacle Avoidance) tuned 2026-09-29 for dense crowds: `startOfPathAvoidanceScale` 0 → 0.5, `endOfPathAvoidanceScale` 0.1 → 0.5, `obstacleSeparationStiffness` 250 → 450, `separationRadiusScale` 0.9 → 1.0 (engine defaults switch avoidance nearly off when agents start and stop, where they clumped).
-
-## Legacy actor agents (`ATestAIController` / `ATestCharacter`, Blueprint `testcharbp`)
-
-Still in `test1` and `HeatmapTest`; unused otherwise. Unfixed: static waypoint list grows every PIE session (`TestAIController.cpp:29`, `initialized` never set); 0 waypoints → out-of-bounds, exactly 1 → infinite loop that locks the editor; orphan `TestAIController` actors in `test1`/`HeatmapTest`; no avoidance. Minor: `EPathFollowingStatus::Type(3)` should be `Moving`; `AcceptanceRadius = 1.f` too tight; redundant `SpawnDefaultController()`. `TestMoveComp`, `TestLinkerComponent`, `TestCharMoveComp` are dead experiments.

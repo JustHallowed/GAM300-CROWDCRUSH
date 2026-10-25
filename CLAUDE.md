@@ -12,21 +12,20 @@ Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEdi
 
 - App flow: `MainMenu` → a station level from `/Game/Stations` (+ `Prototype1`), or New Project → `/Game/CrowdCrush/EmptyStationOpenWorldNoPartition` (Basic template, 300 × 300 m floor, no World Partition). Projects made before 2026-10-25 open the old `/Game/CrowdCrush/EmptyStationOpenWorld` (World Partition, landscape).
 - `/Game/Stations/DemoWalk`: demo of junbo's AI — two spawners sending agents to each other ([details](Docs/MassCrowd.md#demo-level-gamestationsdemowalk)).
-- `/Game/Heatmap/Prototype1` (old Mass spawner + waypoints, heatmap, throughput gate), `/Game/Heatmap/Prototype2` (junbo's), `Heatmap/MetaAudio` (crowd audio test), `Heatmap/HeatmapTest`, `testCrowd`, `test1` (legacy actor agents).
+- `/Game/Heatmap/Prototype1` (old Mass spawner + waypoints, heatmap, throughput gate), `/Game/Heatmap/Prototype2` (junbo's), `Heatmap/MetaAudio` (crowd audio test), `testCrowd` (10,000-agent Mass spawner test).
 - The older levels are World Partition (actors in `Content/__ExternalActors__/<map path>/`). New station levels are made **without** World Partition: a station is a few hundred metres and the simulation needs all of it loaded, and without it BeginPlay order follows placement order.
 - Don't modify teammates' levels — duplicate into a new level instead.
-- C++: `Source/Gam300/`. Blueprints: `Content/CustomBlueprints/` (`waypointbp` = child of `AWaypoint`, legacy `testcharbp`), `Content/CrowdCrush/` (game mode, camera pawn, menu, empty levels). Mass config: `Content/Mass/Config/DA_CrowdAgent`.
+- C++: `Source/Gam300/`. Blueprints: `Content/CustomBlueprints/` (`waypointbp` = child of `AWaypoint`), `Content/CrowdCrush/` (game mode, camera pawn, menu, empty levels). Mass config: `Content/Mass/Config/DA_CrowdAgent`.
 
 ## Code organisation: features become plugins
 
-Features are meant to live in their own plugins: **CrowdSim** (agents, spawner, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **LayoutEditor** (layout editor, save/load, ImGui panel). `Gam300` stays as a thin game module with the legacy `Test*` code and the automation tests. Dependencies only go one way: LayoutEditor → CrowdSim; CrowdAnalytics and CrowdAudio depend on neither.
+Features are meant to live in their own plugins: **CrowdSim** (agents, spawner, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **LayoutEditor** (layout editor, save/load, ImGui panel). `Gam300` stays as a thin game module with the automation tests. Dependencies only go one way: LayoutEditor → CrowdSim; CrowdAnalytics and CrowdAudio depend on neither.
 
 The move is planned for a later stage — until then all code stays in `Source/Gam300`. Plan (target layout, `.uplugin`/`Build.cs` templates, the `CoreRedirects` every moved class/struct/enum needs, checks): **[Docs/PluginMigration.md](Docs/PluginMigration.md)**. Don't start the migration unasked.
 
 Writing code now, keep it easy to split:
 - One feature per set of files; include another feature's header only when needed — each cross-include becomes a plugin dependency. Nothing in CrowdSim may include LayoutEditor, ImGui or analytics headers (no cycles).
 - No new hard-coded `/Game/...` asset paths in C++ — use a `UPROPERTY` on the actor or a settings class. Existing ones are listed in the migration doc.
-- Don't build new features on the legacy `Test*` classes.
 - A new feature that fits none of the four plugins gets its own plugin in the plan — add it to the doc's target layout.
 
 After the migration (update this section then): new code goes in its plugin with that plugin's `<MODULE>_API` macro; new module dependencies go in that plugin's `Build.cs` (and the engine/project plugin in its `.uplugin` `"Plugins"`); moving or renaming a reflected type needs a new `CoreRedirects` entry; a new plugin or module needs a full build with the editor closed.
@@ -93,7 +92,7 @@ Details: [Docs/CrowdAudio.md](Docs/CrowdAudio.md). Nothing is placed in levels: 
 
 ## Level geometry and navmesh
 
-- **Box meshes whose bottom sits below the floor are hollow to Recast**: it generates an unreachable navmesh island inside them. Tick **Fill Collision Underneath for Navmesh** on box-built geometry (done in `Prototype1`, `DemoWalk`; not in `test1`/`testCrowd`). Layout-editor shapes get it automatically; imported models don't.
+- **Box meshes whose bottom sits below the floor are hollow to Recast**: it generates an unreachable navmesh island inside them. Tick **Fill Collision Underneath for Navmesh** on box-built geometry (done in `Prototype1`, `DemoWalk`; not in `testCrowd`). Layout-editor shapes get it automatically; imported models don't.
 - Levels without navigation get a **Dynamic** navmesh from `URuntimeNavigationSubsystem`, sized to the layout objects; `Prototype1`'s own navmesh is Dynamic too, other levels' are Static. Runtime-placed walls cut a Dynamic navmesh.
 - A level `RecastNavMesh` actor must sit at (0,0,0), otherwise the saved navmesh is discarded and rebuilt on every load. In World Partition levels it's an external actor — save with Ctrl+S after Build Paths.
 - Navmesh `AgentRadius` 40 cm to match Mass agents (35 let paths through gaps agents didn't fit). Step height 35 cm.
@@ -119,12 +118,11 @@ Open items for the `.exe`:
 
 ## Known problems
 
-- Junbo's AI gaps (above and in [Docs/MassCrowd.md](Docs/MassCrowd.md)); legacy actor agents in `test1`/`HeatmapTest` have known crash/hang bugs — don't use them.
+- Junbo's AI gaps (above and in [Docs/MassCrowd.md](Docs/MassCrowd.md)).
 - **No unstick safeguard**: an agent that can't make progress stands there forever.
-- `HeatmapTest` still contains 100 committed `HeatmapTestAgent_*` agents — delete the `HeatmapTestAgents` outliner folder and save.
 - The editor has crashed in Slate/PropertyEditor while stopping PIE (a Details panel showing a PIE object) — not our code.
 - `MI_DefaultColorway` lacks the *InstancedStaticMeshes* usage flag (warning; default material used in game).
-- Minor: `DensityHeatmap.cpp` rebuilds its Mass query every sample; `Gam300.uproject` doesn't list `NavCorridor`/`StateTree` (UBT warnings, harmless); `TestLinkerComponent.cpp` logs `"false"` in both branches; the `gizmo` branch committed an `actions-runner/` folder (~99 MB) that belongs in `.gitignore`.
+- Minor: `DensityHeatmap.cpp` rebuilds its Mass query every sample; `Gam300.uproject` doesn't list `NavCorridor`/`StateTree` (UBT warnings, harmless); the `gizmo` branch committed an `actions-runner/` folder (~99 MB) that belongs in `.gitignore`.
 
 ## MVP status
 

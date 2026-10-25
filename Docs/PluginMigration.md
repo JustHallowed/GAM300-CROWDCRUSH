@@ -20,7 +20,7 @@ The code already falls into groups that only depend on each other in one directi
 CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
        \               |               |               /
         └──────────────┴──── Gam300 ───┴──────────────┘
-                (game module: legacy code + tests)
+                    (game module: tests)
 ```
 
 | Plugin | Files (from `Source/Gam300`) | Depends on |
@@ -29,7 +29,7 @@ CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
 | **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | Mass only |
 | **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | Mass, DeveloperSettings |
 | **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem` | CrowdSim, ImGui, Json, JsonUtilities |
-| stays in **Gam300** | `TestAIController`, `TestCharacter`, `TestCharMoveComp`, `TestLinkerComponent`, `TestMoveComp` (legacy), `Private/Tests/CrowdCrushTests.cpp` | all of the above |
+| stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all of the above |
 
 Notes:
 - `Gam300` has to stay: the targets (`Gam300.Target.cs`, `Gam300Editor.Target.cs`) need a game module. It becomes
@@ -134,7 +134,7 @@ public class CrowdAudio : ModuleRules
   `.cpp` files use it, it goes in `PrivateDependencyModuleNames`.
 - **Starting point**: copy the relevant entries from `Gam300.Build.cs`. A missing module shows up in the build
   as `cannot open include file` or `unresolved external symbol`.
-- **Trim `Gam300.Build.cs` afterwards.** Add each new plugin module that `Gam300` (the legacy code or the tests)
+- **Trim `Gam300.Build.cs` afterwards.** Add each new plugin module that `Gam300` (the tests)
   still includes, and remove the engine modules only the moved code needed. For example, `DeveloperSettings` was
   only there for the audio settings.
 
@@ -190,10 +190,11 @@ another module, that path no longer exists. A redirect tells the engine where it
 ```
 
 What referenced these types when this was written:
-- **Placed in levels** (`Prototype1`, `HeatmapTest`, `MetaAudio`, `test1`, `testCrowd`): `CrowdSpawner`,
-  `DensityHeatmap`, `ThroughputTrigger`, `Waypoint`, plus the legacy `TestCharacter` / `TestAIController`.
-- **Blueprints and data assets**: `waypointbp` (child of `AWaypoint`), `testcharbp` (`ATestCharacter`), and
-  `DA_CrowdAgent` (`UCrowdAgentTrait`).
+- **Placed in levels** (`Prototype1`, `Prototype2`, `MetaAudio`, `testCrowd`, `DemoWalk`): `CrowdSpawner`,
+  `SpawnerWaypoint`, `DensityHeatmap`, `ThroughputTrigger`, `Waypoint`.
+- **Blueprints and data assets**: `waypointbp` (child of `AWaypoint`) and `DA_CrowdAgent` (`UCrowdAgentTrait`).
+  `SpawnerWaypoint`'s step list (`FControllerEntry`) stores controller fragment struct paths
+  (`/Script/Gam300.ControllerFloorFragment` ...), so those structs need `StructRedirects` too.
 
 Add a redirect for **every** reflected type that moves, not just the ones above, because teammates' branches may
 use others. As of this writing:
@@ -266,7 +267,6 @@ Nothing extra is needed: keep adding code to `Source/Gam300` as now. A few habit
   cross-include is a plugin dependency later. In particular, nothing in CrowdSim should include LayoutEditor,
   ImGui or analytics headers.
 - **Avoid new hard-coded `/Game/...` paths.** Prefer a `UPROPERTY` on the actor or a settings class.
-- **Keep new code out of the legacy `Test*` classes.** They stay behind in `Gam300`.
 - **When you add a class, struct or enum,** it goes in the redirect table at migration time. The
   [Before you start](#before-you-start) commands pick it up, so there's nothing to record now.
 
