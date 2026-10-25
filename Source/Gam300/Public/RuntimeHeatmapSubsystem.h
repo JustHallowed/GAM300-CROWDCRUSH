@@ -16,9 +16,6 @@ public:
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 
-	/** The heatmap this subsystem created, or null if the map has its own (or nothing is placed yet). */
-	ADensityHeatmap* GetCreatedHeatmap() const { return Heatmap; }
-
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 

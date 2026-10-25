@@ -8,6 +8,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInterface.h"
 #include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Waypoint.h"
@@ -23,6 +24,10 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	// Loaded in the constructor so the meshes are always included in packaged builds
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderMesh(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	// The floor mesh of the engine's level templates (10 x 10 m, 0.5 m thick, pivot on its top), so placed floors look the same
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> TemplateFloorMesh(TEXT("/Engine/MapTemplates/SM_Template_Map_Floor.SM_Template_Map_Floor"));
+	// The checkered grid on the floor of the engine's level templates is world-aligned, so the squares keep their size however a floor is scaled
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> GridMaterial(TEXT("/Engine/OpenWorldTemplate/LandscapeMaterial/MI_ProcGrid.MI_ProcGrid"));
 	// The same waypoint Blueprint as placed in the levels: an AWaypoint with a visible, clickable cylinder
 	static ConstructorHelpers::FClassFinder<AWaypoint> WaypointClass(TEXT("/Game/CustomBlueprints/waypointbp"));
 
@@ -31,6 +36,7 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	AddObjectType(TEXT("Pillar"), CylinderMesh.Object, FVector(0.6, 0.6, 3.0));
 	AddObjectType(TEXT("Barrier"), CubeMesh.Object, FVector(2.0, 0.1, 1.0));
 	AddObjectType(TEXT("Box"), CubeMesh.Object, FVector(1.0, 1.0, 1.0));
+	AddObjectType(TEXT("Floor"), TemplateFloorMesh.Object, FVector(1.0, 1.0, 0.4), GridMaterial.Object);	// 10 x 10 m slab, 20 cm thick
 	AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
 	// The gate's plane is centred on its pivot, so lift it by half its height to stand it on the floor
 	AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass(), 0.5 * GetDefault<AThroughputTrigger>()->PlaneSize.Y);
@@ -127,11 +133,12 @@ void ULayoutEditorSystem::HandleLevelRemoved(ULevel* Level, UWorld* World) {
 	});
 }
 
-void ULayoutEditorSystem::AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale) {
+void ULayoutEditorSystem::AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale, UMaterialInterface* Material) {
 	FLayoutObjectType& Type = ObjectTypes.AddDefaulted_GetRef();
 	Type.Name = Name;
 	Type.Mesh = Mesh;
 	Type.Scale = Scale;
+	Type.Material = Material;
 
 	NextIdPerType.Add(0);
 }
@@ -152,10 +159,15 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 
-	// Basic shapes have their pivot at the centre, so lift by half the height to stand on Location, otherwise half of its body will be inside the ground.
-	// Actor classes are lifted by their SpawnHeight (0 for waypoints, which have their pivot at their feet).
-	const double HalfHeight = Type.ActorClass ? Type.SpawnHeight : (Type.Mesh ? Type.Mesh->GetBounds().BoxExtent.Z * Type.Scale.Z : 0.0);
-	const FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, HalfHeight), Type.Scale);
+	// Lift the object so it stands on Location, otherwise part of its body will be inside the ground.
+	// Basic shapes have their pivot in the middle, so they're lifted by half their height.
+	// The floor's pivot is on top, so it's lifted by its whole thickness. Actor classes use their SpawnHeight instead.
+	double Lift = Type.SpawnHeight;
+	if (!Type.ActorClass && Type.Mesh) {
+		const FBoxSphereBounds Bounds = Type.Mesh->GetBounds();
+		Lift = (Bounds.BoxExtent.Z - Bounds.Origin.Z) * Type.Scale.Z;
+	}
+	const FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Type.Scale);
 
 	return SpawnObjectAt(TypeIndex, Transform);
 }
@@ -195,6 +207,9 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	// Movable so the object can be moved by the gizmo while the simulation runs
 	Actor->SetMobility(EComponentMobility::Movable);
 	Actor->GetStaticMeshComponent()->SetStaticMesh(Type.Mesh);
+	if (Type.Material) {
+		Actor->GetStaticMeshComponent()->SetMaterial(0, Type.Material);
+	}
 	// Treat the inside of the object as solid for navigation. Without this, a box taller than an agent
 	// (e.g. a Box scaled up with the gizmo) gets walkable navmesh inside it, trapping agents there.
 	Actor->GetStaticMeshComponent()->bFillCollisionUnderneathForNavmesh = true;

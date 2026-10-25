@@ -14,11 +14,14 @@
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "Engine/GameInstance.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "MainMenuGameMode.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/ScopeExit.h"
+#include "ProjectSystem.h"
 #include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -178,6 +181,13 @@ UImGuiSystem::UImGuiSystem() {
 void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
 
+	// A project opened from the start menu saves its layout under the project's name
+	const UGameInstance* GameInstance = InWorld.GetGameInstance();
+	const UProjectSystem* Projects = GameInstance ? GameInstance->GetSubsystem<UProjectSystem>() : nullptr;
+	if (Projects && !Projects->GetCurrentProjectName().IsEmpty()) {
+		FCStringAnsi::Strncpy(LayoutNameBuffer, TCHAR_TO_UTF8(*Projects->GetCurrentProjectName()), UE_ARRAY_COUNT(LayoutNameBuffer));
+	}
+
 	if (!SelectionOutlineMaterial) {
 		UE_LOG(LogImGuiSystem, Warning, TEXT("M_SelectionOutline not found, selected objects won't be outlined"));
 		return;
@@ -200,6 +210,9 @@ void UImGuiSystem::Deinitialize() {
 
 void UImGuiSystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
+
+	// The start menu is UMG; the editor is only for station levels
+	if (Cast<AMainMenuGameMode>(GetWorld()->GetAuthGameMode())) return;
 
 	// Checked after everything this frame that can move the gizmo (list clicks, Ctrl+click sync), see IsGizmoClick
 	ON_SCOPE_EXIT {
@@ -273,6 +286,12 @@ void UImGuiSystem::DrawMainMenuBar(ULayoutEditorSystem& Layout) {
 			ImGui::SetWindowFocus(LayoutsWindowName);
 		}
 		ImGui::Separator();
+		if (ImGui::MenuItem("Back to Menu")) {
+			// Unsaved changes are lost, like Exit
+			if (UProjectSystem* Projects = GetWorld()->GetGameInstance()->GetSubsystem<UProjectSystem>()) {
+				Projects->ReturnToMenu();
+			}
+		}
 		if (ImGui::MenuItem("Exit")) {
 			bOpenExitPopup = true;
 		}

@@ -1,10 +1,9 @@
-// Fill out your copyright notice in the Description page of Project Settings.
-
 #pragma once
-
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "LayoutEditorSystem.generated.h"
+
+class UMaterialInterface;
 
 class UStaticMesh;
 
@@ -23,6 +22,10 @@ struct FLayoutObjectType {
 	/** Scale applied to the mesh. The engine basic shapes are 1m in size, so this is the size in metres. */
 	UPROPERTY()
 	FVector Scale = FVector::OneVector;
+
+	/** Material for the mesh, or null to keep the mesh's own (e.g. the checkered grid on floors) */
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> Material = nullptr;
 
 	/** If set, this actor class is spawned instead of a mesh, standing on its pivot (e.g. waypoints). */
 	UPROPERTY()
@@ -129,7 +132,7 @@ protected:
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
 private:
-	void AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale);
+	void AddObjectType(const TCHAR* Name, UStaticMesh* Mesh, const FVector& Scale, UMaterialInterface* Material = nullptr);
 	void AddObjectType(const TCHAR* Name, TSubclassOf<AActor> ActorClass, double SpawnHeight = 0.0);
 
 	/** Tags Actor as selectable, tracks it in Objects and names it, e.g. Wall_3 (or BaseName_3 if BaseName is set). */

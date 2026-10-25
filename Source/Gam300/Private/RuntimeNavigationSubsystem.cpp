@@ -12,7 +12,7 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogRuntimeNavigation, Log, All);
 
-namespace {
+namespace RuntimeNavigation {
 	constexpr float AgentRadius = 40.f;			// Same as the Mass agents (and Prototype1's navmesh)
 	constexpr double Margin = 1000.0;			// Walkable area kept around the outermost objects (10 m)
 	constexpr double SnapSize = 1000.0;			// Box edges are rounded out to 10 m, so small moves don't resize it
@@ -25,6 +25,7 @@ namespace {
 }
 
 void URuntimeNavigationSubsystem::Tick(float DeltaTime) {
+	using namespace RuntimeNavigation;
 	Super::Tick(DeltaTime);
 
 	if (!bCheckedLevel) {
@@ -44,6 +45,7 @@ void URuntimeNavigationSubsystem::Tick(float DeltaTime) {
 }
 
 void URuntimeNavigationSubsystem::SetUpIfMissing() {
+	using namespace RuntimeNavigation;
 	UWorld* World = GetWorld();
 	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
 	if (!NavSys) {
@@ -78,6 +80,7 @@ void URuntimeNavigationSubsystem::SetUpIfMissing() {
 }
 
 void URuntimeNavigationSubsystem::FinishNavMeshSetup() {
+	using namespace RuntimeNavigation;
 	// The engine registers the navmesh once there are bounds to build in, and then overwrites its agent size with the
 	// project's default agent. Put ours back and build.
 	if (!IsValid(NavMesh) || !NavMesh->IsRegistered()) {
@@ -96,6 +99,7 @@ void URuntimeNavigationSubsystem::FinishNavMeshSetup() {
 }
 
 void URuntimeNavigationSubsystem::FitBoundsToLayout() {
+	using namespace RuntimeNavigation;
 	const ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>();
 	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
 	if (!Layout || !NavSys) {
@@ -150,6 +154,7 @@ void URuntimeNavigationSubsystem::FitBoundsToLayout() {
 		Size.X / 100.0, Size.Y / 100.0, Size.Z / 100.0, *(CoveredArea.GetCenter() / 100.0).ToCompactString());
 }
 
+// Required by Unreal: lets the profiler measure how long this takes each frame
 TStatId URuntimeNavigationSubsystem::GetStatId() const {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(URuntimeNavigationSubsystem, STATGROUP_Tickables);
 }

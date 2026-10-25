@@ -18,9 +18,6 @@ public:
 	virtual TStatId GetStatId() const override;
 	virtual bool IsTickableWhenPaused() const override { return true; } // Objects placed during a pause still get walkable floor
 
-	/** True if this map had no navigation and this subsystem created it. */
-	bool IsManagingNavigation() const { return bManaging; }
-
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 

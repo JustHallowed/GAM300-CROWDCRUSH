@@ -8,7 +8,7 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogRuntimeHeatmap, Log, All);
 
-namespace {
+namespace RuntimeHeatmap {
 	constexpr double Margin = 500.0;			// Measured area kept around the outermost objects (5 m)
 	constexpr double SnapSize = 500.0;			// Edges are rounded out to 5 m, so small moves don't resize (and reset) it
 	constexpr double BelowObjects = 100.0;		// Height measured below the lowest object (1 m)
@@ -25,6 +25,7 @@ URuntimeHeatmapSubsystem::URuntimeHeatmapSubsystem() {
 }
 
 void URuntimeHeatmapSubsystem::Tick(float DeltaTime) {
+	using namespace RuntimeHeatmap;
 	Super::Tick(DeltaTime);
 
 	if (bLevelHasHeatmap) {
@@ -32,9 +33,7 @@ void URuntimeHeatmapSubsystem::Tick(float DeltaTime) {
 	}
 
 	TimeUntilFit -= DeltaTime;
-	if (TimeUntilFit > 0.f) {
-		return;
-	}
+	if (TimeUntilFit > 0.f) return;
 	TimeUntilFit = FitInterval;
 
 	// Checked every time, not just at the start: with World Partition the level's own heatmap can stream in after BeginPlay
@@ -61,11 +60,10 @@ bool URuntimeHeatmapSubsystem::HasLevelHeatmap() const {
 }
 
 void URuntimeHeatmapSubsystem::FitToLayout() {
+	using namespace RuntimeHeatmap;
 	const ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>();
 	const FBox ObjectsArea = Layout ? Layout->GetLayoutBounds() : FBox(ForceInit);
-	if (!ObjectsArea.IsValid) {
-		return; // Nothing placed yet
-	}
+	if (!ObjectsArea.IsValid) return; // Nothing placed yet
 
 	const FBox WantedArea(
 		FVector(SnapDown(ObjectsArea.Min.X - Margin), SnapDown(ObjectsArea.Min.Y - Margin), ObjectsArea.Min.Z - BelowObjects),
@@ -73,9 +71,8 @@ void URuntimeHeatmapSubsystem::FitToLayout() {
 
 	// Only ever grows: resizing starts the heatmap again from empty
 	const FBox NewArea = CoveredArea.IsValid ? (CoveredArea + WantedArea) : WantedArea;
-	if (CoveredArea.IsValid && NewArea.Equals(CoveredArea)) {
-		return;
-	}
+	if (CoveredArea.IsValid && NewArea.Equals(CoveredArea)) return;
+	
 	CoveredArea = NewArea;
 	const FVector Center = CoveredArea.GetCenter();
 	const FVector HalfSize = CoveredArea.GetExtent();
@@ -99,6 +96,7 @@ void URuntimeHeatmapSubsystem::FitToLayout() {
 		2.0 * HalfSize.X / 100.0, 2.0 * HalfSize.Y / 100.0, 2.0 * HalfSize.Z / 100.0, *(Center / 100.0).ToCompactString());
 }
 
+//Require by Unreal, let profiler measure how long this take each frame
 TStatId URuntimeHeatmapSubsystem::GetStatId() const {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(URuntimeHeatmapSubsystem, STATGROUP_Tickables);
 }
