@@ -11,6 +11,7 @@
 #include "MassNavigationFragments.h"
 #include "NavigationSystem.h"
 #include "ControllerStorageFragment.h"
+#include "ControllerIndexFragment.h"
 #include "CrowdAgentFragment.h"
 #include "WaypointHandlerSubsystem.h"
 
@@ -91,6 +92,7 @@ void ASpawnerWaypoint::SpawnAgent()
 
 	// Add the first controller into the entity
 	entityManager.AddElementToEntities(entities, controllers[0].Fragment.GetScriptStruct());
+	entityManager.AddElementToEntities(entities, FControllerIndexFragment::StaticStruct());
 
 	FControllerStorageFragment controllerStorage; controllerStorage.ControllerList = controllers;
 	FConstSharedStruct shared{ entityManager.GetOrCreateConstSharedFragment(controllerStorage) };
