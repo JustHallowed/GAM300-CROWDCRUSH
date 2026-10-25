@@ -19,7 +19,7 @@ struct GAM300_API FCrowdAgentFragment : public FMassFragment {
 
 	// Index into UCrowdAgentProcessor's waypoint list, INDEX_NONE before the first pick
 	UPROPERTY()
-	int32 CurrentWaypoint = INDEX_NONE;
+	int32 CurrentWaypoint = INDEX_NONE;	// Can be deprecated
 
 	// Seconds left to wait at the current waypoint before picking the next one
 	UPROPERTY()
@@ -36,4 +36,6 @@ struct GAM300_API FCrowdAgentFragment : public FMassFragment {
 	UPROPERTY()
 	int32 PathVersion{};
 
+	UPROPERTY()
+	FVector Destination{};
 };

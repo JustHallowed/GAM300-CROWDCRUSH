@@ -14,6 +14,7 @@
 #include "Mass/EntityFragments.h"
 #include "NavCorridor.h"
 #include "NavigationSystem.h"
+#include "ControllerEndFragment.h"
 
 namespace {
 	// Same values as the engine's FMassNavMeshPathFollowTask defaults
@@ -52,6 +53,7 @@ void UCrowdAgentProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>
 	EntityQuery.AddRequirement<FMassNavMeshCachedPathFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FMassNavMeshShortPathFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddConstSharedRequirement<FMassMovementParameters>(EMassFragmentPresence::All);
+	EntityQuery.AddRequirement<FControllerEndFragment>(EMassFragmentAccess::ReadWrite);
 }
 
 void UCrowdAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) {
