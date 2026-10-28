@@ -1,5 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
+// Not just forward-declared: UHT defines the destructor in the .gen.cpp, where TUniquePtr needs the full type
+#include "LayoutThumbnails.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "ImGuiSystem.generated.h"
 
@@ -179,6 +181,23 @@ private:
 
 	/** Imported model the "Remove model?" popup is asking about, or INDEX_NONE. */
 	int32 RemovingTypeIndex = INDEX_NONE;
+
+	/** Preview pictures on the Add palette's buttons. Created at BeginPlay, so only in worlds that show the panel. */
+	TUniquePtr<FLayoutThumbnails> Thumbnails;
+
+	/** A palette tile's name in UTF-8 (as ImGui uses), and shortened with "..." to fit under the tile. */
+	struct FTileLabel {
+		FString Name;
+		float MaxWidth = 0.f;
+		TArray<char> FullText;
+		TArray<char> ShortText;
+		float ShortWidth = 0.f;
+	};
+
+	/** The label of the tile for TypeIndex, made again only when its name or the tile width changes. */
+	const FTileLabel& GetTileLabel(int32 TypeIndex, const FString& Name, float MaxWidth);
+
+	TMap<int32, FTileLabel> TileLabels;
 
 	/** Yaw in degrees given to newly placed objects. */
 	float PlacementYaw = 0.f;

@@ -6,6 +6,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "FolderUtils.h"
 #include "GenericPlatform/GenericPlatformHttp.h"
 #include "glTFRuntimeAsset.h"
 #include "glTFRuntimeFunctionLibrary.h"
@@ -185,12 +186,6 @@ namespace {
 			Name = FString::Printf(TEXT("%s (%d)"), *BaseName, Suffix);
 		}
 		return Name;
-	}
-
-	/** Moves a folder; a failed move changes nothing. No retries, which would stall startup for seconds per folder. */
-	bool MoveFolder(const FString& From, const FString& To) {
-		IFileManager::Get().MakeDirectory(*FPaths::GetPath(To), true);
-		return IFileManager::Get().Move(*To, *From, false, false, false, true);
 	}
 
 	/** True if the file can be opened for reading right now (it may be locked by antivirus, sync tools or another copy of the app) */
@@ -560,7 +555,7 @@ bool UModelImportSubsystem::LoadNextCachedModel() {
 				for (int32 Suffix = 2; FileManager.DirectoryExists(*(BrokenRoot / BrokenName)); ++Suffix) {
 					BrokenName = FString::Printf(TEXT("%s (%d)"), *TypeName, Suffix);
 				}
-				if (MoveFolder(Folder, BrokenRoot / BrokenName)) {
+				if (FolderUtils::MoveFolder(Folder, BrokenRoot / BrokenName)) {
 					UE_LOG(LogModelImport, Warning, TEXT("Couldn't load the saved model %s (%s), moved it to %s"), *TypeName, *Error, *(BrokenRoot / BrokenName));
 					BrokenModels.Add(TypeName);
 				} else {
@@ -678,7 +673,7 @@ bool UModelImportSubsystem::DeleteCacheFolder(const FString& Folder) {
 	const FString RemovedRoot = GetCacheRoot() + TEXT("_Removed");
 	// GUID only: the folder name in it as well could push a long name past Windows' path limits
 	const FString Tombstone = RemovedRoot / FGuid::NewGuid().ToString();
-	if (!MoveFolder(FullFolder, Tombstone)) {
+	if (!FolderUtils::MoveFolder(FullFolder, Tombstone)) {
 		return false;
 	}
 	FileManager.DeleteDirectory(*Tombstone, false, true);

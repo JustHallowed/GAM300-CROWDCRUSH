@@ -8,6 +8,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/ViewportSplitScreen.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -51,6 +52,17 @@ namespace {
 		const bool bPressed = ImGui::Button(Label, Size);
 		ImGui::PopStyleColor(3);
 		return bPressed;
+	}
+
+	/** Add palette tiles are this many button heights square */
+	constexpr float TileSizeInFrameHeights = 3.f;
+
+	/** Text as null-terminated UTF-8, as ImGui takes it */
+	TArray<char> ToUtf8(const FString& Text) {
+		const auto Converted = StringCast<UTF8CHAR>(*Text, Text.Len());
+		TArray<char> Result(reinterpret_cast<const char*>(Converted.Get()), Converted.Length());
+		Result.Add('\0');
+		return Result;
 	}
 
 	/** Turns Custom Depth on or off for every primitive of Actor, which adds or removes it from the selection outline */
@@ -187,6 +199,7 @@ void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	if (Projects && !Projects->GetCurrentProjectName().IsEmpty()) {
 		FCStringAnsi::Strncpy(LayoutNameBuffer, TCHAR_TO_UTF8(*Projects->GetCurrentProjectName()), UE_ARRAY_COUNT(LayoutNameBuffer));
 	}
+	Thumbnails = MakeUnique<FLayoutThumbnails>();
 
 	if (UModelImportSubsystem* ModelImport = InWorld.GetSubsystem<UModelImportSubsystem>()) {
 		ModelImport->OnModelImported.AddUObject(this, &UImGuiSystem::HandleModelImported);
@@ -221,6 +234,9 @@ void UImGuiSystem::Deinitialize() {
 
 	// Give the whole window back to the 3D view, e.g. for the next level
 	SetGameViewRect(FVector2f::ZeroVector, FVector2f::UnitVector);
+	// Destroys the preview world along with the game world
+	Thumbnails.Reset();
+
 	Super::Deinitialize();
 }
 
@@ -520,52 +536,82 @@ void UImGuiSystem::DrawPlaceWindow(ULayoutEditorSystem& Layout) {
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 	UModelImportSubsystem* ModelImport = GetWorld()->GetSubsystem<UModelImportSubsystem>();
 	const ImGuiStyle& Style = ImGui::GetStyle();
+	// Square tiles: a preview picture with the name under it, side by side, wrapping at the panel's width.
+	// Sizes follow the font, so they scale with DPI.
+	const float TileSize = ImGui::GetFrameHeight() * TileSizeInFrameHeights;
+	const float TilePadding = FMath::Max(1.f, FMath::RoundToFloat(ImGui::GetFontSize() * 0.15f));
 	const float RightEdge = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-	bool bFirstButton = true;
+	ImDrawList* DrawList = ImGui::GetWindowDrawList();
+	bool bFirstTile = true;
 	for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
 		// Level objects were already in the map; they can't be placed. Removed imported models are gone.
 		if (Types[TypeIndex].bLevelObject || Types[TypeIndex].bRemoved) {
 			continue;
 		}
 
-		// Buttons go side by side, wrapping onto the next line when one (and an imported model's "x") wouldn't fit the panel's width
-		const FTCHARToUTF8 Label(*Types[TypeIndex].Name);
 		const bool bRemovable = ModelImport && ModelImport->IsImportedType(TypeIndex);
-		float ButtonWidth = ImGui::CalcTextSize(Label.Get()).x + Style.FramePadding.x * 2.f;
-		if (bRemovable) {
-			ButtonWidth += Style.ItemSpacing.x + ImGui::GetFrameHeight();
-		}
-		if (!bFirstButton && ImGui::GetItemRectMax().x + Style.ItemSpacing.x + ButtonWidth <= RightEdge) {
+		if (!bFirstTile && ImGui::GetItemRectMax().x + Style.ItemSpacing.x + TileSize <= RightEdge) {
 			ImGui::SameLine();
 		}
-		bFirstButton = false;
+		bFirstTile = false;
 
 		ImGui::PushID(TypeIndex);
 		const bool bActive = (PlacingTypeIndex == TypeIndex);
-		if (bActive) {
-			ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-		}
+		const FTileLabel& Label = GetTileLabel(TypeIndex, Types[TypeIndex].Name, TileSize);
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(TilePadding, TilePadding));
 
-		if (ImGui::Button(Label.Get())) {
+		ImGui::BeginGroup();
+		const ImVec2 TileMin = ImGui::GetCursorScreenPos();
+		// Blank until the picture is rendered (at most one per frame)
+		bool bClicked;
+		if (UTexture2D* Thumbnail = Thumbnails ? Thumbnails->FindOrRender(TypeIndex, Types[TypeIndex]) : nullptr) {
+			const float ImageSize = TileSize - TilePadding * 2.f;
+			bClicked = ImGui::ImageButton("##Tile", Thumbnail, ImVec2(ImageSize, ImageSize));
+		} else {
+			bClicked = ImGui::Button("##Tile", ImVec2(TileSize, TileSize));
+		}
+		if (bClicked) {
 			// Clicking the active type again stops placing
 			PlacingTypeIndex = bActive ? INDEX_NONE : TypeIndex;
 		}
-
-		if (bActive) {
-			ImGui::PopStyleColor();
-		}
-
-		// Imported models can be removed (asks first, see below)
-		if (bRemovable) {
-			ImGui::SameLine();
-			if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0.f))) {
-				RemovingTypeIndex = TypeIndex;
-				ImGui::OpenPopup("Remove model?");
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+			if (bRemovable) {
+				ImGui::SetTooltip("%s\nRight-click to remove", Label.FullText.GetData());
+			} else {
+				ImGui::SetTooltip("%s", Label.FullText.GetData());
 			}
-			ImGui::SetItemTooltip("Remove %s", Label.Get());
+		}
+		// Imported models can be removed from the tile's right-click menu (drawn below, asks first).
+		// ImGui's helper opens it on release and also while another tile's menu is open.
+		if (bRemovable) {
+			ImGui::OpenPopupOnItemClick("TileMenu", ImGuiPopupFlags_MouseButtonRight);
+		}
+		const ImVec2 TileMax = ImGui::GetItemRectMax();
+		if (bActive) {
+			DrawList->AddRect(TileMin, TileMax, HighlightColor, Style.FrameRounding, TilePadding);
 		}
 
-		// Inside the ID scope so OpenPopup above finds it
+		// Name under the tile, centred
+		ImGui::SetCursorScreenPos(ImVec2(TileMin.x + FMath::Max(0.f, (TileSize - Label.ShortWidth) * 0.5f), TileMax.y + Style.ItemInnerSpacing.y));
+		ImGui::TextUnformatted(Label.ShortText.GetData());
+		ImGui::EndGroup();
+
+		ImGui::PopStyleVar();
+
+		// After the tile's smaller padding is popped, so the menu looks like ImGui's other menus
+		bool bRemoveClicked = false;
+		if (ImGui::BeginPopup("TileMenu")) {
+			bRemoveClicked = ImGui::MenuItem("Remove...");
+			ImGui::EndPopup();
+		}
+		// Opened here, not inside the menu, so it's in the same ID scope as DrawRemoveModelPopup below
+		if (bRemoveClicked) {
+			RemovingTypeIndex = TypeIndex;
+			ImGui::OpenPopup("Remove model?");
+		}
+
+		// Inside the ID scope so OpenPopup above finds it. Removing the model drops its TileLabels entry, so Label
+		// must not be used after this.
 		if (bRemovable && RemovingTypeIndex == TypeIndex) {
 			DrawRemoveModelPopup(Layout, *ModelImport);
 		}
@@ -575,7 +621,8 @@ void UImGuiSystem::DrawPlaceWindow(ULayoutEditorSystem& Layout) {
 	ImGui::SliderFloat("Rotation", &PlacementYaw, 0.f, 360.f, "%.0f deg");
 
 	if (Types.IsValidIndex(PlacingTypeIndex)) {
-		ImGui::TextColored(WarningColor, "Placing %s: left-click in the world", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
+		const FTileLabel& PlacingLabel = GetTileLabel(PlacingTypeIndex, Types[PlacingTypeIndex].Name, TileSize);
+		ImGui::TextColored(WarningColor, "Placing %s: left-click in the world", PlacingLabel.FullText.GetData());
 		if (ImGui::Button("Stop placing")) {
 			PlacingTypeIndex = INDEX_NONE;
 		}
@@ -587,7 +634,7 @@ void UImGuiSystem::DrawPlaceWindow(ULayoutEditorSystem& Layout) {
 		ImGui::TextColored(WarningColor, "No waypoints: agents have nowhere to walk");
 	}
 
-	// Imported models become new buttons above (and placing starts, see HandleModelImported).
+	// Imported models become new tiles above (and placing starts, see HandleModelImported).
 	// They are kept in Saved/ImportedModels and are there again on the next start.
 	if (ModelImport) {
 		ImGui::Separator();
@@ -1260,6 +1307,10 @@ void UImGuiSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 	if (PlacingTypeIndex == TypeIndex) {
 		PlacingTypeIndex = INDEX_NONE;
 	}
+	if (Thumbnails) {
+		Thumbnails->Remove(TypeIndex);
+	}
+	TileLabels.Remove(TypeIndex);
 
 	// Only if the gizmo is on an object of this type: its objects are about to be destroyed, the rest stay
 	if (const ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
@@ -1268,6 +1319,33 @@ void UImGuiSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 			return ObjectIndex != INDEX_NONE && Layout->GetObjects()[ObjectIndex].TypeIndex == TypeIndex;
 		});
 	}
+}
+
+const UImGuiSystem::FTileLabel& UImGuiSystem::GetTileLabel(int32 TypeIndex, const FString& Name, float MaxWidth) {
+	FTileLabel& Label = TileLabels.FindOrAdd(TypeIndex);
+	// FullText always holds at least the null terminator once built, so an empty one is a new entry
+	if (Label.Name == Name && Label.MaxWidth == MaxWidth && !Label.FullText.IsEmpty()) {
+		return Label;
+	}
+
+	Label.Name = Name;
+	Label.MaxWidth = MaxWidth;
+	Label.FullText = ToUtf8(Name);
+	Label.ShortText = Label.FullText;
+
+	const char* Begin = Label.FullText.GetData();
+	const char* End = Begin + Label.FullText.Num() - 1;
+	if (ImGui::CalcTextSize(Begin, End).x > MaxWidth) {
+		// Cut where the text plus "..." still fits. ImGui measures whole UTF-8 characters, so none is split.
+		static const char Ellipsis[] = "...";
+		const float EllipsisWidth = ImGui::CalcTextSize(Ellipsis).x;
+		const char* Cut = Begin;
+		ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FMath::Max(0.f, MaxWidth - EllipsisWidth), 0.f, Begin, End, &Cut);
+		Label.ShortText = TArray<char>(Begin, static_cast<int32>(Cut - Begin));
+		Label.ShortText.Append(Ellipsis, UE_ARRAY_COUNT(Ellipsis));	// with its null terminator
+	}
+	Label.ShortWidth = ImGui::CalcTextSize(Label.ShortText.GetData()).x;
+	return Label;
 }
 
 void UImGuiSystem::DrawRemoveModelPopup(ULayoutEditorSystem& Layout, UModelImportSubsystem& ModelImport) {

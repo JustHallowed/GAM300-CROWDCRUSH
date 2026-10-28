@@ -4,6 +4,7 @@
 
 #include "CrowdSpawner.h"
 #include "Engine/World.h"
+#include "FolderUtils.h"
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
@@ -37,11 +38,6 @@ namespace {
 		const FString ModelDir = FLayoutSaveLoad::GetModelDirectory(LayoutName);
 		const FString ModelPath = FPaths::ConvertRelativePathToFull(ModelDir / Model.File);
 		return FPaths::IsUnderDirectory(ModelPath, ModelDir) && FPaths::FileExists(ModelPath) ? ModelPath : FString();
-	}
-
-	/** Renames a folder in one step: fails, changing nothing, if To exists or something in From is in use. */
-	bool RenameFolder(const FString& To, const FString& From) {
-		return IFileManager::Get().Move(*To, *From, /*bReplace*/ false, /*bEvenIfReadOnly*/ false, /*bAttributes*/ false, /*bDoNotRetryOrError*/ true);
 	}
 }
 
@@ -118,7 +114,7 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 	// one was in place, the .old folder is still the one the layout file uses: put it back.
 	FileManager.DeleteDirectory(*NewModelDir, false, true);
 	if (FileManager.DirectoryExists(*OldModelDir) && !FileManager.DirectoryExists(*ModelDir)) {
-		RenameFolder(ModelDir, OldModelDir);
+		FolderUtils::MoveFolder(OldModelDir, ModelDir);
 	}
 	FileManager.DeleteDirectory(*OldModelDir, false, true);
 
@@ -174,7 +170,7 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 	// Set the old model folder aside and put the new one in its place (with no models there's no new one)
 	const FString ModelDirName = FPaths::GetCleanFilename(ModelDir);
 	const bool bHadModelDir = FileManager.DirectoryExists(*ModelDir);
-	if (bHadModelDir && !RenameFolder(OldModelDir, ModelDir)) {
+	if (bHadModelDir && !FolderUtils::MoveFolder(ModelDir, OldModelDir)) {
 		// e.g. a file in it is open in another program
 		FileManager.DeleteDirectory(*NewModelDir, false, true);
 		OutMessage = FString::Printf(TEXT("Could not save: %s is in use (close any program using a file in it and save again)"), *ModelDirName);
@@ -182,10 +178,10 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 	}
 	auto RestoreOldModelDir = [&] {
 		if (bHadModelDir) {
-			RenameFolder(ModelDir, OldModelDir);
+			FolderUtils::MoveFolder(OldModelDir, ModelDir);
 		}
 	};
-	if (FileManager.DirectoryExists(*NewModelDir) && !RenameFolder(ModelDir, NewModelDir)) {
+	if (FileManager.DirectoryExists(*NewModelDir) && !FolderUtils::MoveFolder(NewModelDir, ModelDir)) {
 		RestoreOldModelDir();
 		FileManager.DeleteDirectory(*NewModelDir, false, true);
 		OutMessage = FString::Printf(TEXT("Could not save: couldn't create %s"), *ModelDirName);
