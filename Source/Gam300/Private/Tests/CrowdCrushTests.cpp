@@ -32,6 +32,7 @@
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
 #include "OsmMapActor.h"
+#include "ProceduralMeshComponent.h"
 #include "Sound/SoundBase.h"
 #include "StationMapSettings.h"
 #include "Waypoint.h"
@@ -1747,6 +1748,26 @@ bool FCrowdCrushStationMapDatabase::RunTest(const FString& Parameters) {
 
 	TArray<FVector> Missing;
 	TestFalse(TEXT("A building that isn't in the database has no footprint"), Map->GetBuildingFootprint(1, Missing));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStationMapGround, "CrowdCrush.StationMap.GroundCoversData", CC_TEST_FLAGS)
+bool FCrowdCrushStationMapGround::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	const AOsmMapActor* Map = TestWorld.World->SpawnActor<AOsmMapActor>();
+	if (!TestNotNull(TEXT("Map spawned"), Map)) return false;
+
+	FBox Data;
+	if (!TestTrue(TEXT("The database's area is known once it's open"), Map->GetDataBounds(Data))) return false;
+	// The shipped Punggol sample reaches about 2.3 km north and 3.7 km east of the station
+	TestTrue(TEXT("The data reaches past 1.5 km from the station"), Data.Max.X > 150000.0 && Data.Max.Y > 150000.0);
+
+	// The actor sits at the origin, so the ground's world bounds are in actor space
+	const FBox Ground = Map->GroundMesh->Bounds.GetBox();
+	const double Margin = Map->GroundMarginM * 100.0 - 1.0;
+	TestTrue(TEXT("Ground reaches past the data on every side by the margin"),
+		Ground.Min.X <= Data.Min.X - Margin && Ground.Min.Y <= Data.Min.Y - Margin &&
+		Ground.Max.X >= Data.Max.X + Margin && Ground.Max.Y >= Data.Max.Y + Margin);
 	return true;
 }
 

@@ -32,8 +32,8 @@ struct FOsmMeshSection
 };
 
 /**
- * OpenStreetMap streets: roads, extruded buildings and POIs. Used as the station map (/Game/OSM/StationMap); it can
- * also be put around a hand-built station, with ExcludedBuildingIds and StationCutout hiding OSM's own station.
+ * OpenStreetMap streets for the station map (/Game/OSM/StationMap): everything in the database is drawn (roads,
+ * extruded buildings including the stations, and POIs) on a ground plane that covers the database's area.
  *
  * Ported from Prof Parminder's map viewer (geomapr, MapViewerUnreal, AMapViewActor, Phase 6). It reads the same
  * SQLite database (map_extended.db) with the same R-tree queries, re-queries only when the camera leaves the cached
@@ -42,14 +42,13 @@ struct FOsmMeshSection
  * Changes from the prof's version:
  * - The database is found relative to Content/OsmData, which is staged as a loose file in the .exe.
  * - The map origin is a fixed latitude/longitude (OriginLat/OriginLon) instead of the first node in the database.
- * - All geometry is in actor space: move and rotate the actor to line the map up with the station.
+ * - All geometry is in actor space; the actor's location is OriginLat/OriginLon.
  * - Roads and POIs are procedural meshes instead of debug lines, which Shipping builds don't draw.
- * - A ground plane, with an optional hole for a hand-built station (StationCutout).
- * - ExcludedBuildingIds and StationCutout can remove OSM's own station so it doesn't overlap a hand-built one.
+ * - A ground plane under the whole database area (DataBounds plus GroundMarginM).
  * - If the database can't be opened where it is (a folder the user can't write to), a copy under Saved is used.
  *
- * The map is scenery only: no collision, and it never affects the navmesh, so the crowd and the station's navmesh
- * are unchanged. Local axes: +X = north, +Y = east, Z = 0 is street level.
+ * The map is scenery only: no collision, and it never affects the navmesh. Local axes: +X = north, +Y = east,
+ * Z = 0 is street level.
  */
 UCLASS()
 class GAM300_API AOsmMapActor : public AActor
@@ -70,23 +69,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Map")
 	double OriginLon = 103.9023709;
 
-	// OSM building ids that are never drawn, e.g. 35091648 (Punggol MRT) when a hand-built station replaces it
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Map|Station")
-	TArray<int64> ExcludedBuildingIds;
-
-	// Where a hand-built station is, in actor space (cm). Buildings centred inside it and roads crossing it aren't
-	// drawn, and the ground has a hole there. Off on the station map.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Map|Station")
-	bool bUseStationCutout = false;
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Map|Station", meta = (EditCondition = "bUseStationCutout"))
-	FBox StationCutout = FBox(FVector(-12600.0, -7900.0, -10000.0), FVector(12600.0, 7900.0, 10000.0));
-
-	// Half the size of the ground square around the actor, in metres. 0 = no ground.
+	// How far the ground reaches past the furthest data in the database, in metres
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Map|Ground", meta = (ClampMin = "0"))
-	float GroundHalfSizeM = 1500.f;
+	float GroundMarginM = 500.f;
 
-	// Ground height in cm, below street level so it doesn't flicker against floors or a landscape at Z = 0
+	// Ground height in cm, below the roads (10-20 cm up) so they don't flicker against it
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Map|Ground")
 	float GroundOffsetCm = -30.f;
 
@@ -166,6 +153,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Map")
 	bool GetBuildingFootprint(int64 BuildingId, TArray<FVector>& OutWorldPoints) const;
 
+	// Actor-space area (cm, at Z = 0) covered by the database's road nodes, which reach furthest.
+	// False until the database has been opened.
+	bool GetDataBounds(FBox& OutLocalBounds) const;
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void OnConstruction(const FTransform& Transform) override;
@@ -223,7 +214,6 @@ private:
 	void RebuildPoiMesh();
 	void ClearAllMeshes();
 
-	bool IsInCutout(const FVector& Local) const;
 	void UploadSections(UProceduralMeshComponent* Mesh, TMap<uint32, FOsmMeshSection>& Sections);
 	UMaterialInstanceDynamic* GetColorMaterial(const FLinearColor& Color);
 
@@ -245,6 +235,9 @@ private:
 
 	UPROPERTY(Transient)
 	TMap<uint32, TObjectPtr<UMaterialInstanceDynamic>> ColorMaterials;
+
+	// See GetDataBounds; read when the database is opened
+	FBox DataBounds = FBox(ForceInit);
 
 	bool bRefInitialised = false;
 	// Set when the database can't be opened, so it isn't retried (and logged) every tick

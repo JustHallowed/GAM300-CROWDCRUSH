@@ -29,7 +29,7 @@ namespace
 	// BasicShapeMaterial's colour parameter
 	const FName ColorParam(TEXT("Color"));
 
-	// Road surfaces sit above street level, far enough not to flicker against a floor or landscape at Z = 0 when
+	// Road surfaces sit above street level, far enough not to flicker against the ground plane (GroundOffsetCm) when
 	// seen from a distance. Each road layer is a little higher than the one below it so crossings don't flicker;
 	// footpaths are drawn on top.
 	constexpr float RoadBaseZ = 10.f;
@@ -39,9 +39,10 @@ namespace
 	constexpr float PoiHalfWidth = 40.f;
 	constexpr float PoiHeight = 800.f;
 
+	// Colours are written as sRGB bytes (as in a colour picker); the material's Color parameter is linear
 	FLinearColor Srgb(uint8 R, uint8 G, uint8 B)
 	{
-		return FLinearColor(R / 255.f, G / 255.f, B / 255.f);
+		return FLinearColor::FromSRGBColor(FColor(R, G, B));
 	}
 
 	// OSM closes a polygon by repeating its first node; drop the duplicate
@@ -461,6 +462,12 @@ bool AOsmMapActor::GetBuildingFootprint(int64 BuildingId, TArray<FVector>& OutWo
 	return OutWorldPoints.Num() >= 3;
 }
 
+bool AOsmMapActor::GetDataBounds(FBox& OutLocalBounds) const
+{
+	OutLocalBounds = DataBounds;
+	return DataBounds.IsValid != 0;
+}
+
 bool AOsmMapActor::InitOrigin()
 {
 	const FString Path = GetDatabaseFullPath();
@@ -470,6 +477,24 @@ bool AOsmMapActor::InitOrigin()
 		UE_LOG(LogOsmMap, Error, TEXT("OsmMapActor: cannot open %s"), *Path);
 		bInitFailed = true;
 		return false;
+	}
+	// Area covered by the data, for the ground. Road nodes reach furthest; buildings and POIs lie inside them.
+	DataBounds.Init();
+	{
+		FSQLitePreparedStatement St(Db,
+			TEXT("SELECT COUNT(*), MIN(min_lat), MAX(max_lat), MIN(min_lon), MAX(max_lon) FROM nodes_rtree"));
+		int64 NodeCount = 0;
+		// With no nodes MIN/MAX are NULL, which would read as lat/lon 0 and stretch the ground to the equator
+		if (St.Step() == ESQLitePreparedStatementStepResult::Row && St.GetColumnValueByIndex(0, NodeCount) && NodeCount > 0)
+		{
+			double MinLat = 0.0, MaxLat = 0.0, MinLon = 0.0, MaxLon = 0.0;
+			St.GetColumnValueByIndex(1, MinLat);
+			St.GetColumnValueByIndex(2, MaxLat);
+			St.GetColumnValueByIndex(3, MinLon);
+			St.GetColumnValueByIndex(4, MaxLon);
+			DataBounds += GeoToLocal(MinLat, MinLon);
+			DataBounds += GeoToLocal(MaxLat, MaxLon);
+		}
 	}
 	Db.Close();
 
@@ -800,11 +825,6 @@ void AOsmMapActor::QueryAndStorePOIs(double MinLon, double MaxLon, double MinLat
 // Geometry
 // ---------------------------------------------------------------------------
 
-bool AOsmMapActor::IsInCutout(const FVector& Local) const
-{
-	return bUseStationCutout && StationCutout.IsValid && StationCutout.IsInsideXY(Local);
-}
-
 UMaterialInstanceDynamic* AOsmMapActor::GetColorMaterial(const FLinearColor& Color)
 {
 	if (!BaseMaterial) return nullptr;
@@ -877,39 +897,18 @@ void AOsmMapActor::RedrawAll(float AltitudeM)
 	}
 }
 
-// A square around the actor, with a hole where the station is
+// One rectangle under everything in the database, GroundMarginM wider on each side
 void AOsmMapActor::RebuildGroundMesh()
 {
 	TMap<uint32, FOsmMeshSection> Sections;
-	const double Half = GroundHalfSizeM * 100.0;
-	if (Half > 0.0)
+	if (DataBounds.IsValid)
 	{
-		FOsmMeshSection& Ground = Sections.Add(0);
-		Ground.Color = Srgb(150, 155, 145);
+		const FBox Area = DataBounds.ExpandBy(FVector(GroundMarginM * 100.0, GroundMarginM * 100.0, 0.0));
 		const double Z = GroundOffsetCm;
-		const FVector Up = FVector::UpVector;
-
-		auto AddRect = [&](double MinX, double MinY, double MaxX, double MaxY)
-		{
-			if (MaxX - MinX < 1.0 || MaxY - MinY < 1.0) return;
-			Ground.AddQuad(FVector(MinX, MinY, Z), FVector(MaxX, MinY, Z), FVector(MaxX, MaxY, Z), FVector(MinX, MaxY, Z), Up);
-		};
-
-		if (bUseStationCutout && StationCutout.IsValid)
-		{
-			const double HoleMinX = FMath::Clamp(StationCutout.Min.X, -Half, Half);
-			const double HoleMaxX = FMath::Clamp(StationCutout.Max.X, -Half, Half);
-			const double HoleMinY = FMath::Clamp(StationCutout.Min.Y, -Half, Half);
-			const double HoleMaxY = FMath::Clamp(StationCutout.Max.Y, -Half, Half);
-			AddRect(-Half, -Half, HoleMinX, Half);         // south strip
-			AddRect(HoleMaxX, -Half, Half, Half);          // north strip
-			AddRect(HoleMinX, -Half, HoleMaxX, HoleMinY);  // west of the hole
-			AddRect(HoleMinX, HoleMaxY, HoleMaxX, Half);   // east of the hole
-		}
-		else
-		{
-			AddRect(-Half, -Half, Half, Half);
-		}
+		FOsmMeshSection& Ground = Sections.Add(0);
+		Ground.Color = Srgb(70, 76, 68);
+		Ground.AddQuad(FVector(Area.Min.X, Area.Min.Y, Z), FVector(Area.Max.X, Area.Min.Y, Z),
+			FVector(Area.Max.X, Area.Max.Y, Z), FVector(Area.Min.X, Area.Max.Y, Z), FVector::UpVector);
 	}
 	UploadSections(GroundMesh, Sections);
 }
@@ -930,8 +929,7 @@ void AOsmMapActor::RebuildRoadMesh(float AltitudeM)
 			++Total;
 			const FVector P0 = GeoToLocal(Prev->Lat, Prev->Lon);
 			const FVector P1 = GeoToLocal(Row.Lat, Row.Lon);
-			const bool bCut = IsInCutout(P0) || IsInCutout(P1) || IsInCutout((P0 + P1) * 0.5);
-			if (!bCut && IsTypeVisible(Row.HighwayType, AltitudeM))
+			if (IsTypeVisible(Row.HighwayType, AltitudeM))
 			{
 				const FVector Dir = (P1 - P0).GetSafeNormal2D();
 				if (!Dir.IsNearlyZero())
@@ -971,12 +969,7 @@ void AOsmMapActor::RebuildBuildingMesh()
 	auto FlushBuilding = [&]()
 	{
 		DropClosingNode(Nodes);
-		const int32 N = Nodes.Num();
-		if (N < 3 || ExcludedBuildingIds.Contains(CurId)) return;
-
-		FVector Centroid = FVector::ZeroVector;
-		for (const FVector& Node : Nodes) Centroid += Node;
-		if (IsInCutout(Centroid / N)) return;
+		if (Nodes.Num() < 3) return;
 
 		const FLinearColor Color = BuildingColor(CurType);
 		const double H = BuildingHeightCm(CurType);
@@ -1014,8 +1007,6 @@ void AOsmMapActor::RebuildPoiMesh()
 	for (const FPoiRow& Row : CachedPOIs)
 	{
 		const FVector P = GeoToLocal(Row.Lat, Row.Lon);
-		if (IsInCutout(P)) continue;
-
 		const double W = PoiHalfWidth;
 		const FVector C[4] = {
 			P + FVector(-W, -W, 0.0), P + FVector(W, -W, 0.0), P + FVector(W, W, 0.0), P + FVector(-W, W, 0.0)
