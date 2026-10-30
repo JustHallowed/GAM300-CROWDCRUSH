@@ -22,6 +22,7 @@
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
 #include "ProjectSystem.h"
+#include "StationBrowserSubsystem.h"
 #include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -230,6 +231,10 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	// The start menu is UMG; the editor is only for station levels
 	if (Cast<AMainMenuGameMode>(GetWorld()->GetAuthGameMode())) return;
 
+	// The station map (OSM) has no layout to edit
+	const UStationBrowserSubsystem* Browser = GetWorld()->GetSubsystem<UStationBrowserSubsystem>();
+	if (Browser && Browser->IsStationMap()) return;
+
 	// Checked after everything this frame that can move the gizmo (list clicks, Ctrl+click sync), see IsGizmoClick
 	ON_SCOPE_EXIT {
 		TrackGizmoTarget();
@@ -310,6 +315,11 @@ void UImGuiSystem::DrawMainMenuBar(ULayoutEditorSystem& Layout) {
 			if (UProjectSystem* Projects = GetWorld()->GetGameInstance()->GetSubsystem<UProjectSystem>()) {
 				Projects->ReturnToMenu();
 			}
+		}
+		// Only when this station was opened from the OSM station map; the subsystem asks first
+		UStationBrowserSubsystem* Browser = GetWorld()->GetSubsystem<UStationBrowserSubsystem>();
+		if (Browser && Browser->CanReturnToMap() && ImGui::MenuItem("Back to Map")) {
+			Browser->RequestReturnToMap();
 		}
 		if (ImGui::MenuItem("Exit")) {
 			bOpenExitPopup = true;

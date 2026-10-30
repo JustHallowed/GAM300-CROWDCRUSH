@@ -17,9 +17,9 @@ A plan for splitting `Source/Gam300` into plugins, to be done at a later stage. 
 The code already falls into groups that only depend on each other in one direction:
 
 ```
-CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
-       \               |               |               /
-        └──────────────┴──── Gam300 ───┴──────────────┘
+CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor  ──>  StationMap
+       \               |               |               |               /
+        └──────────────┴──────── Gam300 ───────────────┴──────────────┘
                     (game module: tests)
 ```
 
@@ -29,6 +29,7 @@ CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
 | **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | Mass only |
 | **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | Mass, DeveloperSettings |
 | **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem` | CrowdSim, ImGui, Json, JsonUtilities |
+| **StationMap** | `OsmMapActor`, `StationMarker`, `StationBrowserGameMode`, `StationBrowserSubsystem`, `StationMapSettings` | SQLiteCore, ProceduralMeshComponent, ImGui, DeveloperSettings, EngineSettings |
 | stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all of the above |
 
 Notes:
@@ -223,6 +224,7 @@ Rules:
   - `DensityHeatmap.cpp` → `/Game/Heatmap/M_DensityHeatmap`
   - `ThroughputTrigger.cpp` → `/Game/CrowdCrush/M_ThroughputTint`
   - `ImGuiSystem.cpp` → `/Game/CrowdCrush/M_SelectionOutline`
+  - `StationMarker.cpp` → `/Game/CrowdCrush/M_ThroughputTint`
   - `LayoutEditorSystem.cpp` → `/Game/CustomBlueprints/waypointbp`
 
   They keep working after the move, but then the plugins only work inside this project. Leave them at first.

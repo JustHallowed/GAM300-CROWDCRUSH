@@ -6,20 +6,21 @@ Crowd simulation of Singapore MRT stations, built in Unreal Engine 5.8 (C++ modu
 
 **Target: a standalone packaged `.exe`.** Users edit the station layout and run the crowd simulation inside the running game. Anything that only works in the editor (editor-only modules, editor utilities, placing actors by hand, `WITH_EDITOR` paths) doesn't count as done; runtime features must work in a Development/Shipping `.exe`.
 
-Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEditor.md](Docs/LayoutEditor.md), [Docs/CrowdAudio.md](Docs/CrowdAudio.md), [Docs/PluginMigration.md](Docs/PluginMigration.md). Keep them up to date along with this file.
+Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEditor.md](Docs/LayoutEditor.md), [Docs/CrowdAudio.md](Docs/CrowdAudio.md), [Docs/StationMap.md](Docs/StationMap.md), [Docs/PluginMigration.md](Docs/PluginMigration.md). Keep them up to date along with this file.
 
 ### Levels
 
 - App flow: `MainMenu` → a station level from `/Game/Stations` (+ `Prototype1`), or New Project → `/Game/CrowdCrush/EmptyStationOpenWorldNoPartition` (Basic template, 300 × 300 m floor, no World Partition). Projects made before 2026-10-25 open the old `/Game/CrowdCrush/EmptyStationOpenWorld` (World Partition, landscape).
 - `/Game/Stations/DemoWalk`: demo of junbo's AI — two spawners sending agents to each other ([details](Docs/MassCrowd.md#demo-level-gamestationsdemowalk)).
 - `/Game/Heatmap/Prototype1` (old Mass spawner + waypoints, heatmap, throughput gate), `/Game/Heatmap/Prototype2` (junbo's), `Heatmap/MetaAudio` (crowd audio test), `testCrowd` (10,000-agent Mass spawner test).
+- `/Game/OSM/StationMap`: the OSM station map (no World Partition), opened from the start menu's Station Map tab ([details](Docs/StationMap.md)).
 - The older levels are World Partition (actors in `Content/__ExternalActors__/<map path>/`). New station levels are made **without** World Partition: a station is a few hundred metres and the simulation needs all of it loaded, and without it BeginPlay order follows placement order.
 - Don't modify teammates' levels — duplicate into a new level instead.
 - C++: `Source/Gam300/`. Blueprints: `Content/CustomBlueprints/` (`waypointbp` = child of `AWaypoint`), `Content/CrowdCrush/` (game mode, camera pawn, menu, empty levels). Mass config: `Content/Mass/Config/DA_CrowdAgent`.
 
 ## Code organisation: features become plugins
 
-Features are meant to live in their own plugins: **CrowdSim** (agents, spawner, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **LayoutEditor** (layout editor, save/load, ImGui panel). `Gam300` stays as a thin game module with the automation tests. Dependencies only go one way: LayoutEditor → CrowdSim; CrowdAnalytics and CrowdAudio depend on neither.
+Features are meant to live in their own plugins: **CrowdSim** (agents, spawner, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **LayoutEditor** (layout editor, save/load, ImGui panel), **StationMap** (OSM station map). `Gam300` stays as a thin game module with the automation tests. Dependencies only go one way: LayoutEditor → CrowdSim and StationMap; CrowdAnalytics and CrowdAudio depend on neither.
 
 The move is planned for a later stage — until then all code stays in `Source/Gam300`. Plan (target layout, `.uplugin`/`Build.cs` templates, the `CoreRedirects` every moved class/struct/enum needs, checks): **[Docs/PluginMigration.md](Docs/PluginMigration.md)**. Don't start the migration unasked.
 
@@ -48,7 +49,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 42 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 46 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
@@ -90,6 +91,13 @@ Details: [Docs/CrowdAudio.md](Docs/CrowdAudio.md). Nothing is placed in levels: 
 - Settings: Project Settings → Game → Crowd Audio (`DefaultGame.ini`, ships in the `.exe`), deliberately not in the layout editor. Debug (not Shipping): Window → Crowd audio reverb, console `crowd.audio.debug 1`. `/Game/Audio` is always cooked.
 - Heard in PIE; not yet checked in the `.exe`.
 
+## Station map (OSM)
+
+Details: [Docs/StationMap.md](Docs/StationMap.md).
+- Start menu → **Station Map** → `/Game/OSM/StationMap`, a map of the real Punggol streets (`AOsmMapActor`, a port of Prof Parminder's map viewer, reading `Content/OsmData/map_extended.db` with `SQLiteCore`). Clicking a highlighted station opens its simulation (Punggol MRT → `DemoWalk`). The stations are a list in Project Settings → Game → **Station Map** (`UStationMapSettings`): adding a row adds a station, with no map editing.
+- Back: File → **Back to Map** (asks first) or **M**, only in the station opened from the map (`UStationBrowserSubsystem`). The map has a **Back to menu** button.
+- Hooks in shared code: `UMainMenuWidget::AddStationMapButton` (the button is made in C++, so `WBP_MainMenu` is unchanged), and in `UImGuiSystem` the map skip plus Back to Map. The `.db` is staged as a loose file (`DirectoriesToAlwaysStageAsNonUFS`).
+
 ## Level geometry and navmesh
 
 - **Box meshes whose bottom sits below the floor are hollow to Recast**: it generates an unreachable navmesh island inside them. Tick **Fill Collision Underneath for Navmesh** on box-built geometry (done in `Prototype1`, `DemoWalk`; not in `testCrowd`). Layout-editor shapes get it automatically; imported models don't.
@@ -106,7 +114,7 @@ Details (start menu, projects, layout files, model import): [Docs/LayoutEditor.m
 - Projects: station levels live in `/Game/Stations` (always cooked, made in the editor); user projects are entries in `Saved/Projects.json` with their layout in `Saved/Layouts/<name>.json`. `Saved/` is git-ignored and not packaged. Layout file version 6.
 - Imported `.gltf`/`.glb` models (glTFRuntime, `Plugins/glTFRuntime`) are cached in `Saved/ImportedModels/` and reloaded one per frame at startup.
 
-Packaging: `GameDefaultMap` and `EditorStartupMap` = `/Game/CrowdCrush/MainMenu`; `MapsToCook` lists `MainMenu`, both empty station levels and `Prototype1` (`DefaultGame.ini`); `DirectoriesToAlwaysCook`: `/Game/Audio`, `/Game/Stations`, `/glTFRuntime`. `Prototype1` must stay in `/Game/Heatmap/` (moving a World Partition level while it isn't open only moves its loaded actors). Development build (`-nocompileeditor` while the editor is open):
+Packaging: `GameDefaultMap` and `EditorStartupMap` = `/Game/CrowdCrush/MainMenu`; `MapsToCook` lists `MainMenu`, both empty station levels, `Prototype1` and `/Game/OSM/StationMap` (`DefaultGame.ini`); `DirectoriesToAlwaysCook`: `/Game/Audio`, `/Game/Stations`, `/glTFRuntime`; `OsmData` is staged as loose files. `Prototype1` must stay in `/Game/Heatmap/` (moving a World Partition level while it isn't open only moves its loaded actors). Development build (`-nocompileeditor` while the editor is open):
 `& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat' BuildCookRun -project=<path>\Gam300.uproject -platform=Win64 -clientconfig=Development -build -nocompileeditor -cook -stage -pak -archive -archivedirectory=C:\Users\theop\Documents\CrowdCrushBuilds -noP4 -utf8output -unattended`
 Last packaged 2026-09-28 (opened `Prototype1`, no errors); the menu, new levels and merged features haven't been packaged yet.
 
@@ -136,3 +144,4 @@ Open items for the `.exe`:
 | Crowd audio | Ambience, footstep voices, space reverb; heard in PIE, not checked in the `.exe` |
 | Layout editor | Place/move/scale/save objects, level objects editable, model import, start menu with projects |
 | Standalone `.exe` | Last packaged before the merges; needs a new build and hands-on test |
+| Station map (OSM) | Menu tab → Punggol street map (no World Partition) → click a station → `DemoWalk`, and back. Untested on this level; `.exe` untested |
