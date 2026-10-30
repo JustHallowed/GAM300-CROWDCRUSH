@@ -3,7 +3,7 @@
 #include "LayoutEditorSystem.h"
 
 #include "Components/StaticMeshComponent.h"
-#include "CrowdSpawner.h"
+#include "SpawnerWaypoint.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -58,7 +58,7 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	AddObjectType(TEXT("Floor"), TemplateFloorMesh.Object, FVector(1.0, 1.0, 0.4), /*bSolidUnderneath*/ true, GridMaterial.Object);	// 10 x 10 m slab, 20 cm thick
 	WaypointTypeIndex = AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
 	GateTypeIndex = AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass());
-	SpawnerTypeIndex = AddObjectType(TEXT("Crowd Spawner"), ACrowdSpawner::StaticClass());
+	SpawnerTypeIndex = AddObjectType(TEXT("Spawner"), ASpawnerWaypoint::StaticClass());
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();
@@ -102,7 +102,7 @@ void ULayoutEditorSystem::AddLevelActors(const ULevel& Level) {
 			AddObject(Actor, WaypointTypeIndex);
 		} else if (Actor->IsA<AThroughputTrigger>()) {
 			AddObject(Actor, GateTypeIndex);
-		} else if (Actor->IsA<ACrowdSpawner>()) {
+		} else if (Actor->IsA<ASpawnerWaypoint>()) {
 			AddObject(Actor, SpawnerTypeIndex);
 		}
 	}
@@ -361,6 +361,11 @@ AActor* ULayoutEditorSystem::FindLevelObject(const FString& ActorName) const {
 	return nullptr;
 }
 
+const FString& ULayoutEditorSystem::GetObjectName(const FLayoutObject& Object) const {
+	const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor);
+	return Waypoint && !Waypoint->GetWaypointName().IsEmpty() ? Waypoint->GetWaypointName() : Object.Name;
+}
+
 int32 ULayoutEditorSystem::GetPlacedObjectCount() const {
 	int32 Count = 0;
 	for (const FLayoutObject& Object : Objects) {
@@ -385,7 +390,7 @@ bool ULayoutEditorSystem::IsGateType(int32 TypeIndex) const {
 
 bool ULayoutEditorSystem::IsSpawnerType(int32 TypeIndex) const {
 	return ObjectTypes.IsValidIndex(TypeIndex) && ObjectTypes[TypeIndex].ActorClass
-		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<ACrowdSpawner>();
+		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<ASpawnerWaypoint>();
 }
 
 int32 ULayoutEditorSystem::GetWaypointCount() const {
@@ -407,10 +412,6 @@ FBox ULayoutEditorSystem::GetLayoutBounds() const {
 		FBox ActorBounds = Actor->GetComponentsBoundingBox(true);
 		if (!ActorBounds.IsValid) {
 			ActorBounds = FBox(Actor->GetActorLocation(), Actor->GetActorLocation());
-		}
-		// A spawner puts agents anywhere within its radius
-		if (const ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(Actor)) {
-			ActorBounds = ActorBounds.ExpandBy(FVector(Spawner->SpawnRadius, Spawner->SpawnRadius, 0.0));
 		}
 		Bounds += ActorBounds;
 	}

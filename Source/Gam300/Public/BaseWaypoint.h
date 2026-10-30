@@ -11,23 +11,47 @@ UCLASS(Abstract)
 class GAM300_API ABaseWaypoint : public AActor
 {
 	GENERATED_BODY()
-	
-public:	
+
+public:
 	// Sets default values for this actor's properties
 	ABaseWaypoint();
+
+	//Name spawner steps use to target this waypoint which is registered in BeginPlay
+	//If empty or taken by another waypoint it becomes <Class>_<n>, the first number not in use, given in BeginPlay order. The layout editor sets it when it loads a layout.
+	//Changing it after BeginPlay does nothing; GetWaypointName is the name in use.
+	UPROPERTY(EditAnywhere, Category = "Waypoint")
+	FString WaypointName;
+
+	//The name it is registered under, from BeginPlay on (empty before).
+	const FString& GetWaypointName() const { return registeredName; }
+
+	//The class is register under UWaypointHandlerSubsystem. A Blueprint child (e.g. waypointbp) registers under its parent class, so it's found with the other waypoints
+	UClass* GetRegisteredClass() const;
+
+	//Where agents walk to: the position it last stood still at for SettleTime, so a drag only counts once it's let go.
+	//When it settles somewhere new, Tick calls UWaypointHandlerSubsystem::MovedWaypoint so agents heading here follow
+	const FVector& GetSettledLocation() const { return settledLocation; }
+
+	//Seconds it must stand still after a move before agents are sent to the new position
+	static constexpr float SettleTime{ 0.2f };
 
 protected:
 	// Called when the game starts or when spawned
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-public:	
+public:
 	// Called every frame
 	virtual void Tick(float DeltaTime) override;
 
 private:
 
-	void OnMove();
-	
-	// friend class imgui (to call the on move)
+	//Kept apart from WaypointName so EndPlay deregisters the name it registered, even if WaypointName was edited since
+	FString registeredName;
+
+	//Tick's move tracking: where it settled, where it was last frame, and how long it has stood there
+	FVector settledLocation{};
+	FVector lastLocation{};
+	float stillTime{};
 
 };

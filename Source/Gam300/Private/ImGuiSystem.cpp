@@ -1,9 +1,10 @@
 #include "ImGuiSystem.h"
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "ControllerEndFragment.h"
+#include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
 #include "CrowdSettingsSubsystem.h"
-#include "CrowdSpawner.h"
 #include "CrowdSimulationSubsystem.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/PostProcessVolume.h"
@@ -22,8 +23,10 @@
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
 #include "ProjectSystem.h"
+#include "SpawnerWaypoint.h"
 #include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
+#include "WaypointHandlerSubsystem.h"
 
 #include <imgui.h>
 #include <imgui_internal.h> // DockBuilder, to set up the default panel layout
@@ -169,6 +172,89 @@ namespace {
 
 		OutTarget = Cast<AActor>(TargetProperty->GetObjectPropertyValue_InContainer(Pawn));
 		return true;
+	}
+
+	/** What the buttons of a spawner step's row asked for. Applied after the list is drawn, so it isn't changed while drawing it. */
+	enum class ESpawnerStepAction { None, MoveUp, Remove };
+
+	/**
+	 * One row of the selected spawner's step list: number, kind (Walk to / Despawn), target, up and remove buttons, and a
+	 * warning under it if a walk has no target. Targets are the waypoints and spawners a walk can be sent to.
+	 */
+	ESpawnerStepAction DrawSpawnerStep(int32 StepIndex, FControllerEntry& Step, TConstArrayView<const ABaseWaypoint*> Targets, const UWaypointHandlerSubsystem* Waypoints) {
+		ESpawnerStepAction Action = ESpawnerStepAction::None;
+		const bool bWalk = Step.IsStep<FControllerFloorFragment>();
+		const bool bDespawn = Step.IsStep<FControllerEndFragment>();
+		const ImGuiStyle& Style = ImGui::GetStyle();
+
+		ImGui::PushID(StepIndex);
+		ImGui::AlignTextToFramePadding();
+		ImGui::Text("%d.", StepIndex + 1);
+		ImGui::SameLine();
+
+		// Loop and Queue steps don't work yet, so only Walk to and Despawn are offered; others show their struct's name
+		const UScriptStruct* StepStruct = Step.Fragment.GetScriptStruct();
+		const FString OtherKind = StepStruct ? StepStruct->GetName() : FString(TEXT("(none)"));
+		ImGui::SetNextItemWidth(ImGui::CalcTextSize("Despawn").x + ImGui::GetFrameHeight() + 2.f * Style.FramePadding.x);
+		if (ImGui::BeginCombo("##Kind", bWalk ? "Walk to" : bDespawn ? "Despawn" : TCHAR_TO_UTF8(*OtherKind))) {
+			if (ImGui::Selectable("Walk to", bWalk) && !bWalk) {
+				Step.Fragment.InitializeAs<FControllerFloorFragment>();
+			}
+			if (ImGui::Selectable("Despawn", bDespawn) && !bDespawn) {
+				Step.Fragment.InitializeAs<FControllerEndFragment>();
+			}
+			ImGui::EndCombo();
+		}
+
+		const char* Warning = nullptr;
+		if (bWalk) {
+			ImGui::SameLine();
+			// A SET step (a random waypoint of a set) can't be made here; it is shown by its set's name
+			const bool bNamed = Step.Mode == EControllerNameMode::NAME;
+			if (!Step.HasTarget()) {
+				Warning = "Pick where to walk to (nothing spawns until then)";
+			} else if (!bNamed) {
+				Warning = "Waypoint sets aren't supported yet: pick a waypoint";
+			} else if (!Waypoints || !Waypoints->ChooseRandomWaypoint(Step)) {
+				Warning = "Not in the layout: agents wait at this step";
+			}
+
+			const FString Preview = Step.Name.IsEmpty() ? FString(TEXT("(pick a waypoint)")) : bNamed ? Step.Name : TEXT("set ") + Step.Name;
+			const float ButtonsWidth = 2.f * ImGui::GetFrameHeight() + 2.f * Style.ItemSpacing.x;
+			ImGui::SetNextItemWidth(FMath::Max(ImGui::GetContentRegionAvail().x - ButtonsWidth, 4.f * ImGui::GetFrameHeight()));
+			if (ImGui::BeginCombo("##Target", TCHAR_TO_UTF8(*Preview))) {
+				for (const ABaseWaypoint* Target : Targets) {
+					const bool bSelected = bNamed && Step.ActorClass == Target->GetRegisteredClass() && Step.Name == Target->GetWaypointName();
+					if (ImGui::Selectable(TCHAR_TO_UTF8(*Target->GetWaypointName()), bSelected)) {
+						Step.ActorClass = Target->GetRegisteredClass();
+						Step.Mode = EControllerNameMode::NAME;
+						Step.Name = Target->GetWaypointName();
+					}
+				}
+				if (Targets.IsEmpty()) {
+					ImGui::TextDisabled("No waypoints: place one first");
+				}
+				ImGui::EndCombo();
+			}
+		}
+
+		ImGui::SameLine();
+		ImGui::BeginDisabled(StepIndex == 0);
+		if (ImGui::ArrowButton("##Up", ImGuiDir_Up)) {
+			Action = ESpawnerStepAction::MoveUp;
+		}
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0.f))) {
+			Action = ESpawnerStepAction::Remove;
+		}
+		ImGui::SetItemTooltip("Remove this step");
+
+		if (Warning) {
+			ImGui::TextColored(WarningColor, "    %s", Warning);
+		}
+		ImGui::PopID();
+		return Action;
 	}
 }
 
@@ -652,8 +738,8 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 	if (SelectedActors.Num() == 1) {
 		if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(GetPrimarySelection())) {
 			DrawSelectedGateSettings(*Gate);
-		} else if (ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(GetPrimarySelection())) {
-			DrawSelectedSpawnerSettings(*Spawner);
+		} else if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(GetPrimarySelection())) {
+			DrawSelectedSpawnerSettings(Layout, *Spawner);
 		}
 	}
 
@@ -678,7 +764,7 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 				ImGui::TableNextRow();
 
 				ImGui::TableNextColumn();
-				if (ImGui::Selectable(TCHAR_TO_UTF8(*Object.Name), IsSelected(Actor), ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
+				if (ImGui::Selectable(TCHAR_TO_UTF8(*Layout.GetObjectName(Object)), IsSelected(Actor), ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
 					if (IsCtrlDown()) {
 						ToggleSelectWithGizmo(Actor);
 					} else {
@@ -752,31 +838,57 @@ void UImGuiSystem::DrawSelectedGateSettings(AThroughputTrigger& Gate) {
 	ImGui::Separator();
 }
 
-void UImGuiSystem::DrawSelectedSpawnerSettings(ACrowdSpawner& Spawner) {
-	ImGui::SeparatorText("Crowd spawner");
+void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner) {
+	ImGui::SeparatorText("Spawner");
 
-	ImGui::Text("%d agents", Spawner.GetAgentCount());
+	ImGui::Text("%s: %d agents", TCHAR_TO_UTF8(*Spawner.GetWaypointName()), Spawner.GetAgentCount());
+	ImGui::SetItemTooltip("Steps of other spawners can send their agents here, by this name.");
+
+	ImGui::DragInt("Agents per batch", &Spawner.batchCount, 0.2f, 1, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, 0.5f, 120.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("Seconds between batches. All agents of a batch start on the spawner.");
+
+	// Every waypoint and spawner in the layout a walk can go to, by the name steps target them by. Not this spawner:
+	// its agents start on it, so they would already be there.
+	TArray<const ABaseWaypoint*> Targets;
+	for (const FLayoutObject& Object : Layout.GetObjects()) {
+		const ABaseWaypoint* Target = Cast<ABaseWaypoint>(Object.Actor);
+		if (IsValid(Target) && Target != &Spawner && !Target->GetWaypointName().IsEmpty()) {
+			Targets.Add(Target);
+		}
+	}
+	const UWaypointHandlerSubsystem* Waypoints = GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>();
+
+	ImGui::TextUnformatted("Steps");
 	ImGui::SameLine();
-	if (ImGui::SmallButton("Respawn")) {
-		Spawner.Respawn();
-	}
-	ImGui::SetItemTooltip("Removes this spawner's agents and spawns them again around where it is now, within the spawn radius.");
+	ImGui::TextDisabled("(?)");
+	ImGui::SetItemTooltip("What each agent does, in order.\nChanges apply to agents spawned after them; agents already walking keep their steps.");
 
-	// Only the number is changed while dragging; agents are added or removed once the field is let go, not every frame
-	ImGui::DragInt("Agents", &Spawner.NumberOfAgents, 1.f, 0, 5000, "%d", ImGuiSliderFlags_AlwaysClamp);
-	if (ImGui::IsItemDeactivatedAfterEdit()) {
-		Spawner.SetNumberOfAgents(Spawner.NumberOfAgents);
+	TArray<FControllerEntry>& Steps = Spawner.controllers;
+	int32 StepToRemove = INDEX_NONE;
+	int32 StepToMoveUp = INDEX_NONE;
+	for (int32 StepIndex = 0; StepIndex < Steps.Num(); ++StepIndex) {
+		switch (DrawSpawnerStep(StepIndex, Steps[StepIndex], Targets, Waypoints)) {
+		case ESpawnerStepAction::MoveUp: StepToMoveUp = StepIndex; break;
+		case ESpawnerStepAction::Remove: StepToRemove = StepIndex; break;
+		default: break;
+		}
 	}
-	ImGui::SetItemTooltip("Drag, or double-click to type. Agents are added or removed when you let go.");
 
-	float RadiusMetres = Spawner.SpawnRadius / 100.f;
-	if (ImGui::SliderFloat("Spawn radius", &RadiusMetres, 1.f, 50.f, "%.1f m", ImGuiSliderFlags_AlwaysClamp)) {
-		Spawner.SpawnRadius = RadiusMetres * 100.f;
+	if (StepToRemove != INDEX_NONE) {
+		Steps.RemoveAt(StepToRemove);
+	} else if (StepToMoveUp != INDEX_NONE) {
+		Steps.Swap(StepToMoveUp, StepToMoveUp - 1);
 	}
-	ImGui::SetItemTooltip("Agents start at random walkable spots within this distance (the circle on the floor).\nApplies to agents added from now on: press Respawn to spread out the current ones.");
 
-	if (!Spawner.IsOnNavmesh()) {
-		ImGui::TextColored(WarningColor, "Not on the walkable floor: it can't spawn agents here");
+	if (ImGui::Button("Add step")) {
+		Spawner.AddWalkStep();
+	}
+
+	if (Steps.IsEmpty()) {
+		ImGui::TextColored(WarningColor, "No steps: it spawns no agents");
+	} else if (!Steps.Last().IsStep<FControllerEndFragment>()) {
+		ImGui::TextDisabled("Agents despawn after the last step");
 	}
 	ImGui::Separator();
 }
@@ -866,7 +978,7 @@ void UImGuiSystem::DrawAgentSettingsWindow() {
 	// Every spawner's agents, so the cost of adding spawners can be watched
 	int32 AgentCount = 0;
 	int32 SpawnerCount = 0;
-	for (TActorIterator<ACrowdSpawner> It(GetWorld()); It; ++It) {
+	for (TActorIterator<ASpawnerWaypoint> It(GetWorld()); It; ++It) {
 		AgentCount += It->GetAgentCount();
 		++SpawnerCount;
 	}
@@ -1041,32 +1153,6 @@ void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) con
 			continue;
 		}
 
-		// A spawner's agents start within its spawn radius: show it as a circle on the floor
-		if (const ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(Actor)) {
-			constexpr int32 CircleSegments = 64;
-			const FVector Centre = Spawner->GetActorLocation();
-			TArray<ImVec2, TInlineAllocator<CircleSegments + 1>> Points;
-			auto DrawPoints = [&Points, DrawList]() {
-				if (Points.Num() > 1) {
-					DrawList->AddPolyline(Points.GetData(), Points.Num(), HighlightColor, 2.f);
-				}
-				Points.Reset();
-			};
-			for (int32 Segment = 0; Segment <= CircleSegments; ++Segment) {
-				const double Angle = UE_TWO_PI * Segment / CircleSegments;
-				const FVector Point = Centre + Spawner->SpawnRadius * FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
-				FVector2D ScreenPoint;
-				if (PlayerController->ProjectWorldLocationToScreen(Point, ScreenPoint)) {
-					const FVector2D ImGuiPoint = ViewportScreenPos + ScreenPoint * PixelToImGui;
-					Points.Emplace(float(ImGuiPoint.X), float(ImGuiPoint.Y));
-				} else {
-					// Behind the camera: end the line here and start a new one where the circle comes back into view
-					DrawPoints();
-				}
-			}
-			DrawPoints();
-		}
-
 		FVector Origin;
 		FVector Extent;
 		Actor->GetActorBounds(false, Origin, Extent);
@@ -1086,7 +1172,7 @@ void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) con
 		}
 
 		// Name centred above the object
-		const auto Name = StringCast<UTF8CHAR>(*Layout.GetObjects()[ObjectIndex].Name);
+		const auto Name = StringCast<UTF8CHAR>(*Layout.GetObjectName(Layout.GetObjects()[ObjectIndex]));
 		const char* NameText = reinterpret_cast<const char*>(Name.Get());
 		const ImVec2 TextSize = ImGui::CalcTextSize(NameText);
 		const ImVec2 TextPos((ScreenBox.Min.X + ScreenBox.Max.X - TextSize.x) * 0.5f, ScreenBox.Min.Y - TextSize.y - 2.f);

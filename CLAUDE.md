@@ -48,17 +48,19 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 42 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 47 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
 ## Mass crowd
 
 Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
-- **Agent AI is junbo's system** (decided 2026-10-25): `ASpawnerWaypoint` spawns agents every 5 s and gives each a list of steps (`FControllerEntry`: Floor = walk to a named/set waypoint, End = despawn; Loop and Queue are stubs), run by `UControllerFloorProcessor` / `UControllerEndProcessor` on `UBaseControllerProcessor`; waypoints register in `UWaypointHandlerSubsystem` with auto-names `<Class>_<n>` in BeginPlay order.
-  - Known gaps: no re-planning when the navmesh changes (agents already walking go through newly placed/moved obstacles, then get lifted onto their tops by `UCrowdGroundProcessor`); Floor → Floor chains break; `SET` mode asserts; `spawnDelay`/`spawnRadius` ignored; not in the layout editor or layouts. Full list in the doc.
+- **Agent AI is junbo's system** (decided 2026-10-25): `ASpawnerWaypoint` spawns a batch every `spawnDelay` (5 s) and gives each agent a list of steps (`FControllerEntry`: Floor = walk to a named/set waypoint, End = despawn; Loop and Queue are stubs), run by `UControllerFloorProcessor` / `UControllerEndProcessor` on `UBaseControllerProcessor`; waypoints register in `UWaypointHandlerSubsystem` under their `WaypointName`, or the first free `<Class>_<n>` in BeginPlay order.
+  - Moving a waypoint or spawner re-routes the agents heading to it once it has stood still for 0.2 s (`MovedWaypoint` queues it; `UControllerFloorProcessor` applies it on the game thread).
+  - In the layout editor as type **Spawner**, with a step editor; layouts (version 7) save its steps and every waypoint's `WaypointName`, which steps target.
+  - Known gaps: no re-planning when the navmesh changes (agents already walking go through newly placed/moved obstacles, then get lifted onto their tops by `UCrowdGroundProcessor`); `SET` steps find nothing (no sets are made); `spawnRadius` ignored. Full list in the doc.
   - Everything in a Mass **const shared fragment** must be a `UPROPERTY`: `GetOrCreateConstSharedFragment` shares by a CRC of reflected properties (fixed 2026-10-25 for `FControllerStorageFragment`, where all spawners got the first spawner's steps).
-- The older `ACrowdSpawner` + `UCrowdAgentProcessor` system is still compiled, but the processor is switched off on purpose (`Execute` returns immediately): its agents stand still, and the Agents panel sliders do nothing. The StateTree (`ST_Crowd`) is work in progress and not on `DA_CrowdAgent`.
+- The older `ACrowdSpawner` + `UCrowdAgentProcessor` system is still compiled (Prototype1 places it; no longer in the layout editor), but the processor is switched off on purpose (`Execute` returns immediately): its agents stand still, and the Agents panel sliders do nothing. The StateTree (`ST_Crowd`) is work in progress and not on `DA_CrowdAgent`.
 - Always active for every agent: `UCrowdCollisionProcessor` (hard non-overlap), `UCrowdGroundProcessor` (Z = navmesh under the agent), the engine's path following, avoidance tuned for dense crowds. Agents are T-pose (no walk animation).
 
 ## Play / pause
@@ -102,8 +104,8 @@ Details: [Docs/CrowdAudio.md](Docs/CrowdAudio.md). Nothing is placed in levels: 
 
 Details (start menu, projects, layout files, model import): [Docs/LayoutEditor.md](Docs/LayoutEditor.md).
 - `BP_CCGameMode` (`GlobalDefaultGameMode`, so every level) → `BP_CCPawn` (free-fly camera, gizmo; **R** switches move/rotate/scale) + `BP_TransformGizmo` (third-party Mytaverse pack, attaches only to `Selectable` actors). `UImGuiSystem` (ImGui menu bar and panels) drives the gizmo by reflection — renaming `ActivateGizmo`/`DeactivateGizmo`/`Target` in the Blueprint breaks it.
-- `ULayoutEditorSystem` places Wall, Pillar, Barrier, Box, Floor, Waypoint, Throughput Gate, Crowd Spawner and imported models; adopts level waypoints, gates, crowd spawners and plain `StaticMeshActor`s (as **Level** objects). The runtime navmesh/heatmap cover `GetLayoutBounds()`, which **excludes Level objects** — a level needs at least one counted object (e.g. a waypoint) for agents to walk.
-- Projects: station levels live in `/Game/Stations` (always cooked, made in the editor); user projects are entries in `Saved/Projects.json` with their layout in `Saved/Layouts/<name>.json`. `Saved/` is git-ignored and not packaged. Layout file version 6.
+- `ULayoutEditorSystem` places Wall, Pillar, Barrier, Box, Floor, Waypoint, Throughput Gate, Spawner (`ASpawnerWaypoint`) and imported models; adopts level waypoints, gates, spawners and plain `StaticMeshActor`s (as **Level** objects). The runtime navmesh/heatmap cover `GetLayoutBounds()`, which **excludes Level objects** — a level needs at least one counted object (e.g. a waypoint) for agents to walk.
+- Projects: station levels live in `/Game/Stations` (always cooked, made in the editor); user projects are entries in `Saved/Projects.json` with their layout in `Saved/Layouts/<name>.json`. `Saved/` is git-ignored and not packaged. Layout file version 7.
 - Imported `.gltf`/`.glb` models (glTFRuntime, `Plugins/glTFRuntime`) are cached in `Saved/ImportedModels/` and reloaded one per frame at startup.
 
 Packaging: `GameDefaultMap` and `EditorStartupMap` = `/Game/CrowdCrush/MainMenu`; `MapsToCook` lists `MainMenu`, both empty station levels and `Prototype1` (`DefaultGame.ini`); `DirectoriesToAlwaysCook`: `/Game/Audio`, `/Game/Stations`, `/glTFRuntime`. `Prototype1` must stay in `/Game/Heatmap/` (moving a World Partition level while it isn't open only moves its loaded actors). Development build (`-nocompileeditor` while the editor is open):
@@ -128,7 +130,7 @@ Open items for the `.exe`:
 
 | Feature | Status |
 |---|---|
-| AI agents | Junbo's spawner/step system (walk to waypoint, despawn); demo in `DemoWalk`. No re-planning, loops or queues yet; T-pose |
+| AI agents | Junbo's spawner/step system (walk to waypoints, despawn), placeable and editable in the layout editor; demo in `DemoWalk`. No re-planning, loops or queues yet; T-pose |
 | Nav mesh | Dynamic (runtime navmesh in new levels, `Prototype1`); runtime walls cut it |
 | Waypoints | Editable at runtime; junbo's steps target them by name. No routes yet |
 | Density heatmap | Done; created automatically in new levels |

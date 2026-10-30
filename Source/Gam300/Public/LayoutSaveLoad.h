@@ -7,9 +7,27 @@
 
 class ULayoutEditorSystem;
 
+/** One step of a spawner (FControllerEntry) as stored in a layout file. Types are saved by path, e.g. "/Script/Gam300.Waypoint". */
+USTRUCT()
+struct FLayoutSaveStep {
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString StepType;	//Step struct: "/Script/Gam300.ControllerFloorFragment" (walk to the target), "/Script/Gam300.ControllerEndFragment" (despawn)...
+
+	UPROPERTY()
+	FString TargetClass;	//Class the target registered under, e.g. "/Script/Gam300.Waypoint". Empty for steps without a target
+
+	UPROPERTY()
+	FString Mode;	//EControllerNameMode: "NAME" (the waypoint called Target) or "SET" (a random one from the set called Target)
+
+	UPROPERTY()
+	FString Target;
+};
+
 /**
  * One placed object as stored in a layout file: its type and transform, plus a few per-type settings (a gate's Plane
- * Size, a crowd spawner's agent count and radius). Other settings of actor classes come back with their class defaults.
+ * Size, a waypoint's name, a spawner's batch and steps). Other settings of actor classes come back with their class defaults.
  */
 USTRUCT()
 struct FLayoutSaveObject {
@@ -34,10 +52,16 @@ struct FLayoutSaveObject {
 	FVector2D PlaneSize = FVector2D::ZeroVector;	//Throughput gates only: width and height in cm before scaling. Zero keeps the default
 
 	UPROPERTY()
-	int32 NumberOfAgents = -1;	//Crowd spawners only: how many agents it spawns. -1 keeps the default
+	FString WaypointName;	//Waypoints and spawners only: the name spawner steps target it by. Empty gives a new <Class>_<n>
 
 	UPROPERTY()
-	float SpawnRadius = -1.f;	//Crowd spawners only: its SpawnRadius in cm. -1 keeps the default
+	int32 BatchCount = -1;	//Spawners only: agents per batch. -1 keeps the default
+
+	UPROPERTY()
+	float SpawnDelay = -1.f;	//Spawners only: seconds between batches. -1 keeps the default
+
+	UPROPERTY()
+	TArray<FLayoutSaveStep> Steps;	//Spawners only: the steps its agents go through
 };
 
 /**
@@ -67,7 +91,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 6;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them
+	int32 Version = 7;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;

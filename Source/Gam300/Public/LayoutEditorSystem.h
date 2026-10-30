@@ -118,7 +118,7 @@ public:
 
 	/**
 	 * Spawns an object with an exact transform, e.g. when loading a layout. Returns the new actor, or null on failure.
-	 * BeforeBeginPlay can set up an actor-class object before its BeginPlay runs (e.g. a crowd spawner's agent count).
+	 * BeforeBeginPlay can set up an actor-class object before its BeginPlay runs (e.g. the name a waypoint registers under).
 	 */
 	AActor* SpawnObjectAt(int32 TypeIndex, const FTransform& Transform, TFunction<void(AActor&)> BeforeBeginPlay = nullptr);
 
@@ -143,6 +143,12 @@ public:
 	/** The level object whose actor is called ActorName (its name in the level, not its list name), or null. */
 	AActor* FindLevelObject(const FString& ActorName) const;
 
+	/**
+	 * The name to show for Object: a waypoint's or spawner's own name, which spawner steps target it by (from BeginPlay on),
+	 * otherwise its list name, e.g. Wall_3.
+	 */
+	const FString& GetObjectName(const FLayoutObject& Object) const;
+
 	/** Number of objects placed by the user, i.e. not counting level objects. */
 	int32 GetPlacedObjectCount() const;
 
@@ -155,7 +161,7 @@ public:
 	/** True if objects of this type are throughput gates (AThroughputTrigger) counting the agents walking through them. */
 	bool IsGateType(int32 TypeIndex) const;
 
-	/** True if objects of this type are crowd spawners. */
+	/** True if objects of this type are crowd spawners (ASpawnerWaypoint). */
 	bool IsSpawnerType(int32 TypeIndex) const;
 
 	/** Number of placed waypoints (including the level's own, see OnWorldBeginPlay). */
@@ -163,7 +169,7 @@ public:
 
 	/**
 	 * Area covered by the station being built: every object except the level's own static meshes (a new map's sky sphere
-	 * or landscape would make it kilometres wide), with crowd spawners' spawn radius. Invalid if nothing is placed.
+	 * or landscape would make it kilometres wide). Invalid if nothing is placed.
 	 */
 	FBox GetLayoutBounds() const;
 

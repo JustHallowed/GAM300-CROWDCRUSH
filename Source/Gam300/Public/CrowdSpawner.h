@@ -8,12 +8,11 @@
 
 class AWaypoint;
 class ANavigationData;
-class UMaterialInterface;
 class UStaticMeshComponent;
 
 /**
  * Spawns NumberOfAgents Mass agents at random navmesh points reachable from the spawner, within SpawnRadius.
- * Place it in the level, or at runtime from the layout editor (Crowd Spawner type). It keeps track of its agents, so
+ * Placed in levels (Prototype1); the layout editor's Spawner is ASpawnerWaypoint instead. It keeps track of its agents, so
  * the count can be changed while playing (SetNumberOfAgents), the crowd spawned again around where it is now (Respawn),
  * and deleting the spawner removes its agents. Agents that despawn (ST_Crowd's Despawn task, work in progress) are replaced.
  */
@@ -86,10 +85,6 @@ private:
 	// Blocks only Visibility traces: agents walk through it and the navmesh ignores it.
 	UPROPERTY(VisibleAnywhere, Category = "Crowd")
 	TObjectPtr<UStaticMeshComponent> Marker;
-
-	// Hard reference so the material is always packaged with the game
-	UPROPERTY()
-	TObjectPtr<UMaterialInterface> MarkerMaterial;
 
 	TArray<FMassEntityHandle> SpawnedAgents;
 

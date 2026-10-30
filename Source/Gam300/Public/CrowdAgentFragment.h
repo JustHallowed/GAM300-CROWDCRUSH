@@ -38,4 +38,13 @@ struct GAM300_API FCrowdAgentFragment : public FMassFragment {
 
 	UPROPERTY()
 	FVector Destination{};
+
+	// Waypoint the current Floor step walks to (UControllerFloorProcessor), null while it has none: not picked yet,
+	// or the step's target doesn't exist, in which case the agent waits
+	UPROPERTY()
+	TWeakObjectPtr<AActor> TargetWaypoint;
+
+	// Seconds until a path to TargetWaypoint is asked for again after none was found (target unreachable)
+	UPROPERTY()
+	float PathRetryTimeLeft{};
 };

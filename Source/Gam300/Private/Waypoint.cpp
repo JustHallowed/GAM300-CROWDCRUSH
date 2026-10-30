@@ -2,24 +2,18 @@
 
 
 #include "Waypoint.h"
-#include "WaypointHandlerSubsystem.h"
 
 // Sets default values
 AWaypoint::AWaypoint()
 {
- 	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
-	PrimaryActorTick.bCanEverTick = false;
-
+	// Ticks: ABaseWaypoint turns it on to notice when the waypoint is moved
 }
 
-// Called when the game starts or when spawned
+// Called when the game starts or when spawned (registers in UWaypointHandlerSubsystem, see ABaseWaypoint)
 void AWaypoint::BeginPlay()
 {
 	Super::BeginPlay();
-	UWorld* world = GetWorld();
 
-	name = world->GetSubsystem<UWaypointHandlerSubsystem>()->RegisterWaypoint<AWaypoint>(this, TEXT(""));
-	
 }
 
 
@@ -27,9 +21,6 @@ void AWaypoint::BeginPlay()
 void AWaypoint::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	Super::EndPlay(EndPlayReason);
-	UWorld* world = GetWorld();
-
-	world->GetSubsystem<UWaypointHandlerSubsystem>()->DeregisterWaypoint<AWaypoint>(name);
 
 }
 
@@ -39,4 +30,3 @@ void AWaypoint::Tick(float DeltaTime)
 	Super::Tick(DeltaTime);
 
 }
-

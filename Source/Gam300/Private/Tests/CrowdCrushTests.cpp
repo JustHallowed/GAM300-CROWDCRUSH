@@ -7,6 +7,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Components/StaticMeshComponent.h"
+#include "ControllerEndFragment.h"
+#include "ControllerFloorFragment.h"
+#include "ControllerIndexFragment.h"
+#include "CrowdAgentFragment.h"
 #include "CrowdAudioSettings.h"
 #include "CrowdAudioSpace.h"
 #include "CrowdAudioVoices.h"
@@ -24,14 +28,19 @@
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
 #include "Mass/EntityFragments.h"
+#include "MassCommonFragments.h"
 #include "MassEntityManager.h"
+#include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
+#include "MassNavigationFragments.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
 #include "Sound/SoundBase.h"
+#include "SpawnerWaypoint.h"
 #include "Waypoint.h"
+#include "WaypointHandlerSubsystem.h"
 #include "ThroughputAgentProxy.h"
 #include "ThroughputTrigger.h"
 #include "Components/TextRenderComponent.h"
@@ -208,7 +217,7 @@ bool FCrowdCrushLayoutTypes::RunTest(const FString& Parameters) {
 	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
 	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
 
-	for (const TCHAR* Name : { TEXT("Wall"), TEXT("Pillar"), TEXT("Barrier"), TEXT("Box"), TEXT("Floor"), TEXT("Waypoint"), TEXT("Throughput Gate"), TEXT("Crowd Spawner") }) {
+	for (const TCHAR* Name : { TEXT("Wall"), TEXT("Pillar"), TEXT("Barrier"), TEXT("Box"), TEXT("Floor"), TEXT("Waypoint"), TEXT("Throughput Gate"), TEXT("Spawner") }) {
 		TestNotEqual(FString::Printf(TEXT("Type %s registered"), Name), Layout->FindObjectType(Name), (int32)INDEX_NONE);
 	}
 	TestEqual(TEXT("Unknown type"), Layout->FindObjectType(TEXT("Spaceship")), (int32)INDEX_NONE);
@@ -216,7 +225,8 @@ bool FCrowdCrushLayoutTypes::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("Wall is not a waypoint type"), Layout->IsWaypointType(Layout->FindObjectType(TEXT("Wall"))));
 	TestTrue(TEXT("Throughput Gate is a gate type"), Layout->IsGateType(Layout->FindObjectType(TEXT("Throughput Gate"))));
 	TestFalse(TEXT("Waypoint is not a gate type"), Layout->IsGateType(Layout->FindObjectType(TEXT("Waypoint"))));
-	TestTrue(TEXT("Crowd Spawner is a spawner type"), Layout->IsSpawnerType(Layout->FindObjectType(TEXT("Crowd Spawner"))));
+	TestTrue(TEXT("Spawner is a spawner type"), Layout->IsSpawnerType(Layout->FindObjectType(TEXT("Spawner"))));
+	TestEqual(TEXT("The old ACrowdSpawner type is gone, so old files skip it"), Layout->FindObjectType(TEXT("Crowd Spawner")), (int32)INDEX_NONE);
 	TestFalse(TEXT("Throughput Gate is not a spawner type"), Layout->IsSpawnerType(Layout->FindObjectType(TEXT("Throughput Gate"))));
 
 	// A removed type's entry is reused, so adding and removing types doesn't grow the list
@@ -369,7 +379,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 6);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 7);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -532,14 +542,21 @@ bool FCrowdCrushLayoutVersions::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Load v4 with a gate"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_V4Gate"), Message));
 	TestEqual(TEXT("v4 with a gate has just that gate"), Layout->GetObjectCountOfType(Gate), 1);
 
-	// Version 5 files without spawners keep the current crowd spawners; version 6 files replace them
-	const int32 Spawner = Layout->FindObjectType(TEXT("Crowd Spawner"));
+	// Files before version 7 (whose spawners were the old ACrowdSpawner) keep the current spawners; version 7 files replace them
+	const int32 Spawner = Layout->FindObjectType(TEXT("Spawner"));
 	Files.Write(TEXT("CrowdCrushTest_V6"), CrowdCrushTests::LayoutJson(6, WallOnly));
+	Files.Write(TEXT("CrowdCrushTest_V7"), CrowdCrushTests::LayoutJson(7, WallOnly));
 	if (!TestNotNull(TEXT("Spawner spawned"), Layout->SpawnObject(Spawner, FVector::ZeroVector))) return false;
-	TestTrue(TEXT("Load v5"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_V5"), Message));
-	TestEqual(TEXT("v5 keeps the spawner"), Layout->GetObjectCountOfType(Spawner), 1);
 	TestTrue(TEXT("Load v6"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_V6"), Message));
-	TestEqual(TEXT("v6 replaces the spawners"), Layout->GetObjectCountOfType(Spawner), 0);
+	TestEqual(TEXT("v6 keeps the spawner"), Layout->GetObjectCountOfType(Spawner), 1);
+	TestTrue(TEXT("Load v7"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_V7"), Message));
+	TestEqual(TEXT("v7 replaces the spawners"), Layout->GetObjectCountOfType(Spawner), 0);
+
+	// An old ACrowdSpawner saved in a version 6 file is skipped, not loaded as a spawner without steps
+	Files.Write(TEXT("CrowdCrushTest_OldSpawner"), CrowdCrushTests::LayoutJson(6, CrowdCrushTests::ObjectJson(TEXT("Crowd Spawner"), 0, 0, 0)));
+	TestTrue(TEXT("Load old spawner"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_OldSpawner"), Message));
+	TestEqual(TEXT("Old spawner not loaded"), Layout->GetObjectCountOfType(Spawner), 0);
+	TestTrue(TEXT("Message reports the skip"), Message.Contains(TEXT("skipped")));
 	return true;
 }
 
@@ -1109,6 +1126,283 @@ bool FCrowdCrushLayoutWaypointRoundTrip::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Waypoint A restored at its position"), bFoundA);
 	TestTrue(TEXT("Waypoint B restored at its position"), bFoundB);
 	TestFalse(TEXT("Stray waypoint removed"), bFoundStray);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Waypoint names and spawners (ASpawnerWaypoint and its steps)
+// ---------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWaypointNames, "CrowdCrush.Waypoints.UniqueNames", CC_TEST_FLAGS)
+bool FCrowdCrushWaypointNames::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	if (!TestNotNull(TEXT("Waypoint subsystem exists"), Waypoints)) return false;
+
+	AWaypoint* A = World->SpawnActor<AWaypoint>();
+	AWaypoint* B = World->SpawnActor<AWaypoint>();
+	AWaypoint* C = World->SpawnActor<AWaypoint>();
+	TestEqual(TEXT("Numbered in BeginPlay order"), A->GetWaypointName(), FString(TEXT("Waypoint_0")));
+	TestEqual(TEXT("Numbered in BeginPlay order"), C->GetWaypointName(), FString(TEXT("Waypoint_2")));
+
+	// Deleting one used to give the next waypoint the name of one still in use (it counted), overwriting it
+	A->Destroy();
+	AWaypoint* D = World->SpawnActor<AWaypoint>();
+	TestEqual(TEXT("A freed name is reused"), D->GetWaypointName(), FString(TEXT("Waypoint_0")));
+	TestTrue(TEXT("C still found by its name"), Waypoints->GetWaypointByName(AWaypoint::StaticClass(), TEXT("Waypoint_2")) == C);
+
+	// A name given before BeginPlay is kept; a taken one falls back to a free number
+	AWaypoint* Named = World->SpawnActorDeferred<AWaypoint>(AWaypoint::StaticClass(), FTransform::Identity);
+	Named->WaypointName = TEXT("Platform A");
+	Named->FinishSpawning(FTransform::Identity);
+	TestEqual(TEXT("Given name kept"), Named->GetWaypointName(), FString(TEXT("Platform A")));
+	AWaypoint* Duplicate = World->SpawnActorDeferred<AWaypoint>(AWaypoint::StaticClass(), FTransform::Identity);
+	Duplicate->WaypointName = TEXT("Platform A");
+	Duplicate->FinishSpawning(FTransform::Identity);
+	TestEqual(TEXT("Taken name replaced"), Duplicate->GetWaypointName(), FString(TEXT("Waypoint_3")));
+	TestTrue(TEXT("The first keeps the name"), Waypoints->GetWaypointByName(AWaypoint::StaticClass(), TEXT("Platform A")) == Named);
+
+	// Missing names and classes find nothing instead of asserting
+	TestNull(TEXT("Missing name"), Waypoints->GetWaypointByName(AWaypoint::StaticClass(), TEXT("Nowhere")));
+	TestNull(TEXT("No class"), Waypoints->GetWaypointByName(nullptr, TEXT("Waypoint_2")));
+	FControllerEntry Step;
+	Step.ActorClass = AWaypoint::StaticClass();
+	Step.Mode = EControllerNameMode::SET;
+	Step.Name = TEXT("NoSuchSet");
+	TestNull(TEXT("Missing set"), Waypoints->ChooseRandomWaypoint(Step));
+
+	// Spawners register under their own class
+	ASpawnerWaypoint* Spawner = World->SpawnActor<ASpawnerWaypoint>();
+	TestEqual(TEXT("Spawner name"), Spawner->GetWaypointName(), FString(TEXT("SpawnerWaypoint_0")));
+	B->Destroy();
+	TestNull(TEXT("Destroyed waypoint deregistered"), Waypoints->GetWaypointByName(AWaypoint::StaticClass(), TEXT("Waypoint_1")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWaypointMoved, "CrowdCrush.Waypoints.MovedWaypointUpdatesAgents", CC_TEST_FLAGS)
+bool FCrowdCrushWaypointMoved::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	UMassEntitySubsystem* MassSubsystem = World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Waypoint subsystem exists"), Waypoints)
+		|| !TestNotNull(TEXT("Mass entity subsystem exists"), MassSubsystem)) return false;
+
+	// The layout editor's waypoint is the Blueprint child (waypointbp): it must tick to notice moves too
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector::ZeroVector));
+	ABaseWaypoint* Other = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 0, 0)));
+	if (!TestNotNull(TEXT("Target placed"), Target) || !TestNotNull(TEXT("Other placed"), Other)) return false;
+	TestTrue(TEXT("Waypoints tick"), Target->PrimaryActorTick.bCanEverTick);
+	const FVector Start = Target->GetActorLocation();
+	TestTrue(TEXT("Settled where it was placed"), Target->GetSettledLocation().Equals(Start));
+
+	// One agent walking to each waypoint
+	FMassEntityManager& Entities = MassSubsystem->GetMutableEntityManager();
+	const FMassArchetypeHandle Archetype = Entities.CreateArchetype(TArray<const UScriptStruct*>{
+		FTransformFragment::StaticStruct(), FMassMoveTargetFragment::StaticStruct(), FCrowdAgentFragment::StaticStruct() });
+	auto SpawnAgentTo = [&](ABaseWaypoint* Waypoint) {
+		const FMassEntityHandle Agent = Entities.CreateEntity(Archetype);
+		FCrowdAgentFragment& Crowd = Entities.GetFragmentDataChecked<FCrowdAgentFragment>(Agent);
+		Crowd.TargetWaypoint = Waypoint;
+		Crowd.Destination = Waypoint->GetSettledLocation();
+		Crowd.bMovingToWaypoint = true;
+		Crowd.PathRetryTimeLeft = 0.3f;	// As if waiting after a failed path request
+		Entities.GetFragmentDataChecked<FMassMoveTargetFragment>(Agent).CreateNewAction(EMassMovementAction::Move, *World);
+		Waypoints->AddAgentToWaypoint(Waypoint, Agent);
+		return Agent;
+	};
+	const FMassEntityHandle ToTarget = SpawnAgentTo(Target);
+	const FMassEntityHandle ToOther = SpawnAgentTo(Other);
+	auto CrowdOf = [&](FMassEntityHandle Agent) -> const FCrowdAgentFragment& { return Entities.GetFragmentDataChecked<FCrowdAgentFragment>(Agent); };
+
+	// The first tick after a move only notes it; it settles after standing still for SettleTime
+	const float Settle = ABaseWaypoint::SettleTime;
+	auto MoveAndSettle = [Settle](ABaseWaypoint* Waypoint, const FVector& Location) {
+		Waypoint->SetActorLocation(Location);
+		Waypoint->Tick(Settle * 0.5f);
+		Waypoint->Tick(Settle);
+	};
+
+	// Dragged 2 m: nothing changes while it is still moving
+	Target->SetActorLocation(Start + FVector(100, 0, 0));
+	Target->Tick(Settle * 0.5f);
+	Target->SetActorLocation(Start + FVector(200, 0, 0));
+	Target->Tick(Settle * 0.5f);
+	Target->Tick(Settle * 0.5f);
+	Waypoints->UpdateAgentsOfMovedWaypoints(Entities);
+	TestTrue(TEXT("Agents keep the old position while it moves"), CrowdOf(ToTarget).Destination.Equals(Start));
+
+	// Let go: once it has stood still for a moment its agents head to the new position
+	Target->Tick(Settle);
+	TestTrue(TEXT("Settled at the new position"), Target->GetSettledLocation().Equals(Start + FVector(200, 0, 0)));
+	Waypoints->UpdateAgentsOfMovedWaypoints(Entities);
+	TestTrue(TEXT("Agent sent to the new position"), CrowdOf(ToTarget).Destination.Equals(Start + FVector(200, 0, 0)));
+	TestEqual(TEXT("Asks for a path straight away"), CrowdOf(ToTarget).PathRetryTimeLeft, 0.f);
+	TestFalse(TEXT("No longer on its old path"), CrowdOf(ToTarget).bMovingToWaypoint);
+	const FMassMoveTargetFragment& Move = Entities.GetFragmentDataChecked<FMassMoveTargetFragment>(ToTarget);
+	TestTrue(TEXT("Stands, waiting for a new path"), Move.GetCurrentAction() == EMassMovementAction::Stand && Move.DistanceToGoal == 0.f);
+	TestTrue(TEXT("Keeps its target (doesn't pick another)"), CrowdOf(ToTarget).TargetWaypoint.Get() == Target);
+	TestTrue(TEXT("Agents of other waypoints untouched"),
+		CrowdOf(ToOther).bMovingToWaypoint && CrowdOf(ToOther).Destination.Equals(Other->GetSettledLocation()));
+
+	// A small move counts too, or agents would end up 25 cm off
+	MoveAndSettle(Target, Start + FVector(225, 0, 0));
+	Waypoints->UpdateAgentsOfMovedWaypoints(Entities);
+	TestTrue(TEXT("25 cm move followed"), CrowdOf(ToTarget).Destination.Equals(Start + FVector(225, 0, 0)));
+
+	// An agent that finished its step (no longer listed at the waypoint) isn't sent anywhere
+	Waypoints->RemoveAgentFromWaypoint(Target, ToTarget);
+	MoveAndSettle(Target, Start + FVector(500, 0, 0));
+	Waypoints->UpdateAgentsOfMovedWaypoints(Entities);
+	TestTrue(TEXT("Finished agent left alone"), CrowdOf(ToTarget).Destination.Equals(Start + FVector(225, 0, 0)));
+
+	// Spawners are waypoints too
+	ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Spawner")), FVector(0, 500, 0)));
+	if (!TestNotNull(TEXT("Spawner placed"), Spawner)) return false;
+	const FVector SpawnerMoved = Spawner->GetActorLocation() + FVector(0, 300, 0);
+	MoveAndSettle(Spawner, SpawnerMoved);
+	TestTrue(TEXT("Spawner settles at its new position"), Spawner->GetSettledLocation().Equals(SpawnerMoved));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutSpawners, "CrowdCrush.Layout.Spawners", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutSpawners::RunTest(const FString& Parameters) {
+	// A spawner and a waypoint the "level" already contains when play begins
+	CrowdCrushTests::FTestWorld TestWorld([](UWorld& World) {
+		World.SpawnActor<ASpawnerWaypoint>(FVector(100, 0, 0), FRotator::ZeroRotator);
+	});
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	const int32 Spawner = Layout->FindObjectType(TEXT("Spawner"));
+
+	TestEqual(TEXT("Level spawner adopted"), Layout->GetObjectCountOfType(Spawner), 1);
+	if (Layout->GetObjects().IsEmpty()) return false;
+	TestEqual(TEXT("Listed by the name steps use"), Layout->GetObjectName(Layout->GetObjects()[0]), FString(TEXT("SpawnerWaypoint_0")));
+
+	AActor* Placed = Layout->SpawnObject(Spawner, FVector(500, 0, 0));
+	if (!TestNotNull(TEXT("Spawner placed"), Placed)) return false;
+	TestTrue(TEXT("Is an ASpawnerWaypoint"), Placed->IsA<ASpawnerWaypoint>());
+	TestTrue(TEXT("Has a clickable marker"), Placed->GetComponentsBoundingBox(true).IsValid != 0);
+	TestNotNull(TEXT("Gets the default agent config"), CastChecked<ASpawnerWaypoint>(Placed)->entityConfig.Get());
+	TestTrue(TEXT("Counts for the layout bounds"), Layout->GetLayoutBounds().IsInsideXY(FVector(500, 0, 0)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSpawnerAgents, "CrowdCrush.Spawner.SpawnCountAndDelete", CC_TEST_FLAGS)
+bool FCrowdCrushSpawnerAgents::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+	UMassEntitySubsystem* MassSubsystem = World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Mass entity subsystem exists"), MassSubsystem)) return false;
+
+	ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Spawner")), FVector::ZeroVector));
+	if (!TestNotNull(TEXT("Spawner placed"), Spawner) || !TestNotNull(TEXT("Has an agent config"), Spawner->entityConfig.Get())) return false;
+
+	// Without steps it spawns nothing (the timer is checked before it counts the tick, so the second tick is the first batch)
+	Spawner->Tick(Spawner->spawnDelay + 0.1f);
+	Spawner->Tick(Spawner->spawnDelay + 0.1f);
+	TestEqual(TEXT("No steps, no agents"), Spawner->GetAgentCount(), 0);
+
+	// "Add step" gives a walk (no target yet), then Despawn stays last
+	Spawner->AddWalkStep();
+	Spawner->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+	Spawner->AddWalkStep();
+	if (!TestEqual(TEXT("Three steps"), Spawner->controllers.Num(), 3)) return false;
+	TestTrue(TEXT("New walks go before the Despawn"), Spawner->controllers[1].IsStep<FControllerFloorFragment>());
+	TestTrue(TEXT("Despawn stays last"), Spawner->controllers.Last().IsStep<FControllerEndFragment>());
+
+	// A walk with no target yet spawns nothing: those agents would keep the empty step and wait forever
+	Spawner->batchCount = 3;
+	Spawner->Tick(Spawner->spawnDelay + 0.1f);
+	TestEqual(TEXT("Walk without a target, no agents"), Spawner->GetAgentCount(), 0);
+
+	// Once every walk has a target: a batch every spawnDelay
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 0, 0)));
+	if (!TestNotNull(TEXT("Target placed"), Target)) return false;
+	for (FControllerEntry& Step : Spawner->controllers) {
+		if (!Step.IsStep<FControllerFloorFragment>()) continue;
+		Step.ActorClass = Target->GetRegisteredClass();
+		Step.Name = Target->GetWaypointName();
+	}
+	Spawner->Tick(Spawner->spawnDelay + 0.1f);
+	TestEqual(TEXT("One batch"), Spawner->GetAgentCount(), 3);
+	Spawner->Tick(Spawner->spawnDelay);
+	TestEqual(TEXT("Two batches"), Spawner->GetAgentCount(), 6);
+
+	// Every agent got the step index and the first step (a walk); deleting the spawner removes them all
+	FMassEntityQuery StepAgents;
+	StepAgents.Initialize(MassSubsystem->GetMutableEntityManager().AsShared());
+	StepAgents.AddRequirement<FControllerIndexFragment>(EMassFragmentAccess::ReadOnly);
+	StepAgents.AddRequirement<FControllerFloorFragment>(EMassFragmentAccess::ReadOnly);
+	TestEqual(TEXT("Agents are on their first step"), StepAgents.GetNumMatchingEntities(), 6);
+	Layout->DeleteObject(Spawner);
+	TestEqual(TEXT("Deleting the spawner removes its agents"), StepAgents.GetNumMatchingEntities(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutSpawnerRoundTrip, "CrowdCrush.Layout.SaveLoad.SpawnerRoundTrip", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Spawners"));
+	const int32 Waypoint = Layout->FindObjectType(TEXT("Waypoint"));
+	const int32 Spawner = Layout->FindObjectType(TEXT("Spawner"));
+
+	// Waypoint_0 is deleted, so the saved waypoint is Waypoint_1: loading must bring that name back, not renumber it
+	AActor* Deleted = Layout->SpawnObject(Waypoint, FVector(0, 0, 0));
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Waypoint, FVector(1000, 0, 0)));
+	ASpawnerWaypoint* Source = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Spawner, FVector(-1000, 0, 0)));
+	if (!TestNotNull(TEXT("Waypoint placed"), Target) || !TestNotNull(TEXT("Spawner placed"), Source)) return false;
+	Layout->DeleteObject(Deleted);
+	TestEqual(TEXT("Target name"), Target->GetWaypointName(), FString(TEXT("Waypoint_1")));
+
+	Source->batchCount = 3;
+	Source->spawnDelay = 2.5f;
+	FControllerEntry& Walk = Source->controllers.AddDefaulted_GetRef();
+	Walk.Fragment.InitializeAs<FControllerFloorFragment>();
+	Walk.ActorClass = AWaypoint::StaticClass();
+	Walk.Mode = EControllerNameMode::NAME;
+	Walk.Name = Target->GetWaypointName();
+	Source->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+	const FString SourceName = Source->GetWaypointName();
+
+	FString Message;
+	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	Layout->DeleteAllObjects();
+	if (!TestTrue(TEXT("Load"), FLayoutSaveLoad::Load(*Layout, Name, Message))) return false;
+
+	ASpawnerWaypoint* Loaded = nullptr;
+	const ABaseWaypoint* LoadedTarget = nullptr;
+	for (const FLayoutObject& Object : Layout->GetObjects()) {
+		Loaded = Loaded ? Loaded : Cast<ASpawnerWaypoint>(Object.Actor);
+		LoadedTarget = LoadedTarget ? LoadedTarget : Cast<AWaypoint>(Object.Actor);
+	}
+	if (!TestNotNull(TEXT("Spawner loaded"), Loaded) || !TestNotNull(TEXT("Waypoint loaded"), LoadedTarget)) return false;
+	TestEqual(TEXT("Waypoint keeps its name"), LoadedTarget->GetWaypointName(), FString(TEXT("Waypoint_1")));
+	TestEqual(TEXT("Spawner keeps its name"), Loaded->GetWaypointName(), SourceName);
+	TestEqual(TEXT("Batch"), Loaded->batchCount, 3);
+	TestEqual(TEXT("Delay"), Loaded->spawnDelay, 2.5f);
+	if (!TestEqual(TEXT("Both steps"), Loaded->controllers.Num(), 2)) return false;
+	TestTrue(TEXT("Walk step"), Loaded->controllers[0].Fragment.GetScriptStruct() == FControllerFloorFragment::StaticStruct());
+	TestTrue(TEXT("Walk target class"), Loaded->controllers[0].ActorClass == AWaypoint::StaticClass());
+	TestEqual(TEXT("Walk target"), Loaded->controllers[0].Name, FString(TEXT("Waypoint_1")));
+	TestTrue(TEXT("Walk mode"), Loaded->controllers[0].Mode == EControllerNameMode::NAME);
+	TestTrue(TEXT("End step"), Loaded->controllers[1].Fragment.GetScriptStruct() == FControllerEndFragment::StaticStruct());
+	UWaypointHandlerSubsystem* Waypoints = TestWorld.World->GetSubsystem<UWaypointHandlerSubsystem>();
+	TestTrue(TEXT("The step finds its target"), Waypoints->ChooseRandomWaypoint(Loaded->controllers[0]) == LoadedTarget);
+
+	// A step type that doesn't exist (renamed, or a hand-edited file) is left out instead of breaking the spawner
+	Files.Write(TEXT("CrowdCrushTest_BadStep"), TEXT("{\"Version\":7,\"Objects\":[{\"Type\":\"Spawner\",\"Steps\":[{\"StepType\":\"/Script/Gam300.NoSuchFragment\"},{\"StepType\":\"/Script/Gam300.ControllerEndFragment\"}]}]}"));
+	if (!TestTrue(TEXT("Load bad step"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_BadStep"), Message))) return false;
+	if (!TestEqual(TEXT("One spawner"), Layout->GetObjects().Num(), 1)) return false;
+	const ASpawnerWaypoint* BadStep = Cast<ASpawnerWaypoint>(Layout->GetObjects()[0].Actor);
+	if (!TestNotNull(TEXT("Spawner loaded"), BadStep)) return false;
+	TestEqual(TEXT("Only the valid step"), BadStep->controllers.Num(), 1);
 	return true;
 }
 

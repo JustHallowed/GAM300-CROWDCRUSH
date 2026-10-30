@@ -11,24 +11,11 @@
 #include "NavigationSystem.h"
 #include "TimerManager.h"
 #include "Components/StaticMeshComponent.h"
-#include "Engine/StaticMesh.h"
-#include "Materials/MaterialInstanceDynamic.h"
-#include "UObject/ConstructorHelpers.h"
+#include "CrowdSpawnerMarker.h"
 
 namespace {
-	// EntityConfig for spawners that don't set one. Also hard-referenced by the spawner in Prototype1, so it is cooked.
-	const TCHAR* const DefaultEntityConfigPath = TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent");
-
 	// How far from the spawner the navmesh is searched for, in cm
 	const FVector NavSearchExtent(500.f, 500.f, 500.f);
-
-	// Marker disc size in cm. The engine's Cylinder mesh is 100 cm across and 100 cm tall, with its pivot at the centre.
-	constexpr double MarkerDiameter = 100.0;
-	constexpr double MarkerThickness = 4.0;
-	constexpr double CylinderMeshSize = 100.0;
-
-	const FLinearColor MarkerColor(1.f, 0.45f, 0.1f);
-	constexpr float MarkerOpacity = 0.6f;
 }
 
 // Sets default values
@@ -37,52 +24,29 @@ ACrowdSpawner::ACrowdSpawner()
  	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
 	PrimaryActorTick.bCanEverTick = false;
 
-	// Loaded in the constructor so the assets are always included in packaged builds.
-	// DA_CrowdAgent isn't: the constructor runs when this module starts, before the Mass plugins its traits come from,
-	// and loading it then drops those traits (agents without visualization). It is loaded in BeginPlay instead.
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderMesh(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> TintMaterial(TEXT("/Game/CrowdCrush/M_ThroughputTint.M_ThroughputTint"));
-	MarkerMaterial = TintMaterial.Object;
-
 	// Movable so the gizmo can move the spawner while playing
 	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
 	SceneRoot->SetMobility(EComponentMobility::Movable);
 	SetRootComponent(SceneRoot);
 
-	// Lies on the floor with its bottom at the spawner's pivot
-	Marker = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Marker"));
-	Marker->SetupAttachment(RootComponent);
-	Marker->SetMobility(EComponentMobility::Movable);
-	Marker->SetStaticMesh(CylinderMesh.Object);
-	Marker->SetRelativeLocation(FVector(0.0, 0.0, 0.5 * MarkerThickness));
-	Marker->SetRelativeScale3D(FVector(MarkerDiameter, MarkerDiameter, MarkerThickness) / CylinderMeshSize);
-	Marker->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-	Marker->SetCollisionObjectType(ECC_WorldDynamic);
-	Marker->SetCollisionResponseToAllChannels(ECR_Ignore);
-	Marker->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
-	Marker->SetGenerateOverlapEvents(false);
-	Marker->SetCanEverAffectNavigation(false);
-	Marker->SetCastShadow(false);
-	Marker->bReceivesDecals = false;
+	Marker = CrowdSpawnerMarker::CreateMarker(*this, SceneRoot);
 }
 
 void ACrowdSpawner::OnConstruction(const FTransform& Transform) {
 	Super::OnConstruction(Transform);
 
-	if (MarkerMaterial) {
-		UMaterialInstanceDynamic* MarkerMID = Marker->CreateDynamicMaterialInstance(0, MarkerMaterial);
-		MarkerMID->SetVectorParameterValue(TEXT("Color"), MarkerColor);
-		MarkerMID->SetScalarParameterValue(TEXT("Opacity"), MarkerOpacity);
-	}
+	CrowdSpawnerMarker::ApplyTint(*Marker);
 }
 
 // Called when the game starts or when spawned
 void ACrowdSpawner::BeginPlay() {
 	Super::BeginPlay();
 
+	CrowdSpawnerMarker::ApplyTint(*Marker);
+
 	// Spawners placed at runtime have no level settings: use the project's crowd agent
 	if (!EntityConfig) {
-		EntityConfig = LoadObject<UMassEntityConfigAsset>(nullptr, DefaultEntityConfigPath);
+		EntityConfig = LoadObject<UMassEntityConfigAsset>(nullptr, CrowdSpawnerMarker::DefaultEntityConfigPath);
 	}
 
 	// Agents are placed on the navmesh, so wait if it isn't there yet (a Dynamic navmesh can rebuild on load)

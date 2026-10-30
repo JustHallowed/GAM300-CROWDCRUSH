@@ -3,7 +3,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "ImGuiSystem.generated.h"
 
-class ACrowdSpawner;
+class ASpawnerWaypoint;
 class AThroughputTrigger;
 class ULayoutEditorSystem;
 class UMaterialInterface;
@@ -101,7 +101,7 @@ private:
 	void SaveLayout(ULayoutEditorSystem& Layout);
 
 	/**
-	 * Draws each selected object's name above it on screen, and a selected crowd spawner's spawn radius as a circle.
+	 * Draws each selected object's name above it on screen.
 	 * The outline itself is drawn by M_SelectionOutline.
 	 */
 	void DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const;
@@ -118,8 +118,8 @@ private:
 	/** Count, flow rate, size and direction of the selected throughput gate, in the Objects panel. */
 	void DrawSelectedGateSettings(AThroughputTrigger& Gate);
 
-	/** Agent count, spawn radius and Respawn for the selected crowd spawner, in the Objects panel. */
-	void DrawSelectedSpawnerSettings(ACrowdSpawner& Spawner);
+	/** Batch size, spawn delay and the list of steps its agents go through, for the selected spawner in the Objects panel. */
+	void DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner);
 
 	/** Selects only Actor and moves the transform gizmo onto it (or clears the selection and hides the gizmo when Actor is null). */
 	void SelectWithGizmo(AActor* Actor);
