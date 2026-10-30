@@ -1,11 +1,12 @@
 #include "ProjectSystem.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "JsonObjectConverter.h"
+#include "FolderUtils.h"
+#include "HAL/FileManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
-#include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "TimerManager.h"
@@ -25,14 +26,41 @@ namespace {
 	// Station levels outside that folder (Prototype1)
 	const TCHAR* ExtraStationMaps[] = { TEXT("/Game/Heatmap/Prototype1") };
 
-	FString GetProjectListPath() {
-		return FPaths::ProjectSavedDir() / TEXT("Projects.json");
+	/** A level New Project has used: its projects are project folders, not station levels */
+	bool IsEmptyProjectLevel(const FString& MapPath) {
+		return MapPath == EmptyMap || MapPath == OldEmptyMap;
 	}
+}
+
+UProjectSystem* UProjectSystem::Get(const UObject* WorldContext) {
+	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	const UGameInstance* GameInstance = World ? World->GetGameInstance() : nullptr;
+	return GameInstance ? GameInstance->GetSubsystem<UProjectSystem>() : nullptr;
 }
 
 void UProjectSystem::Initialize(FSubsystemCollectionBase& Collection) {
 	Super::Initialize(Collection);
-	LoadProjectList();
+
+	const FString ListPath = FProjectFiles::GetProjectListPath();
+	if (FProjectFiles::LoadProjectList(ListPath, ProjectList) == EProjectListRead::Unreadable) {
+		UE_LOG(LogProjectSystem, Warning, TEXT("%s can't be read; it is kept as Projects.json.bad when the list is next saved"), *ListPath);
+	}
+
+	// Projects of version 1 (Saved/Projects.json) are copied into project folders in the default location. The old
+	// list is set aside only once all of them are copied and the new list is saved; otherwise the next start tries again.
+	const FString OldListPath = FProjectFiles::GetOldProjectListPath();
+	TArray<FString> Errors;
+	if (FProjectFiles::MigrateOldProjectList(OldListPath, FLayoutSaveLoad::GetLayoutDirectory(), FProjectFiles::GetDefaultLocation(), IsEmptyProjectLevel, ProjectList, Errors)) {
+		for (const FString& Error : Errors) {
+			UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't copy an old project into its own folder, will try again next start: %s"), *Error);
+		}
+		if (!FProjectFiles::SaveProjectList(ListPath, ProjectList)) {
+			UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't save %s, will copy the old projects again next start"), *ListPath);
+		} else if (Errors.IsEmpty() && !FProjectFiles::RetireOldProjectList(OldListPath)) {
+			UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't rename %s; its projects are copied already"), *OldListPath);
+		}
+	}
+
 	MapLoadedHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &UProjectSystem::HandleMapLoaded);	//Load project layout into it after level finish loading
 }
 
@@ -44,7 +72,7 @@ void UProjectSystem::Deinitialize() {
 TArray<FProjectInfo> UProjectSystem::FindStationLevels() const {
 	IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
 #if WITH_EDITOR
-	// Outside a packaged game the asset registry may still be scanning at startup to make sure folders are in it 
+	// Outside a packaged game the asset registry may still be scanning at startup to make sure folders are in it
 	TArray<FString> Folders = { StationFolder };
 	for (const TCHAR* MapPath : ExtraStationMaps) {
 		Folders.AddUnique(FPackageName::GetLongPackagePath(MapPath));
@@ -71,22 +99,13 @@ TArray<FProjectInfo> UProjectSystem::FindStationLevels() const {
 	return Levels;
 }
 
+bool UProjectSystem::IsKnownLevel(const FString& MapPath) const {
+	return IsEmptyProjectLevel(MapPath)
+		|| FindStationLevels().ContainsByPredicate([&MapPath](const FProjectInfo& Level) { return Level.MapPath == MapPath; });
+}
+
 TArray<FProjectInfo> UProjectSystem::GetProjects() const {
-	TArray<FProjectInfo> Projects = FindStationLevels();
-
-	// Station levels get their last-opened time from the saved list; the rest of the list are projects made with New Project
-	for (const FProjectInfo& Saved : SavedProjects) {
-		if (FProjectInfo* Level = Projects.FindByPredicate([&Saved](const FProjectInfo& Project) { return Project.Name == Saved.Name; })) {
-			Level->LastOpened = Saved.LastOpened;
-		} else if (Saved.MapPath == EmptyMap || Saved.MapPath == OldEmptyMap) {
-			Projects.Add(Saved);
-		}
-	}
-
-	Projects.Sort([](const FProjectInfo& A, const FProjectInfo& B) {
-		return A.LastOpened != B.LastOpened ? A.LastOpened > B.LastOpened : A.Name < B.Name;
-	});
-	return Projects;
+	return FProjectFiles::MergeProjects(FindStationLevels(), ProjectList);
 }
 
 TArray<FProjectInfo> UProjectSystem::GetRecentProjects(int32 Count) const {
@@ -97,93 +116,131 @@ TArray<FProjectInfo> UProjectSystem::GetRecentProjects(int32 Count) const {
 	return Projects;
 }
 
+FString UProjectSystem::GetNewProjectLocation() const {
+	return ProjectList.LastLocation.IsEmpty() ? FProjectFiles::GetDefaultLocation() : ProjectList.LastLocation;
+}
+
+void UProjectSystem::SetNewProjectLocation(const FString& Folder) {
+	ModifyProjectList([&Folder](FProjectListFile& List) { List.LastLocation = FolderUtils::NormalizePath(Folder); });
+}
+
 FString UProjectSystem::MakeUniqueProjectName(const FString& BaseName) const {
 	const TArray<FProjectInfo> Projects = GetProjects();
-	const auto IsTaken = [&Projects](const FString& Name) {	//check if name taken
+	return FProjectFiles::MakeUniqueProjectName(GetNewProjectLocation(), BaseName, [&Projects](const FString& Name) {
 		return Projects.ContainsByPredicate([&Name](const FProjectInfo& Project) { return Project.Name.Equals(Name, ESearchCase::IgnoreCase); });
-	};
-
-	for (int32 Number = 1; ; ++Number) {
-		const FString Name = FString::Printf(TEXT("%s %d"), *BaseName, Number);
-		if (!IsTaken(Name)) {
-			return Name;
-		}
-	}
+	});
 }
 
-bool UProjectSystem::CreateProject(const FString& ProjectName) {
-	// The project name is also its layout's file name
-	const FString Name = FLayoutSaveLoad::CleanLayoutName(ProjectName);
-	if (Name.IsEmpty() || GetProjects().ContainsByPredicate([&Name](const FProjectInfo& Project) { return Project.Name.Equals(Name, ESearchCase::IgnoreCase); })) {
+bool UProjectSystem::CreateProject(const FString& ProjectName, FString& OutError) {
+	FString ProjectFile;
+	if (!FProjectFiles::CreateProject(GetNewProjectLocation(), ProjectName, EmptyMap, ProjectFile, OutError)) {
 		return false;
 	}
-
-	FProjectInfo& Project = SavedProjects.AddDefaulted_GetRef();
-	Project.Name = Name;
-	Project.MapPath = EmptyMap;
-	return OpenProject(Name);
-}
-
-bool UProjectSystem::OpenProject(const FString& ProjectName) {
-	const TArray<FProjectInfo> Projects = GetProjects();
-	const FProjectInfo* Project = Projects.FindByPredicate([&ProjectName](const FProjectInfo& Info) { return Info.Name == ProjectName; });
-	if (!Project) {
-		UE_LOG(LogProjectSystem, Warning, TEXT("No project called %s"), *ProjectName);
+	if (!OpenProjectFile(ProjectFile, OutError)) {
+		// Not in the list, so the folder (only the .ccproj so far) would just block trying the same name again
+		IFileManager::Get().DeleteDirectory(*FPaths::GetPath(ProjectFile), false, true);
 		return false;
 	}
-
-	// Remember when it was opened, for Recent Projects
-	FProjectInfo* Saved = SavedProjects.FindByPredicate([&ProjectName](const FProjectInfo& Info) { return Info.Name == ProjectName; });
-	if (!Saved) {
-		Saved = &SavedProjects.Add_GetRef(*Project);
-	}
-	Saved->LastOpened = FDateTime::Now();
-	SaveProjectList();
-
-	CurrentProject = Project->Name;
-	CurrentProjectMap = Project->MapPath;
-	UGameplayStatics::OpenLevel(GetGameInstance(), FName(*Project->MapPath));
 	return true;
 }
 
+bool UProjectSystem::OpenProject(const FProjectInfo& Project, FString& OutError) {
+	return OpenResolved(Project, [](FProjectListFile& List, const FProjectInfo& Opened) { FProjectFiles::RecordOpened(List, Opened); }, OutError);
+}
+
+bool UProjectSystem::OpenProjectFile(const FString& ProjectFile, FString& OutError) {
+	FProjectInfo Project;
+	Project.ProjectFile = ProjectFile;
+	return OpenProject(Project, OutError);
+}
+
+bool UProjectSystem::RelocateProject(const FProjectInfo& Project, const FString& NewProjectFile, FString& OutError) {
+	if (Project.IsStationLevel()) {
+		OutError = FString::Printf(TEXT("%s is a station level, not a project folder"), *Project.Name);
+		return false;
+	}
+
+	// The old entry is only replaced once the new file resolved, so picking a wrong file doesn't lose it
+	FProjectInfo NewProject;
+	NewProject.ProjectFile = NewProjectFile;
+	return OpenResolved(NewProject, [&Project](FProjectListFile& List, const FProjectInfo& Opened) { FProjectFiles::RecordRelocated(List, Project.ProjectFile, Opened); }, OutError);
+}
+
+bool UProjectSystem::OpenResolved(const FProjectInfo& Project, TFunctionRef<void(FProjectListFile&, const FProjectInfo&)> Record, FString& OutError) {
+	FProjectInfo Opened;
+	if (!FProjectFiles::ResolveProject(Project, [this](const FString& MapPath) { return IsKnownLevel(MapPath); }, Opened, OutError)) {
+		return false;
+	}
+
+	// Remember it and when it was opened, for Recent Projects
+	Opened.LastOpened = FDateTime::Now();
+	ModifyProjectList([&Record, &Opened](FProjectListFile& List) { Record(List, Opened); });
+	EnterProject(Opened);
+	return true;
+}
+
+void UProjectSystem::EnterProject(const FProjectInfo& Project) {
+	CurrentProject = Project;
+	CurrentLayoutFile = Project.IsStationLevel() ? FLayoutSaveLoad::GetLayoutFilePath(Project.Name) : FProjectFiles::GetLayoutFile(Project.ProjectFile);
+	UGameplayStatics::OpenLevel(GetGameInstance(), FName(*Project.MapPath));
+}
+
+void UProjectSystem::RemoveProject(const FProjectInfo& Project) {
+	if (Project.IsStationLevel()) return;
+
+	ModifyProjectList([&Project](FProjectListFile& List) { FProjectFiles::RemoveProject(List, Project.ProjectFile); });
+}
+
 void UProjectSystem::ReturnToMenu() {
-	CurrentProject.Empty();
-	CurrentProjectMap.Empty();
+	CurrentProject = FProjectInfo();
+	CurrentLayoutFile.Empty();
 	UGameplayStatics::OpenLevel(GetGameInstance(), FName(MenuMap));
 }
 
+bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage) const {
+	if (!HasOpenProject()) {
+		OutMessage = TEXT("No project is open");
+		return false;
+	}
+	// Saving would make a new folder with only the layout in it, which the menu can't open
+	if (!CurrentProject.IsStationLevel() && !FPaths::FileExists(CurrentProject.ProjectFile)) {
+		OutMessage = FString::Printf(TEXT("Not saved: %s was moved or deleted. Go back to the menu and open the project from where it is now."), *CurrentProject.ProjectFile);
+		return false;
+	}
+	// Every project folder's file is Layout.json, so the message names the project
+	const bool bSaved = FLayoutSaveLoad::SaveToFile(Layout, CurrentLayoutFile, OutMessage);
+	OutMessage = FString::Printf(TEXT("%s: %s"), *CurrentProject.Name, *OutMessage);
+	return bSaved;
+}
+
 void UProjectSystem::HandleMapLoaded(UWorld* World) {
-	if (!World || World->GetGameInstance() != GetGameInstance() || CurrentProject.IsEmpty()) return;
+	if (!World || World->GetGameInstance() != GetGameInstance() || !HasOpenProject()) return;
 
 	// Only in the project's own level (in PIE the package name has a UEDPIE_ prefix)
-	if (UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) != CurrentProjectMap) return;
+	if (UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) != CurrentProject.MapPath) return;
 
 	// A new project has no layout file yet: it starts empty
-	if (!FLayoutSaveLoad::FindSavedLayouts().Contains(CurrentProject)) return;
+	if (!FPaths::FileExists(CurrentLayoutFile)) return;
 
 	// Next tick, once the layout system has picked up the level's own objects (the layout moves or deletes them by name)
 	World->GetTimerManager().SetTimerForNextTick([this, WeakWorld = TWeakObjectPtr<UWorld>(World)]() {
 		ULayoutEditorSystem* Layout = WeakWorld.IsValid() ? WeakWorld->GetSubsystem<ULayoutEditorSystem>() : nullptr;
 		FString Message;
-		if (Layout && !FLayoutSaveLoad::Load(*Layout, CurrentProject, Message)) {
-			UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't load the layout of %s: %s"), *CurrentProject, *Message);
+		if (Layout && !FLayoutSaveLoad::LoadFromFile(*Layout, CurrentLayoutFile, Message)) {
+			UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't load the layout of %s: %s"), *CurrentProject.Name, *Message);
 		}
 	});
 }
 
-void UProjectSystem::LoadProjectList() {
-	FString Json;
-	FProjectListFile File;
-	if (FFileHelper::LoadFileToString(Json, *GetProjectListPath()) && FJsonObjectConverter::JsonObjectStringToUStruct(Json, &File)) {
-		SavedProjects = MoveTemp(File.Projects);
+void UProjectSystem::ModifyProjectList(TFunctionRef<void(FProjectListFile&)> Change) {
+	// A missing or unreadable file keeps the list in memory: starting from empty would save over every entry
+	const FString Path = FProjectFiles::GetProjectListPath();
+	FProjectListFile OnDisk;
+	if (FProjectFiles::LoadProjectList(Path, OnDisk) == EProjectListRead::Read) {
+		ProjectList = MoveTemp(OnDisk);
 	}
-}
-
-void UProjectSystem::SaveProjectList() const {
-	FProjectListFile File;
-	File.Projects = SavedProjects;
-	FString Json;
-	if (!FJsonObjectConverter::UStructToJsonObjectString(File, Json) || !FFileHelper::SaveStringToFile(Json, *GetProjectListPath())) {
-		UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't save %s"), *GetProjectListPath());
+	Change(ProjectList);
+	if (!FProjectFiles::SaveProjectList(Path, ProjectList)) {
+		UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't save %s (or it's from a newer version of CrowdCrush): this change to the project list is lost"), *Path);
 	}
 }

@@ -77,21 +77,31 @@ struct FLayoutSaveFile {
 };
 
 /**
- * Saves and loads layouts as JSON files in <Project>/Saved/Layouts, with copies of the imported models they use in
- * <name>_Models next to the file. Only handles files: the objects themselves are owned by ULayoutEditorSystem.
+ * Saves and loads layouts as JSON files, with copies of the imported models they use in <name>_Models next to the file.
+ * Named layouts (the Layouts panel, station levels) live in <Project>/Saved/Layouts; a project's layout is a file in its
+ * own folder (SaveToFile / LoadFromFile). Only handles files: the objects themselves are owned by ULayoutEditorSystem.
  */
 class GAM300_API FLayoutSaveLoad {
 public:
-	/** Folder layouts are saved in: <Project>/Saved/Layouts */
+	/** Folder named layouts are saved in: <Project>/Saved/Layouts */
 	static FString GetLayoutDirectory();
 
-	/** Folder the layout's imported models are copied to: <Project>/Saved/Layouts/<LayoutName>_Models */
+	/** Full path of the named layout's file: <Project>/Saved/Layouts/<LayoutName>.json */
+	static FString GetLayoutFilePath(const FString& LayoutName);
+
+	/** Folder a named layout's imported models are copied to: <Project>/Saved/Layouts/<LayoutName>_Models */
 	static FString GetModelDirectory(const FString& LayoutName);
+
+	/** Folder the imported models of the layout file at FilePath are copied to: the file's path without .json, plus _Models */
+	static FString GetModelDirectoryForFile(const FString& FilePath);
 
 	/** Names (without .json) of the saved layout files, sorted. */
 	static TArray<FString> FindSavedLayouts();
 
-	/** The name as it will be used for the file: spaces trimmed, characters not allowed in file names removed. */
+	/**
+	 * The name as it will be used for the file: spaces trimmed, characters not allowed in file names removed, and Windows'
+	 * folder rules applied (no trailing dots; device names like CON get " layout" added).
+	 */
 	static FString CleanLayoutName(const FString& LayoutName);
 
 	/**
@@ -108,4 +118,10 @@ public:
 	 * Imported models are found in the palette by hash; ones that aren't there are imported from <LayoutName>_Models.
 	 */
 	static bool Load(ULayoutEditorSystem& Layout, const FString& LayoutName, FString& OutMessage);
+
+	/** Save, to the layout file at FilePath (its folder is created if needed) and its _Models folder. */
+	static bool SaveToFile(const ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage);
+
+	/** Load, from the layout file at FilePath and its _Models folder. */
+	static bool LoadFromFile(ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage);
 };

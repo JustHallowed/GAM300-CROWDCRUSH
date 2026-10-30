@@ -193,10 +193,10 @@ UImGuiSystem::UImGuiSystem() {
 void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
 
-	// A project opened from the start menu saves its layout under the project's name
-	const UGameInstance* GameInstance = InWorld.GetGameInstance();
-	const UProjectSystem* Projects = GameInstance ? GameInstance->GetSubsystem<UProjectSystem>() : nullptr;
-	if (Projects && !Projects->GetCurrentProjectName().IsEmpty()) {
+	// A station level's layout is the named layout of the level's name, so the Layouts panel starts on it.
+	// Project folders save into their folder with File > Save instead.
+	const UProjectSystem* Projects = UProjectSystem::Get(&InWorld);
+	if (Projects && Projects->IsCurrentProjectStationLevel()) {
 		FCStringAnsi::Strncpy(LayoutNameBuffer, TCHAR_TO_UTF8(*Projects->GetCurrentProjectName()), UE_ARRAY_COUNT(LayoutNameBuffer));
 	}
 	Thumbnails = MakeUnique<FLayoutThumbnails>();
@@ -311,21 +311,29 @@ void UImGuiSystem::DrawMainMenuBar(ULayoutEditorSystem& Layout) {
 	}
 
 	if (ImGui::BeginMenu("File")) {
-		const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
-		if (ImGui::MenuItem(TCHAR_TO_UTF8(*FString::Printf(TEXT("Save \"%s\""), *LayoutName)), nullptr, false, !LayoutName.IsEmpty())) {
-			SaveLayout(Layout);
-			bShowLayoutsWindow = true; // Shows the result message
+		// The open project, or (a level started directly) the layout named in the Layouts panel
+		UProjectSystem* Projects = UProjectSystem::Get(this);
+		if (Projects && Projects->HasOpenProject()) {
+			if (ImGui::MenuItem(TCHAR_TO_UTF8(*FString::Printf(TEXT("Save project \"%s\""), *Projects->GetCurrentProjectName())))) {
+				bSaveLoadFailed = !Projects->SaveCurrentProject(Layout, SaveLoadMessage);
+				bSavedLayoutsDirty = true; // It may be one of the named layouts (station levels)
+				bShowLayoutsWindow = true; // Shows the result message
+			}
+		} else {
+			const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
+			if (ImGui::MenuItem(TCHAR_TO_UTF8(*FString::Printf(TEXT("Save \"%s\""), *LayoutName)), nullptr, false, !LayoutName.IsEmpty())) {
+				SaveLayout(Layout);
+				bShowLayoutsWindow = true; // Shows the result message
+			}
 		}
 		if (ImGui::MenuItem("Save As / Load...")) {
 			bShowLayoutsWindow = true;
 			ImGui::SetWindowFocus(LayoutsWindowName);
 		}
 		ImGui::Separator();
-		if (ImGui::MenuItem("Back to Menu")) {
+		if (ImGui::MenuItem("Back to Menu") && Projects) {
 			// Unsaved changes are lost, like Exit
-			if (UProjectSystem* Projects = GetWorld()->GetGameInstance()->GetSubsystem<UProjectSystem>()) {
-				Projects->ReturnToMenu();
-			}
+			Projects->ReturnToMenu();
 		}
 		if (ImGui::MenuItem("Exit")) {
 			bOpenExitPopup = true;
@@ -1516,6 +1524,10 @@ void UImGuiSystem::DrawLayoutsWindow(ULayoutEditorSystem& Layout) {
 	}
 
 	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+	const UProjectSystem* Projects = UProjectSystem::Get(this);
+	if (Projects && Projects->HasOpenProject() && !Projects->IsCurrentProjectStationLevel()) {
+		ImGui::TextWrapped("File > Save project saves to %s. Layouts saved here are separate copies.", TCHAR_TO_UTF8(*Projects->GetCurrentLayoutFile()));
+	}
 	ImGui::TextWrapped("Folder: %s", TCHAR_TO_UTF8(*FLayoutSaveLoad::GetLayoutDirectory()));
 	ImGui::TextWrapped("Imported models are saved in <name>_Models next to the .json: copy both to share a layout.");
 	ImGui::PopStyleColor();

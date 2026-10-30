@@ -6,6 +6,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "FileDialogs.h"
 #include "FolderUtils.h"
 #include "GenericPlatform/GenericPlatformHttp.h"
 #include "glTFRuntimeAsset.h"
@@ -20,13 +21,6 @@
 #include "Serialization/JsonSerializer.h"
 #include "StaticMeshResources.h"
 #include "Widgets/SCompoundWidget.h"
-#include "Widgets/SWindow.h"
-
-#if PLATFORM_WINDOWS
-#include "Windows/AllowWindowsPlatformTypes.h"
-#include <commdlg.h>
-#include "Windows/HideWindowsPlatformTypes.h"
-#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogModelImport, Log, All);
 
@@ -225,56 +219,14 @@ void UModelImportSubsystem::Deinitialize() {
 }
 
 bool UModelImportSubsystem::OpenFileDialog(FString& OutPath) {
-#if PLATFORM_WINDOWS
-	// Owned by the game window so the dialog stays on top of it
-	HWND OwnerWindow = nullptr;
-	if (const UGameViewportClient* GameViewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr) {
-		const TSharedPtr<SWindow> Window = GameViewport->GetWindow();
-		if (Window.IsValid() && Window->GetNativeWindow().IsValid()) {
-			OwnerWindow = static_cast<HWND>(Window->GetNativeWindow()->GetOSWindowHandle());
-		}
+	FString Error;
+	if (FileDialogs::OpenFile(GetWorld(), TEXT("Import model"), TEXT("glTF models (*.gltf, *.glb)\0*.gltf;*.glb\0All files (*.*)\0*.*\0"), FString(), OutPath, Error)) {
+		return true;
 	}
-
-	// Long enough for any path Windows allows, so a long path isn't mistaken for Cancel
-	TArray<WCHAR> FileName;
-	FileName.SetNumZeroed(32768);
-
-	OPENFILENAMEW Params = {};
-	Params.lStructSize = sizeof(Params);
-	Params.hwndOwner = OwnerWindow;
-	// Pairs of "description\0pattern\0", ended by an extra \0
-	Params.lpstrFilter = L"glTF models (*.gltf, *.glb)\0*.gltf;*.glb\0All files (*.*)\0*.*\0";
-	Params.lpstrFile = FileName.GetData();
-	Params.nMaxFile = FileName.Num();
-	Params.lpstrTitle = L"Import model";
-	Params.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-
-	// The dialog can change the process's working directory (OFN_NOCHANGEDIR doesn't stop it for Open dialogs), so put
-	// it back afterwards. The first call asks for the length, which includes the terminating zero.
-	TArray<WCHAR> WorkingDirectory;
-	WorkingDirectory.SetNumZeroed(GetCurrentDirectoryW(0, nullptr));
-	const bool bSavedWorkingDirectory = WorkingDirectory.Num() > 0
-		&& GetCurrentDirectoryW(WorkingDirectory.Num(), WorkingDirectory.GetData()) == static_cast<DWORD>(WorkingDirectory.Num() - 1);
-
-	const bool bPicked = GetOpenFileNameW(&Params) != 0;
-
-	if (bSavedWorkingDirectory) {
-		SetCurrentDirectoryW(WorkingDirectory.GetData());
+	if (!Error.IsEmpty()) {
+		SetMessage(Error, true);
 	}
-
-	if (!bPicked) {
-		// Zero means the user cancelled
-		if (const DWORD Error = CommDlgExtendedError()) {
-			SetMessage(FString::Printf(TEXT("Couldn't open the file dialog (error 0x%x)"), Error), true);
-		}
-		return false;
-	}
-
-	OutPath = FileName.GetData();
-	return true;
-#else
 	return false;
-#endif
 }
 
 UStaticMesh* UModelImportSubsystem::LoadMesh(const FString& Path, FString& OutError) {
@@ -753,31 +705,10 @@ FString UModelImportSubsystem::MakeTypeName(const FString& BaseName) {
 	FString Name = BaseName;
 	// ImGui hides everything after "##" in a label
 	while (Name.ReplaceInline(TEXT("##"), TEXT("#")) > 0) {}
-	// Windows drops trailing dots and spaces from folder names, so the name wouldn't match its folder next time
-	Name.TrimStartAndEndInline();
-	while (Name.EndsWith(TEXT(".")) || Name.EndsWith(TEXT(" "))) {
-		Name.LeftChopInline(1);
-	}
+	// The name is also its cache folder's name, which must read back the same
+	Name = FolderUtils::MakeSafeFolderName(Name, TEXT(" model"));
 	// e.g. a file called ".glb"
-	if (Name.IsEmpty()) {
-		return TEXT("Model");
-	}
-
-	// Device names Windows doesn't allow as folder names
-	static const TCHAR* const ReservedNames[] = {
-		TEXT("CON"), TEXT("PRN"), TEXT("AUX"), TEXT("NUL"),
-		TEXT("COM1"), TEXT("COM2"), TEXT("COM3"), TEXT("COM4"), TEXT("COM5"), TEXT("COM6"), TEXT("COM7"), TEXT("COM8"), TEXT("COM9"),
-		TEXT("LPT1"), TEXT("LPT2"), TEXT("LPT3"), TEXT("LPT4"), TEXT("LPT5"), TEXT("LPT6"), TEXT("LPT7"), TEXT("LPT8"), TEXT("LPT9"),
-	};
-	FString Stem, Extension;
-	Name.Split(TEXT("."), &Stem, &Extension);	// "CON.old" is reserved too
-	const FString& Device = Stem.IsEmpty() ? Name : Stem;
-	for (const TCHAR* Reserved : ReservedNames) {
-		if (Device.Equals(Reserved, ESearchCase::IgnoreCase)) {
-			return Name + TEXT(" model");
-		}
-	}
-	return Name;
+	return Name.IsEmpty() ? TEXT("Model") : Name;
 }
 
 FString UModelImportSubsystem::GetCacheRoot() {

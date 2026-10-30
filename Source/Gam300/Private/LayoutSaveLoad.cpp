@@ -16,11 +16,6 @@
 #include "ThroughputTrigger.h"
 
 namespace {
-	/** Full path of <LayoutName>.json */
-	FString GetLayoutFilePath(const FString& LayoutName) {
-		return FLayoutSaveLoad::GetLayoutDirectory() / (FLayoutSaveLoad::CleanLayoutName(LayoutName) + TEXT(".json"));
-	}
-
 	/** Reads a layout file into OutFile. Returns false if it's missing or not a layout file. */
 	bool ReadLayoutFile(const FString& FilePath, FLayoutSaveFile& OutFile) {
 		FString JsonText;
@@ -31,26 +26,34 @@ namespace {
 	 * Full path of a model file saved with the layout, or empty if it has none or the file isn't there. Only files
 	 * inside the layout's model folder count, so a layout from someone else can't point at other files.
 	 */
-	FString GetSavedModelPath(const FString& LayoutName, const FLayoutSaveModel& Model) {
+	FString GetSavedModelPath(const FString& ModelDir, const FLayoutSaveModel& Model) {
 		if (Model.File.IsEmpty()) {
 			return FString();
 		}
-		const FString ModelDir = FLayoutSaveLoad::GetModelDirectory(LayoutName);
 		const FString ModelPath = FPaths::ConvertRelativePathToFull(ModelDir / Model.File);
 		return FPaths::IsUnderDirectory(ModelPath, ModelDir) && FPaths::FileExists(ModelPath) ? ModelPath : FString();
 	}
 }
 
 FString FLayoutSaveLoad::CleanLayoutName(const FString& LayoutName) {
-	return FPaths::MakeValidFileName(LayoutName.TrimStartAndEnd());
+	// Also names the <name>_Models folder, so Windows' folder rules apply
+	return FolderUtils::MakeSafeFolderName(FPaths::MakeValidFileName(LayoutName), TEXT(" layout"));
 }
 
 FString FLayoutSaveLoad::GetLayoutDirectory() {
 	return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Layouts"));
 }
 
+FString FLayoutSaveLoad::GetLayoutFilePath(const FString& LayoutName) {
+	return GetLayoutDirectory() / (CleanLayoutName(LayoutName) + TEXT(".json"));
+}
+
 FString FLayoutSaveLoad::GetModelDirectory(const FString& LayoutName) {
-	return GetLayoutDirectory() / (CleanLayoutName(LayoutName) + TEXT("_Models"));
+	return GetModelDirectoryForFile(GetLayoutFilePath(LayoutName));
+}
+
+FString FLayoutSaveLoad::GetModelDirectoryForFile(const FString& FilePath) {
+	return FPaths::ConvertRelativePathToFull(FPaths::GetPath(FilePath) / (FPaths::GetBaseFilename(FilePath) + TEXT("_Models")));
 }
 
 TArray<FString> FLayoutSaveLoad::FindSavedLayouts() {
@@ -69,7 +72,19 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 		OutMessage = TEXT("Type a layout name first");
 		return false;
 	}
+	return SaveToFile(Layout, GetLayoutFilePath(LayoutName), OutMessage);
+}
 
+bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutName, FString& OutMessage) {
+	// Files saved before names followed Windows' folder rules can have names cleaning now changes (e.g. "abc..json"):
+	// the file as listed by FindSavedLayouts is still loaded
+	const FString FilePath = GetLayoutFilePath(LayoutName);
+	const FString ListedPath = GetLayoutDirectory() / (LayoutName + TEXT(".json"));
+	const bool bUseListed = !FPaths::FileExists(FilePath) && FPaths::IsUnderDirectory(FPaths::ConvertRelativePathToFull(ListedPath), GetLayoutDirectory()) && FPaths::FileExists(ListedPath);
+	return LoadFromFile(Layout, bUseListed ? ListedPath : FilePath, OutMessage);
+}
+
+bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage) {
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 	UModelImportSubsystem* ModelImport = UWorld::GetSubsystem<UModelImportSubsystem>(Layout.GetWorld());
 
@@ -105,8 +120,7 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 	// <name>_Models.tmp is built first, then the old folder is renamed to .old, .tmp takes its place, the layout file is
 	// written, and only then is .old deleted. Any failure puts the old folder back, so the file and its models match.
 	IFileManager& FileManager = IFileManager::Get();
-	const FString FilePath = GetLayoutFilePath(LayoutName);
-	const FString ModelDir = GetModelDirectory(LayoutName);
+	const FString ModelDir = GetModelDirectoryForFile(FilePath);
 	const FString NewModelDir = ModelDir + TEXT(".tmp");
 	const FString OldModelDir = ModelDir + TEXT(".old");
 
@@ -141,7 +155,7 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 			const FLayoutSaveModel* Previous = PreviousFile.Models.FindByPredicate([&SaveModel](const FLayoutSaveModel& Model) {
 				return SaveModel.Hash.IsEmpty() ? Model.Name == SaveModel.Name : Model.Hash == SaveModel.Hash;
 			});
-			const FString PreviousPath = Previous ? GetSavedModelPath(LayoutName, *Previous) : FString();
+			const FString PreviousPath = Previous ? GetSavedModelPath(ModelDir, *Previous) : FString();
 			if (!PreviousPath.IsEmpty()) {
 				SourceFolder = FPaths::GetPath(PreviousPath);
 				ModelFile = FPaths::GetCleanFilename(PreviousPath);
@@ -188,7 +202,7 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 		return false;
 	}
 
-	IFileManager::Get().MakeDirectory(*GetLayoutDirectory(), true);
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(FilePath), true);
 	if (!FFileHelper::SaveStringToFile(JsonText, *FilePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)) {
 		FileManager.DeleteDirectory(*ModelDir, false, true);
 		RestoreOldModelDir();
@@ -211,9 +225,9 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 	return true;
 }
 
-bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutName, FString& OutMessage) {
-	const FString FilePath = GetLayoutFilePath(LayoutName);
+bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage) {
 	const FString FileName = FPaths::GetCleanFilename(FilePath);
+	const FString ModelDir = GetModelDirectoryForFile(FilePath);
 
 	FString JsonText;
 	if (!FFileHelper::LoadFileToString(JsonText, *FilePath)) {
@@ -246,7 +260,7 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 		FMD5Hash Hash;
 		int32 TypeIndex = ModelImport && UModelImportSubsystem::HashFromString(SaveModel.Hash, Hash) ? ModelImport->FindModelByHash(Hash) : INDEX_NONE;
 
-		const FString ModelPath = GetSavedModelPath(LayoutName, SaveModel);
+		const FString ModelPath = GetSavedModelPath(ModelDir, SaveModel);
 		bool bImportFailed = false;
 		if (TypeIndex == INDEX_NONE && ModelImport && !ModelPath.IsEmpty()) {
 			// Its error goes to the Add section's message. AlreadyImported: a model saved without a hash was in the palette.

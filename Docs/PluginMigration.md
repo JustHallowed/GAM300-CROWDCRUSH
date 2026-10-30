@@ -28,7 +28,7 @@ CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
 | **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `Waypoint`, `WaypointHandlerSubsystem` | Mass, NavigationSystem, AIModule, NavCorridor |
 | **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | Mass only |
 | **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | Mass, DeveloperSettings |
-| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem` | CrowdSim, ImGui, Json, JsonUtilities |
+| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ProjectFiles`, `ProjectSystem`, `FileDialogs`, `FolderUtils`, `ModelImportSubsystem`, `LayoutThumbnails`, `MainMenuWidget`, `ProjectCardWidget`, `MenuWidgets`, `MainMenuGameMode` | CrowdSim, ImGui, Json, JsonUtilities, UMG, Slate, SlateCore, glTFRuntime, HTTP, AssetRegistry |
 | stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all of the above |
 
 Notes:
@@ -204,7 +204,7 @@ use others. As of this writing:
 | CrowdSim | `CrowdAgentProcessor`, `CrowdAgentTrait`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `CrowdSpawner`, `Waypoint`, `WaypointHandlerSubsystem` | `CrowdAgentFragment`, `CrowdSettings` | |
 | CrowdAnalytics | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxyComponent`, `ThroughputAgentProxyPool`, `ThroughputAgentProxyProcessor` | | `EHeatmapMode`, `EHeatmapColorScale` |
 | CrowdAudio | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | | |
-| LayoutEditor | `ImGuiSystem`, `LayoutEditorSystem` | `LayoutObjectType`, `LayoutObject`, `LayoutSaveObject`, `LayoutSaveFile` | |
+| LayoutEditor | `ImGuiSystem`, `LayoutEditorSystem`, `ProjectSystem`, `ModelImportSubsystem`, `MainMenuWidget`, `ProjectCardWidget`, `MainMenuGameMode` | `LayoutObjectType`, `LayoutObject`, `LayoutSaveObject`, `LayoutSaveFile`, `ProjectManifest`, `ProjectInfo`, `ProjectListFile` | |
 
 Rules:
 - **Keep the redirects permanently.** They cost almost nothing, and branches or levels saved before the move
