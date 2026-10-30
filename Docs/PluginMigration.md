@@ -233,6 +233,10 @@ Rules:
   - **Make the path a setting**, either a `UDeveloperSettings` property or a property on the actor.
 - **Cooking**: `/Game/Audio` is in `DirectoriesToAlwaysCook` for the audio's soft reference. If the sound moves
   into the plugin, add the plugin's content folder there instead.
+- **Staging station layouts**: `Gam300.Build.cs` stages `$(ProjectDir)/StationLayouts/...` as NonUFS
+  (`RuntimeDependencies`), and `FLayoutSaveLoad::GetTeamLayoutDirectory` reads that folder. When `FLayoutSaveLoad`
+  moves into LayoutEditor, move the `RuntimeDependencies` line into its `Build.cs` (keep `$(ProjectDir)`: the
+  layouts are project data, not plugin data) and keep the two in step.
 - **`ThroughputTrigger.h` has `friend struct FThroughputTriggerTestAccess`** for the tests. That still works
   from `Gam300`, because the whole class is exported with the API macro.
 - **Mass processors and subsystems register themselves** from whatever module they're in. Nothing else needs

@@ -11,6 +11,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "FolderUtils.h"
 #include "GameFramework/Pawn.h"
 #include "HAL/IConsoleManager.h"
 #include "GameFramework/PlayerController.h"
@@ -329,6 +330,14 @@ void UImGuiSystem::DrawMainMenuBar(ULayoutEditorSystem& Layout) {
 		if (ImGui::MenuItem("Save As / Load...")) {
 			bShowLayoutsWindow = true;
 			ImGui::SetWindowFocus(LayoutsWindowName);
+		}
+		// A station level saved in the .exe keeps the user's copy: this goes back to the team's layout
+		if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem("Revert to team layout")) {
+			// Reopens the level; unsaved changes are lost, like Back to Menu
+			if (!Projects->RevertToTeamLayout(SaveLoadMessage)) {
+				bSaveLoadFailed = true;
+				bShowLayoutsWindow = true; // Shows the message
+			}
 		}
 		ImGui::Separator();
 		if (ImGui::MenuItem("Back to Menu") && Projects) {
@@ -1529,6 +1538,9 @@ void UImGuiSystem::DrawLayoutsWindow(ULayoutEditorSystem& Layout) {
 		ImGui::TextWrapped("File > Save project saves to %s. Layouts saved here are separate copies.", TCHAR_TO_UTF8(*Projects->GetCurrentLayoutFile()));
 	}
 	ImGui::TextWrapped("Folder: %s", TCHAR_TO_UTF8(*FLayoutSaveLoad::GetLayoutDirectory()));
+	if (!FolderUtils::IsSamePath(FLayoutSaveLoad::GetLayoutDirectory(), FLayoutSaveLoad::GetTeamLayoutDirectory())) {
+		ImGui::TextWrapped("Also lists the team's layouts in %s; saving one keeps your own copy.", TCHAR_TO_UTF8(*FLayoutSaveLoad::GetTeamLayoutDirectory()));
+	}
 	ImGui::TextWrapped("Imported models are saved in <name>_Models next to the .json: copy both to share a layout.");
 	ImGui::PopStyleColor();
 

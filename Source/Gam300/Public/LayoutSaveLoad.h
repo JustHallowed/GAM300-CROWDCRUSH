@@ -78,25 +78,49 @@ struct FLayoutSaveFile {
 
 /**
  * Saves and loads layouts as JSON files, with copies of the imported models they use in <name>_Models next to the file.
- * Named layouts (the Layouts panel, station levels) live in <Project>/Saved/Layouts; a project's layout is a file in its
- * own folder (SaveToFile / LoadFromFile). Only handles files: the objects themselves are owned by ULayoutEditorSystem.
+ * Named layouts (the Layouts panel; a station level's layout is the one named after the level) are saved in
+ * GetLayoutDirectory and looked for in GetLayoutSearchDirectories; a project folder's layout is a file in its own folder
+ * (SaveToFile / LoadFromFile). Only handles files: the objects themselves are owned by ULayoutEditorSystem.
  */
 class GAM300_API FLayoutSaveLoad {
 public:
-	/** Folder named layouts are saved in: <Project>/Saved/Layouts */
+	/**
+	 * Folder named layouts are saved in: the team's folder in the editor (incl. PIE), so they're committed, and the
+	 * user's folder in the game (.exe, -game), which can't write to its install folder.
+	 */
 	static FString GetLayoutDirectory();
 
-	/** Full path of the named layout's file: <Project>/Saved/Layouts/<LayoutName>.json */
+	/**
+	 * The team's named layouts, tracked in git and staged with the .exe as loose files: <Project>/StationLayouts
+	 * (RuntimeDependencies in Gam300.Build.cs). Not in Content, where the editor would offer to import their models.
+	 */
+	static FString GetTeamLayoutDirectory();
+
+	/** Named layouts saved in the game, per user: %LOCALAPPDATA%/CrowdCrush/StationLayouts */
+	static FString GetUserLayoutDirectory();
+
+	/** Where named layouts were kept until 2026-10-31: <Project>/Saved/Layouts. Still listed and loaded, never saved to. */
+	static FString GetLegacyLayoutDirectory();
+
+	/** Folders named layouts are looked for in, the first one with the file wins: GetLayoutDirectory, the team's, the legacy one */
+	static TArray<FString> GetLayoutSearchDirectories();
+
+	/** Full path a named layout is saved to: <GetLayoutDirectory>/<LayoutName>.json */
 	static FString GetLayoutFilePath(const FString& LayoutName);
 
-	/** Folder a named layout's imported models are copied to: <Project>/Saved/Layouts/<LayoutName>_Models */
+	/** Folder a named layout's imported models are saved to: <GetLayoutDirectory>/<LayoutName>_Models */
 	static FString GetModelDirectory(const FString& LayoutName);
 
 	/** Folder the imported models of the layout file at FilePath are copied to: the file's path without .json, plus _Models */
 	static FString GetModelDirectoryForFile(const FString& FilePath);
 
-	/** Names (without .json) of the saved layout files, sorted. */
-	static TArray<FString> FindSavedLayouts();
+	/** The named layout's file in the first of Directories that has it, or empty if none has. */
+	static FString FindLayoutFile(const FString& LayoutName, const TArray<FString>& Directories);
+	static FString FindLayoutFile(const FString& LayoutName) { return FindLayoutFile(LayoutName, GetLayoutSearchDirectories()); }
+
+	/** Names (without .json) of the layout files in any of Directories, sorted, each once. */
+	static TArray<FString> FindSavedLayouts(const TArray<FString>& Directories);
+	static TArray<FString> FindSavedLayouts() { return FindSavedLayouts(GetLayoutSearchDirectories()); }
 
 	/**
 	 * The name as it will be used for the file: spaces trimmed, characters not allowed in file names removed, and Windows'
@@ -119,8 +143,12 @@ public:
 	 */
 	static bool Load(ULayoutEditorSystem& Layout, const FString& LayoutName, FString& OutMessage);
 
-	/** Save, to the layout file at FilePath (its folder is created if needed) and its _Models folder. */
-	static bool SaveToFile(const ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage);
+	/**
+	 * Save, to the layout file at FilePath (its folder is created if needed) and its _Models folder. Models with no
+	 * complete cache copy are copied from PreviousFilePath's models: the file the layout was loaded from, if it isn't
+	 * FilePath (a station level's user copy saved for the first time). Empty: FilePath itself.
+	 */
+	static bool SaveToFile(const ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage, const FString& PreviousFilePath = FString());
 
 	/** Load, from the layout file at FilePath and its _Models folder. */
 	static bool LoadFromFile(ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage);

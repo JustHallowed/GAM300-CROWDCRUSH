@@ -8,6 +8,7 @@
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
 #include "Misc/FileHelper.h"
@@ -41,7 +42,40 @@ FString FLayoutSaveLoad::CleanLayoutName(const FString& LayoutName) {
 }
 
 FString FLayoutSaveLoad::GetLayoutDirectory() {
-	return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Layouts"));
+	return GIsEditor ? GetTeamLayoutDirectory() : GetUserLayoutDirectory();
+}
+
+FString FLayoutSaveLoad::GetTeamLayoutDirectory() {
+	// Must match the RuntimeDependencies folder in Gam300.Build.cs, which puts it in the .exe
+	return FolderUtils::NormalizePath(FPaths::ProjectDir() / TEXT("StationLayouts"));
+}
+
+FString FLayoutSaveLoad::GetUserLayoutDirectory() {
+	// Next to the project list (FProjectFiles::GetProjectListPath, same app folder name; CrowdCrush.Layout.SaveLoad.Folders checks it)
+	return FolderUtils::NormalizePath(FString(FPlatformProcess::UserSettingsDir()) / TEXT("CrowdCrush/StationLayouts"));
+}
+
+FString FLayoutSaveLoad::GetLegacyLayoutDirectory() {
+	return FolderUtils::NormalizePath(FPaths::ProjectSavedDir() / TEXT("Layouts"));
+}
+
+TArray<FString> FLayoutSaveLoad::GetLayoutSearchDirectories() {
+	// In the editor the first two are the same folder
+	return { GetLayoutDirectory(), GetTeamLayoutDirectory(), GetLegacyLayoutDirectory() };
+}
+
+FString FLayoutSaveLoad::FindLayoutFile(const FString& LayoutName, const TArray<FString>& Directories) {
+	for (const FString& Directory : Directories) {
+		// Files saved before names followed Windows' folder rules can have names cleaning now changes (e.g. "abc..json"):
+		// the file as listed by FindSavedLayouts is still found, as long as the name doesn't lead out of the folder
+		for (const FString& FileName : { CleanLayoutName(LayoutName), LayoutName }) {
+			const FString FilePath = FPaths::ConvertRelativePathToFull(Directory / (FileName + TEXT(".json")));
+			if (!FileName.IsEmpty() && FPaths::IsUnderDirectory(FilePath, Directory) && FPaths::FileExists(FilePath)) {
+				return FilePath;
+			}
+		}
+	}
+	return FString();
 }
 
 FString FLayoutSaveLoad::GetLayoutFilePath(const FString& LayoutName) {
@@ -56,15 +90,18 @@ FString FLayoutSaveLoad::GetModelDirectoryForFile(const FString& FilePath) {
 	return FPaths::ConvertRelativePathToFull(FPaths::GetPath(FilePath) / (FPaths::GetBaseFilename(FilePath) + TEXT("_Models")));
 }
 
-TArray<FString> FLayoutSaveLoad::FindSavedLayouts() {
-	TArray<FString> FileNames;
-	IFileManager::Get().FindFiles(FileNames, *(GetLayoutDirectory() / TEXT("*.json")), true, false);
-
-	for (FString& FileName : FileNames) {
-		FileName = FPaths::GetBaseFilename(FileName);	//"layout.json" -> "layout"
+TArray<FString> FLayoutSaveLoad::FindSavedLayouts(const TArray<FString>& Directories) {
+	TSet<FString> Names;
+	for (const FString& Directory : Directories) {
+		TArray<FString> FileNames;
+		IFileManager::Get().FindFiles(FileNames, *(Directory / TEXT("*.json")), true, false);
+		for (const FString& FileName : FileNames) {
+			Names.Add(FPaths::GetBaseFilename(FileName));	//"layout.json" -> "layout"
+		}
 	}
-	FileNames.Sort();
-	return FileNames;
+	TArray<FString> Sorted = Names.Array();
+	Sorted.Sort();
+	return Sorted;
 }
 
 bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& LayoutName, FString& OutMessage) {
@@ -72,19 +109,18 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 		OutMessage = TEXT("Type a layout name first");
 		return false;
 	}
-	return SaveToFile(Layout, GetLayoutFilePath(LayoutName), OutMessage);
+	// Models with no cache copy come from the layout's existing file, which may be in another folder (in the game: the
+	// team's layout of that name, the first time it's saved)
+	return SaveToFile(Layout, GetLayoutFilePath(LayoutName), OutMessage, FindLayoutFile(LayoutName));
 }
 
 bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutName, FString& OutMessage) {
-	// Files saved before names followed Windows' folder rules can have names cleaning now changes (e.g. "abc..json"):
-	// the file as listed by FindSavedLayouts is still loaded
-	const FString FilePath = GetLayoutFilePath(LayoutName);
-	const FString ListedPath = GetLayoutDirectory() / (LayoutName + TEXT(".json"));
-	const bool bUseListed = !FPaths::FileExists(FilePath) && FPaths::IsUnderDirectory(FPaths::ConvertRelativePathToFull(ListedPath), GetLayoutDirectory()) && FPaths::FileExists(ListedPath);
-	return LoadFromFile(Layout, bUseListed ? ListedPath : FilePath, OutMessage);
+	// Not found anywhere: LoadFromFile reports the save path as missing
+	const FString FilePath = FindLayoutFile(LayoutName);
+	return LoadFromFile(Layout, FilePath.IsEmpty() ? GetLayoutFilePath(LayoutName) : FilePath, OutMessage);
 }
 
-bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage) {
+bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage, const FString& PreviousFilePath) {
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 	UModelImportSubsystem* ModelImport = UWorld::GetSubsystem<UModelImportSubsystem>(Layout.GetWorld());
 
@@ -133,9 +169,12 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 	FileManager.DeleteDirectory(*OldModelDir, false, true);
 
 	// The layout as saved before, whose model copies are used for models that have no complete copy in the cache
-	// (e.g. loaded from this layout on a computer where copying it into the cache failed)
+	// (e.g. loaded from this layout on a computer where copying it into the cache failed). Usually this same file; a
+	// station level's user copy is first saved after loading the team's file.
 	FLayoutSaveFile PreviousFile;
-	ReadLayoutFile(FilePath, PreviousFile);
+	const FString PreviousPath = PreviousFilePath.IsEmpty() ? FilePath : PreviousFilePath;
+	const FString PreviousModelDir = GetModelDirectoryForFile(PreviousPath);
+	ReadLayoutFile(PreviousPath, PreviousFile);
 
 	TArray<FString> ModelsNotCopied;
 	for (const int32 TypeIndex : ModelTypeIndices) {
@@ -155,10 +194,10 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			const FLayoutSaveModel* Previous = PreviousFile.Models.FindByPredicate([&SaveModel](const FLayoutSaveModel& Model) {
 				return SaveModel.Hash.IsEmpty() ? Model.Name == SaveModel.Name : Model.Hash == SaveModel.Hash;
 			});
-			const FString PreviousPath = Previous ? GetSavedModelPath(ModelDir, *Previous) : FString();
-			if (!PreviousPath.IsEmpty()) {
-				SourceFolder = FPaths::GetPath(PreviousPath);
-				ModelFile = FPaths::GetCleanFilename(PreviousPath);
+			const FString PreviousModelPath = Previous ? GetSavedModelPath(PreviousModelDir, *Previous) : FString();
+			if (!PreviousModelPath.IsEmpty()) {
+				SourceFolder = FPaths::GetPath(PreviousModelPath);
+				ModelFile = FPaths::GetCleanFilename(PreviousModelPath);
 			}
 		}
 

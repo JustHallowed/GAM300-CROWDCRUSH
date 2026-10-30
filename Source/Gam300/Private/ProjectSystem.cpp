@@ -50,7 +50,7 @@ void UProjectSystem::Initialize(FSubsystemCollectionBase& Collection) {
 	// list is set aside only once all of them are copied and the new list is saved; otherwise the next start tries again.
 	const FString OldListPath = FProjectFiles::GetOldProjectListPath();
 	TArray<FString> Errors;
-	if (FProjectFiles::MigrateOldProjectList(OldListPath, FLayoutSaveLoad::GetLayoutDirectory(), FProjectFiles::GetDefaultLocation(), IsEmptyProjectLevel, ProjectList, Errors)) {
+	if (FProjectFiles::MigrateOldProjectList(OldListPath, FLayoutSaveLoad::GetLegacyLayoutDirectory(), FProjectFiles::GetDefaultLocation(), IsEmptyProjectLevel, ProjectList, Errors)) {
 		for (const FString& Error : Errors) {
 			UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't copy an old project into its own folder, will try again next start: %s"), *Error);
 		}
@@ -181,7 +181,9 @@ bool UProjectSystem::OpenResolved(const FProjectInfo& Project, TFunctionRef<void
 
 void UProjectSystem::EnterProject(const FProjectInfo& Project) {
 	CurrentProject = Project;
+	// A station level's layout is the named layout of its name (the team's file in the editor, a user copy in the game)
 	CurrentLayoutFile = Project.IsStationLevel() ? FLayoutSaveLoad::GetLayoutFilePath(Project.Name) : FProjectFiles::GetLayoutFile(Project.ProjectFile);
+	LoadedLayoutFile.Empty();
 	UGameplayStatics::OpenLevel(GetGameInstance(), FName(*Project.MapPath));
 }
 
@@ -194,10 +196,11 @@ void UProjectSystem::RemoveProject(const FProjectInfo& Project) {
 void UProjectSystem::ReturnToMenu() {
 	CurrentProject = FProjectInfo();
 	CurrentLayoutFile.Empty();
+	LoadedLayoutFile.Empty();
 	UGameplayStatics::OpenLevel(GetGameInstance(), FName(MenuMap));
 }
 
-bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage) const {
+bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage) {
 	if (!HasOpenProject()) {
 		OutMessage = TEXT("No project is open");
 		return false;
@@ -207,10 +210,46 @@ bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FStri
 		OutMessage = FString::Printf(TEXT("Not saved: %s was moved or deleted. Go back to the menu and open the project from where it is now."), *CurrentProject.ProjectFile);
 		return false;
 	}
+	// Models with no cache copy come from the file the layout was loaded from (for a station's first user copy, the team's)
+	const bool bSaved = FLayoutSaveLoad::SaveToFile(Layout, CurrentLayoutFile, OutMessage, LoadedLayoutFile);
+	if (bSaved) {
+		LoadedLayoutFile = CurrentLayoutFile;
+	}
 	// Every project folder's file is Layout.json, so the message names the project
-	const bool bSaved = FLayoutSaveLoad::SaveToFile(Layout, CurrentLayoutFile, OutMessage);
 	OutMessage = FString::Printf(TEXT("%s: %s"), *CurrentProject.Name, *OutMessage);
 	return bSaved;
+}
+
+FString UProjectSystem::FindLayoutFileToLoad() const {
+	if (!CurrentProject.IsStationLevel()) {
+		return FPaths::FileExists(CurrentLayoutFile) ? CurrentLayoutFile : FString();
+	}
+	// The named layout of the level's name: the user's copy (game), else the team's, else the one in Saved/Layouts
+	return FLayoutSaveLoad::FindLayoutFile(CurrentProject.Name);
+}
+
+bool UProjectSystem::CanRevertToTeamLayout() const {
+	// Only in the game (the editor saves the team's file itself), and only if there's a team layout to go back to
+	return HasOpenProject() && CurrentProject.IsStationLevel()
+		&& !FolderUtils::IsSamePath(FLayoutSaveLoad::GetLayoutDirectory(), FLayoutSaveLoad::GetTeamLayoutDirectory())
+		&& FPaths::FileExists(CurrentLayoutFile)
+		&& !FLayoutSaveLoad::FindLayoutFile(CurrentProject.Name, { FLayoutSaveLoad::GetTeamLayoutDirectory() }).IsEmpty();
+}
+
+bool UProjectSystem::RevertToTeamLayout(FString& OutMessage) {
+	if (!CanRevertToTeamLayout()) {
+		OutMessage = TEXT("There's no saved copy of this station's layout to revert");
+		return false;
+	}
+	// Deleting the user's copy makes the level load the team's layout when it's opened again (unsaved changes are lost).
+	// If it can't be deleted, reopening would load the same copy and only lose the changes.
+	if (!IFileManager::Get().Delete(*CurrentLayoutFile, false, true, true)) {
+		OutMessage = FString::Printf(TEXT("Not reverted: %s couldn't be deleted (close any program using it and try again)"), *CurrentLayoutFile);
+		return false;
+	}
+	IFileManager::Get().DeleteDirectory(*FLayoutSaveLoad::GetModelDirectoryForFile(CurrentLayoutFile), false, true);
+	EnterProject(CurrentProject);
+	return true;
 }
 
 void UProjectSystem::HandleMapLoaded(UWorld* World) {
@@ -220,13 +259,15 @@ void UProjectSystem::HandleMapLoaded(UWorld* World) {
 	if (UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) != CurrentProject.MapPath) return;
 
 	// A new project has no layout file yet: it starts empty
-	if (!FPaths::FileExists(CurrentLayoutFile)) return;
+	const FString LayoutFile = FindLayoutFileToLoad();
+	LoadedLayoutFile = LayoutFile;
+	if (LayoutFile.IsEmpty()) return;
 
 	// Next tick, once the layout system has picked up the level's own objects (the layout moves or deletes them by name)
-	World->GetTimerManager().SetTimerForNextTick([this, WeakWorld = TWeakObjectPtr<UWorld>(World)]() {
+	World->GetTimerManager().SetTimerForNextTick([this, LayoutFile, WeakWorld = TWeakObjectPtr<UWorld>(World)]() {
 		ULayoutEditorSystem* Layout = WeakWorld.IsValid() ? WeakWorld->GetSubsystem<ULayoutEditorSystem>() : nullptr;
 		FString Message;
-		if (Layout && !FLayoutSaveLoad::LoadFromFile(*Layout, CurrentLayoutFile, Message)) {
+		if (Layout && !FLayoutSaveLoad::LoadFromFile(*Layout, LayoutFile, Message)) {
 			UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't load the layout of %s: %s"), *CurrentProject.Name, *Message);
 		}
 	});

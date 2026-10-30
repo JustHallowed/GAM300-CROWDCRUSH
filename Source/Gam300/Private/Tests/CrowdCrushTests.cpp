@@ -366,7 +366,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 	}
 	TestEqual(TEXT("Trailing dots dropped (Windows would)"), FLayoutSaveLoad::CleanLayoutName(TEXT("station.")), FString(TEXT("station")));
 	TestEqual(TEXT("Device names get a suffix"), FLayoutSaveLoad::CleanLayoutName(TEXT("CON")), FString(TEXT("CON layout")));
-	TestFalse(TEXT("Layout directory is the Saved/Layouts folder"), FLayoutSaveLoad::GetLayoutDirectory().IsEmpty());
+	TestFalse(TEXT("Layout directory is set"), FLayoutSaveLoad::GetLayoutDirectory().IsEmpty());
 	TestTrue(TEXT("Layout directory name"), FLayoutSaveLoad::GetLayoutDirectory().EndsWith(TEXT("Layouts")));
 	return true;
 }
@@ -644,6 +644,14 @@ bool FCrowdCrushLayoutImportedModels::RunTest(const FString& Parameters) {
 	const bool bSavedWithoutCache = FLayoutSaveLoad::Save(*Layout, Name, Message);
 	TestTrue(TEXT("Save without a cache copy: ") + Message, bSavedWithoutCache);
 	TestTrue(TEXT("Layout's copy kept"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectory(Name) / SaveFile.Models[0].File));
+
+	// Still no cache copy, saved to another file (a station level's first user copy after loading the team's): the
+	// model is copied from the file it was loaded from
+	const FString OtherFile = FPaths::ConvertRelativePathToFull(FPaths::AutomationTransientDir() / TEXT("CrowdCrushTest_OtherFile/Layout.json"));
+	ON_SCOPE_EXIT { FileManager.DeleteDirectory(*FPaths::GetPath(OtherFile), false, true); };
+	const bool bSavedElsewhere = FLayoutSaveLoad::SaveToFile(*Layout, OtherFile, Message, FLayoutSaveLoad::GetLayoutFilePath(Name));
+	TestTrue(TEXT("Save to another file: ") + Message, bSavedElsewhere);
+	TestTrue(TEXT("Model copied from the loaded file's copy"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectoryForFile(OtherFile) / SaveFile.Models[0].File));
 
 	// Loading again finds the model in the palette instead of importing a second copy
 	const int32 TypeCount = Layout->GetObjectTypes().Num();
@@ -1737,6 +1745,42 @@ bool FCrowdCrushProjectCreate::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("A file of that name: not free"), FProjectFiles::IsProjectFolderFree(Location.Path, TEXT("Blocked")));
 	TestFalse(TEXT("CreateProject refuses it too"), FProjectFiles::CreateProject(Location.Path, TEXT("Blocked"), Map, Second, Error));
 	TestTrue(TEXT("Unused name: free"), FProjectFiles::IsProjectFolderFree(Location.Path, TEXT("Unused")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFolders, "CrowdCrush.Layout.SaveLoad.Folders", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutFolders::RunTest(const FString& Parameters) {
+	// The team's layouts are in the project (in git, staged with the .exe) but not in Content; the user's are outside
+	// the install folder, next to the project list
+	const FString ProjectDir = FolderUtils::NormalizePath(FPaths::ProjectDir());
+	TestTrue(TEXT("Team layouts in <Project>/StationLayouts"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetTeamLayoutDirectory(), ProjectDir / TEXT("StationLayouts")));
+	TestFalse(TEXT("User layouts not in the project"), FPaths::IsUnderDirectory(FLayoutSaveLoad::GetUserLayoutDirectory(), ProjectDir));
+	TestTrue(TEXT("User layouts next to the project list"), FolderUtils::IsSamePath(FPaths::GetPath(FLayoutSaveLoad::GetUserLayoutDirectory()), FPaths::GetPath(FProjectFiles::GetProjectListPath())));
+	TestTrue(TEXT("The editor (tests) saves the team's layouts"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetLayoutDirectory(), FLayoutSaveLoad::GetTeamLayoutDirectory()));
+	TestTrue(TEXT("Saved to <GetLayoutDirectory>/<Name>.json"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetLayoutFilePath(TEXT("S")), FLayoutSaveLoad::GetLayoutDirectory() / TEXT("S.json")));
+	const TArray<FString> Search = FLayoutSaveLoad::GetLayoutSearchDirectories();
+	TestTrue(TEXT("Searched: saving folder first, legacy last"), Search.Num() == 3 && FolderUtils::IsSamePath(Search[0], FLayoutSaveLoad::GetLayoutDirectory())
+		&& FolderUtils::IsSamePath(Search[2], FLayoutSaveLoad::GetLegacyLayoutDirectory()));
+
+	// Finding a layout: the first folder that has it (in the game: the user's copy, the team's, the legacy one)
+	CrowdCrushTests::FTempFolder Folder;
+	const TArray<FString> Directories = { Folder.Path / TEXT("User"), Folder.Path / TEXT("Team"), Folder.Path / TEXT("Legacy") };
+	auto Find = [&Directories](const TCHAR* Name) { return FLayoutSaveLoad::FindLayoutFile(Name, Directories); };
+	TestTrue(TEXT("None yet: empty"), Find(TEXT("S")).IsEmpty());
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[2] / TEXT("S.json")));
+	TestTrue(TEXT("Only legacy: legacy"), FolderUtils::IsSamePath(Find(TEXT("S")), Directories[2] / TEXT("S.json")));
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[1] / TEXT("S.json")));
+	TestTrue(TEXT("Team's wins over legacy"), FolderUtils::IsSamePath(Find(TEXT("S")), Directories[1] / TEXT("S.json")));
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[0] / TEXT("S.json")));
+	TestTrue(TEXT("User's wins"), FolderUtils::IsSamePath(Find(TEXT("S")), Directories[0] / TEXT("S.json")));
+	TestTrue(TEXT("Other names not matched"), Find(TEXT("Other")).IsEmpty());
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Folder.Path / TEXT("Outside.json")));
+	TestTrue(TEXT("Names can't lead out of the folders"), Find(TEXT("../Outside")).IsEmpty());
+
+	// The list has every name once, from all folders
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[1] / TEXT("TeamOnly.json")));
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[2] / TEXT("OldOnly.json")));
+	TestEqual(TEXT("Listed once each, sorted"), FLayoutSaveLoad::FindSavedLayouts(Directories), TArray<FString>({ TEXT("OldOnly"), TEXT("S"), TEXT("TeamOnly") }));
 	return true;
 }
 

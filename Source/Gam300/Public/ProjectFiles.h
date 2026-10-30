@@ -34,7 +34,7 @@ struct FProjectInfo {
 	GENERATED_BODY()
 
 	/**
-	 * Station levels: the level's name, which is also its layout's name in Saved/Layouts.
+	 * Station levels: the level's name, which is also the name of its layout (a named layout, FLayoutSaveLoad).
 	 * Project folders: the name in its .ccproj when it was last opened.
 	 */
 	UPROPERTY()

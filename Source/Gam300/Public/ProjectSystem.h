@@ -74,17 +74,29 @@ public:
 	/** Name of the open project, or empty when none is open */
 	FString GetCurrentProjectName() const { return CurrentProject.Name; }
 
-	/** The open project is a station level (its layout is a named layout in Saved/Layouts). False when none is open. */
+	/** The open project is a station level (its layout is the named layout of its name). False when none is open. */
 	bool IsCurrentProjectStationLevel() const { return HasOpenProject() && CurrentProject.IsStationLevel(); }
 
-	/** The open project's layout file, or empty when none is open */
+	/**
+	 * The file File > Save project writes, or empty when none is open: a project folder's Layout.json, or for a station
+	 * level the named layout of its name (FLayoutSaveLoad::GetLayoutFilePath: the team's file in the editor, a user copy in the game)
+	 */
 	FString GetCurrentLayoutFile() const { return CurrentLayoutFile; }
 
 	/**
 	 * Saves the layout to the open project. False with a message if no project is open, its .ccproj is gone (moved or
 	 * deleted while open), or saving failed.
 	 */
-	bool SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage) const;
+	bool SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage);
+
+	/** The open station level has a user copy of its layout (saved in the .exe), which overrides the team's layout of the same name */
+	bool CanRevertToTeamLayout() const;
+
+	/**
+	 * Deletes the user copy of the station level's layout and opens the level again with the team's layout. Unsaved
+	 * changes are lost. False with a message if the copy couldn't be deleted.
+	 */
+	bool RevertToTeamLayout(FString& OutMessage);
 
 private:
 	/** Station levels found in the content, as projects (not yet merged with the saved list). */
@@ -106,6 +118,12 @@ private:
 	 */
 	void ModifyProjectList(TFunctionRef<void(FProjectListFile&)> Change);
 
+	/**
+	 * The open project's layout file that exists, or empty for a new project. A station level's is the
+	 * named layout of its name wherever it is (FLayoutSaveLoad::FindLayoutFile), which may not be where it's saved.
+	 */
+	FString FindLayoutFileToLoad() const;
+
 	/** Loads the open project's layout once its level is in. */
 	void HandleMapLoaded(UWorld* World);
 
@@ -114,5 +132,7 @@ private:
 
 	FProjectInfo CurrentProject;
 	FString CurrentLayoutFile;
+	/** The layout file the open project was loaded from, if any. Can differ from CurrentLayoutFile for station levels. */
+	FString LoadedLayoutFile;
 	FDelegateHandle MapLoadedHandle;
 };
