@@ -55,15 +55,23 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 		// do nothing
 	}
 	else {
-		// maybe give it offset
+		
 		SpawnAgent();
 
 		if (spawnDelayVariance) {
-			internalTimer = internalTimer - currentSpawnDelay; // + randomly generated value from spawnDelayVariance
+			internalTimer = internalTimer - currentSpawnDelay;
+			currentSpawnDelay = spawnDelay + FMath::RandRange(-spawnDelayVariance, spawnDelayVariance);
 		}
 		else {
 			internalTimer = internalTimer - currentSpawnDelay;
+			currentSpawnDelay = spawnDelay;
 		}
+	}
+
+	// if the spawn delay variable has been changed
+	if (oldSpawnDelay != spawnDelay) {
+		currentSpawnDelay = std::max(oldSpawnDelay - currentSpawnDelay + spawnDelay, internalTimer);
+		oldSpawnDelay = spawnDelay;
 	}
 
 
@@ -100,6 +108,8 @@ void ASpawnerWaypoint::SpawnAgent()
 		entityManager.AddConstSharedFragmentToEntity(handle, shared);
 	}
 
+	float halfwid = spawnWidth * 50.f;
+	float halflen = spawnLength * 50.f;
 	
 	for (FMassEntityHandle handle : entities) {
 		FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, handle) };
@@ -108,7 +118,10 @@ void ASpawnerWaypoint::SpawnAgent()
 		FTransformFragment& transform{ entityView.GetFragmentData<FTransformFragment>() };
 		FMassMoveTargetFragment& moveTarget{ entityView.GetFragmentData<FMassMoveTargetFragment>() };
 
-		transform.GetMutableTransform().SetLocation(GetActorLocation());
+		// Randomly setting spawnpoint based on spawn radius
+		FVector disp = { FMath::RandRange(-halflen,halflen), FMath::RandRange(-halfwid, halfwid), 0 };
+
+		transform.GetMutableTransform().SetLocation(GetActorLocation() + disp);
 
 		// Be stationary on spawn
 		moveTarget.Center = GetActorLocation();

@@ -64,8 +64,11 @@ public:
 	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
 	float spawnDelayVariance = 0.f;
 
-	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
-	float spawnRadius = 1.f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "SpawnerConfig")
+	float spawnWidth = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "SpawnerConfig")
+	float spawnLength = 1.f;
 
 	UPROPERTY(EditAnywhere, Category = "EntityConfig")
 	TObjectPtr<UMassEntityConfigAsset> entityConfig;
@@ -74,12 +77,15 @@ public:
     TArray<FControllerEntry> controllers;
 
 
+
 private:
-	void SpawnAgent();
+	void SpawnAgent();	
 	FString name;
 
 	UPROPERTY()
 	float internalTimer = 0.f;
-	float currentSpawnDelay = spawnDelay;
+
+	float currentSpawnDelay = 5.f;
+	float oldSpawnDelay = 5.f;
 
 };
