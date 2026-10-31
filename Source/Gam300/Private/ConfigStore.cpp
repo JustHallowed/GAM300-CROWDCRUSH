@@ -11,13 +11,13 @@ void FConfigStore::Refresh() {
 	FARFilter Filter;
 	Filter.PackagePaths.Add(FName(TEXT("/Game/Mass/Config")));
 	Filter.bRecursivePaths = true;
+	Filter.ClassPaths.Add(UMassEntityConfigAsset::StaticClass()->GetClassPathName());
 
 	TArray<FAssetData> Assets;
 	AssetRegistryModule.Get().GetAssets(Filter, Assets);
 
 	for (const auto& Asset : Assets) {
 		const FString Name{ Asset.AssetName.ToString() };
-		if (!Name.StartsWith(TEXT("DA_"))) continue;
 		if (Entries.ContainsByPredicate([&](const FEntry& E) { return E.Name == Name; })) continue;
 
 		auto* Config{ Cast<UMassEntityConfigAsset>(Asset.GetAsset()) };
