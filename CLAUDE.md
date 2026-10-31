@@ -15,7 +15,7 @@ Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEdi
 - `/Game/Heatmap/Prototype1` (old Mass spawner + waypoints, heatmap, throughput gate), `/Game/Heatmap/Prototype2` (junbo's), `Heatmap/MetaAudio` (crowd audio test), `testCrowd` (10,000-agent Mass spawner test).
 - The older levels are World Partition (actors in `Content/__ExternalActors__/<map path>/`). New station levels are made **without** World Partition: a station is a few hundred metres and the simulation needs all of it loaded, and without it BeginPlay order follows placement order.
 - Don't modify teammates' levels — duplicate into a new level instead.
-- C++: `Source/Gam300/`. Blueprints: `Content/CustomBlueprints/` (`waypointbp` = child of `AWaypoint`), `Content/CrowdCrush/` (game mode, camera pawn, menu, empty levels). Mass config: `Content/Mass/Config/DA_CrowdAgent`.
+- C++: `Source/Gam300/`. Blueprints: `Content/CustomBlueprints/` (`waypointbp` = child of `AWaypoint`, `spawnerwaypointbp` = child of `ASpawnerWaypoint`, both placed by the layout editor), `Content/CrowdCrush/` (game mode, camera pawn, menu, empty levels). Mass config: `Content/Mass/Config/DA_CrowdAgent`.
 
 ## Code organisation: features become plugins
 
@@ -58,9 +58,10 @@ Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
 - **Agent AI is junbo's system** (decided 2026-10-25): `ASpawnerWaypoint` spawns a batch every `spawnDelay` (5 s) and gives each agent a list of steps (`FControllerEntry`: Floor = walk to a named/set waypoint, End = despawn; Loop and Queue are stubs), run by `UControllerFloorProcessor` / `UControllerEndProcessor` on `UBaseControllerProcessor`; waypoints register in `UWaypointHandlerSubsystem` under their `WaypointName`, or the first free `<Class>_<n>` in BeginPlay order.
   - Moving a waypoint or spawner re-routes the agents heading to it once it has stood still for 0.2 s (`MovedWaypoint` queues it; `UControllerFloorProcessor` applies it on the game thread).
   - In the layout editor as type **Spawner**, with a step editor; layouts (version 7) save its steps and every waypoint's `WaypointName`, which steps target.
-  - Known gaps: no re-planning when the navmesh changes (agents already walking go through newly placed/moved obstacles, then get lifted onto their tops by `UCrowdGroundProcessor`); `SET` steps find nothing (no sets are made); `spawnRadius` ignored. Full list in the doc.
+  - Known gaps: no re-planning when the navmesh changes (agents already walking go through newly placed/moved obstacles, then get lifted onto their tops by `UCrowdGroundProcessor`); `SET` steps find nothing (no sets are made); `ANavmeshCallbackGenerator` re-plans all agents when the navmesh rebuilds, but only in levels that place it (`Prototype2`). Full list in the doc.
+  - Waypoint and spawner meshes must not affect navigation (a navmesh hole there strands agents): `ABaseWaypoint` turns it off in OnConstruction and BeginPlay (`spawnerwaypointbp`'s Cube had it on).
   - Everything in a Mass **const shared fragment** must be a `UPROPERTY`: `GetOrCreateConstSharedFragment` shares by a CRC of reflected properties (fixed 2026-10-25 for `FControllerStorageFragment`, where all spawners got the first spawner's steps).
-- The older `ACrowdSpawner` + `UCrowdAgentProcessor` system is still compiled (Prototype1 places it; no longer in the layout editor), but the processor is switched off on purpose (`Execute` returns immediately): its agents stand still, and the Crowd & Ambient Settings sliders do nothing. The StateTree (`ST_Crowd`) is work in progress and not on `DA_CrowdAgent`.
+- The older `ACrowdSpawner` + `UCrowdAgentProcessor` system is still compiled (Prototype1 places it; no longer in the layout editor), but the processor is switched off on purpose (`Execute` returns immediately): its agents stand still. Of the Crowd & Ambient Settings sliders only Walking speed applies; the others do nothing. The StateTree (`ST_Crowd`) is work in progress and not on `DA_CrowdAgent`.
 - Always active for every agent: `UCrowdCollisionProcessor` (hard non-overlap), `UCrowdGroundProcessor` (Z = navmesh under the agent), the engine's path following, avoidance tuned for dense crowds. Agents are T-pose (no walk animation).
 
 ## Play / pause

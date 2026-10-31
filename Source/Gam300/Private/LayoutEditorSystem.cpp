@@ -63,6 +63,8 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> GridMaterial(TEXT("/Engine/OpenWorldTemplate/LandscapeMaterial/MI_ProcGrid.MI_ProcGrid"));
 	// The same waypoint Blueprint as placed in the levels: an AWaypoint with a visible, clickable cylinder
 	static ConstructorHelpers::FClassFinder<AWaypoint> WaypointClass(TEXT("/Game/CustomBlueprints/waypointbp"));
+	// The same for spawners: an ASpawnerWaypoint showing its spawn area (spawnWidth x spawnLength) and direction
+	static ConstructorHelpers::FClassFinder<ASpawnerWaypoint> SpawnerClass(TEXT("/Game/CustomBlueprints/spawnerwaypointbp"));
 
 	//Unreal buildin cube, ccylinder shapes
 	AddObjectType(TEXT("Wall"), CubeMesh.Object, FVector(4.0, 0.2, 3.0));
@@ -72,7 +74,7 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	AddObjectType(TEXT("Floor"), TemplateFloorMesh.Object, FVector(1.0, 1.0, 0.4), /*bSolidUnderneath*/ true, GridMaterial.Object);	// 10 x 10 m slab, 20 cm thick
 	WaypointTypeIndex = AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
 	GateTypeIndex = AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass());
-	SpawnerTypeIndex = AddObjectType(TEXT("Spawner"), ASpawnerWaypoint::StaticClass());
+	SpawnerTypeIndex = AddObjectType(TEXT("Spawner"), SpawnerClass.Class ? TSubclassOf<AActor>(SpawnerClass.Class) : TSubclassOf<AActor>(ASpawnerWaypoint::StaticClass()));
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();

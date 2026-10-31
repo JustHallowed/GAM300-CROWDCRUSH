@@ -61,6 +61,9 @@ struct FLayoutSaveObject {
 	float SpawnDelay = -1.f;	//Spawners only: seconds between batches. -1 keeps the default
 
 	UPROPERTY()
+	FVector2D SpawnArea = FVector2D(-1.f, -1.f);	//Spawners only: length and width of the area agents start in, in m. Negative keeps the default
+
+	UPROPERTY()
 	TArray<FLayoutSaveStep> Steps;	//Spawners only: the steps its agents go through
 };
 

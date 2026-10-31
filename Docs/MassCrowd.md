@@ -13,10 +13,9 @@ Summary in [CLAUDE.md](../CLAUDE.md); details here.
 - Moved targets (2026-10-30): a waypoint or spawner that has stood still for `ABaseWaypoint::SettleTime` (0.2 s) at a new position calls `MovedWaypoint`, which only queues it; `UControllerFloorProcessor::Execute` then stops the agents heading there and gives them a path to the new position. Waypoints don't tick while paused, so a move made then applies 0.2 s after Play. A layout load respawns waypoints instead of moving them, so it doesn't go through this.
 - Known issues (unfixed):
   - No re-planning: an agent plans its path once when a Floor step starts. Walls/cubes placed or moved while it walks are walked through; `UCrowdGroundProcessor` then lifts it onto the navmesh on the obstacle's top. Agents starting later path around. Fix planned: re-plan on `OnNavigationGenerationFinishedDelegate` using `FCrowdAgentFragment::PathVersion`, as `UCrowdAgentProcessor` did.
-  - Nothing creates waypoint sets, so `SET` steps find nothing; `spawnDelayVariance`/`spawnRadius` unused (a batch spawns on one point); spawn not projected onto the navmesh.
+  - Nothing creates waypoint sets, so `SET` steps find nothing; spawn points (random within `spawnLength` x `spawnWidth` m, turned and scaled with the spawner) not projected onto the navmesh; `spawnDelayVariance` isn't in the layout editor or saved in layouts.
   - Agents already walking keep the steps they spawned with (edits in the layout editor apply to new batches).
-- Used in `/Game/Heatmap/Prototype2` (junbo's level) and `/Game/Stations/DemoWalk`.
-
+- Used in `/Game/Heatmap/Prototype2` (junbo's level), `/Game/Stations/DemoWalk` and `DemoWalkV2`.
 ## Demo level `/Game/Stations/DemoWalk`
 
 Listed in the start menu as project *DemoWalk*. A copy of `EmptyStationOpenWorldNoPartition` with:
@@ -24,7 +23,11 @@ Listed in the start menu as project *DemoWalk*. A copy of `EmptyStationOpenWorld
 - Two `waypointbp`s 3 m beside the spawners, added so the runtime navmesh and heatmap cover the route (no longer needed: spawners now count for `GetLayoutBounds`).
 - Three 2 m cubes on the route (Fill Collision Underneath ticked), adopted as Level objects.
 - A station level rather than a saved layout: made before layouts stored `ASpawnerWaypoint` (version 7). Planned: ship it as a built-in layout instead.
-- Setting `TInstancedStruct` fields (`FControllerEntry::Fragment`) through the MCP's `set_properties` needs Unreal's text format, e.g. `"Fragment":"/Script/Gam300.ControllerFloorFragment()"`; a JSON object is silently ignored (and `get_properties` shows the fragment as `{}` either way).
+- Setting `TInstancedStruct` fields (`FControllerEntry::Fragment`) through the MCP's `set_properties`: `"fragment":{"_structType":"/Script/Gam300.ControllerFloorFragment"}` works.
+
+## Demo level `/Game/Stations/DemoWalkV2`
+
+A copy of `DemoWalk` whose spawners are `spawnerwaypointbp` (the Blueprint the layout editor places) instead of the bare C++ class, with explicit `WaypointName`s `SpawnerWest` / `SpawnerEast` that the steps target, so the targets no longer depend on placement order. Everything else as in `DemoWalk`.
 
 ## StateTree (work in progress, not used)
 
@@ -32,7 +35,7 @@ Listed in the start menu as project *DemoWalk*. A copy of `EmptyStationOpenWorld
 
 ## Older system: `ACrowdSpawner` + `UCrowdAgentProcessor` (processor switched off)
 
-`UCrowdAgentProcessor::Execute` returns immediately on purpose, so `ACrowdSpawner` agents (Prototype1; no longer in the layout editor, whose **Spawner** is now `ASpawnerWaypoint`) are spawned but stand still, and the Crowd & Ambient Settings walking speed / wait / spread / lane sliders do nothing. Kept for reference:
+`UCrowdAgentProcessor::Execute` returns immediately on purpose, so `ACrowdSpawner` agents (Prototype1; no longer in the layout editor, whose **Spawner** is now `ASpawnerWaypoint`) are spawned but stand still, and the Crowd & Ambient Settings wait / spread / lane sliders do nothing (walking speed is used by `UControllerFloorProcessor`). Kept for reference:
 - `ACrowdSpawner` (BeginPlay): spawns `NumberOfAgents` from `EntityConfig` at random nav points **reachable** from the spawner within `SpawnRadius` (renamed from `WanderRadius`, `CoreRedirects` in `DefaultEngine.ini`), sets each agent's `MoveTarget` to `Stand` at its spawn point (otherwise Mass height smoothing pulls agents to Z=0), random 0–1 s start delay. Must be placed on/near the navmesh; waits for the first navmesh build if needed. Tracks its agents (`SetNumberOfAgents`, `Respawn`, deleting it removes them).
 - `UCrowdAgentProcessor` (game thread, Behavior group): random `AWaypoint` ≠ current → navmesh path (mirrors `FMassNavMeshPathFollowTask::RequestPath`: `FindPath` → `FNavCorridor` → `RequestShortPath`) → stand 2–5 s → repeat. Path requests capped by `MaxPathRequestsPerFrame` (50). Waypoints re-collected every 1 s and projected onto the navmesh. Each agent walks to its own random reachable spot within `ArrivalSpread` (2 m) of the waypoint and keeps a fixed sideways lane (`ApplyLane`, up to `LaneSpread` 1.2 m). `PathVersion` bumps when the navmesh rebuilds or waypoints change; walking agents with an older path re-plan.
 - Live agent settings (`UCrowdSettingsSubsystem` / `FCrowdSettings`, Crowd & Ambient Settings panel): walking speed (capped by `DA_CrowdAgent` MaxSpeed 2 m/s), waiting time, arrival spread, lane spread, personal space. To add one: `UPROPERTY` on `FCrowdSettings` (user units, clamp in `SetSettings`), read it in the processor, add a control in `UImGuiSystem::DrawCrowdSettingsWindow`.

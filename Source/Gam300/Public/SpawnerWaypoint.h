@@ -92,6 +92,9 @@ public:
 	/** Its agents still in the world (ones that reached an End step are gone). */
 	int32 GetAgentCount() const;
 
+	/** Redraws the spawn area now (spawnerwaypointbp's UpdatePlaneScale, found by name). Call after changing spawnWidth/spawnLength: the Blueprint's Tick, which normally does it, doesn't run while paused. */
+	void UpdateSpawnAreaDisplay();
+
 	virtual void OnConstruction(const FTransform& Transform) override;
 
 
@@ -103,16 +106,14 @@ private:
 
 	UPROPERTY()
 	float internalTimer = 0.f;
-	/*from junbo new
-	void SpawnAgent();	
-	FString name;
 
-	UPROPERTY()
-	float internalTimer = 0.f;
-
+	// Wait before the next batch (spawnDelay give or take spawnDelayVariance), and spawnDelay when it was last read
 	float currentSpawnDelay = 5.f;
 	float oldSpawnDelay = 5.f;
-*/
+
+	// Shortest wait between batches, in seconds, however big spawnDelayVariance is
+	static constexpr float MinSpawnDelay = 0.1f;
+
 	/** Agents it spawned; some may have despawned since (invalid handles are dropped on the next spawn) */
 	TArray<FMassEntityHandle> spawnedAgents;
 

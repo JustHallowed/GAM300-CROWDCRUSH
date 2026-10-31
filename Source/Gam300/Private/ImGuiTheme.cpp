@@ -5,6 +5,9 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogImGuiTheme, Log, All);
 
+// Inside ImGuiTheme, not at file scope: unity builds compile this file together with others, whose names (e.g. a
+// variable called Text) would clash with these
+namespace ImGuiTheme {
 namespace {
 	ImVec4 Rgb(int32 R, int32 G, int32 B, float A = 1.f) {
 		return ImVec4(R / 255.f, G / 255.f, B / 255.f, A);
@@ -127,6 +130,7 @@ namespace {
 		Config.GlyphOffset = ImVec2(0.f, 1.f);	// Centred on the text's line
 		return Atlas.AddFontFromFileTTF(IconFontPath, IconSize, &Config) != nullptr;
 	}
+}
 }
 
 namespace ImGuiTheme {

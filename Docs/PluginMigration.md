@@ -192,7 +192,7 @@ another module, that path no longer exists. A redirect tells the engine where it
 What referenced these types when this was written:
 - **Placed in levels** (`Prototype1`, `Prototype2`, `MetaAudio`, `testCrowd`, `DemoWalk`): `CrowdSpawner`,
   `SpawnerWaypoint`, `DensityHeatmap`, `ThroughputTrigger`, `Waypoint`.
-- **Blueprints and data assets**: `waypointbp` (child of `AWaypoint`) and `DA_CrowdAgent` (`UCrowdAgentTrait`).
+- **Blueprints and data assets**: `waypointbp` (child of `AWaypoint`), `spawnerwaypointbp` (child of `ASpawnerWaypoint`) and `DA_CrowdAgent` (`UCrowdAgentTrait`).
   `SpawnerWaypoint`'s step list (`FControllerEntry`) stores controller fragment struct paths
   (`/Script/Gam300.ControllerFloorFragment` ...), so those structs need `StructRedirects` too.
 
@@ -223,7 +223,7 @@ Rules:
   - `DensityHeatmap.cpp` → `/Game/Heatmap/M_DensityHeatmap`
   - `ThroughputTrigger.cpp` → `/Game/CrowdCrush/M_ThroughputTint`
   - `ImGuiSystem.cpp` → `/Game/CrowdCrush/M_SelectionOutline`
-  - `LayoutEditorSystem.cpp` → `/Game/CustomBlueprints/waypointbp`
+  - `LayoutEditorSystem.cpp` → `/Game/CustomBlueprints/waypointbp` and `/Game/CustomBlueprints/spawnerwaypointbp`
   - `CrowdSpawnerMarker.cpp` (both spawners) → `/Game/Mass/Config/DA_CrowdAgent` (loaded in BeginPlay), and the throughput gate's `/Game/CrowdCrush/M_ThroughputTint` for the marker disc. If that material moves into CrowdAnalytics, give CrowdSim its own copy: CrowdSim must not depend on CrowdAnalytics.
 
   They keep working after the move, but then the plugins only work inside this project. Leave them at first.

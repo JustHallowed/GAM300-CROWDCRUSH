@@ -6,6 +6,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Components/ArrowComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
@@ -31,6 +32,7 @@
 #include "Mass/EntityFragments.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
+#include "MassExecutionContext.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassNavigationFragments.h"
@@ -1350,7 +1352,31 @@ bool FCrowdCrushLayoutSpawners::RunTest(const FString& Parameters) {
 	AActor* Placed = Layout->SpawnObject(Spawner, FVector(500, 0, 0));
 	if (!TestNotNull(TEXT("Spawner placed"), Placed)) return false;
 	TestTrue(TEXT("Is an ASpawnerWaypoint"), Placed->IsA<ASpawnerWaypoint>());
+	// If /Game/CustomBlueprints/spawnerwaypointbp is missing or renamed the type silently falls back to the bare C++ class
+	TestTrue(TEXT("spawnerwaypointbp was found (not the bare C++ class)"), Placed->GetClass() != ASpawnerWaypoint::StaticClass());
 	TestTrue(TEXT("Has a clickable marker"), Placed->GetComponentsBoundingBox(true).IsValid != 0);
+	// A mesh that cuts the navmesh where agents spawn strands them there
+	TInlineComponentArray<UPrimitiveComponent*> Primitives(Placed);
+	for (const UPrimitiveComponent* Primitive : Primitives) {
+		TestFalse(FString::Printf(TEXT("%s doesn't affect the navmesh"), *Primitive->GetName()), Primitive->CanEverAffectNavigation());
+	}
+	// ASpawnerWaypoint::UpdateSpawnAreaDisplay calls it by name: renaming it in the Blueprint stops the area redrawing while paused
+	const UFunction* UpdatePlaneScale = Placed->FindFunction(TEXT("UpdatePlaneScale"));
+	TestTrue(TEXT("spawnerwaypointbp has UpdatePlaneScale() with no parameters"), UpdatePlaneScale && UpdatePlaneScale->NumParms == 0);
+
+	// The drawn area matches where agents spawn: spawnLength along X (the arrow), spawnWidth along Y
+	ASpawnerWaypoint* PlacedSpawner = CastChecked<ASpawnerWaypoint>(Placed);
+	PlacedSpawner->spawnLength = 6.f;
+	PlacedSpawner->spawnWidth = 1.f;
+	PlacedSpawner->UpdateSpawnAreaDisplay();
+	bool bDrawsArea = false;
+	for (const UPrimitiveComponent* Primitive : Primitives) {
+		const FVector Extent = Primitive->Bounds.BoxExtent;
+		bDrawsArea |= FMath::IsNearlyEqual(Extent.X, 300.0, 1.0) && FMath::IsNearlyEqual(Extent.Y, 50.0, 1.0);
+	}
+	TestTrue(TEXT("Draws a 6 m (X) x 1 m (Y) area"), bDrawsArea);
+	const UArrowComponent* Arrow = Placed->FindComponentByClass<UArrowComponent>();
+	TestTrue(TEXT("Arrow points along X"), Arrow && Arrow->GetForwardVector().Equals(FVector::ForwardVector, 0.01));
 	TestNotNull(TEXT("Gets the default agent config"), CastChecked<ASpawnerWaypoint>(Placed)->entityConfig.Get());
 	TestTrue(TEXT("Counts for the layout bounds"), Layout->GetLayoutBounds().IsInsideXY(FVector(500, 0, 0)));
 	return true;
@@ -1393,6 +1419,10 @@ bool FCrowdCrushSpawnerAgents::RunTest(const FString& Parameters) {
 		Step.ActorClass = Target->GetRegisteredClass();
 		Step.Name = Target->GetWaypointName();
 	}
+	// A 4 m long, 0 m wide area turned a quarter: agents start on a line along Y, not X
+	Spawner->SetActorRotation(FRotator(0.0, 90.0, 0.0));
+	Spawner->spawnLength = 4.f;
+	Spawner->spawnWidth = 0.f;
 	Spawner->Tick(Spawner->spawnDelay + 0.1f);
 	TestEqual(TEXT("One batch"), Spawner->GetAgentCount(), 3);
 	Spawner->Tick(Spawner->spawnDelay);
@@ -1404,6 +1434,18 @@ bool FCrowdCrushSpawnerAgents::RunTest(const FString& Parameters) {
 	StepAgents.AddRequirement<FControllerIndexFragment>(EMassFragmentAccess::ReadOnly);
 	StepAgents.AddRequirement<FControllerFloorFragment>(EMassFragmentAccess::ReadOnly);
 	TestEqual(TEXT("Agents are on their first step"), StepAgents.GetNumMatchingEntities(), 6);
+
+	FMassEntityQuery SpawnedAgents;
+	SpawnedAgents.Initialize(MassSubsystem->GetMutableEntityManager().AsShared());
+	SpawnedAgents.AddRequirement<FControllerIndexFragment>(EMassFragmentAccess::ReadOnly);
+	SpawnedAgents.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
+	FMassExecutionContext Context = MassSubsystem->GetMutableEntityManager().CreateExecutionContext(0.f);
+	SpawnedAgents.ForEachEntityChunk(Context, [this](FMassExecutionContext& Chunk) {
+		for (const FTransformFragment& Transform : Chunk.GetFragmentView<FTransformFragment>()) {
+			const FVector Location = Transform.GetTransform().GetLocation();
+			TestTrue(TEXT("Starts in the turned spawn area"), FMath::Abs(Location.X) < 1.0 && FMath::Abs(Location.Y) <= 200.0 + 1.0);
+		}
+	});
 	Layout->DeleteObject(Spawner);
 	TestEqual(TEXT("Deleting the spawner removes its agents"), StepAgents.GetNumMatchingEntities(), 0);
 	return true;
@@ -1429,6 +1471,8 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 
 	Source->batchCount = 3;
 	Source->spawnDelay = 2.5f;
+	Source->spawnLength = 4.f;
+	Source->spawnWidth = 3.f;
 	FControllerEntry& Walk = Source->controllers.AddDefaulted_GetRef();
 	Walk.Fragment.InitializeAs<FControllerFloorFragment>();
 	Walk.ActorClass = AWaypoint::StaticClass();
@@ -1453,6 +1497,8 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Spawner keeps its name"), Loaded->GetWaypointName(), SourceName);
 	TestEqual(TEXT("Batch"), Loaded->batchCount, 3);
 	TestEqual(TEXT("Delay"), Loaded->spawnDelay, 2.5f);
+	TestEqual(TEXT("Spawn area length"), Loaded->spawnLength, 4.f);
+	TestEqual(TEXT("Spawn area width"), Loaded->spawnWidth, 3.f);
 	if (!TestEqual(TEXT("Both steps"), Loaded->controllers.Num(), 2)) return false;
 	TestTrue(TEXT("Walk step"), Loaded->controllers[0].Fragment.GetScriptStruct() == FControllerFloorFragment::StaticStruct());
 	TestTrue(TEXT("Walk target class"), Loaded->controllers[0].ActorClass == AWaypoint::StaticClass());
@@ -1469,6 +1515,9 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	const ASpawnerWaypoint* BadStep = Cast<ASpawnerWaypoint>(Layout->GetObjects()[0].Actor);
 	if (!TestNotNull(TEXT("Spawner loaded"), BadStep)) return false;
 	TestEqual(TEXT("Only the valid step"), BadStep->controllers.Num(), 1);
+	// No SpawnArea in the file (made before it was saved): the default area
+	TestEqual(TEXT("Default spawn area length"), BadStep->spawnLength, 1.f);
+	TestEqual(TEXT("Default spawn area width"), BadStep->spawnWidth, 1.f);
 	return true;
 }
 
@@ -2051,6 +2100,7 @@ bool FCrowdCrushAssetsLoadable::RunTest(const FString& Parameters) {
 		TestNotNull(FString::Printf(TEXT("%s loads"), Path), StaticLoadObject(UObject::StaticClass(), nullptr, Path));
 	}
 	TestNotNull(TEXT("waypointbp class loads"), StaticLoadClass(AActor::StaticClass(), nullptr, TEXT("/Game/CustomBlueprints/waypointbp.waypointbp_C")));
+	TestNotNull(TEXT("spawnerwaypointbp class loads"), StaticLoadClass(AActor::StaticClass(), nullptr, TEXT("/Game/CustomBlueprints/spawnerwaypointbp.spawnerwaypointbp_C")));
 	return true;
 }
 

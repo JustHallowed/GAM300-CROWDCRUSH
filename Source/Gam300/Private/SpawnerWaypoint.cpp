@@ -45,6 +45,8 @@ void ASpawnerWaypoint::BeginPlay()
 	Super::BeginPlay();
 
 	CrowdSpawnerMarker::ApplyTint(*marker);
+	// A layout sets the area before BeginPlay; the Blueprint only redraws on Tick, which doesn't run while paused
+	UpdateSpawnAreaDisplay();
 
 	// Spawners placed at runtime have no level settings: use the project's crowd agent
 	if (!entityConfig) {
@@ -79,34 +81,21 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	// spawnDelay is read every time, so a change in the layout editor applies from the next batch.
-	// spawnDelayVariance isn't applied yet TO DO.
-	if (internalTimer > spawnDelay) {
-		// maybe give it offset
-		SpawnAgent();
-		internalTimer -= spawnDelay;
-	}
-/*added fron junbo new
 	if (internalTimer <= currentSpawnDelay) {
 		// do nothing
 	}
 	else {
-		
+
 		SpawnAgent();
 
-		if (spawnDelayVariance) {
-			internalTimer = internalTimer - currentSpawnDelay;
-			currentSpawnDelay = spawnDelay + FMath::RandRange(-spawnDelayVariance, spawnDelayVariance);
-		}
-		else {
-			internalTimer = internalTimer - currentSpawnDelay;
-			currentSpawnDelay = spawnDelay;
-		}
+		// The next delay: spawnDelay, give or take up to spawnDelayVariance (never below MinSpawnDelay, or it would spawn every frame)
+		internalTimer = internalTimer - currentSpawnDelay;
+		currentSpawnDelay = FMath::Max(spawnDelay + FMath::RandRange(-spawnDelayVariance, spawnDelayVariance), MinSpawnDelay);
 	}
-*/
-	// if the spawn delay variable has been changed
+
+	// if the spawn delay variable has been changed (e.g. in the layout editor), the current wait changes by as much
 	if (oldSpawnDelay != spawnDelay) {
-		currentSpawnDelay = std::max(oldSpawnDelay - currentSpawnDelay + spawnDelay, internalTimer);
+		currentSpawnDelay = FMath::Max(currentSpawnDelay - oldSpawnDelay + spawnDelay, FMath::Max(internalTimer, MinSpawnDelay));
 		oldSpawnDelay = spawnDelay;
 	}
 
@@ -125,6 +114,15 @@ int32 ASpawnerWaypoint::GetAgentCount() const
 		count += entityManager.IsEntityValid(handle);
 	}
 	return count;
+}
+
+void ASpawnerWaypoint::UpdateSpawnAreaDisplay()
+{
+	// Found by name: the bare C++ class has no such function and draws no area
+	UFunction* update{ FindFunction(TEXT("UpdatePlaneScale")) };
+	if (update && update->NumParms == 0) {
+		ProcessEvent(update, nullptr);
+	}
 }
 
 void ASpawnerWaypoint::DestroyAgents()
@@ -192,13 +190,15 @@ void ASpawnerWaypoint::SpawnAgent()
 		FTransformFragment& transform{ entityView.GetFragmentData<FTransformFragment>() };
 		FMassMoveTargetFragment& moveTarget{ entityView.GetFragmentData<FMassMoveTargetFragment>() };
 
-		// Randomly setting spawnpoint based on spawn radius
+		// Randomly setting spawnpoint based on spawn area width and length
 		FVector disp = { FMath::RandRange(-halflen,halflen), FMath::RandRange(-halfwid, halfwid), 0 };
 
-		transform.GetMutableTransform().SetLocation(GetActorLocation() + disp);
+		// Turned and scaled with the spawner, like the area the Blueprint draws
+		const FVector spawnPoint{ GetActorTransform().TransformPosition(disp) };
+		transform.GetMutableTransform().SetLocation(spawnPoint);
 
-		// Be stationary on spawn
-		moveTarget.Center = GetActorLocation();
+		// Be stationary on spawn (where it stands: standing agents steer back to Center while they wait for a path)
+		moveTarget.Center = spawnPoint;
 		moveTarget.DistanceToGoal = 0.f;
 		moveTarget.CreateNewAction(EMassMovementAction::Stand, *world);
 	}

@@ -1,5 +1,6 @@
 #include "BaseWaypoint.h"
 #include "WaypointHandlerSubsystem.h"
+#include "Components/PrimitiveComponent.h"
 
 // Sets default values
 ABaseWaypoint::ABaseWaypoint()
@@ -17,10 +18,25 @@ UClass* ABaseWaypoint::GetRegisteredClass() const {
 	return Class;
 }
 
+void ABaseWaypoint::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	StopMeshesAffectingNavigation();
+}
+
+void ABaseWaypoint::StopMeshesAffectingNavigation()
+{
+	TInlineComponentArray<UPrimitiveComponent*> primitives(this);
+	for (UPrimitiveComponent* primitive : primitives) {
+		primitive->SetCanEverAffectNavigation(false);
+	}
+}
+
 // Called when the game starts or when spawned
 void ABaseWaypoint::BeginPlay()
 {
 	Super::BeginPlay();
+	StopMeshesAffectingNavigation();
 	settledLocation = lastLocation = GetActorLocation();
 	registeredName = GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>()->RegisterWaypoint(GetRegisteredClass(), this, WaypointName);
 }

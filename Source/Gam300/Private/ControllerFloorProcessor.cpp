@@ -119,11 +119,7 @@ void UControllerFloorProcessor::UpdateAllAgents(FMassEntityManager& entityManage
 					}
 
 					bool bPathFound{ RequestPath(*world, *navSys,
-						location, crowd.Destination, radii[i].Radius, heights[i].Height, 150.f,
-/* from junbo new
-						transforms[i].GetTransform().GetLocation(), crowdFragments[i].Destination,
-						radii[i].Radius, heights[i].Height, settings.WalkingSpeed * 100.f, 
-						*/
+						location, crowd.Destination, radii[i].Radius, heights[i].Height, settings.WalkingSpeed * 100.f,
 						cachedPaths[i], shortPaths[i], moveTargets[i])};
 
 					if (bPathFound)
@@ -163,7 +159,6 @@ void UControllerFloorProcessor::DeregisterFinishedAgents(FMassEntityManager& ent
 		auto crowdFragments{ context.GetMutableFragmentView<FCrowdAgentFragment>() };
 		auto transforms{ context.GetFragmentView<FTransformFragment>() };
 		auto& controllerStorage{ context.GetConstSharedFragment<FControllerStorageFragment>() };
-		auto moveTargets{ context.GetMutableFragmentView<FMassMoveTargetFragment>() };
 		auto entityHandles{ context.GetEntities() };
 		int32 numEntities{ context.GetNumEntities() };
 
@@ -207,16 +202,10 @@ void UControllerFloorProcessor::DeregisterFinishedAgents(FMassEntityManager& ent
 
 				context.Defer().RemoveFragment<FControllerFloorFragment>(entityHandles[i]);
 				context.Defer().PushCommand<FMassDeferredAddCommand>([entityHandle = entityHandles[i], scriptStruct = nextStep](FMassEntityManager& entityManager) {
-				/* newly added from junbo
-					moveTargets[i].DistanceToGoal = 0.f;
-				moveTargets[i].CreateNewAction(EMassMovementAction::Stand, *world);
-
-				context.Defer().PushCommand<FMassDeferredAddCommand>([entityHandle = entityHandles[i], scriptStruct = controllerStorage.ControllerList[controllerIndex[i].Index].Fragment.GetScriptStruct()](FMassEntityManager& entityManager) {
-					entityManager.RemoveFragmentFromEntity(entityHandle, FControllerFloorFragment::StaticStruct());
-					*/
 					entityManager.AddFragmentToEntity(entityHandle, scriptStruct);
 
-					UE_LOG(LogTemp, Display, TEXT("[CONTROLLER LOG] Changing to fragment: %s"), *scriptStruct->GetName());
+					// Verbose: once per agent per step, which floods the log with a big crowd
+					UE_LOG(LogTemp, Verbose, TEXT("[CONTROLLER LOG] Changing to fragment: %s"), *scriptStruct->GetName());
 					});
 				
 			}

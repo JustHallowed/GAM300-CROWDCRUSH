@@ -36,6 +36,8 @@ public:
 	static constexpr float SettleTime{ 0.2f };
 
 protected:
+	virtual void OnConstruction(const FTransform& Transform) override;
+
 	// Called when the game starts or when spawned
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -45,6 +47,10 @@ public:
 	virtual void Tick(float DeltaTime) override;
 
 private:
+
+	//Agents walk to it (and spawners start them on it): a Blueprint mesh on it (e.g. spawnerwaypointbp's Cube) must not cut a hole in the navmesh there.
+	//Called from OnConstruction and BeginPlay: a packaged game doesn't rerun construction for actors placed in a level
+	void StopMeshesAffectingNavigation();
 
 	//Kept apart from WaypointName so EndPlay deregisters the name it registered, even if WaypointName was edited since
 	FString registeredName;

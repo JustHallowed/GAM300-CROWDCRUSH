@@ -1302,7 +1302,16 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 
 	ImGui::DragInt("Agents per batch", &Spawner.batchCount, 0.2f, 1, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, 0.5f, 120.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SetItemTooltip("Seconds between batches. All agents of a batch start on the spawner.");
+	ImGui::SetItemTooltip("Seconds between batches.");
+
+	// The Blueprint draws the area on the floor; while paused it only redraws when asked
+	bool bAreaChanged = ImGui::DragFloat("Area length", &Spawner.spawnLength, 0.05f, 0.f, 50.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("Along the spawner's arrow, before the spawner's scale. Agents of a batch start at random spots in the area.");
+	bAreaChanged |= ImGui::DragFloat("Area width", &Spawner.spawnWidth, 0.05f, 0.f, 50.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("Across the spawner's arrow, before the spawner's scale. Agents of a batch start at random spots in the area.");
+	if (bAreaChanged) {
+		Spawner.UpdateSpawnAreaDisplay();
+	}
 
 	// Every waypoint and spawner in the layout a walk can go to, by the name steps target them by. Not this spawner:
 	// its agents start on it, so they would already be there.

@@ -129,6 +129,7 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 		if (const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor)) {
 			SaveObject.BatchCount = Spawner->batchCount;
 			SaveObject.SpawnDelay = Spawner->spawnDelay;
+			SaveObject.SpawnArea = FVector2D(Spawner->spawnLength, Spawner->spawnWidth);
 			for (const FControllerEntry& Entry : Spawner->controllers) {
 				SaveObject.Steps.Add(ToSaveStep(Entry));
 			}
@@ -372,6 +373,10 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 				}
 				if (SaveObject.SpawnDelay >= 0.f) {
 					Spawner->spawnDelay = SaveObject.SpawnDelay;
+				}
+				if (SaveObject.SpawnArea.X >= 0.f && SaveObject.SpawnArea.Y >= 0.f) {
+					Spawner->spawnLength = SaveObject.SpawnArea.X;
+					Spawner->spawnWidth = SaveObject.SpawnArea.Y;
 				}
 				Spawner->controllers.Reset();
 				for (const FLayoutSaveStep& Step : SaveObject.Steps) {
