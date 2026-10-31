@@ -24,6 +24,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
+#include "ImGuiTheme.h"
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
@@ -239,6 +240,71 @@ bool FCrowdCrushLayoutTypes::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Removed entry reused"), Second, First);
 	TestEqual(TEXT("List didn't grow"), Layout->GetObjectTypes().Num(), TypeCount);
 	TestEqual(TEXT("Reused entry has the new name"), Layout->FindObjectType(TEXT("TestType2")), Second);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutSpawnWithSize, "CrowdCrush.Layout.SpawnWithSize", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutSpawnWithSize::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	// Place / Edit's Width / Length / Height scale a block's default size
+	const int32 Wall = Layout->FindObjectType(TEXT("Wall"));
+	const FVector DefaultScale = Layout->GetObjectTypes()[Wall].Scale;
+	AActor* Sized = Layout->SpawnObject(Wall, FVector(0, 0, 0), 0.f, FVector(2.0, 1.0, 3.0));
+	if (!TestNotNull(TEXT("Sized wall spawned"), Sized)) return false;
+	TestTrue(TEXT("Scaled by the multiplier"), Sized->GetActorScale3D().Equals(DefaultScale * FVector(2.0, 1.0, 3.0)));
+
+	// Still stands on the floor when made taller (lifted by its new half-height, not the default one)
+	FVector Origin;
+	FVector Extent;
+	Sized->GetActorBounds(false, Origin, Extent);
+	TestEqual(TEXT("Bottom on the floor"), Origin.Z - Extent.Z, 0.0, 1.0);
+
+	// Actor-class types (waypoints) keep their own size
+	const int32 Waypoint = Layout->FindObjectType(TEXT("Waypoint"));
+	AActor* Point = Layout->SpawnObject(Waypoint, FVector(500, 0, 0), 0.f, FVector(4.0));
+	if (!TestNotNull(TEXT("Waypoint spawned"), Point)) return false;
+	TestTrue(TEXT("Waypoint not resized"), Point->GetActorScale3D().Equals(Layout->GetObjectTypes()[Waypoint].Scale));
+	TestTrue(TEXT("Only mesh types have a default size"), Layout->GetDefaultSize(Waypoint).IsZero() && !Layout->GetDefaultSize(Wall).IsZero());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutBlockSize, "CrowdCrush.Layout.BlockSize", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutBlockSize::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	auto Bottom = [](const AActor& Actor) {
+		FVector Origin;
+		FVector Extent;
+		Actor.GetActorBounds(false, Origin, Extent);
+		return Origin.Z - Extent.Z;
+	};
+	auto CheckResize = [&](const TCHAR* TypeName, const FVector& ScaleSign) {
+		AStaticMeshActor* Block = Cast<AStaticMeshActor>(Layout->SpawnObject(Layout->FindObjectType(TypeName), FVector(0, 0, 0)));
+		if (!TestNotNull(*FString::Printf(TEXT("%s spawned"), TypeName), Block)) return;
+		Block->SetActorScale3D(Block->GetActorScale3D() * ScaleSign);
+		const double BottomBefore = Bottom(*Block);
+
+		// A new block starts at its type's size; resizing gives the size asked for and keeps the bottom where it was
+		TestTrue(*FString::Printf(TEXT("%s: default size"), TypeName), ULayoutEditorSystem::GetBlockSize(*Block).Equals(Layout->GetDefaultSize(Layout->FindObjectType(TypeName))));
+		ULayoutEditorSystem::SetBlockSize(*Block, FVector(3.0, 0.5, 2.5));
+		TestTrue(*FString::Printf(TEXT("%s: new size"), TypeName), ULayoutEditorSystem::GetBlockSize(*Block).Equals(FVector(3.0, 0.5, 2.5)));
+		TestEqual(*FString::Printf(TEXT("%s: bottom stays"), TypeName), Bottom(*Block), BottomBefore, 1.0);
+		TestTrue(*FString::Printf(TEXT("%s: still mirrored"), TypeName), Block->GetActorScale3D().Z * ScaleSign.Z > 0.0);
+
+		ULayoutEditorSystem::SetBlockSize(*Block, FVector(0.0));
+		TestTrue(*FString::Printf(TEXT("%s: not smaller than the minimum"), TypeName), ULayoutEditorSystem::GetBlockSize(*Block).Equals(FVector(ULayoutEditorSystem::MinBlockSize)));
+	};
+
+	// Pivot in the middle (Wall), on top (Floor), and both upside down
+	CheckResize(TEXT("Wall"), FVector(1.0));
+	CheckResize(TEXT("Floor"), FVector(1.0));
+	CheckResize(TEXT("Wall"), FVector(1.0, 1.0, -1.0));
+	CheckResize(TEXT("Floor"), FVector(1.0, 1.0, -1.0));
 	return true;
 }
 
@@ -1993,6 +2059,37 @@ bool FCrowdCrushPauseReflection::RunTest(const FString& Parameters) {
 	// UCrowdSimulationSubsystem sets this protected engine property by reflection so the camera works while paused
 	const FBoolProperty* FullTick = FindFProperty<FBoolProperty>(APlayerController::StaticClass(), TEXT("bShouldPerformFullTickWhenPaused"));
 	TestNotNull(TEXT("APlayerController::bShouldPerformFullTickWhenPaused exists"), FullTick);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushThemeFonts, "CrowdCrush.Contracts.ThemeFonts", CC_TEST_FLAGS)
+bool FCrowdCrushThemeFonts::RunTest(const FString& Parameters) {
+	// A missing or renamed Content/UI/Fonts file only shows as boxes instead of icons, so check it loads
+	TestTrue(TEXT("Icon font file exists"), FPaths::FileExists(ImGuiTheme::GetIconFontPath()));
+
+	// A temporary ImGui context, so the game's own (if any) is left alone. The plugin only sets ImGui's allocators when it
+	// makes its first context, which a test run hasn't done (the defaults assert), so use FMemory and put them back after.
+	ImGuiMemAllocFunc PreviousAlloc = nullptr;
+	ImGuiMemFreeFunc PreviousFree = nullptr;
+	void* PreviousUserData = nullptr;
+	ImGui::GetAllocatorFunctions(&PreviousAlloc, &PreviousFree, &PreviousUserData);
+	ImGui::SetAllocatorFunctions([](size_t Size, void*) { return FMemory::Malloc(Size); }, [](void* Ptr, void*) { FMemory::Free(Ptr); });
+	ImGuiContext* const PreviousContext = ImGui::GetCurrentContext();
+	ImGuiContext* const Context = ImGui::CreateContext();
+	ImGui::SetCurrentContext(Context);	// CreateContext keeps the previous one current
+	ON_SCOPE_EXIT {
+		ImGui::DestroyContext(Context);
+		ImGui::SetCurrentContext(PreviousContext);
+		ImGui::SetAllocatorFunctions(PreviousAlloc, PreviousFree, PreviousUserData);
+	};
+
+	ImFontAtlas& Atlas = *ImGui::GetIO().Fonts;
+	TestTrue(TEXT("Icon font loads"), ImGuiTheme::AddFonts(Atlas));
+	ImFont* Heading = ImGuiTheme::GetHeadingFont(Atlas);
+	if (!TestNotNull(TEXT("Heading font added"), Heading) || !TestTrue(TEXT("Has a default font"), Atlas.Fonts.Size > 0)) return false;
+	// U+F04B is ICON_FA_PLAY, on the Run Simulation button
+	TestTrue(TEXT("Icons merged into the default font"), Atlas.Fonts[0]->IsGlyphInFont(0xF04B));
+	TestTrue(TEXT("Icons merged into the heading font"), Heading->IsGlyphInFont(0xF04B));
 	return true;
 }
 

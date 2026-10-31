@@ -4,16 +4,15 @@
 #include "ImGuiSystem.generated.h"
 
 class ASpawnerWaypoint;
+class AStaticMeshActor;
 class AThroughputTrigger;
 class ULayoutEditorSystem;
 class UMaterialInterface;
 class UModelImportSubsystem;
+class UProjectSystem;
 
-/**
- * Draws the in-game ImGui editor every frame: a menu bar along the top and dockable panels around the edges.
- * The 3D view fills whatever space the panels leave in the middle, and resizes when the panels are moved or resized.
- * Exists automatically in every game/PIE world, so nothing needs to be placed in the level.
- */
+//Set up and handle things to be drawn on screen, and handle what happens next when click.
+//Each of the looks like colours, fonts, icons, button styles are in ImguiTheme.h
 UCLASS()
 class GAM300_API UImGuiSystem : public UTickableWorldSubsystem {
 	GENERATED_BODY()
@@ -45,7 +44,7 @@ private:
 
 	/**
 	 * Debug window (not in Shipping): live space / reverb readout and a session-only override of the space-reverb
-	 * tuning (UCrowdAudioSubsystem::SetSpaceOverride). Opened from the Window menu.
+	 * tuning (UCrowdAudioSubsystem::SetSpaceOverride). Opened from the View menu.
 	 */
 	void DrawCrowdAudioWindow();
 
@@ -64,10 +63,28 @@ private:
 	/** "Throughput" section of the Objects panel: count and flow rate of every throughput gate in the layout, and a button to reset them. */
 	void DrawThroughputSection(const ULayoutEditorSystem& Layout);
 
-	/** Menu bar along the top: File / Create / Window menus, Play/Pause and Exit. */
-	void DrawMainMenuBar(ULayoutEditorSystem& Layout);
+	/** Bar along the top: logo, File / Create menus, Save, Load, View menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
+	void DrawTopBar(ULayoutEditorSystem& Layout);
 
-	/** Docks the panels into their default places: Agents/Objects and Layouts/Place tabbed on the right, Performance floating top-left. */
+	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Back to Menu, Exit. */
+	void DrawFileMenu(ULayoutEditorSystem& Layout);
+
+	/** Create menu's items: every type that can be placed, and Stop placing. */
+	void DrawCreateMenu(ULayoutEditorSystem& Layout);
+
+	/** The game instance's project list (start menu projects), or null. */
+	UProjectSystem* GetProjectSystem() const;
+
+	/** Shows the Save / Load dialog in front. */
+	void OpenSaveLoadWindow();
+
+	/** Back to the start menu; unsaved changes are lost. */
+	void ReturnToMenu();
+
+	/** Saves under the current name, or opens the Save / Load dialog to ask for one when there is none. */
+	void SaveOrAskForName(ULayoutEditorSystem& Layout);
+
+	/** Docks the panels into their default places: Place / Edit, Crowd & Ambient Settings and Objects tabbed on the right, Simulation under the 3D view. */
 	void BuildDefaultDockLayout(unsigned int DockspaceId);
 
 	/** Makes the game draw the 3D view only inside the dockspace's empty middle area (the area no panel covers). */
@@ -76,28 +93,64 @@ private:
 	/** Sets the part of the game window the 3D view is drawn in, as fractions of the window (0..1). */
 	void SetGameViewRect(const FVector2f& Origin, const FVector2f& Size);
 
-	/** "Place" panel: pick an object type, then left-click in the world to place it. */
-	void DrawPlaceWindow(ULayoutEditorSystem& Layout);
+	/** "Place / Edit" panel: the block palette, the selected block and the crowd points, in that order. */
+	void DrawPlaceEditWindow(ULayoutEditorSystem& Layout);
+
+	/** Block tiles (pick one, then left-click in the world), the size of new blocks, and model import. */
+	void DrawBlockPalette(ULayoutEditorSystem& Layout);
+
+	/** "Edit Selected Block": position and rotation of the selected object if it isn't a crowd point, and its size or gate settings. */
+	void DrawSelectedBlockSection(const ULayoutEditorSystem& Layout);
+
+	/**
+	 * "Crowd Points": Add Start Point (spawner) / Add End Point (waypoint), the list of points and the selected point,
+	 * with a spawner's steps. Returns the point whose bin was clicked, deleted by the caller once the panel is drawn.
+	 */
+	AActor* DrawCrowdPointsSection(ULayoutEditorSystem& Layout);
+
+	/** Start and end points listed in a box, each with select (pencil) and delete (bin) buttons. Returns the point to delete, if any. */
+	AActor* DrawCrowdPointList(const ULayoutEditorSystem& Layout);
+
+	/** Actor's name in the layout (greyed), or NothingSelectedHint when it is null. */
+	void DrawSelectionName(const ULayoutEditorSystem& Layout, const AActor* Actor, const char* NothingSelectedHint) const;
+
+	/** Position (m) and rotation (degrees) boxes for Actor, or empty disabled boxes when Actor is null. Applied when a box is left. */
+	void DrawTransformEditor(AActor* Actor);
+
+	/** Width / Length / Height boxes for a block, in metres (ULayoutEditorSystem::SetBlockSize). Applied when a box is left. */
+	void DrawBlockSizeEditor(AStaticMeshActor& Block);
+
+	/** Starts placing TypeIndex (or stops, with INDEX_NONE). A block type's size boxes go back to its own size. */
+	void StartPlacing(const ULayoutEditorSystem& Layout, int32 TypeIndex);
+
+	/** Multiplier of the placing type's own size (ULayoutEditorSystem::SpawnObject) that gives the size typed in the panel. */
+	FVector GetPlacementSizeMultiplier(const ULayoutEditorSystem& Layout) const;
+
+	/** A click on an object in a list: selects only it, or with Ctrl adds or removes it. */
+	void SelectFromList(AActor* Actor);
 
 	/** "Objects" panel: every editable object, click one to select it. */
 	void DrawObjectsWindow(ULayoutEditorSystem& Layout);
 
-	/** Play / Pause button for the whole simulation (UCrowdSimulationSubsystem), in the menu bar. */
-	void DrawPlayPauseButton();
+	/** Bar docked under the 3D view with the Run Simulation / Pause button for the whole simulation (UCrowdSimulationSubsystem). */
+	void DrawSimulationBar();
 
-	/** "Agents" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
-	void DrawAgentSettingsWindow();
+	/** "Crowd & Ambient Settings" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
+	void DrawCrowdSettingsWindow();
 
 	/** "Performance" panel: frame rate. */
 	void DrawPerformanceWindow();
 
-	/** "Layouts" panel: save and load the layout. */
-	void DrawLayoutsWindow(ULayoutEditorSystem& Layout);
+	/** "Save / Load" dialog (opened from the top bar): save under a new name or load a saved layout. */
+	void DrawSaveLoadWindow(ULayoutEditorSystem& Layout);
 
-	/** Asks before quitting, since anything not saved is lost. Opened from File > Exit and the Exit button. */
+	/** Asks before quitting, since anything not saved is lost. Opened from Exit in the top bar. */
 	void DrawExitPopup();
 
-	/** Saves the layout under the name in the Layouts panel. */
+	/** File > New Project... (asks for a name) and File > Open Recent (asks first): both switch level, losing unsaved changes. */
+	void DrawProjectPopups();
+
+	/** Saves the layout under the name in the Save / Load dialog. */
 	void SaveLayout(ULayoutEditorSystem& Layout);
 
 	/**
@@ -115,10 +168,10 @@ private:
 	 */
 	bool TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool bIgnoreGates = false) const;
 
-	/** Count, flow rate, size and direction of the selected throughput gate, in the Objects panel. */
+	/** Count, flow rate, size and direction of the selected throughput gate, in the Place / Edit panel. */
 	void DrawSelectedGateSettings(AThroughputTrigger& Gate);
 
-	/** Batch size, spawn delay and the list of steps its agents go through, for the selected spawner in the Objects panel. */
+	/** Batch size, spawn delay and the list of steps its agents go through, for the selected spawner in the Place / Edit panel. */
 	void DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner);
 
 	/** Selects only Actor and moves the transform gizmo onto it (or clears the selection and hides the gizmo when Actor is null). */
@@ -152,23 +205,40 @@ private:
 	/** Hides the gizmo if it is on any placed object. Call before those objects are destroyed. */
 	void HideGizmoIfOnPlacedObject(const ULayoutEditorSystem& Layout);
 
-	// Which panels are open (Window menu). Closing a panel gives its space to the 3D view.
-	bool bShowPlaceWindow = true;
+	// Which panels are open (View menu). Closing a panel gives its space to the 3D view.
+	bool bShowPlaceEditWindow = true;
 	bool bShowObjectsWindow = true;
-	bool bShowAgentsWindow = true;
-	bool bShowLayoutsWindow = true;
-	bool bShowPerformanceWindow = true;
+	bool bShowCrowdSettingsWindow = true;
+	bool bShowSaveLoadWindow = false;
+	bool bShowPerformanceWindow = false;
 	bool bShowDemoWindow = false;
 	bool bShowCrowdAudioWindow = false;
 
-	/** Window > Reset Layout: put every panel back in its default place on the next frame. */
+	/** View > Reset Layout: put every panel back in its default place on the next frame. */
 	bool bResetDockLayout = false;
+
+	/** Set by the default layout: makes Place / Edit the open tab of the right-hand panel. */
+	bool bFocusPlaceEditWindow = false;
 
 	/** Set by the default layout: the Performance panel floats, so it is moved to its place when next drawn. */
 	bool bPlacePerformanceWindow = false;
 
-	/** Set from the menu bar; the popup is opened outside the menu bar so it has the same ID as DrawExitPopup. */
+	/** Set from Exit in the top bar and in File; the popup is opened outside the bar so it has the same ID as DrawExitPopup. */
 	bool bOpenExitPopup = false;
+
+	/** Set from the File menu, opened in DrawProjectPopups for the same reason. */
+	bool bOpenNewProjectPopup = false;
+	bool bAskOpenProject = false;
+
+	/** Projects listed in File > Open Recent, read when the File menu opens. */
+	TArray<FString> RecentProjectNames;
+
+	/** Name typed for File > New Project (UTF-8), and whether creating it failed (name empty or taken). */
+	char NewProjectNameBuffer[64] = "";
+	bool bNewProjectFailed = false;
+
+	/** Project picked in File > Open Recent, opened once confirmed. */
+	FString ProjectToOpen;
 
 	/** Part of the game window the 3D view was last fitted to (fractions of the window), to only re-layout on change. */
 	FVector2f GameViewOrigin = FVector2f::ZeroVector;
@@ -180,8 +250,8 @@ private:
 	/** Imported model the "Remove model?" popup is asking about, or INDEX_NONE. */
 	int32 RemovingTypeIndex = INDEX_NONE;
 
-	/** Yaw in degrees given to newly placed objects. */
-	float PlacementYaw = 0.f;
+	/** Size in metres (X = length, Y = width, Z = height) given to new blocks. Reset to the type's own size when a block type is picked. */
+	FVector PlacementSize = FVector::OneVector;
 
 	/** Selected objects in the order they were selected (Ctrl+click selects several). The last one has the gizmo. */
 	TArray<TWeakObjectPtr<AActor>> SelectedActors;
@@ -214,7 +284,8 @@ private:
 	TArray<FString> SavedLayouts;
 	bool bSavedLayoutsDirty = true;
 
-	/** Result of the last save or load, shown under the buttons */
+	/** Result of the last save or load, shown in the Save / Load dialog and for a few seconds in the top bar */
 	FString SaveLoadMessage;
 	bool bSaveLoadFailed = false;
+	double SaveLoadMessageTime = 0.0;
 };

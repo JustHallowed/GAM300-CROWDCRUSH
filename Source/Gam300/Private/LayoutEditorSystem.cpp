@@ -37,6 +37,20 @@ namespace {
 		const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(ActorClass->GetDefaultObject());
 		return Gate ? Gate->GetPlaneHalfHeight() : 0.0;
 	}
+
+	/** Size of a static mesh in centimetres, never zero (so it can be divided by). */
+	FVector GetMeshSize(const UStaticMesh& Mesh) {
+		return (Mesh.GetBounds().BoxExtent * 2.0).ComponentMax(FVector(1.0));
+	}
+
+	/**
+	 * Height of a mesh's pivot above its bottom at a Z scale. Basic shapes have their pivot in the middle (half their
+	 * height), the floor on top (its whole thickness). Mirrored (negative ScaleZ), the mesh's top is at the bottom.
+	 */
+	double GetPivotHeightAboveBottom(const UStaticMesh& Mesh, double ScaleZ) {
+		const FBoxSphereBounds Bounds = Mesh.GetBounds();
+		return ScaleZ >= 0.0 ? (Bounds.BoxExtent.Z - Bounds.Origin.Z) * ScaleZ : (Bounds.BoxExtent.Z + Bounds.Origin.Z) * -ScaleZ;
+	}
 }
 
 ULayoutEditorSystem::ULayoutEditorSystem() {
@@ -205,24 +219,22 @@ int32 ULayoutEditorSystem::GetObjectCountOfType(int32 TypeIndex) const {
 	return Count;
 }
 
-AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw) {
+AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw, const FVector& SizeMultiplier) {
 	if (!ObjectTypes.IsValidIndex(TypeIndex)) {
 		return nullptr;
 	}
 
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
+	const FVector Scale = IsMeshType(TypeIndex) ? Type.Scale * SizeMultiplier : Type.Scale;
 
-	// Lift the object so it stands on Location, otherwise part of its body will be inside the ground.
-	// Basic shapes have their pivot in the middle, so they're lifted by half their height.
-	// The floor's pivot is on top, so it's lifted by its whole thickness. Actor classes use GetPivotHeight instead.
+	// Lift the object so it stands on Location, otherwise part of its body will be inside the ground
 	double Lift = 0.0;
 	if (Type.ActorClass) {
 		Lift = GetPivotHeight(Type.ActorClass) * Type.Scale.Z;
 	} else if (Type.Mesh) {
-		const FBoxSphereBounds Bounds = Type.Mesh->GetBounds();
-		Lift = (Bounds.BoxExtent.Z - Bounds.Origin.Z) * Type.Scale.Z;
+		Lift = GetPivotHeightAboveBottom(*Type.Mesh, Scale.Z);
 	}
-	const FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Type.Scale);
+	const FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Scale);
 
 	return SpawnObjectAt(TypeIndex, Transform);
 }
@@ -391,6 +403,43 @@ bool ULayoutEditorSystem::IsGateType(int32 TypeIndex) const {
 bool ULayoutEditorSystem::IsSpawnerType(int32 TypeIndex) const {
 	return ObjectTypes.IsValidIndex(TypeIndex) && ObjectTypes[TypeIndex].ActorClass
 		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<ASpawnerWaypoint>();
+}
+
+bool ULayoutEditorSystem::IsPlaceableType(int32 TypeIndex) const {
+	return ObjectTypes.IsValidIndex(TypeIndex) && !ObjectTypes[TypeIndex].bLevelObject && !ObjectTypes[TypeIndex].bRemoved;
+}
+
+bool ULayoutEditorSystem::IsMeshType(int32 TypeIndex) const {
+	return ObjectTypes.IsValidIndex(TypeIndex) && !ObjectTypes[TypeIndex].ActorClass && ObjectTypes[TypeIndex].Mesh;
+}
+
+FVector ULayoutEditorSystem::GetDefaultSize(int32 TypeIndex) const {
+	if (!IsMeshType(TypeIndex)) {
+		return FVector::ZeroVector;
+	}
+	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
+	return GetMeshSize(*Type.Mesh) * Type.Scale.GetAbs() / 100.0;
+}
+
+FVector ULayoutEditorSystem::GetBlockSize(const AStaticMeshActor& Block) {
+	const UStaticMesh* Mesh = Block.GetStaticMeshComponent() ? Block.GetStaticMeshComponent()->GetStaticMesh() : nullptr;
+	return Mesh ? GetMeshSize(*Mesh) * Block.GetActorScale3D().GetAbs() / 100.0 : FVector::ZeroVector;
+}
+
+void ULayoutEditorSystem::SetBlockSize(AStaticMeshActor& Block, const FVector& SizeMetres) {
+	const UStaticMesh* Mesh = Block.GetStaticMeshComponent() ? Block.GetStaticMeshComponent()->GetStaticMesh() : nullptr;
+	if (!Mesh) {
+		return;
+	}
+
+	const FVector OldScale = Block.GetActorScale3D();
+	const FVector Sign(OldScale.X < 0.0 ? -1.0 : 1.0, OldScale.Y < 0.0 ? -1.0 : 1.0, OldScale.Z < 0.0 ? -1.0 : 1.0);
+	const FVector NewScale = SizeMetres.ComponentMax(FVector(MinBlockSize)) * 100.0 / GetMeshSize(*Mesh) * Sign;
+
+	// Keep the bottom where it is: most pivots are in the middle, so a taller block would sink into the floor
+	const double PivotHeightChange = GetPivotHeightAboveBottom(*Mesh, NewScale.Z) - GetPivotHeightAboveBottom(*Mesh, OldScale.Z);
+	Block.SetActorScale3D(NewScale);
+	Block.AddActorWorldOffset(Block.GetActorUpVector() * PivotHeightChange);
 }
 
 int32 ULayoutEditorSystem::GetWaypointCount() const {

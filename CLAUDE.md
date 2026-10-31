@@ -48,7 +48,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 47 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 50 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
@@ -60,12 +60,12 @@ Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
   - In the layout editor as type **Spawner**, with a step editor; layouts (version 7) save its steps and every waypoint's `WaypointName`, which steps target.
   - Known gaps: no re-planning when the navmesh changes (agents already walking go through newly placed/moved obstacles, then get lifted onto their tops by `UCrowdGroundProcessor`); `SET` steps find nothing (no sets are made); `spawnRadius` ignored. Full list in the doc.
   - Everything in a Mass **const shared fragment** must be a `UPROPERTY`: `GetOrCreateConstSharedFragment` shares by a CRC of reflected properties (fixed 2026-10-25 for `FControllerStorageFragment`, where all spawners got the first spawner's steps).
-- The older `ACrowdSpawner` + `UCrowdAgentProcessor` system is still compiled (Prototype1 places it; no longer in the layout editor), but the processor is switched off on purpose (`Execute` returns immediately): its agents stand still, and the Agents panel sliders do nothing. The StateTree (`ST_Crowd`) is work in progress and not on `DA_CrowdAgent`.
+- The older `ACrowdSpawner` + `UCrowdAgentProcessor` system is still compiled (Prototype1 places it; no longer in the layout editor), but the processor is switched off on purpose (`Execute` returns immediately): its agents stand still, and the Crowd & Ambient Settings sliders do nothing. The StateTree (`ST_Crowd`) is work in progress and not on `DA_CrowdAgent`.
 - Always active for every agent: `UCrowdCollisionProcessor` (hard non-overlap), `UCrowdGroundProcessor` (Z = navmesh under the agent), the engine's path following, avoidance tuned for dense crowds. Agents are T-pose (no walk animation).
 
 ## Play / pause
 
-`UCrowdSimulationSubsystem::SetPaused` is the one place pausing happens (menu bar Play/Pause). It's the engine game pause (`SetGamePaused`): world time, actors, physics and Mass all freeze, agents stay rendered.
+`UCrowdSimulationSubsystem::SetPaused` is the one place pausing happens (Run Simulation bar under the 3D view). It's the engine game pause (`SetGamePaused`): world time, actors, physics and Mass all freeze, agents stay rendered.
 - **Don't use `UMassSimulationSubsystem::PauseSimulation`**: it stops the representation processors and the whole crowd disappears.
 - The layout editor keeps working while paused: `UImGuiSystem::IsTickableWhenPaused`; `KeepPlayerToolsRunning()` makes the pawn, the actors it owns (gizmo) and their components tick, marks the pawn's Blueprint input bindings `bExecuteWhenPaused`, and sets the player controller's `bShouldPerformFullTickWhenPaused` (protected, set by reflection) — without it the camera doesn't update.
 - The navmesh still rebuilds while paused.
@@ -89,7 +89,7 @@ Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
 
 Details: [Docs/CrowdAudio.md](Docs/CrowdAudio.md). Nothing is placed in levels: it starts in every Game/PIE world.
 - A 2D ambience loop (`/Game/Audio/CrowdAudio`) whose loudness follows the agents near the camera (`UCrowdAudioProcessor` scores them, `UCrowdAudioSubsystem` plays it; steep power curve, so a handful of agents is near silent), plus up to 8 spatialised footstep voices on the nearest walking agents (`/Game/Audio/Footstep`), plus a world-wide space reverb measured with Visibility traces around the camera (open floor ≈ no reverb; walls add it).
-- Settings: Project Settings → Game → Crowd Audio (`DefaultGame.ini`, ships in the `.exe`), deliberately not in the layout editor. Debug (not Shipping): Window → Crowd audio reverb, console `crowd.audio.debug 1`. `/Game/Audio` is always cooked.
+- Settings: Project Settings → Game → Crowd Audio (`DefaultGame.ini`, ships in the `.exe`), deliberately not in the layout editor. Debug (not Shipping): View → Crowd audio reverb, console `crowd.audio.debug 1`. `/Game/Audio` is always cooked.
 - Heard in PIE; not yet checked in the `.exe`.
 
 ## Level geometry and navmesh
@@ -103,12 +103,12 @@ Details: [Docs/CrowdAudio.md](Docs/CrowdAudio.md). Nothing is placed in levels: 
 ## Standalone build and runtime layout editor
 
 Details (start menu, projects, layout files, model import): [Docs/LayoutEditor.md](Docs/LayoutEditor.md).
-- `BP_CCGameMode` (`GlobalDefaultGameMode`, so every level) → `BP_CCPawn` (free-fly camera, gizmo; **R** switches move/rotate/scale) + `BP_TransformGizmo` (third-party Mytaverse pack, attaches only to `Selectable` actors). `UImGuiSystem` (ImGui menu bar and panels) drives the gizmo by reflection — renaming `ActivateGizmo`/`DeactivateGizmo`/`Target` in the Blueprint breaks it.
+- `BP_CCGameMode` (`GlobalDefaultGameMode`, so every level) → `BP_CCPawn` (free-fly camera, gizmo; **R** switches move/rotate/scale) + `BP_TransformGizmo` (third-party Mytaverse pack, attaches only to `Selectable` actors). `UImGuiSystem` (ImGui top bar and panels, look in `ImGuiTheme`) drives the gizmo by reflection — renaming `ActivateGizmo`/`DeactivateGizmo`/`Target` in the Blueprint breaks it.
 - `ULayoutEditorSystem` places Wall, Pillar, Barrier, Box, Floor, Waypoint, Throughput Gate, Spawner (`ASpawnerWaypoint`) and imported models; adopts level waypoints, gates, spawners and plain `StaticMeshActor`s (as **Level** objects). The runtime navmesh/heatmap cover `GetLayoutBounds()`, which **excludes Level objects** — a level needs at least one counted object (e.g. a waypoint) for agents to walk.
 - Projects: station levels live in `/Game/Stations` (always cooked, made in the editor); user projects are entries in `Saved/Projects.json` with their layout in `Saved/Layouts/<name>.json`. `Saved/` is git-ignored and not packaged. Layout file version 7.
 - Imported `.gltf`/`.glb` models (glTFRuntime, `Plugins/glTFRuntime`) are cached in `Saved/ImportedModels/` and reloaded one per frame at startup.
 
-Packaging: `GameDefaultMap` and `EditorStartupMap` = `/Game/CrowdCrush/MainMenu`; `MapsToCook` lists `MainMenu`, both empty station levels and `Prototype1` (`DefaultGame.ini`); `DirectoriesToAlwaysCook`: `/Game/Audio`, `/Game/Stations`, `/glTFRuntime`. `Prototype1` must stay in `/Game/Heatmap/` (moving a World Partition level while it isn't open only moves its loaded actors). Development build (`-nocompileeditor` while the editor is open):
+Packaging: `GameDefaultMap` and `EditorStartupMap` = `/Game/CrowdCrush/MainMenu`; `MapsToCook` lists `MainMenu`, both empty station levels and `Prototype1` (`DefaultGame.ini`); `DirectoriesToAlwaysCook`: `/Game/Audio`, `/Game/Stations`, `/glTFRuntime`; `Content/UI/Fonts` (the ImGui icon font, a plain `.ttf`) is staged as loose files (`DirectoriesToAlwaysStageAsNonUFS`). `Prototype1` must stay in `/Game/Heatmap/` (moving a World Partition level while it isn't open only moves its loaded actors). Development build (`-nocompileeditor` while the editor is open):
 `& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat' BuildCookRun -project=<path>\Gam300.uproject -platform=Win64 -clientconfig=Development -build -nocompileeditor -cook -stage -pak -archive -archivedirectory=C:\Users\theop\Documents\CrowdCrushBuilds -noP4 -utf8output -unattended`
 Last packaged 2026-09-28 (opened `Prototype1`, no errors); the menu, new levels and merged features haven't been packaged yet.
 

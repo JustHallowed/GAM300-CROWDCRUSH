@@ -1,6 +1,9 @@
 #include "ImGuiSystem.h"
+#include "ImGuiTheme.h"
+#include "Algo/Count.h"
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
@@ -8,6 +11,8 @@
 #include "CrowdSimulationSubsystem.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/PostProcessVolume.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/ViewportSplitScreen.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -24,6 +29,7 @@
 #include "ModelImportSubsystem.h"
 #include "ProjectSystem.h"
 #include "SpawnerWaypoint.h"
+#include "ThirdParty/IconsFontAwesome6.h"
 #include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
 #include "WaypointHandlerSubsystem.h"
@@ -35,25 +41,115 @@ DEFINE_LOG_CATEGORY_STATIC(LogImGuiSystem, Log, All);
 
 namespace {
 	constexpr double TraceDistance = 1000000.0; // 10 km
-	const ImU32 HighlightColor = IM_COL32(255, 200, 50, 255);
-	const ImVec4 WarningColor(1.f, 0.8f, 0.2f, 1.f);
 
 	// Panel (window) names. Also the keys ImGui.ini saves their docked places under, so renaming one resets its place.
-	const char* const PlaceWindowName = "Place";
+	const char* const PlaceEditWindowName = "Place / Edit";
 	const char* const ObjectsWindowName = "Objects";
-	const char* const AgentsWindowName = "Agents";
-	const char* const LayoutsWindowName = "Layouts";
+	const char* const CrowdSettingsWindowName = "Crowd & Ambient Settings";
+	const char* const SaveLoadWindowName = "Save / Load###LayoutsDialog";
 	const char* const PerformanceWindowName = "Performance";
+	const char* const SimulationWindowName = "Simulation";
 	const char* const ExitPopupName = "Exit?";
+	const char* const FilePopupName = "FileMenu";
+	const char* const CreatePopupName = "CreateMenu";
+	const char* const ViewPopupName = "ViewMenu";
+	const char* const NewProjectPopupName = "New Project";
+	const char* const ConfirmOpenProjectPopupName = "Open Project?";
 
-	/** Draws a button in a solid colour, a bit lighter when hovered and pressed. */
-	bool ColoredButton(const char* Label, const ImVec4& Color, const ImVec2& Size = ImVec2(0.f, 0.f)) {
-		ImGui::PushStyleColor(ImGuiCol_Button, Color);
-		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(Color.x + 0.15f, Color.y + 0.15f, Color.z + 0.15f, 1.f));
-		ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(Color.x + 0.25f, Color.y + 0.25f, Color.z + 0.25f, 1.f));
-		const bool bPressed = ImGui::Button(Label, Size);
-		ImGui::PopStyleColor(3);
-		return bPressed;
+	// Renamed when the default layout changes, so layouts saved in ImGui.ini before are replaced by the new default
+	// (v2 was an unfinished mock-up layout, still in some ImGui.ini files)
+	const char* const DockspaceName = "CrowdCrushDockSpace_v3";
+
+	constexpr float TopBarHeight = 64.f;
+	constexpr float ScreenMargin = 10.f;	// Gap between the panels and the edges of the game window
+	constexpr float TopBarInset = ScreenMargin + 6.f;	// Left and right edge of the top bar's contents
+	constexpr float TopBarButtonGap = 12.f;	// Between the top bar's buttons
+	constexpr float LogoGap = 24.f;	// After the logo, and before the save / load message
+	constexpr int32 RecentProjectsInMenu = 5;	// Fetched for File > Open Recent (the open one isn't listed)
+	constexpr float LogoSize = 46.f;
+	constexpr float BlockTileSize = 58.f;
+	constexpr double TopBarMessageSeconds = 4.0;
+	const char* const BackToMenuLabel = "Back to Menu";
+	const char* const ExitLabel = "Exit";
+
+	const char* const AxisLabels[3] = { "X", "Y", "Z" };
+	const char* const SizeLabels[3] = { "Width (m)", "Length (m)", "Height (m)" };
+
+	/**
+	 * Icon of an object type, on its Place / Edit tile and in the Create menu. Blocks go by the names ULayoutEditorSystem's
+	 * constructor gives them (a renamed type gets the plain cube), gates and crowd points by their class.
+	 */
+	const char* GetTypeIcon(const ULayoutEditorSystem& Layout, int32 TypeIndex, bool bImported) {
+		const FString& TypeName = Layout.GetObjectTypes()[TypeIndex].Name;
+		if (bImported) return ICON_FA_SHAPES;
+		if (Layout.IsGateType(TypeIndex)) return ICON_FA_DOOR_OPEN;
+		if (Layout.IsWaypointType(TypeIndex) || Layout.IsSpawnerType(TypeIndex)) return ICON_FA_LOCATION_DOT;
+		if (TypeName == TEXT("Wall")) return ICON_FA_BORDER_ALL;
+		if (TypeName == TEXT("Pillar")) return ICON_FA_GRIP_LINES_VERTICAL;
+		if (TypeName == TEXT("Barrier")) return ICON_FA_ROAD_BARRIER;
+		if (TypeName == TEXT("Floor")) return ICON_FA_LAYER_GROUP;
+		return ICON_FA_CUBE;	// Box, and any type not listed here
+	}
+
+	/** "Start Point" for spawners, "End Point" for waypoints, null for other types. */
+	const TCHAR* GetPointKindLabel(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
+		return Layout.IsSpawnerType(TypeIndex) ? TEXT("Start Point") : Layout.IsWaypointType(TypeIndex) ? TEXT("End Point") : nullptr;
+	}
+
+	/** A name as an ImGui label: "##" would end the visible text there (and change the ID), so every "##" is split. */
+	FString EscapeLabel(const FString& Name) {
+		FString Label = Name;
+		while (Label.Contains(TEXT("##"))) {
+			Label.ReplaceInline(TEXT("##"), TEXT("# #"));
+		}
+		return Label;
+	}
+
+	/** A button in the top bar after the previous one. Gap is the space before it. */
+	bool TopBarButton(const char* Label, float ButtonY, float Gap = TopBarButtonGap) {
+		ImGui::SameLine(0.f, Gap);
+		ImGui::SetCursorPosY(ButtonY);
+		return ImGuiTheme::TextButton(Label);
+	}
+
+	/** True if File, Create or View is open. Call inside the top bar, where they are opened. */
+	bool IsTopBarMenuOpen() {
+		return ImGui::IsPopupOpen(FilePopupName) || ImGui::IsPopupOpen(CreatePopupName) || ImGui::IsPopupOpen(ViewPopupName);
+	}
+
+	/**
+	 * A top-bar button that opens a dropdown under it, like a menu bar's menu. Returns true while the dropdown is open:
+	 * draw its items, then call ImGui::EndPopup.
+	 * - A click opens it; a click on the button of the open menu closes it.
+	 * - While another top-bar menu is open, hovering this one switches to it, and the first click after that keeps it open.
+	 */
+	bool BeginTopBarMenu(const char* Label, const char* PopupId, float ButtonY, float Gap = TopBarButtonGap) {
+		const bool bWasOpen = ImGui::IsPopupOpen(PopupId);
+		const bool bPressed = TopBarButton(Label, ButtonY, Gap);
+		const bool bHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup);
+		const bool bOtherMenuOpen = IsTopBarMenuOpen() && !bWasOpen;
+
+		// ImGui closes an open popup on any click outside it at the end of the frame (and the button can't be pressed
+		// meanwhile), so a click that should open or keep a menu opens it again next frame (Reopen, in the bar window's storage)
+		ImGui::PushID(PopupId);
+		const ImGuiID ReopenKey = ImGui::GetID("Reopen");
+		const ImGuiID OpenedByHoverKey = ImGui::GetID("OpenedByHover");
+		ImGui::PopID();
+		ImGuiStorage* Storage = ImGui::GetStateStorage();
+		const bool bReopen = Storage->GetBool(ReopenKey);
+		const bool bMouseDownOnButton = bHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+		const bool bOpenedByHover = bWasOpen && Storage->GetBool(OpenedByHoverKey);
+		Storage->SetBool(ReopenKey, bMouseDownOnButton && (bOtherMenuOpen || bOpenedByHover));
+
+		const bool bSwitchTo = bOtherMenuOpen && bHovered;
+		if (bSwitchTo || bMouseDownOnButton) {
+			Storage->SetBool(OpenedByHoverKey, bSwitchTo && !bMouseDownOnButton);
+		}
+		if (bPressed || bReopen || bSwitchTo) {
+			ImGui::OpenPopup(PopupId);
+		}
+		ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y), ImGuiCond_Appearing);
+		return ImGui::BeginPopup(PopupId);
 	}
 
 	/** Turns Custom Depth on or off for every primitive of Actor, which adds or removes it from the selection outline */
@@ -251,7 +347,7 @@ namespace {
 		ImGui::SetItemTooltip("Remove this step");
 
 		if (Warning) {
-			ImGui::TextColored(WarningColor, "    %s", Warning);
+			ImGui::TextColored(ImGuiTheme::WarningColor, "    %s", Warning);
 		}
 		ImGui::PopID();
 		return Action;
@@ -337,23 +433,29 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	// game window and are saved to Saved/Config/<Platform>/ImGui.ini, so a window stays where it was dragged.
 	ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
 
+	// Colours, sizes and fonts (once per ImGui context, i.e. per game or PIE session)
+	ImGuiTheme::ApplyOnce();
+
 	ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>();
 	if (!Layout) {
 		return;
 	}
 
-	// The menu bar comes first: it takes its height off the top of the main viewport's work area, which the dockspace fills
-	DrawMainMenuBar(*Layout);
+	// The top bar comes first: it takes its height off the top of the main viewport's work area, which the dockspace fills
+	DrawTopBar(*Layout);
 
 	// Dockspace over the whole game window. Panels dock around its edges; the middle (central node) stays empty and
 	// see-through, so the 3D view shows there and clicks in it go to the game. Nothing can be docked over the middle.
-	const ImGuiID DockspaceId = ImGui::GetID("CrowdCrushDockSpace");
+	const ImGuiID DockspaceId = ImGui::GetID(DockspaceName);
 	if (bResetDockLayout || !ImGui::DockBuilderGetNode(DockspaceId)) {
-		// First launch (nothing saved in ImGui.ini yet) or Window > Reset Layout
+		// First launch (nothing saved in ImGui.ini yet) or View > Reset Layout
 		BuildDefaultDockLayout(DockspaceId);
 		bResetDockLayout = false;
 	}
+	// The dockspace draws the gaps between panels (its splitters) in the Border colour: keep them background-coloured
+	ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.f, 0.f, 0.f, 0.f));
 	ImGui::DockSpaceOverViewport(DockspaceId, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_NoDockingOverCentralNode);
+	ImGui::PopStyleColor();
 	FitGameViewToCentralNode(DockspaceId);
 
 #if !UE_BUILD_SHIPPING
@@ -365,86 +467,211 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	}
 #endif
 
-	HandleWorldInput(*Layout);
-	DrawPlaceWindow(*Layout);
+	DrawPlaceEditWindow(*Layout);
+	DrawCrowdSettingsWindow();
 	DrawObjectsWindow(*Layout);
-	DrawAgentSettingsWindow();
-	DrawLayoutsWindow(*Layout);
+	DrawSimulationBar();
+	DrawSaveLoadWindow(*Layout);
 	DrawPerformanceWindow();
 	DrawExitPopup();
+	DrawProjectPopups();
+	// After the panels: a click in the world first ends any typing in Place / Edit (applied to the object being edited),
+	// then changes the selection
+	HandleWorldInput(*Layout);
 	DrawSelectionHighlight(*Layout);
 }
 
-void UImGuiSystem::DrawMainMenuBar(ULayoutEditorSystem& Layout) {
-	if (!ImGui::BeginMainMenuBar()) {
-		return;
-	}
+void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
+	ImGuiViewport* MainViewport = ImGui::GetMainViewport();
+	constexpr ImGuiWindowFlags BarFlags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
-	if (ImGui::BeginMenu("File")) {
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+	if (ImGui::BeginViewportSideBar("##TopBar", MainViewport, ImGuiDir_Up, TopBarHeight, BarFlags)) {
+		const float CentreY = TopBarHeight * 0.5f;
+		const float ButtonY = CentreY - ImGui::GetFrameHeight() * 0.5f;
+
+		ImGui::SetCursorPos(ImVec2(TopBarInset, CentreY - LogoSize * 0.5f));
+		ImGuiTheme::LogoPlaceholder(LogoSize);
+
+		if (BeginTopBarMenu("File", FilePopupName, ButtonY, LogoGap)) {
+			DrawFileMenu(Layout);
+			ImGui::EndPopup();
+		}
+		if (BeginTopBarMenu("Create", CreatePopupName, ButtonY)) {
+			DrawCreateMenu(Layout);
+			ImGui::EndPopup();
+		}
+
 		const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
-		if (ImGui::MenuItem(TCHAR_TO_UTF8(*FString::Printf(TEXT("Save \"%s\""), *LayoutName)), nullptr, false, !LayoutName.IsEmpty())) {
-			SaveLayout(Layout);
-			bShowLayoutsWindow = true; // Shows the result message
+		if (TopBarButton("Save", ButtonY)) {
+			SaveOrAskForName(Layout);
 		}
-		if (ImGui::MenuItem("Save As / Load...")) {
-			bShowLayoutsWindow = true;
-			ImGui::SetWindowFocus(LayoutsWindowName);
+		if (LayoutName.IsEmpty()) {
+			ImGui::SetItemTooltip("Choose a name to save under");
+		} else {
+			ImGui::SetItemTooltip("Save as \"%s\"", TCHAR_TO_UTF8(*LayoutName));
 		}
-		ImGui::Separator();
-		if (ImGui::MenuItem("Back to Menu")) {
-			// Unsaved changes are lost, like Exit
-			if (UProjectSystem* Projects = GetWorld()->GetGameInstance()->GetSubsystem<UProjectSystem>()) {
-				Projects->ReturnToMenu();
+
+		if (TopBarButton("Load", ButtonY)) {
+			OpenSaveLoadWindow();
+		}
+		ImGui::SetItemTooltip("Load a saved layout, or save under another name");
+
+		if (BeginTopBarMenu("View", ViewPopupName, ButtonY)) {
+			ImGui::MenuItem(PlaceEditWindowName, nullptr, &bShowPlaceEditWindow);
+			ImGui::MenuItem(CrowdSettingsWindowName, nullptr, &bShowCrowdSettingsWindow);
+			ImGui::MenuItem(ObjectsWindowName, nullptr, &bShowObjectsWindow);
+			ImGui::MenuItem(PerformanceWindowName, nullptr, &bShowPerformanceWindow);
+#if !UE_BUILD_SHIPPING
+			ImGui::Separator();
+			ImGui::MenuItem("ImGui demo", nullptr, &bShowDemoWindow);
+			ImGui::MenuItem("Crowd audio reverb", nullptr, &bShowCrowdAudioWindow);
+#endif
+			ImGui::Separator();
+			if (ImGui::MenuItem("Reset Layout")) {
+				bShowPlaceEditWindow = bShowCrowdSettingsWindow = bShowObjectsWindow = true;
+				bResetDockLayout = true;
 			}
+			ImGui::EndPopup();
 		}
-		if (ImGui::MenuItem("Exit")) {
+
+		// Result of the last save or load, for a few seconds
+		if (!SaveLoadMessage.IsEmpty() && FPlatformTime::Seconds() - SaveLoadMessageTime < TopBarMessageSeconds) {
+			ImGui::SameLine(0.f, LogoGap);
+			ImGui::SetCursorPosY(CentreY - ImGui::GetTextLineHeight() * 0.5f);
+			ImGui::TextColored(bSaveLoadFailed ? ImGuiTheme::FailureColor : ImGuiTheme::SuccessColor, "%s", TCHAR_TO_UTF8(*SaveLoadMessage));
+		}
+
+		// Back to Menu and Exit on the right
+		const ImGuiStyle& Style = ImGui::GetStyle();
+		const float RightButtonsWidth = ImGui::CalcTextSize(BackToMenuLabel).x + ImGui::CalcTextSize(ExitLabel).x + Style.FramePadding.x * 4.f + Style.ItemSpacing.x;
+		ImGui::SameLine(ImGui::GetWindowWidth() - TopBarInset - RightButtonsWidth);
+		ImGui::SetCursorPosY(ButtonY);
+		if (ImGuiTheme::TextButton(BackToMenuLabel)) {
+			ReturnToMenu();
+		}
+		ImGui::SameLine();
+		ImGui::SetCursorPosY(ButtonY);
+		if (ImGuiTheme::TextButton(ExitLabel)) {
 			bOpenExitPopup = true;
 		}
-		ImGui::EndMenu();
+	}
+	ImGui::End();
+
+	// Thin empty strips along the other edges, so the panels don't touch the edges of the window
+	const ImGuiDir MarginEdges[] = { ImGuiDir_Left, ImGuiDir_Right, ImGuiDir_Down };
+	const char* const MarginNames[] = { "##MarginLeft", "##MarginRight", "##MarginBottom" };
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(MarginEdges); ++Index) {
+		ImGui::BeginViewportSideBar(MarginNames[Index], MainViewport, MarginEdges[Index], ScreenMargin, BarFlags | ImGuiWindowFlags_NoInputs);
+		ImGui::End();
+	}
+	ImGui::PopStyleVar();
+}
+
+void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
+	UProjectSystem* Projects = GetProjectSystem();
+	// Read once per opening: listing projects scans the level folders (synchronously in the editor)
+	if (ImGui::IsWindowAppearing()) {
+		RecentProjectNames.Reset();
+		for (const FProjectInfo& Project : Projects ? Projects->GetRecentProjects(RecentProjectsInMenu) : TArray<FProjectInfo>()) {
+			RecentProjectNames.Add(Project.Name);
+		}
 	}
 
-	if (ImGui::BeginMenu("Create")) {
-		// Picks the type to place, the same as the buttons in the Place panel
-		const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
-		for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
-			if (!Types[TypeIndex].bLevelObject && !Types[TypeIndex].bRemoved && ImGui::MenuItem(TCHAR_TO_UTF8(*Types[TypeIndex].Name), nullptr, PlacingTypeIndex == TypeIndex)) {
-				PlacingTypeIndex = (PlacingTypeIndex == TypeIndex) ? INDEX_NONE : TypeIndex;
+	// New and Open switch level, so they ask first (DrawProjectPopups)
+	if (ImGui::MenuItem(ICON_FA_FILE_CIRCLE_PLUS "  New Project...", nullptr, false, Projects != nullptr)) {
+		bOpenNewProjectPopup = true;
+	}
+	if (ImGui::BeginMenu(ICON_FA_CLOCK_ROTATE_LEFT "  Open Recent", Projects != nullptr)) {
+		bool bAnyOther = false;
+		for (int32 Index = 0; Index < RecentProjectNames.Num(); ++Index) {
+			const FString& Name = RecentProjectNames[Index];
+			if (Name == Projects->GetCurrentProjectName()) {
+				continue;
 			}
+			bAnyOther = true;
+			ImGui::PushID(Index);
+			if (ImGui::MenuItem(TCHAR_TO_UTF8(*(EscapeLabel(Name) + TEXT("###Project"))))) {
+				ProjectToOpen = Name;
+				bAskOpenProject = true;
+			}
+			ImGui::PopID();
 		}
-		ImGui::Separator();
-		if (ImGui::MenuItem("Stop placing", nullptr, false, PlacingTypeIndex != INDEX_NONE)) {
-			PlacingTypeIndex = INDEX_NONE;
-		}
-		ImGui::EndMenu();
-	}
-
-	if (ImGui::BeginMenu("Window")) {
-		ImGui::MenuItem(PlaceWindowName, nullptr, &bShowPlaceWindow);
-		ImGui::MenuItem(ObjectsWindowName, nullptr, &bShowObjectsWindow);
-		ImGui::MenuItem(AgentsWindowName, nullptr, &bShowAgentsWindow);
-		ImGui::MenuItem(LayoutsWindowName, nullptr, &bShowLayoutsWindow);
-		ImGui::MenuItem(PerformanceWindowName, nullptr, &bShowPerformanceWindow);
-#if !UE_BUILD_SHIPPING
-		ImGui::Separator();
-		ImGui::MenuItem("ImGui demo", nullptr, &bShowDemoWindow);
-		ImGui::MenuItem("Crowd audio reverb", nullptr, &bShowCrowdAudioWindow);
-#endif
-		ImGui::Separator();
-		if (ImGui::MenuItem("Reset Layout")) {
-			bShowPlaceWindow = bShowObjectsWindow = bShowAgentsWindow = bShowLayoutsWindow = bShowPerformanceWindow = true;
-			bResetDockLayout = true;
+		if (!bAnyOther) {
+			ImGui::TextDisabled("No other projects yet");
 		}
 		ImGui::EndMenu();
 	}
 
 	ImGui::Separator();
-	DrawPlayPauseButton();
+	// Like the Save button: without a name yet it asks for one
+	const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
+	const FString SaveLabel = LayoutName.IsEmpty() ? FString(TEXT("Save...")) : FString::Printf(TEXT("Save \"%s\""), *EscapeLabel(LayoutName));
+	if (ImGui::MenuItem(TCHAR_TO_UTF8(*(UTF8_TO_TCHAR(ICON_FA_FLOPPY_DISK "  ") + SaveLabel + TEXT("###Save"))))) {
+		SaveOrAskForName(Layout);
+	}
+	if (ImGui::MenuItem(ICON_FA_FOLDER_OPEN "  Save As / Load...")) {
+		OpenSaveLoadWindow();
+	}
+
 	ImGui::Separator();
-	if (ColoredButton("Exit", ImVec4(0.6f, 0.15f, 0.15f, 1.f))) {
+	if (ImGui::MenuItem(ICON_FA_HOUSE "  Back to Menu")) {
+		ReturnToMenu();
+	}
+	if (ImGui::MenuItem(ICON_FA_POWER_OFF "  Exit")) {
 		bOpenExitPopup = true;
 	}
+}
 
-	ImGui::EndMainMenuBar();
+void UImGuiSystem::DrawCreateMenu(ULayoutEditorSystem& Layout) {
+	// Picks the type to place, the same as the tiles and the Add Start / End Point buttons in Place / Edit
+	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
+	const UModelImportSubsystem* ModelImport = GetWorld()->GetSubsystem<UModelImportSubsystem>();
+	for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
+		if (!Layout.IsPlaceableType(TypeIndex)) {
+			continue;
+		}
+		const bool bImported = ModelImport && ModelImport->IsImportedType(TypeIndex);
+		FString Label = FString::Printf(TEXT("%s  %s"), UTF8_TO_TCHAR(GetTypeIcon(Layout, TypeIndex, bImported)), *EscapeLabel(Types[TypeIndex].Name));
+		if (const TCHAR* PointKind = GetPointKindLabel(Layout, TypeIndex)) {
+			Label += FString::Printf(TEXT(" (%s)"), PointKind);
+		}
+		const bool bPlacing = (PlacingTypeIndex == TypeIndex);
+		ImGui::PushID(TypeIndex);
+		if (ImGui::MenuItem(TCHAR_TO_UTF8(*(Label + TEXT("###Type"))), nullptr, bPlacing)) {
+			StartPlacing(Layout, bPlacing ? INDEX_NONE : TypeIndex);
+		}
+		ImGui::PopID();
+	}
+	ImGui::Separator();
+	if (ImGui::MenuItem(ICON_FA_STOP "  Stop placing", nullptr, false, PlacingTypeIndex != INDEX_NONE)) {
+		StartPlacing(Layout, INDEX_NONE);
+	}
+}
+
+UProjectSystem* UImGuiSystem::GetProjectSystem() const {
+	const UGameInstance* GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	return GameInstance ? GameInstance->GetSubsystem<UProjectSystem>() : nullptr;
+}
+
+void UImGuiSystem::OpenSaveLoadWindow() {
+	bShowSaveLoadWindow = true;
+	ImGui::SetWindowFocus(SaveLoadWindowName);
+}
+
+void UImGuiSystem::ReturnToMenu() {
+	// Unsaved changes are lost, like Exit
+	if (UProjectSystem* Projects = GetProjectSystem()) {
+		Projects->ReturnToMenu();
+	}
+}
+
+void UImGuiSystem::SaveOrAskForName(ULayoutEditorSystem& Layout) {
+	if (FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer)).IsEmpty()) {
+		OpenSaveLoadWindow();
+	} else {
+		SaveLayout(Layout);
+	}
 }
 
 void UImGuiSystem::BuildDefaultDockLayout(ImGuiID DockspaceId) {
@@ -454,19 +681,26 @@ void UImGuiSystem::BuildDefaultDockLayout(ImGuiID DockspaceId) {
 	ImGui::DockBuilderAddNode(DockspaceId, ImGuiDockNodeFlags_DockSpace);
 	ImGui::DockBuilderSetNodeSize(DockspaceId, MainViewport->WorkSize);
 
-	// Panel column on the right (split into top and bottom); the rest of the screen is the 3D view
+	// Panel column on the right, full height, and the Simulation bar under the 3D view; the rest is the 3D view
 	ImGuiID Middle = DockspaceId;
-	ImGuiID Right = ImGui::DockBuilderSplitNode(Middle, ImGuiDir_Right, 0.2f, nullptr, &Middle);
-	const ImGuiID RightBottom = ImGui::DockBuilderSplitNode(Right, ImGuiDir_Down, 0.42f, nullptr, &Right);
+	const ImGuiID Right = ImGui::DockBuilderSplitNode(Middle, ImGuiDir_Right, 0.25f, nullptr, &Middle);
+	const ImGuiID Bottom = ImGui::DockBuilderSplitNode(Middle, ImGuiDir_Down, 0.1f, nullptr, &Middle);
+
+	// Just tall enough for the Run Simulation button in its rounded frame (padding of the bar, then of the frame).
+	// It has no tab and stays docked: DrawSimulationBar sets that on its window every frame.
+	const float BarHeight = ImGui::GetFrameHeight() + 4.f * ImGui::GetStyle().WindowPadding.y;
+	ImGui::DockBuilderSetNodeSize(Bottom, ImVec2(ImGui::DockBuilderGetNode(Middle)->Size.x, BarHeight));
 
 	// Docking order is the tab order
-	ImGui::DockBuilderDockWindow(AgentsWindowName, Right);
+	ImGui::DockBuilderDockWindow(PlaceEditWindowName, Right);
+	ImGui::DockBuilderDockWindow(CrowdSettingsWindowName, Right);
 	ImGui::DockBuilderDockWindow(ObjectsWindowName, Right);
-	ImGui::DockBuilderDockWindow(LayoutsWindowName, RightBottom);
-	ImGui::DockBuilderDockWindow(PlaceWindowName, RightBottom);
+	ImGui::DockBuilderDockWindow(SimulationWindowName, Bottom);
 	ImGui::DockBuilderFinish(DockspaceId);
 
-	// Performance in the top-left corner of the 3D view
+	bFocusPlaceEditWindow = true;
+
+	// Performance (when shown from the View menu) in the top-left corner of the 3D view
 	bPlacePerformanceWindow = true;
 }
 
@@ -539,7 +773,7 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 
 		if (bHit && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 			// Put the gizmo straight onto the new object so it can be moved right away
-			SelectWithGizmo(Layout.SpawnObject(PlacingTypeIndex, Location, PlacementYaw));
+			SelectWithGizmo(Layout.SpawnObject(PlacingTypeIndex, Location, 0.f, GetPlacementSizeMultiplier(Layout)));
 		}
 	} else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 		// Clicking the gizmo starts a drag and keeps the selection, so a whole multi-selection can be moved without Ctrl.
@@ -593,110 +827,345 @@ bool UImGuiSystem::IsGizmoClick() {
 	return IsMouseOverGizmo(GetEditorPawn(GetWorld()));
 }
 
-void UImGuiSystem::DrawPlaceWindow(ULayoutEditorSystem& Layout) {
-	if (!bShowPlaceWindow) {
+void UImGuiSystem::DrawPlaceEditWindow(ULayoutEditorSystem& Layout) {
+	if (!bShowPlaceEditWindow) {
 		return;
 	}
-	if (!ImGui::Begin(PlaceWindowName, &bShowPlaceWindow)) {
+	if (bFocusPlaceEditWindow) {
+		ImGui::SetNextWindowFocus();	// Its tab is the open one in the right-hand panel
+		bFocusPlaceEditWindow = false;
+	}
+	if (!ImGui::Begin(PlaceEditWindowName, &bShowPlaceEditWindow)) {
 		ImGui::End();
 		return;
 	}
 
-	// Palette: pick a type, then left-click in the world to place it
+	DrawBlockPalette(Layout);
+	DrawSelectedBlockSection(Layout);
+	// Deleted once the panel is drawn: deleting removes the point from the layout's list, which the sections still read
+	AActor* PointToDelete = DrawCrowdPointsSection(Layout);
+
+	ImGui::End();
+
+	if (PointToDelete) {
+		DeleteWithGizmo(Layout, PointToDelete);
+	}
+}
+
+void UImGuiSystem::DrawBlockPalette(ULayoutEditorSystem& Layout) {
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 	UModelImportSubsystem* ModelImport = GetWorld()->GetSubsystem<UModelImportSubsystem>();
-	const ImGuiStyle& Style = ImGui::GetStyle();
+
+	// Block tiles: pick a type, then left-click in the world to place it
+	ImGuiTheme::Heading("Blocks & Environment");
 	const float RightEdge = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-	bool bFirstButton = true;
+	bool bFirstTile = true;
 	for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
-		// Level objects were already in the map; they can't be placed. Removed imported models are gone.
-		if (Types[TypeIndex].bLevelObject || Types[TypeIndex].bRemoved) {
+		// Level objects were already in the map and removed imported models are gone; crowd points have their own buttons
+		const FLayoutObjectType& Type = Types[TypeIndex];
+		if (!Layout.IsPlaceableType(TypeIndex) || Layout.IsWaypointType(TypeIndex) || Layout.IsSpawnerType(TypeIndex)) {
 			continue;
 		}
 
-		// Buttons go side by side, wrapping onto the next line when one (and an imported model's "x") wouldn't fit the panel's width
-		const FTCHARToUTF8 Label(*Types[TypeIndex].Name);
-		const bool bRemovable = ModelImport && ModelImport->IsImportedType(TypeIndex);
-		float ButtonWidth = ImGui::CalcTextSize(Label.Get()).x + Style.FramePadding.x * 2.f;
-		if (bRemovable) {
-			ButtonWidth += Style.ItemSpacing.x + ImGui::GetFrameHeight();
-		}
-		if (!bFirstButton && ImGui::GetItemRectMax().x + Style.ItemSpacing.x + ButtonWidth <= RightEdge) {
+		// Tiles go side by side, wrapping onto the next line when one wouldn't fit the panel's width
+		if (!bFirstTile && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + BlockTileSize <= RightEdge) {
 			ImGui::SameLine();
 		}
-		bFirstButton = false;
+		bFirstTile = false;
 
-		ImGui::PushID(TypeIndex);
+		const bool bImported = ModelImport && ModelImport->IsImportedType(TypeIndex);
 		const bool bActive = (PlacingTypeIndex == TypeIndex);
-		if (bActive) {
-			ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-		}
-
-		if (ImGui::Button(Label.Get())) {
+		ImGui::PushID(TypeIndex);
+		if (ImGuiTheme::IconTile(GetTypeIcon(Layout, TypeIndex, bImported), bActive, BlockTileSize)) {
 			// Clicking the active type again stops placing
-			PlacingTypeIndex = bActive ? INDEX_NONE : TypeIndex;
+			StartPlacing(Layout, bActive ? INDEX_NONE : TypeIndex);
 		}
+		ImGui::SetItemTooltip(bImported ? "%s\nRight-click to remove this model" : "%s", TCHAR_TO_UTF8(*Type.Name));
 
-		if (bActive) {
-			ImGui::PopStyleColor();
+		// Imported models can be removed (right-click, then it asks first). The popup is opened outside the context
+		// menu so it has the same ID as DrawRemoveModelPopup.
+		bool bAskRemove = false;
+		if (bImported && ImGui::BeginPopupContextItem("##ModelMenu")) {
+			bAskRemove = ImGui::MenuItem("Remove model...");
+			ImGui::EndPopup();
 		}
-
-		// Imported models can be removed (asks first, see below)
-		if (bRemovable) {
-			ImGui::SameLine();
-			if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0.f))) {
-				RemovingTypeIndex = TypeIndex;
-				ImGui::OpenPopup("Remove model?");
-			}
-			ImGui::SetItemTooltip("Remove %s", Label.Get());
+		if (bAskRemove) {
+			RemovingTypeIndex = TypeIndex;
+			ImGui::OpenPopup("Remove model?");
 		}
-
-		// Inside the ID scope so OpenPopup above finds it
-		if (bRemovable && RemovingTypeIndex == TypeIndex) {
+		if (bImported && RemovingTypeIndex == TypeIndex) {
 			DrawRemoveModelPopup(Layout, *ModelImport);
 		}
 		ImGui::PopID();
 	}
 
-	ImGui::SliderFloat("Rotation", &PlacementYaw, 0.f, 360.f, "%.0f deg");
+	// Size of the blocks about to be placed (only blocks made from a mesh can be sized)
+	ImGui::BeginDisabled(!Layout.IsMeshType(PlacingTypeIndex));
+	float PlacementValues[3] = { float(PlacementSize.Y), float(PlacementSize.X), float(PlacementSize.Z) };
+	bool bPlacementEditFinished = false;
+	if (ImGuiTheme::InputFloatRow("##PlacementSize", SizeLabels, PlacementValues, true, bPlacementEditFinished)) {
+		PlacementSize = FVector(PlacementValues[1], PlacementValues[0], PlacementValues[2]).ComponentMax(FVector(ULayoutEditorSystem::MinBlockSize));
+	}
+	ImGui::EndDisabled();
 
 	if (Types.IsValidIndex(PlacingTypeIndex)) {
-		ImGui::TextColored(WarningColor, "Placing %s: left-click in the world", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
-		if (ImGui::Button("Stop placing")) {
-			PlacingTypeIndex = INDEX_NONE;
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextColored(ImGuiTheme::WarningColor, "Placing %s: left-click in the world", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
+		ImGui::SameLine();
+		if (ImGui::Button("Stop")) {
+			StartPlacing(Layout, INDEX_NONE);
 		}
 	} else {
-		ImGui::TextDisabled("Pick a type, then left-click in the world");
+		ImGui::TextDisabled("Pick a block, then left-click in the world");
 	}
 
-	if (Layout.GetWaypointCount() == 0) {
-		ImGui::TextColored(WarningColor, "No waypoints: agents have nowhere to walk");
-	}
-
-	// Imported models become new buttons above (and placing starts, see HandleModelImported).
+	// Imported models become new tiles above (and placing starts, see HandleModelImported).
 	// They are kept in Saved/ImportedModels and are there again on the next start.
 	if (ModelImport) {
-		ImGui::Separator();
-		if (ImGui::Button("Import model...")) {
+		if (ImGui::Button(ICON_FA_FILE_IMPORT "  Import model...")) {
 			FString Path;
 			if (ModelImport->OpenFileDialog(Path)) {
 				ModelImport->ImportModel(Path);
 			}
 		}
 		ImGui::SameLine();
+		ImGui::TextDisabled("(?)");
 		// Not onto an ImGui window: ImGui takes the mouse there, so the drop doesn't reach the game
-		ImGui::TextDisabled("or drag a .gltf/.glb onto the world view");
+		ImGui::SetItemTooltip("A .gltf or .glb file. You can also drag one onto the 3D view.");
 
 		if (!ModelImport->GetLastMessage().IsEmpty()) {
 			// Wrapped: messages about several files or the cache can be longer than the panel is wide
-			const ImVec4 Color = ModelImport->IsLastMessageError() ? ImVec4(1.f, 0.4f, 0.4f, 1.f) : ImVec4(0.4f, 1.f, 0.4f, 1.f);
-			ImGui::PushStyleColor(ImGuiCol_Text, Color);
+			ImGui::PushStyleColor(ImGuiCol_Text, ModelImport->IsLastMessageError() ? ImGuiTheme::FailureColor : ImGuiTheme::SuccessColor);
 			ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*ModelImport->GetLastMessage()));
 			ImGui::PopStyleColor();
 		}
 	}
+}
 
-	ImGui::End();
+void UImGuiSystem::DrawSelectedBlockSection(const ULayoutEditorSystem& Layout) {
+	// Anything selected that isn't a crowd point (those are edited under Crowd Points)
+	AActor* Selected = GetPrimarySelection();
+	const int32 SelectedIndex = Layout.FindObject(Selected);
+	const int32 SelectedType = (SelectedIndex != INDEX_NONE) ? Layout.GetObjects()[SelectedIndex].TypeIndex : INDEX_NONE;
+	const bool bBlock = SelectedIndex != INDEX_NONE && !Layout.IsWaypointType(SelectedType) && !Layout.IsSpawnerType(SelectedType);
+	AActor* Block = bBlock ? Selected : nullptr;
+
+	ImGui::Spacing();
+	ImGuiTheme::Heading("Edit Selected Block");
+	DrawSelectionName(Layout, Block, "Click a block in the world to edit it");
+	ImGui::PushID("Block");
+	DrawTransformEditor(Block);
+	// Size and gate settings for one object only: they change only the gizmo's object, not the rest of a multi-selection
+	if (SelectedActors.Num() == 1) {
+		if (AStaticMeshActor* MeshBlock = Cast<AStaticMeshActor>(Block)) {
+			DrawBlockSizeEditor(*MeshBlock);
+		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Block)) {
+			DrawSelectedGateSettings(*Gate);
+		}
+	}
+	ImGui::PopID();
+}
+
+AActor* UImGuiSystem::DrawCrowdPointsSection(ULayoutEditorSystem& Layout) {
+	// Crowd points: start points are spawners, end points are waypoints
+	ImGui::Spacing();
+	ImGuiTheme::Heading("Crowd Points");
+	const int32 StartPointType = Layout.GetSpawnerType();
+	const int32 EndPointType = Layout.GetWaypointType();
+	const ImVec2 PointButtonSize((ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f, 38.f);
+	ImGui::BeginDisabled(StartPointType == INDEX_NONE);
+	if (ImGuiTheme::PinButton("##AddStartPoint", "Add Start Point", ImGuiTheme::StartPointColor, PointButtonSize, PlacingTypeIndex == StartPointType)) {
+		StartPlacing(Layout, PlacingTypeIndex == StartPointType ? INDEX_NONE : StartPointType);
+	}
+	ImGui::SetItemTooltip("Places a spawner: its agents start there.\nClick, then left-click in the world.");
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	ImGui::BeginDisabled(EndPointType == INDEX_NONE);
+	if (ImGuiTheme::PinButton("##AddEndPoint", "Add End Point", ImGuiTheme::EndPointColor, PointButtonSize, PlacingTypeIndex == EndPointType)) {
+		StartPlacing(Layout, PlacingTypeIndex == EndPointType ? INDEX_NONE : EndPointType);
+	}
+	ImGui::SetItemTooltip("Places a waypoint: spawner steps send agents to it.\nClick, then left-click in the world.");
+	ImGui::EndDisabled();
+
+	AActor* PointToDelete = DrawCrowdPointList(Layout);
+	if (Layout.GetWaypointCount() == 0) {
+		ImGui::TextColored(ImGuiTheme::WarningColor, "No end points: agents have nowhere to walk");
+	}
+
+	AActor* Selected = GetPrimarySelection();
+	const int32 SelectedIndex = Layout.FindObject(Selected);
+	const int32 SelectedType = (SelectedIndex != INDEX_NONE) ? Layout.GetObjects()[SelectedIndex].TypeIndex : INDEX_NONE;
+	AActor* Point = (Layout.IsWaypointType(SelectedType) || Layout.IsSpawnerType(SelectedType)) ? Selected : nullptr;
+
+	ImGui::Spacing();
+	ImGuiTheme::Heading("Edit Selected Point");
+	DrawSelectionName(Layout, Point, "Click a point in the list or the world to edit it");
+	ImGui::PushID("Point");
+	DrawTransformEditor(Point);
+	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Point); Spawner && SelectedActors.Num() == 1) {
+		DrawSelectedSpawnerSettings(Layout, *Spawner);
+	}
+	ImGui::PopID();
+	return PointToDelete;
+}
+
+void UImGuiSystem::DrawSelectionName(const ULayoutEditorSystem& Layout, const AActor* Actor, const char* NothingSelectedHint) const {
+	const int32 Index = Layout.FindObject(Actor);
+	if (Index == INDEX_NONE) {
+		ImGui::TextDisabled("%s", NothingSelectedHint);
+		return;
+	}
+	const FTCHARToUTF8 Name(*Layout.GetObjectName(Layout.GetObjects()[Index]));
+	if (SelectedActors.Num() > 1) {
+		ImGui::TextDisabled("%s (and %d more selected, moved together)", Name.Get(), SelectedActors.Num() - 1);
+	} else {
+		ImGui::TextDisabled("%s", Name.Get());
+	}
+}
+
+AActor* UImGuiSystem::DrawCrowdPointList(const ULayoutEditorSystem& Layout) {
+	const TArray<FLayoutObject>& Objects = Layout.GetObjects();
+	AActor* ActorToDelete = nullptr;
+
+	// The box grows with the list up to about 12 rows, then scrolls
+	ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGuiTheme::ListBackgroundColor);
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.f, 10.f));
+	ImGui::SetNextWindowSizeConstraints(ImVec2(0.f, 0.f), ImVec2(FLT_MAX, 12.f * ImGui::GetFrameHeightWithSpacing()));
+	const bool bListVisible = ImGui::BeginChild("CrowdPoints", ImVec2(0.f, 0.f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+	ImGui::PopStyleVar();
+	ImGui::PopStyleColor();
+
+	if (bListVisible) {
+		const float RowHeight = ImGui::GetFrameHeight();
+		const float Spacing = ImGui::GetStyle().ItemSpacing.x;
+		ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.f, 0.5f));
+
+		for (int32 Group = 0; Group < 2; ++Group) {
+			const bool bStartPoints = (Group == 0);
+			auto IsInGroup = [&Layout, bStartPoints](const FLayoutObject& Object) {
+				return bStartPoints ? Layout.IsSpawnerType(Object.TypeIndex) : Layout.IsWaypointType(Object.TypeIndex);
+			};
+
+			if (!bStartPoints) {
+				ImGui::Separator();
+			}
+			const int32 Count = Algo::CountIf(Objects, IsInGroup);
+			ImGui::Text("%s (%d)", bStartPoints ? "Start Points" : "End Points", Count);
+			if (Count == 0) {
+				ImGui::TextDisabled(bStartPoints ? "None yet: click Add Start Point" : "None yet: click Add End Point");
+				continue;
+			}
+
+			for (int32 Row = 0; Row < Objects.Num(); ++Row) {
+				const FLayoutObject& Object = Objects[Row];
+				if (!IsInGroup(Object)) {
+					continue;
+				}
+				AActor* Actor = Object.Actor;
+				ImGui::PushID(Row);
+
+				// Name with a pin before it; clicking it selects the point
+				ImGui::AlignTextToFramePadding();
+				ImGui::TextUnformatted(ICON_FA_LOCATION_DOT);
+				ImGui::SameLine();
+				const float NameWidth = ImGui::GetContentRegionAvail().x - 2.f * (RowHeight + Spacing);
+				if (ImGui::Selectable(TCHAR_TO_UTF8(*Layout.GetObjectName(Object)), IsSelected(Actor), ImGuiSelectableFlags_None, ImVec2(NameWidth, RowHeight))) {
+					SelectFromList(Actor);
+				}
+
+				ImGui::SameLine();
+				if (ImGuiTheme::SmallIconButton(ICON_FA_PEN_TO_SQUARE)) {
+					SelectWithGizmo(Actor);
+				}
+				ImGui::SetItemTooltip("Edit: select it, then move it with the gizmo or the boxes below");
+
+				ImGui::SameLine();
+				if (ImGuiTheme::SmallIconButton(ICON_FA_TRASH_CAN)) {
+					ActorToDelete = Actor;
+				}
+				ImGui::SetItemTooltip("Delete");
+
+				ImGui::PopID();
+			}
+		}
+
+		ImGui::PopStyleVar();
+	}
+	ImGui::EndChild();
+	return ActorToDelete;
+}
+
+void UImGuiSystem::DrawTransformEditor(AActor* Actor) {
+	const FVector Location = Actor ? Actor->GetActorLocation() / 100.0 : FVector::ZeroVector;
+	const FRotator Rotation = Actor ? Actor->GetActorRotation() : FRotator::ZeroRotator;
+	float LocationValues[3] = { float(Location.X), float(Location.Y), float(Location.Z) };
+	float RotationValues[3] = { float(Rotation.Roll), float(Rotation.Pitch), float(Rotation.Yaw) };
+	bool bLocationEditFinished = false;
+	bool bRotationEditFinished = false;
+
+	// The boxes' IDs include the object: a box being typed into when another object is clicked in the world would
+	// otherwise write its text into the newly selected one
+	ImGui::PushID(Actor);
+	ImGui::BeginDisabled(Actor == nullptr);
+	ImGui::TextUnformatted("Position (m)");
+	ImGuiTheme::InputFloatRow("##Position", AxisLabels, LocationValues, false, bLocationEditFinished);
+	ImGui::TextUnformatted("Rotation");
+	ImGuiTheme::InputFloatRow("##Rotation", AxisLabels, RotationValues, false, bRotationEditFinished);
+	ImGui::EndDisabled();
+	ImGui::PopID();
+
+	// Applied when the box is left (or Enter), not on every key: typing 120 would move it to 1, then 12, then 120 m
+	if (!Actor) {
+		return;
+	}
+	if (bLocationEditFinished) {
+		Actor->SetActorLocation(FVector(LocationValues[0], LocationValues[1], LocationValues[2]) * 100.0);
+	}
+	if (bRotationEditFinished) {
+		// Pitch beyond +-90 reads back as another rotation (yaw and roll turned round), so keep it in range
+		Actor->SetActorRotation(FRotator(FMath::Clamp(RotationValues[1], -90.f, 90.f), RotationValues[2], RotationValues[0]));
+	}
+	if (bLocationEditFinished || bRotationEditFinished) {
+		MoveGizmoTo(Actor);
+	}
+}
+
+void UImGuiSystem::DrawBlockSizeEditor(AStaticMeshActor& Block) {
+	// Shown as the size seen in the world, in metres: width is Y, length X, height Z
+	const FVector SizeMetres = ULayoutEditorSystem::GetBlockSize(Block);
+	float Values[3] = { float(SizeMetres.Y), float(SizeMetres.X), float(SizeMetres.Z) };
+	bool bEditFinished = false;
+	ImGui::PushID(&Block);	// See DrawTransformEditor
+	ImGuiTheme::InputFloatRow("##BlockSize", SizeLabels, Values, true, bEditFinished);
+	ImGui::PopID();
+	if (bEditFinished) {
+		ULayoutEditorSystem::SetBlockSize(Block, FVector(Values[1], Values[0], Values[2]));
+		MoveGizmoTo(&Block);
+	}
+}
+
+void UImGuiSystem::StartPlacing(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
+	PlacingTypeIndex = TypeIndex;
+	// New blocks start at the type's own size; Width / Length / Height change it
+	if (Layout.IsMeshType(TypeIndex)) {
+		PlacementSize = Layout.GetDefaultSize(TypeIndex);
+	}
+}
+
+FVector UImGuiSystem::GetPlacementSizeMultiplier(const ULayoutEditorSystem& Layout) const {
+	if (!Layout.IsMeshType(PlacingTypeIndex)) {
+		return FVector::OneVector;
+	}
+	return PlacementSize / Layout.GetDefaultSize(PlacingTypeIndex).ComponentMax(FVector(UE_KINDA_SMALL_NUMBER));
+}
+
+void UImGuiSystem::SelectFromList(AActor* Actor) {
+	// Ctrl+click adds or removes it, a plain click selects only it
+	if (IsCtrlDown()) {
+		ToggleSelectWithGizmo(Actor);
+	} else {
+		SelectWithGizmo(Actor);
+	}
 }
 
 void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
@@ -732,16 +1201,7 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 
 	ImGui::SameLine();
 	ImGui::TextDisabled("(?)");
-	ImGui::SetItemTooltip("Click an object in the world or in this list to select it.\nCtrl+click (in the world or the list) to select several.\nThe Delete key removes the selected objects.");
-
-	// A gate's or spawner's settings are only shown when it is the only object selected
-	if (SelectedActors.Num() == 1) {
-		if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(GetPrimarySelection())) {
-			DrawSelectedGateSettings(*Gate);
-		} else if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(GetPrimarySelection())) {
-			DrawSelectedSpawnerSettings(Layout, *Spawner);
-		}
-	}
+	ImGui::SetItemTooltip("Click an object in the world or in this list to select it.\nCtrl+click (in the world or the list) to select several.\nThe Delete key removes the selected objects.\nThe selected object is edited in the Place / Edit panel.");
 
 	// The table fills the rest of the panel, so it grows when the panel is made taller
 	const float TableHeight = FMath::Max(ImGui::GetContentRegionAvail().y, 5.f * ImGui::GetTextLineHeightWithSpacing());
@@ -765,11 +1225,7 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 
 				ImGui::TableNextColumn();
 				if (ImGui::Selectable(TCHAR_TO_UTF8(*Layout.GetObjectName(Object)), IsSelected(Actor), ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
-					if (IsCtrlDown()) {
-						ToggleSelectWithGizmo(Actor);
-					} else {
-						SelectWithGizmo(Actor);
-					}
+					SelectFromList(Actor);
 				}
 
 				ImGui::TableNextColumn();
@@ -804,7 +1260,7 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 }
 
 void UImGuiSystem::DrawSelectedGateSettings(AThroughputTrigger& Gate) {
-	ImGui::SeparatorText("Throughput gate");
+	ImGuiTheme::SeparatorHeading("Throughput gate");
 
 	ImGui::Text("%d people  (%.1f per min)", Gate.GetCount(), Gate.GetFlowRate());
 	ImGui::SameLine();
@@ -839,7 +1295,7 @@ void UImGuiSystem::DrawSelectedGateSettings(AThroughputTrigger& Gate) {
 }
 
 void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner) {
-	ImGui::SeparatorText("Spawner");
+	ImGuiTheme::SeparatorHeading("Spawner");
 
 	ImGui::Text("%s: %d agents", TCHAR_TO_UTF8(*Spawner.GetWaypointName()), Spawner.GetAgentCount());
 	ImGui::SetItemTooltip("Steps of other spawners can send their agents here, by this name.");
@@ -886,7 +1342,7 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 	}
 
 	if (Steps.IsEmpty()) {
-		ImGui::TextColored(WarningColor, "No steps: it spawns no agents");
+		ImGui::TextColored(ImGuiTheme::WarningColor, "No steps: it spawns no agents");
 	} else if (!Steps.Last().IsStep<FControllerEndFragment>()) {
 		ImGui::TextDisabled("Agents despawn after the last step");
 	}
@@ -945,32 +1401,91 @@ void UImGuiSystem::DrawExitPopup() {
 	}
 }
 
-void UImGuiSystem::DrawPlayPauseButton() {
+void UImGuiSystem::DrawProjectPopups() {
+	UProjectSystem* Projects = GetProjectSystem();
+	if (!Projects) {
+		return;
+	}
+
+	// File > New Project...: a name for it (a free one to start with), then it opens on the empty station level
+	if (bOpenNewProjectPopup) {
+		FCStringAnsi::Strncpy(NewProjectNameBuffer, TCHAR_TO_UTF8(*Projects->MakeUniqueProjectName()), UE_ARRAY_COUNT(NewProjectNameBuffer));
+		bNewProjectFailed = false;
+		ImGui::OpenPopup(NewProjectPopupName);
+		bOpenNewProjectPopup = false;
+	}
+	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	if (ImGui::BeginPopupModal(NewProjectPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::TextUnformatted("A new project on the empty station level.\nUnsaved changes to this layout will be lost.");
+		ImGui::InputText("Name", NewProjectNameBuffer, UE_ARRAY_COUNT(NewProjectNameBuffer));
+		if (ImGuiTheme::AccentButton("Create")) {
+			// Opens the new project's level, which ends this world
+			bNewProjectFailed = !Projects->CreateProject(UTF8_TO_TCHAR(NewProjectNameBuffer));
+			if (!bNewProjectFailed) {
+				ImGui::CloseCurrentPopup();
+			}
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Cancel")) {
+			ImGui::CloseCurrentPopup();
+		}
+		if (bNewProjectFailed) {
+			ImGui::TextColored(ImGuiTheme::FailureColor, "Pick another name: this one is empty or already taken");
+		}
+		ImGui::EndPopup();
+	}
+
+	// File > Open Recent
+	if (bAskOpenProject) {
+		ImGui::OpenPopup(ConfirmOpenProjectPopupName);
+		bAskOpenProject = false;
+	}
+	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	if (ImGui::BeginPopupModal(ConfirmOpenProjectPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::Text("Open \"%s\"?\nUnsaved changes to this layout will be lost.", TCHAR_TO_UTF8(*ProjectToOpen));
+		if (ImGuiTheme::AccentButton("Open")) {
+			ImGui::CloseCurrentPopup();
+			Projects->OpenProject(ProjectToOpen);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Cancel")) {
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
+}
+
+void UImGuiSystem::DrawSimulationBar() {
 	UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>();
 	if (!Simulation) {
 		return;
 	}
 
-	// Pausing freezes the whole game world; the camera, gizmo and layout editing keep working
-	const bool bPaused = Simulation->IsPaused();
-	const ImVec4 ButtonColor = bPaused ? ImVec4(0.15f, 0.5f, 0.2f, 1.f) : ImVec4(0.6f, 0.45f, 0.1f, 1.f);
-	if (ColoredButton(bPaused ? "Play" : "Pause", ButtonColor, ImVec2(60.f, 0.f))) {
-		Simulation->SetPaused(!bPaused);
+	// Always shown (no close button); docked under the 3D view by BuildDefaultDockLayout
+	constexpr ImGuiWindowFlags BarFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoCollapse;
+	ImGuiWindowClass BarClass;
+	BarClass.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoTabBar | ImGuiDockNodeFlags_NoUndocking;
+	ImGui::SetNextWindowClass(&BarClass);
+	if (ImGui::Begin(SimulationWindowName, nullptr, BarFlags)) {
+		// Rounded frame around the button, as docked windows themselves are square
+		if (ImGui::BeginChild("##SimulationFrame", ImVec2(0.f, 0.f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) {
+			// Pausing freezes the whole game world; the camera, gizmo and layout editing keep working
+			const bool bPaused = Simulation->IsPaused();
+			if (ImGuiTheme::AccentButton(bPaused ? ICON_FA_PLAY "  Run Simulation" : ICON_FA_PAUSE "  Pause Simulation")) {
+				Simulation->SetPaused(!bPaused);
+			}
+		}
+		ImGui::EndChild();
 	}
-
-	if (bPaused) {
-		ImGui::TextColored(WarningColor, "Paused");
-	} else {
-		ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.f), "Running");
-	}
+	ImGui::End();
 }
 
-void UImGuiSystem::DrawAgentSettingsWindow() {
+void UImGuiSystem::DrawCrowdSettingsWindow() {
 	UCrowdSettingsSubsystem* SettingsSubsystem = GetWorld()->GetSubsystem<UCrowdSettingsSubsystem>();
-	if (!SettingsSubsystem || !bShowAgentsWindow) {
+	if (!SettingsSubsystem || !bShowCrowdSettingsWindow) {
 		return;
 	}
-	if (!ImGui::Begin(AgentsWindowName, &bShowAgentsWindow)) {
+	if (!ImGui::Begin(CrowdSettingsWindowName, &bShowCrowdSettingsWindow)) {
 		ImGui::End();
 		return;
 	}
@@ -1176,7 +1691,7 @@ void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) con
 		const char* NameText = reinterpret_cast<const char*>(Name.Get());
 		const ImVec2 TextSize = ImGui::CalcTextSize(NameText);
 		const ImVec2 TextPos((ScreenBox.Min.X + ScreenBox.Max.X - TextSize.x) * 0.5f, ScreenBox.Min.Y - TextSize.y - 2.f);
-		DrawList->AddText(TextPos, HighlightColor, NameText);
+		DrawList->AddText(TextPos, ImGuiTheme::HighlightColor, NameText);
 	}
 }
 
@@ -1338,8 +1853,10 @@ void UImGuiSystem::HideGizmoIf(TFunctionRef<bool(const AActor* GizmoTarget)> Sho
 }
 
 void UImGuiSystem::HandleModelImported(int32 TypeIndex) {
-	// A model imported from the button or by drag-and-drop is ready to place straight away
-	PlacingTypeIndex = TypeIndex;
+	// A model imported from the button or by drag-and-drop is ready to place straight away, at its own size
+	if (const ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
+		StartPlacing(*Layout, TypeIndex);
+	}
 }
 
 void UImGuiSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
@@ -1442,7 +1959,7 @@ void UImGuiSystem::DrawThroughputSection(const ULayoutEditorSystem& Layout) {
 
 	// The plane is centred on the gate, so scaling its height with the gizmo lifts its bottom edge off the floor
 	for (const FString* Name : RaisedGates) {
-		ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "%s: bottom is off the floor, it may miss agents.\nMove it down or make it taller.", TCHAR_TO_UTF8(**Name));
+		ImGui::TextColored(ImGuiTheme::WarningColor, "%s: bottom is off the floor, it may miss agents.\nMove it down or make it taller.", TCHAR_TO_UTF8(**Name));
 	}
 
 	if (ImGui::Button("Reset counts")) {
@@ -1456,14 +1973,18 @@ void UImGuiSystem::DrawThroughputSection(const ULayoutEditorSystem& Layout) {
 void UImGuiSystem::SaveLayout(ULayoutEditorSystem& Layout) {
 	const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
 	bSaveLoadFailed = !FLayoutSaveLoad::Save(Layout, LayoutName, SaveLoadMessage);
+	SaveLoadMessageTime = FPlatformTime::Seconds();
 	bSavedLayoutsDirty = true;
 }
 
-void UImGuiSystem::DrawLayoutsWindow(ULayoutEditorSystem& Layout) {
-	if (!bShowLayoutsWindow) {
+void UImGuiSystem::DrawSaveLoadWindow(ULayoutEditorSystem& Layout) {
+	if (!bShowSaveLoadWindow) {
 		return;
 	}
-	if (!ImGui::Begin(LayoutsWindowName, &bShowLayoutsWindow)) {
+	// A floating dialog in the middle of the screen, opened by Save (when there's no name yet) or Load in the top bar
+	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	ImGui::SetNextWindowSize(ImVec2(400.f, 0.f), ImGuiCond_Appearing);
+	if (!ImGui::Begin(SaveLoadWindowName, &bShowSaveLoadWindow, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse)) {
 		ImGui::End();
 		return;
 	}
@@ -1497,6 +2018,7 @@ void UImGuiSystem::DrawLayoutsWindow(ULayoutEditorSystem& Layout) {
 		HideGizmoIfOnPlacedObject(Layout);
 		SelectedActors.Reset();
 		bSaveLoadFailed = !FLayoutSaveLoad::Load(Layout, LayoutName, SaveLoadMessage);
+		SaveLoadMessageTime = FPlatformTime::Seconds();
 	}
 	ImGui::EndDisabled();
 
@@ -1517,7 +2039,7 @@ void UImGuiSystem::DrawLayoutsWindow(ULayoutEditorSystem& Layout) {
 
 	// Green when it worked, red when it failed
 	if (!SaveLoadMessage.IsEmpty()) {
-		const ImVec4 MessageColor = bSaveLoadFailed ? ImVec4(1.f, 0.4f, 0.4f, 1.f) : ImVec4(0.5f, 1.f, 0.5f, 1.f);
+		const ImVec4 MessageColor = bSaveLoadFailed ? ImGuiTheme::FailureColor : ImGuiTheme::SuccessColor;
 		ImGui::PushStyleColor(ImGuiCol_Text, MessageColor);
 		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*SaveLoadMessage));
 		ImGui::PopStyleColor();

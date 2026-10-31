@@ -28,7 +28,7 @@ CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
 | **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdSpawnerMarker`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `Controller*Processor`, `Controller*Fragment` | Mass, NavigationSystem, AIModule, NavCorridor |
 | **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | Mass only |
 | **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | Mass, DeveloperSettings |
-| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem` | CrowdSim, ImGui, Json, JsonUtilities |
+| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h`, `Content/UI/Fonts`) | CrowdSim, ImGui, Json, JsonUtilities |
 | stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all of the above |
 
 Notes:
@@ -232,6 +232,7 @@ Rules:
     `/CrowdAnalytics/...`. Move assets with the editor open so it leaves redirectors behind, and re-check the
     cook. `CrowdCrushTests.cpp` (the "assets load" test) also lists these paths, so update it.
   - **Make the path a setting**, either a `UDeveloperSettings` property or a property on the actor.
+- **ImGui icon font**: `ImGuiTheme::GetIconFontPath` uses the project's `Content/UI/Fonts`, staged by `DirectoriesToAlwaysStageAsNonUFS`. If the font moves into LayoutEditor's `Content`, point it at `IPluginManager::Get().FindPlugin(...)->GetContentDir()` and stage that folder. `ImGuiTheme`'s free functions and `extern` colours need `LAYOUTEDITOR_API` for the `Gam300` test to link.
 - **Cooking**: `/Game/Audio` is in `DirectoriesToAlwaysCook` for the audio's soft reference. If the sound moves
   into the plugin, add the plugin's content folder there instead.
 - **`ThroughputTrigger.h` has `friend struct FThroughputTriggerTestAccess`** for the tests. That still works
