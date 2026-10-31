@@ -31,6 +31,7 @@
 #include "ModelImportSubsystem.h"
 #include "ProjectSystem.h"
 #include "SpawnerWaypoint.h"
+#include "StationBrowserSubsystem.h"
 #include "ThirdParty/IconsFontAwesome6.h"
 #include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
@@ -74,6 +75,7 @@ namespace {
 	constexpr float BlockTileSize = 58.f;
 	constexpr double TopBarMessageSeconds = 4.0;
 	const char* const BackToMenuLabel = "Back to Menu";
+	const char* const BackToMapLabel = "Back to Map";
 	const char* const ExitLabel = "Exit";
 
 	const char* const AxisLabels[3] = { "X", "Y", "Z" };
@@ -420,6 +422,10 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	// The start menu is UMG; the editor is only for station levels
 	if (Cast<AMainMenuGameMode>(GetWorld()->GetAuthGameMode())) return;
 
+	// The station map (OSM) has no layout to edit
+	const UStationBrowserSubsystem* Browser = GetWorld()->GetSubsystem<UStationBrowserSubsystem>();
+	if (Browser && Browser->IsStationMap()) return;
+
 	// Checked after everything this frame that can move the gizmo (list clicks, Ctrl+click sync), see IsGizmoClick
 	ON_SCOPE_EXIT {
 		TrackGizmoTarget();
@@ -553,11 +559,24 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 			ImGui::TextColored(bSaveLoadFailed ? ImGuiTheme::FailureColor : ImGuiTheme::SuccessColor, "%s", TCHAR_TO_UTF8(*SaveLoadMessage));
 		}
 
-		// Back to Menu and Exit on the right
+		// Back to Map (only for a station opened from the OSM station map), Back to Menu and Exit on the right
+		UStationBrowserSubsystem* Browser = GetWorld()->GetSubsystem<UStationBrowserSubsystem>();
+		const bool bCanReturnToMap = Browser && Browser->CanReturnToMap();
 		const ImGuiStyle& Style = ImGui::GetStyle();
-		const float RightButtonsWidth = ImGui::CalcTextSize(BackToMenuLabel).x + ImGui::CalcTextSize(ExitLabel).x + Style.FramePadding.x * 4.f + Style.ItemSpacing.x;
+		float RightButtonsWidth = ImGui::CalcTextSize(BackToMenuLabel).x + ImGui::CalcTextSize(ExitLabel).x + Style.FramePadding.x * 4.f + Style.ItemSpacing.x;
+		if (bCanReturnToMap) {
+			RightButtonsWidth += ImGui::CalcTextSize(BackToMapLabel).x + Style.FramePadding.x * 2.f + Style.ItemSpacing.x;
+		}
 		ImGui::SameLine(ImGui::GetWindowWidth() - TopBarInset - RightButtonsWidth);
 		ImGui::SetCursorPosY(ButtonY);
+		if (bCanReturnToMap) {
+			// The subsystem asks first
+			if (ImGuiTheme::TextButton(BackToMapLabel)) {
+				Browser->RequestReturnToMap();
+			}
+			ImGui::SameLine();
+			ImGui::SetCursorPosY(ButtonY);
+		}
 		if (ImGuiTheme::TextButton(BackToMenuLabel)) {
 			ReturnToMenu();
 		}
@@ -642,6 +661,11 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	ImGui::Separator();
 	if (ImGui::MenuItem(ICON_FA_HOUSE "  Back to Menu")) {
 		ReturnToMenu();
+	}
+	// Only when this station was opened from the OSM station map; the subsystem asks first
+	UStationBrowserSubsystem* Browser = GetWorld()->GetSubsystem<UStationBrowserSubsystem>();
+	if (Browser && Browser->CanReturnToMap() && ImGui::MenuItem(ICON_FA_MAP "  Back to Map")) {
+		Browser->RequestReturnToMap();
 	}
 	if (ImGui::MenuItem(ICON_FA_POWER_OFF "  Exit")) {
 		bOpenExitPopup = true;

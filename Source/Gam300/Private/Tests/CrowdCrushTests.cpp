@@ -39,12 +39,16 @@
 #include "MassNavigationFragments.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
+#include "OsmMapActor.h"
+#include "ProceduralMeshComponent.h"
 #include "ProjectFiles.h"
 #include "Sound/SoundBase.h"
 #include "SpawnerWaypoint.h"
+#include "StationMapSettings.h"
 #include "Waypoint.h"
 #include "WaypointHandlerSubsystem.h"
 #include "ThroughputAgentProxy.h"
@@ -2495,6 +2499,117 @@ bool FCrowdCrushLayoutProjectFile::RunTest(const FString& Parameters) {
 	}
 	TestTrue(TEXT("Model folder is <file>_Models"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetModelDirectoryForFile(FilePath), Folder.Path / TEXT("Nested/Layout_Models")));
 	TestTrue(TEXT("Named layouts' model folder unchanged"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetModelDirectory(TEXT("x")), FLayoutSaveLoad::GetLayoutDirectory() / TEXT("x_Models")));
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Station map (OSM)
+// ---------------------------------------------------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStationMapGeo, "CrowdCrush.StationMap.GeoRoundTrip", CC_TEST_FLAGS)
+bool FCrowdCrushStationMapGeo::RunTest(const FString& Parameters) {
+	const AOsmMapActor* Map = GetDefault<AOsmMapActor>();
+
+	TestTrue(TEXT("The origin is at the actor"), Map->GeoToLocal(Map->OriginLat, Map->OriginLon).IsNearlyZero(0.01));
+
+	// 0.001° of latitude is about 110.5 m north (+X)
+	const FVector North = Map->GeoToLocal(Map->OriginLat + 0.001, Map->OriginLon);
+	TestNearlyEqual(TEXT("0.001 deg north is ~110.5 m along +X"), North.X, 11054.0, 1.0);
+	TestNearlyEqual(TEXT("North has no east component"), North.Y, 0.0, 0.01);
+	TestTrue(TEXT("East is +Y"), Map->GeoToLocal(Map->OriginLat, Map->OriginLon + 0.001).Y > 0.0);
+
+	double Lat = 0.0, Lon = 0.0;
+	Map->LocalToGeo(Map->GeoToLocal(1.41, 103.91), Lat, Lon);
+	TestNearlyEqual(TEXT("Latitude round trip"), Lat, 1.41, 1e-9);
+	TestNearlyEqual(TEXT("Longitude round trip"), Lon, 103.91, 1e-9);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStationMapPrism, "CrowdCrush.StationMap.ConcavePrism", CC_TEST_FLAGS)
+bool FCrowdCrushStationMapPrism::RunTest(const FString& Parameters) {
+	// An L-shaped footprint (concave), 30,000 cm² of roof
+	const TArray<FVector> Footprint = {
+		FVector(0, 0, 0), FVector(200, 0, 0), FVector(200, 100, 0), FVector(100, 100, 0), FVector(100, 200, 0), FVector(0, 200, 0)
+	};
+	FOsmMeshSection Section;
+	Section.AddPrism(Footprint, 0.0, 300.0);
+
+	// Walls: two triangles per edge on each side. Roof: N - 2 triangles, added last.
+	const int32 N = Footprint.Num();
+	TestEqual(TEXT("Triangle count"), Section.Triangles.Num() / 3, 4 * N + (N - 2));
+
+	double RoofArea = 0.0;
+	for (int32 Index = Section.Triangles.Num() - 3 * (N - 2); Index < Section.Triangles.Num(); Index += 3) {
+		const FVector& A = Section.Vertices[Section.Triangles[Index]];
+		const FVector& B = Section.Vertices[Section.Triangles[Index + 1]];
+		const FVector& C = Section.Vertices[Section.Triangles[Index + 2]];
+		TestNearlyEqual(TEXT("Roof is at the top"), A.Z, 300.0, 0.01);
+		RoofArea += FVector::CrossProduct(B - A, C - A).Size() * 0.5;
+	}
+	// Ear clipping that cut across the notch would cover more than the L
+	TestNearlyEqual(TEXT("Roof covers exactly the L"), RoofArea, 30000.0, 1.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStationMapDatabase, "CrowdCrush.StationMap.DatabaseFootprint", CC_TEST_FLAGS)
+bool FCrowdCrushStationMapDatabase::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	const AOsmMapActor* Map = TestWorld.World->SpawnActor<AOsmMapActor>();
+	if (!TestNotNull(TEXT("Map spawned"), Map)) return false;
+
+	TestTrue(TEXT("The database file exists (Content/OsmData)"), FPaths::FileExists(Map->GetDatabaseFullPath()));
+
+	// Punggol MRT, the shipped station. The map's default origin is the centre of its footprint.
+	TArray<FVector> Footprint;
+	if (!TestTrue(TEXT("Punggol MRT footprint is in the database"), Map->GetBuildingFootprint(35091648, Footprint))) return false;
+	TestTrue(TEXT("Footprint has at least 3 corners"), Footprint.Num() >= 3);
+	TestTrue(TEXT("Closing corner is dropped"), FVector::DistSquared2D(Footprint[0], Footprint.Last()) >= 1.0);
+	FVector Centre = FVector::ZeroVector;
+	for (const FVector& Point : Footprint) Centre += Point;
+	Centre /= Footprint.Num();
+	TestTrue(TEXT("Footprint is centred near the map origin (within 50 m)"), Centre.Size2D() < 5000.0);
+
+	TArray<FVector> Missing;
+	TestFalse(TEXT("A building that isn't in the database has no footprint"), Map->GetBuildingFootprint(1, Missing));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStationMapGround, "CrowdCrush.StationMap.GroundCoversData", CC_TEST_FLAGS)
+bool FCrowdCrushStationMapGround::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	const AOsmMapActor* Map = TestWorld.World->SpawnActor<AOsmMapActor>();
+	if (!TestNotNull(TEXT("Map spawned"), Map)) return false;
+
+	FBox Data;
+	if (!TestTrue(TEXT("The database's area is known once it's open"), Map->GetDataBounds(Data))) return false;
+	// The shipped Punggol sample reaches about 2.3 km north and 3.7 km east of the station
+	TestTrue(TEXT("The data reaches past 1.5 km from the station"), Data.Max.X > 150000.0 && Data.Max.Y > 150000.0);
+
+	// The actor sits at the origin, so the ground's world bounds are in actor space
+	const FBox Ground = Map->GroundMesh->Bounds.GetBox();
+	const double Margin = Map->GroundMarginM * 100.0 - 1.0;
+	TestTrue(TEXT("Ground reaches past the data on every side by the margin"),
+		Ground.Min.X <= Data.Min.X - Margin && Ground.Min.Y <= Data.Min.Y - Margin &&
+		Ground.Max.X >= Data.Max.X + Margin && Ground.Max.Y >= Data.Max.Y + Margin);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStationMapSettings, "CrowdCrush.StationMap.SettingsLevelsExist", CC_TEST_FLAGS)
+bool FCrowdCrushStationMapSettings::RunTest(const FString& Parameters) {
+	const UStationMapSettings* Settings = GetDefault<UStationMapSettings>();
+	auto LevelExists = [](const TSoftObjectPtr<UWorld>& Level) {
+		return !Level.IsNull() && FPackageName::DoesPackageExist(Level.ToSoftObjectPath().GetLongPackageName());
+	};
+
+	TestTrue(TEXT("The map level exists"), LevelExists(Settings->MapLevel));
+	TestTrue(TEXT("At least one station is listed"), Settings->Stations.Num() > 0);
+	for (const FStationMapEntry& Station : Settings->Stations) {
+		TestTrue(FString::Printf(TEXT("%s has an OSM building id"), *Station.StationName), Station.OsmBuildingId != 0);
+		// An empty level is allowed (shown grey); a set one must exist
+		if (!Station.Level.IsNull()) {
+			TestTrue(FString::Printf(TEXT("%s's level exists"), *Station.StationName), LevelExists(Station.Level));
+		}
+	}
 	return true;
 }
 

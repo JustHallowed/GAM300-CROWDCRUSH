@@ -1,15 +1,34 @@
 #include "MainMenuWidget.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Button.h"
+#include "Components/ButtonSlot.h"
 #include "Components/EditableTextBox.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Components/PanelWidget.h"
 #include "Components/TextBlock.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Components/WidgetSwitcher.h"
 #include "FileDialogs.h"
+#include "Kismet/GameplayStatics.h"
 #include "MenuWidgets.h"
 #include "ProjectCardWidget.h"
 #include "ProjectSystem.h"
+#include "StationMapSettings.h"
 #include "Styling/CoreStyle.h"
+
+namespace {
+	// Copies a vertical or horizontal box slot's spacing to another slot of the same type (Station Map button)
+	template <typename TBoxSlot>
+	void CopyStationMapBoxSlot(const UPanelSlot* From, UPanelSlot* To) {
+		const TBoxSlot* Template = Cast<TBoxSlot>(From);
+		TBoxSlot* BoxSlot = Cast<TBoxSlot>(To);
+		if (!Template || !BoxSlot) return;
+		BoxSlot->SetPadding(Template->GetPadding());
+		BoxSlot->SetSize(Template->GetSize());
+		BoxSlot->SetHorizontalAlignment(Template->GetHorizontalAlignment());
+		BoxSlot->SetVerticalAlignment(Template->GetVerticalAlignment());
+	}
+}
 
 UMainMenuWidget::UMainMenuWidget(const FObjectInitializer& ObjectInitializer) : Super(ObjectInitializer) {
 	// The figma mockup's look
@@ -22,11 +41,18 @@ UMainMenuWidget::UMainMenuWidget(const FObjectInitializer& ObjectInitializer) : 
 void UMainMenuWidget::NativeOnInitialized() {
 	Super::NativeOnInitialized();
 
+	// WBP_MainMenu has no Station Map button in its Designer, so it's made here
+	if (!StationMapButton) AddStationMapButton();
+
 	//Connect each button to what it does
 	if (HomeButton) HomeButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleHomeClicked);
 	if (NewProjectButton) NewProjectButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleNewProjectClicked);
 	if (MyProjectsButton) MyProjectsButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleMyProjectsClicked);
 	if (GettingStartedButton) GettingStartedButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleGettingStartedClicked);
+	if (StationMapButton) {
+		StationMapButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleStationMapClicked);
+		StationMapButton->SetStyle(SidebarButtonStyle);	// Never the selected tab: it leaves the menu
+	}
 	if (StartNewProjectButton) StartNewProjectButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleNewProjectClicked);
 	// NO TUTORIAL VIDEO YET!!
 	if (WatchTutorialButton) WatchTutorialButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleGettingStartedClicked);
@@ -154,6 +180,53 @@ void UMainMenuWidget::HandleHomeClicked() { ShowPage(EPage::Home); }
 void UMainMenuWidget::HandleNewProjectClicked() { ShowPage(EPage::NewProject); }
 void UMainMenuWidget::HandleMyProjectsClicked() { ShowPage(EPage::MyProjects); }
 void UMainMenuWidget::HandleGettingStartedClicked() { ShowPage(EPage::GettingStarted); }
+
+void UMainMenuWidget::AddStationMapButton() {
+	if (!GettingStartedButton) return;
+
+	// The widget that sits in the sidebar column: Getting Started itself, or a box it is wrapped in
+	UWidget* Anchor = GettingStartedButton;
+	while (Anchor->GetParent() && !Anchor->GetParent()->CanHaveMultipleChildren()) {
+		Anchor = Anchor->GetParent();
+	}
+	UPanelWidget* Column = Anchor->GetParent();
+	if (!Column) return;
+
+	UButton* Button = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("StationMapButton"));
+	UTextBlock* Label = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("StationMapText"));
+	Label->SetText(FText::FromString(TEXT("Station Map")));
+	UButtonSlot* LabelSlot = Cast<UButtonSlot>(Button->AddChild(Label));
+
+	// Same label look as Getting Started
+	if (const UTextBlock* Template = Cast<UTextBlock>(GettingStartedButton->GetContent())) {
+		Label->SetFont(Template->GetFont());
+		Label->SetColorAndOpacity(Template->GetColorAndOpacity());
+	}
+	if (const UButtonSlot* Template = Cast<UButtonSlot>(GettingStartedButton->GetContentSlot())) {
+		if (LabelSlot) {
+			LabelSlot->SetPadding(Template->GetPadding());
+			LabelSlot->SetHorizontalAlignment(Template->GetHorizontalAlignment());
+			LabelSlot->SetVerticalAlignment(Template->GetVerticalAlignment());
+		}
+	}
+
+	// Right under Getting Started, spaced like it (the sidebar is a vertical or horizontal box)
+	UPanelSlot* NewSlot = Column->InsertChildAt(Column->GetChildIndex(Anchor) + 1, Button);
+	CopyStationMapBoxSlot<UVerticalBoxSlot>(Anchor->Slot, NewSlot);
+	CopyStationMapBoxSlot<UHorizontalBoxSlot>(Anchor->Slot, NewSlot);
+
+	StationMapButton = Button;
+}
+
+//Open the OSM street map, where clicking a station opens its simulation
+void UMainMenuWidget::HandleStationMapClicked() {
+	const TSoftObjectPtr<UWorld>& MapLevel = GetDefault<UStationMapSettings>()->MapLevel;
+	if (MapLevel.IsNull()) {
+		UE_LOG(LogTemp, Warning, TEXT("Station Map: set Map Level in Project Settings -> Game -> Station Map"));
+		return;
+	}
+	UGameplayStatics::OpenLevelBySoftObjectPtr(this, MapLevel);
+}
 
 void UMainMenuWidget::HandleCreateProjectClicked() {
 	UProjectSystem* Projects = UProjectSystem::Get(this);

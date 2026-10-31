@@ -17,6 +17,10 @@ public class Gam300 : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[] { "ImGui", "Json", "JsonUtilities", "AssetRegistry" });
 
+		// OSM station map: SQLiteCore and ProceduralMeshComponent for AOsmMapActor, EngineSettings for UGameMapsSettings
+		// (the map's Back to menu button)
+		PrivateDependencyModuleNames.AddRange(new string[] { "SQLiteCore", "ProceduralMeshComponent", "EngineSettings" });
+
 		// UMG for the main menu. Runtime model import (UModelImportSubsystem): glTFRuntime loads the models, Slate for the
 		// drag-and-drop target on the game viewport, HTTP only for URL-decoding file names the way glTFRuntime does.
 		// The Windows Open dialog (GetOpenFileNameW) needs comdlg32.lib, which UBT links for every Windows target.

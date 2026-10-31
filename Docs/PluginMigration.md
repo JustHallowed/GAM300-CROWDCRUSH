@@ -17,9 +17,9 @@ A plan for splitting `Source/Gam300` into plugins, to be done at a later stage. 
 The code already falls into groups that only depend on each other in one direction:
 
 ```
-CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
-       \               |               |               /
-        └──────────────┴──── Gam300 ───┴──────────────┘
+CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor  ──>  StationMap
+       \               |               |               |               /
+        └──────────────┴──────── Gam300 ───────────────┴──────────────┘
                     (game module: tests)
 ```
 
@@ -29,6 +29,7 @@ CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
 | **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | Mass only |
 | **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | Mass, DeveloperSettings |
 | **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h`, `Content/UI/Fonts`), `ProjectFiles`, `ProjectSystem`, `FileDialogs`, `FolderUtils`, `ModelImportSubsystem`, `LayoutThumbnails`, `MainMenuWidget`, `ProjectCardWidget`, `MenuWidgets`, `MainMenuGameMode` | CrowdSim, ImGui, Json, JsonUtilities, UMG, Slate, SlateCore, glTFRuntime, HTTP, AssetRegistry |
+| **StationMap** | `OsmMapActor`, `StationMarker`, `StationBrowserGameMode`, `StationBrowserSubsystem`, `StationMapSettings` | SQLiteCore, ProceduralMeshComponent, ImGui, DeveloperSettings, EngineSettings |
 | stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all of the above |
 
 Notes:
@@ -225,6 +226,7 @@ Rules:
   - `ImGuiSystem.cpp` → `/Game/CrowdCrush/M_SelectionOutline`
   - `LayoutEditorSystem.cpp` → `/Game/CustomBlueprints/waypointbp` and `/Game/CustomBlueprints/spawnerwaypointbp`
   - `CrowdSpawnerMarker.cpp` (both spawners) → `/Game/Mass/Config/DA_CrowdAgent` (loaded in BeginPlay), and the throughput gate's `/Game/CrowdCrush/M_ThroughputTint` for the marker disc. If that material moves into CrowdAnalytics, give CrowdSim its own copy: CrowdSim must not depend on CrowdAnalytics.
+  - `StationMarker.cpp` → `/Game/CrowdCrush/M_ThroughputTint`
 
   They keep working after the move, but then the plugins only work inside this project. Leave them at first.
   If you want the plugins to be self-contained later, there are two options:

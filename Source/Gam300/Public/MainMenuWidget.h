@@ -45,6 +45,8 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> NewProjectButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> MyProjectsButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> GettingStartedButton;
+	/** Opens the station map (UStationMapSettings::MapLevel) instead of showing a page. Made by AddStationMapButton when the Designer has none. */
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> StationMapButton;
 
 	/** Pages in this order: Home, New Project, My Projects, Getting Started */
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidgetSwitcher> PageSwitcher;
@@ -77,6 +79,8 @@ private:
 	/** Fills the project lists with a card per project. */
 	void RefreshProjects();
 	void FillProjects(UPanelWidget* Box, int32 MaxCount);
+	/** Adds the Station Map button to the sidebar under Getting Started, with the same label font, colour and spacing. */
+	void AddStationMapButton();
 
 	/** Shows Error (may be empty) on the New Project page, with the folder the project will be made in. */
 	void ShowNewProjectMessage(const FString& Error);
@@ -96,6 +100,7 @@ private:
 	UFUNCTION() void HandleNewProjectClicked();
 	UFUNCTION() void HandleMyProjectsClicked();
 	UFUNCTION() void HandleGettingStartedClicked();
+	UFUNCTION() void HandleStationMapClicked();
 	UFUNCTION() void HandleCreateProjectClicked();
 	UFUNCTION() void HandleChangeLocationClicked();
 	UFUNCTION() void HandleOpenProjectClicked();
