@@ -3,6 +3,7 @@
 #include "ControllerFloorProcessor.h"
 #include "BaseWaypoint.h"
 #include "WaypointHandlerSubsystem.h"
+#include "CrowdSettingsSubsystem.h"
 #include "ControllerStorageFragment.h"
 #include "ControllerIndexFragment.h"
 #include "ControllerFloorFragment.h"
@@ -90,6 +91,8 @@ void UControllerFloorProcessor::UpdateAllAgents(FMassEntityManager& entityManage
 		int32 numEntities{ context.GetNumEntities() };
 		const float deltaTime{ context.GetDeltaTimeSeconds() };
 
+		const FCrowdSettings& settings{ UCrowdSettingsSubsystem::Get(world) };
+
 		for (int32 i{}; i < numEntities; ++i) {
 
 			FMassMoveTargetFragment& moveFrag = moveTargets[i];
@@ -117,6 +120,10 @@ void UControllerFloorProcessor::UpdateAllAgents(FMassEntityManager& entityManage
 
 					bool bPathFound{ RequestPath(*world, *navSys,
 						location, crowd.Destination, radii[i].Radius, heights[i].Height, 150.f,
+/* from junbo new
+						transforms[i].GetTransform().GetLocation(), crowdFragments[i].Destination,
+						radii[i].Radius, heights[i].Height, settings.WalkingSpeed * 100.f, 
+						*/
 						cachedPaths[i], shortPaths[i], moveTargets[i])};
 
 					if (bPathFound)
@@ -156,6 +163,7 @@ void UControllerFloorProcessor::DeregisterFinishedAgents(FMassEntityManager& ent
 		auto crowdFragments{ context.GetMutableFragmentView<FCrowdAgentFragment>() };
 		auto transforms{ context.GetFragmentView<FTransformFragment>() };
 		auto& controllerStorage{ context.GetConstSharedFragment<FControllerStorageFragment>() };
+		auto moveTargets{ context.GetMutableFragmentView<FMassMoveTargetFragment>() };
 		auto entityHandles{ context.GetEntities() };
 		int32 numEntities{ context.GetNumEntities() };
 
@@ -199,11 +207,18 @@ void UControllerFloorProcessor::DeregisterFinishedAgents(FMassEntityManager& ent
 
 				context.Defer().RemoveFragment<FControllerFloorFragment>(entityHandles[i]);
 				context.Defer().PushCommand<FMassDeferredAddCommand>([entityHandle = entityHandles[i], scriptStruct = nextStep](FMassEntityManager& entityManager) {
+				/* newly added from junbo
+					moveTargets[i].DistanceToGoal = 0.f;
+				moveTargets[i].CreateNewAction(EMassMovementAction::Stand, *world);
+
+				context.Defer().PushCommand<FMassDeferredAddCommand>([entityHandle = entityHandles[i], scriptStruct = controllerStorage.ControllerList[controllerIndex[i].Index].Fragment.GetScriptStruct()](FMassEntityManager& entityManager) {
+					entityManager.RemoveFragmentFromEntity(entityHandle, FControllerFloorFragment::StaticStruct());
+					*/
 					entityManager.AddFragmentToEntity(entityHandle, scriptStruct);
+
+					UE_LOG(LogTemp, Display, TEXT("[CONTROLLER LOG] Changing to fragment: %s"), *scriptStruct->GetName());
 					});
-
-
-
+				
 			}
 		}
 		});

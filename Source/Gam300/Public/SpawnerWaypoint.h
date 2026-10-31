@@ -73,8 +73,11 @@ public:
 	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
 	float spawnDelayVariance = 0.f;
 
-	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
-	float spawnRadius = 1.f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "SpawnerConfig")
+	float spawnWidth = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "SpawnerConfig")
+	float spawnLength = 1.f;
 
 	UPROPERTY(EditAnywhere, Category = "EntityConfig")
 	TObjectPtr<UMassEntityConfigAsset> entityConfig;
@@ -91,6 +94,7 @@ public:
 
 	virtual void OnConstruction(const FTransform& Transform) override;
 
+
 private:
 	void SpawnAgent();
 
@@ -99,7 +103,16 @@ private:
 
 	UPROPERTY()
 	float internalTimer = 0.f;
+	/*from junbo new
+	void SpawnAgent();	
+	FString name;
 
+	UPROPERTY()
+	float internalTimer = 0.f;
+
+	float currentSpawnDelay = 5.f;
+	float oldSpawnDelay = 5.f;
+*/
 	/** Agents it spawned; some may have despawned since (invalid handles are dropped on the next spawn) */
 	TArray<FMassEntityHandle> spawnedAgents;
 

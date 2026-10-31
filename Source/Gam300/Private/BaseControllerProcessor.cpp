@@ -12,14 +12,14 @@
 // Named, not anonymous: unity builds compile this file together with CrowdAgentProcessor.cpp, which has the same names
 namespace ControllerPath {
 	// Same values as the engine's FMassNavMeshPathFollowTask defaults
-	constexpr float CorridorWidth{ 600.f };
-	constexpr float OffsetFromBoundaries{ 10.f };
+	constexpr static float CorridorWidth{ 600.f };
+	constexpr static float OffsetFromBoundaries{ 10.f };
 
 	// How far above/below a waypoint actor to look for navmesh
-	const FVector WaypointProjectExtent{ 100.f, 100.f, 300.f };
+	const static FVector WaypointProjectExtent{ 100.f, 100.f, 300.f };
 
 	// How far to look for walkable ground when an agent is off the navmesh, e.g. a wall was placed on top of it
-	const FVector AgentProjectExtent{ 300.f, 300.f, 150.f };
+	const static FVector AgentProjectExtent{ 300.f, 300.f, 150.f };
 }
 
 
