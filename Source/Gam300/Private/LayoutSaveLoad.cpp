@@ -2,7 +2,6 @@
 
 #include "LayoutSaveLoad.h"
 
-#include "CrowdSpawner.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
@@ -12,7 +11,10 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ModelImportSubsystem.h"
+#include "SpawnerWaypoint.h"
 #include "ThroughputTrigger.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogLayoutSaveLoad, Log, All);
 
 namespace {
 	/** Full path of <LayoutName>.json */
@@ -42,6 +44,31 @@ namespace {
 	/** Renames a folder in one step: fails, changing nothing, if To exists or something in From is in use. */
 	bool RenameFolder(const FString& To, const FString& From) {
 		return IFileManager::Get().Move(*To, *From, /*bReplace*/ false, /*bEvenIfReadOnly*/ false, /*bAttributes*/ false, /*bDoNotRetryOrError*/ true);
+	}
+
+	FLayoutSaveStep ToSaveStep(const FControllerEntry& Entry) {
+		FLayoutSaveStep Step;
+		Step.StepType = Entry.Fragment.GetScriptStruct() ? Entry.Fragment.GetScriptStruct()->GetPathName() : FString();
+		Step.TargetClass = Entry.ActorClass ? Entry.ActorClass->GetPathName() : FString();
+		Step.Mode = StaticEnum<EControllerNameMode>()->GetNameStringByValue(int64(Entry.Mode));
+		Step.Target = Entry.Name;
+		return Step;
+	}
+
+	/** The step, or false if its step struct isn't one (e.g. renamed since, or a hand-edited file); such steps are left out. */
+	bool FromSaveStep(const FLayoutSaveStep& Step, FControllerEntry& OutEntry) {
+		// LoadObject, not FindObject, so CoreRedirects apply once the types have moved to a plugin
+		const UScriptStruct* StepStruct = Step.StepType.IsEmpty() ? nullptr : LoadObject<UScriptStruct>(nullptr, *Step.StepType);
+		if (!StepStruct || !StepStruct->IsChildOf(FControllerBaseFragment::StaticStruct()) || StepStruct == FControllerBaseFragment::StaticStruct()) {
+			UE_LOG(LogLayoutSaveLoad, Warning, TEXT("Spawner step %s isn't a step type, left out"), *Step.StepType);
+			return false;
+		}
+		OutEntry.Fragment.InitializeAsScriptStruct(StepStruct);
+		OutEntry.ActorClass = Step.TargetClass.IsEmpty() ? nullptr : LoadClass<ABaseWaypoint>(nullptr, *Step.TargetClass);
+		const int64 Mode = StaticEnum<EControllerNameMode>()->GetValueByNameString(Step.Mode);
+		OutEntry.Mode = Mode == INDEX_NONE ? EControllerNameMode::NAME : EControllerNameMode(Mode);
+		OutEntry.Name = Step.Target;
+		return true;
 	}
 }
 
@@ -96,9 +123,16 @@ bool FLayoutSaveLoad::Save(const ULayoutEditorSystem& Layout, const FString& Lay
 		if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Object.Actor)) {
 			SaveObject.PlaneSize = Gate->PlaneSize;
 		}
-		if (const ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(Object.Actor)) {
-			SaveObject.NumberOfAgents = Spawner->NumberOfAgents;
-			SaveObject.SpawnRadius = Spawner->SpawnRadius;
+		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
+			SaveObject.WaypointName = Waypoint->GetWaypointName();
+		}
+		if (const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor)) {
+			SaveObject.BatchCount = Spawner->batchCount;
+			SaveObject.SpawnDelay = Spawner->spawnDelay;
+			SaveObject.SpawnArea = FVector2D(Spawner->spawnLength, Spawner->spawnWidth);
+			for (const FControllerEntry& Entry : Spawner->controllers) {
+				SaveObject.Steps.Add(ToSaveStep(Entry));
+			}
 		}
 		if (ModelImport && ModelImport->IsImportedType(Object.TypeIndex)) {
 			ModelTypeIndices.AddUnique(Object.TypeIndex);
@@ -273,15 +307,16 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 		}
 	}
 
-	// Files saved before waypoints (version 1), throughput gates or crowd spawners were part of the layout: keep the
-	// current ones instead of leaving none. Deleted spawners take their agents with them. Two branches both used
-	// versions 4 and 5 (4: gates or imported models, 5: spawners or gates), so for those the file's contents decide.
+	// Files saved before waypoints (version 1), throughput gates or spawners were part of the layout: keep the current
+	// ones instead of leaving none. Deleted spawners take their agents with them. Two branches both used versions 4 and 5
+	// (4: gates or imported models, 5: spawners or gates), so for those the file's contents decide. Spawners before
+	// version 7 were the old ACrowdSpawner ("Crowd Spawner", skipped as an unknown type), so those files have none.
 	auto FileHasObjectOfType = [&SaveFile](const TCHAR* TypeName) {
 		return SaveFile.Objects.ContainsByPredicate([TypeName](const FLayoutSaveObject& Object) { return Object.Type == TypeName; });
 	};
 	const bool bFileHasWaypoints = SaveFile.Version >= 2;
 	const bool bFileHasGates = SaveFile.Version >= 5 || (SaveFile.Version == 4 && FileHasObjectOfType(TEXT("Throughput Gate")));
-	const bool bFileHasSpawners = SaveFile.Version >= 6 || (SaveFile.Version == 5 && FileHasObjectOfType(TEXT("Crowd Spawner")));
+	const bool bFileHasSpawners = SaveFile.Version >= 7;
 	Layout.DeleteAllObjectsExcept([&Layout, bFileHasWaypoints, bFileHasGates, bFileHasSpawners](int32 TypeIndex) {
 		return (!bFileHasWaypoints && Layout.IsWaypointType(TypeIndex))
 			|| (!bFileHasGates && Layout.IsGateType(TypeIndex))
@@ -327,14 +362,28 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 
 		const int32* ModelTypeIndex = ModelTypes.Find(SaveObject.Type);
 		const int32 TypeIndex = ModelTypeIndex ? *ModelTypeIndex : Layout.FindObjectType(SaveObject.Type);
-		// A spawner spawns its agents in BeginPlay, so its settings are set before that
+		// A waypoint registers its name in BeginPlay, so the name is set before that
 		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject](AActor& NewActor) {
-			if (ACrowdSpawner* Spawner = Cast<ACrowdSpawner>(&NewActor)) {
-				if (SaveObject.NumberOfAgents >= 0) {
-					Spawner->NumberOfAgents = SaveObject.NumberOfAgents;
+			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
+				Waypoint->WaypointName = SaveObject.WaypointName;
+			}
+			if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&NewActor)) {
+				if (SaveObject.BatchCount >= 0) {
+					Spawner->batchCount = SaveObject.BatchCount;
 				}
-				if (SaveObject.SpawnRadius >= 0.f) {
-					Spawner->SpawnRadius = SaveObject.SpawnRadius;
+				if (SaveObject.SpawnDelay >= 0.f) {
+					Spawner->spawnDelay = SaveObject.SpawnDelay;
+				}
+				if (SaveObject.SpawnArea.X >= 0.f && SaveObject.SpawnArea.Y >= 0.f) {
+					Spawner->spawnLength = SaveObject.SpawnArea.X;
+					Spawner->spawnWidth = SaveObject.SpawnArea.Y;
+				}
+				Spawner->controllers.Reset();
+				for (const FLayoutSaveStep& Step : SaveObject.Steps) {
+					FControllerEntry Entry;
+					if (FromSaveStep(Step, Entry)) {
+						Spawner->controllers.Add(MoveTemp(Entry));
+					}
 				}
 			}
 		}) : nullptr;

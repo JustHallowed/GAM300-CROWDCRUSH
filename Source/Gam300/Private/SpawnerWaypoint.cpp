@@ -13,37 +13,67 @@
 #include "ControllerStorageFragment.h"
 #include "ControllerIndexFragment.h"
 #include "CrowdAgentFragment.h"
-#include "WaypointHandlerSubsystem.h"
+#include "Components/StaticMeshComponent.h"
+#include "ControllerEndFragment.h"
+#include "ControllerFloorFragment.h"
+#include "CrowdSpawnerMarker.h"
 
 // Sets default values
 ASpawnerWaypoint::ASpawnerWaypoint()
 {
  	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
 	PrimaryActorTick.bCanEverTick = true;
+
+	// Movable so the gizmo can move the spawner while playing
 	USceneComponent* root{ CreateDefaultSubobject<USceneComponent>(TEXT("Root")) };
+	root->SetMobility(EComponentMobility::Movable);
 	SetRootComponent(root);
 
+	marker = CrowdSpawnerMarker::CreateMarker(*this, root);
 }
 
-// Called when the game starts or when spawned
+void ASpawnerWaypoint::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+
+	CrowdSpawnerMarker::ApplyTint(*marker);
+}
+
+// Called when the game starts or when spawned (registers in UWaypointHandlerSubsystem, see ABaseWaypoint)
 void ASpawnerWaypoint::BeginPlay()
 {
 	Super::BeginPlay();
-	UWorld* world = GetWorld();
 
-	name = world->GetSubsystem<UWaypointHandlerSubsystem>()->RegisterWaypoint<ASpawnerWaypoint>(this, TEXT(""));
+	CrowdSpawnerMarker::ApplyTint(*marker);
+	// A layout sets the area before BeginPlay; the Blueprint only redraws on Tick, which doesn't run while paused
+	UpdateSpawnAreaDisplay();
 
+	// Spawners placed at runtime have no level settings: use the project's crowd agent
+	if (!entityConfig) {
+		entityConfig = LoadObject<UMassEntityConfigAsset>(nullptr, CrowdSpawnerMarker::DefaultEntityConfigPath);
+	}
+}
+
+void ASpawnerWaypoint::AddWalkStep()
+{
+	FControllerEntry step;
+	step.Fragment.InitializeAs<FControllerFloorFragment>();
+	step.Mode = EControllerNameMode::NAME;
+
+	const bool bEndsWithEnd{ !controllers.IsEmpty() && controllers.Last().IsStep<FControllerEndFragment>() };
+	controllers.Insert(MoveTemp(step), bEndsWithEnd ? controllers.Num() - 1 : controllers.Num());
 }
 
 
 
 void ASpawnerWaypoint::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// Deleted while playing: take its agents with it. When the whole world ends Mass cleans them up itself.
+	if (EndPlayReason == EEndPlayReason::Destroyed) {
+		DestroyAgents();
+	}
+
 	Super::EndPlay(EndPlayReason);
-	UWorld* world = GetWorld();
-
-	world->GetSubsystem<UWaypointHandlerSubsystem>()->DeregisterWaypoint<ASpawnerWaypoint>(name);
-
 }
 
 // Called every frame
@@ -55,19 +85,63 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 		// do nothing
 	}
 	else {
-		// maybe give it offset
+
 		SpawnAgent();
 
-		if (spawnDelayVariance) {
-			internalTimer = internalTimer - currentSpawnDelay; // + randomly generated value from spawnDelayVariance
-		}
-		else {
-			internalTimer = internalTimer - currentSpawnDelay;
-		}
+		// The next delay: spawnDelay, give or take up to spawnDelayVariance (never below MinSpawnDelay, or it would spawn every frame)
+		internalTimer = internalTimer - currentSpawnDelay;
+		currentSpawnDelay = FMath::Max(spawnDelay + FMath::RandRange(-spawnDelayVariance, spawnDelayVariance), MinSpawnDelay);
+	}
+
+	// if the spawn delay variable has been changed (e.g. in the layout editor), the current wait changes by as much
+	if (oldSpawnDelay != spawnDelay) {
+		currentSpawnDelay = FMath::Max(currentSpawnDelay - oldSpawnDelay + spawnDelay, FMath::Max(internalTimer, MinSpawnDelay));
+		oldSpawnDelay = spawnDelay;
 	}
 
 
 	internalTimer += DeltaTime;
+}
+
+int32 ASpawnerWaypoint::GetAgentCount() const
+{
+	const UMassEntitySubsystem* entitySubsystem{ GetWorld() ? GetWorld()->GetSubsystem<UMassEntitySubsystem>() : nullptr };
+	if (!entitySubsystem) return 0;
+
+	const FMassEntityManager& entityManager{ entitySubsystem->GetEntityManager() };
+	int32 count{};
+	for (const FMassEntityHandle handle : spawnedAgents) {
+		count += entityManager.IsEntityValid(handle);
+	}
+	return count;
+}
+
+void ASpawnerWaypoint::UpdateSpawnAreaDisplay()
+{
+	// Found by name: the bare C++ class has no such function and draws no area
+	UFunction* update{ FindFunction(TEXT("UpdatePlaneScale")) };
+	if (update && update->NumParms == 0) {
+		ProcessEvent(update, nullptr);
+	}
+}
+
+void ASpawnerWaypoint::DestroyAgents()
+{
+	UWorld* world{ GetWorld() };
+	UMassSpawnerSubsystem* spawnerSubsystem{ world ? world->GetSubsystem<UMassSpawnerSubsystem>() : nullptr };
+	if (!spawnerSubsystem) return;
+
+	// Mass can't destroy entities while its processors are running (asserts). 
+	// Only called from the game thread outside Mass's phases (layout editor, EndPlay), so this is just a safety net.
+	FMassEntityManager& entityManager{ spawnerSubsystem->GetEntityManagerChecked() };
+	if (entityManager.IsProcessing()) {
+		UE_LOG(LogTemp, Warning, TEXT("SpawnerWaypoint: %s can't remove its agents while Mass is processing"), *GetActorNameOrLabel());
+		return;
+	}
+
+	spawnedAgents.RemoveAll([&entityManager](const FMassEntityHandle handle) { return !entityManager.IsEntityValid(handle); });
+	spawnerSubsystem->DestroyEntities(spawnedAgents);
+	spawnedAgents.Reset();
 }
 
 void ASpawnerWaypoint::SpawnAgent()
@@ -82,6 +156,8 @@ void ASpawnerWaypoint::SpawnAgent()
 
 	if (controllers.IsEmpty() || !controllers[0].Fragment.IsValid()) return;  // shouldnt be needed by right
 
+	if (HasWalkWithoutTarget()) return;  // don't spawn agents as they will get stuck as no "destination" is set for them to walk to
+
 	const FMassEntityTemplate& entityTemplate{ entityConfig->GetOrCreateEntityTemplate(*world) };
 
 	TArray<FMassEntityHandle> entities;
@@ -89,6 +165,10 @@ void ASpawnerWaypoint::SpawnAgent()
 	spawnerSubsystem->SpawnEntities(entityTemplate, batchCount, entities);
 
 	FMassEntityManager& entityManager{ spawnerSubsystem->GetEntityManagerChecked() };
+
+	// Agents that reached an End step are gone their handles aren't kept
+	spawnedAgents.RemoveAll([&entityManager](const FMassEntityHandle handle) { return !entityManager.IsEntityValid(handle); });
+	spawnedAgents.Append(entities);
 
 	// Add the first controller into the entity
 	entityManager.BatchAddElementToEntities(entities, controllers[0].Fragment.GetScriptStruct());
@@ -100,6 +180,8 @@ void ASpawnerWaypoint::SpawnAgent()
 		entityManager.AddConstSharedFragmentToEntity(handle, shared);
 	}
 
+	float halfwid = spawnWidth * 50.f;
+	float halflen = spawnLength * 50.f;
 	
 	for (FMassEntityHandle handle : entities) {
 		FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, handle) };
@@ -108,11 +190,26 @@ void ASpawnerWaypoint::SpawnAgent()
 		FTransformFragment& transform{ entityView.GetFragmentData<FTransformFragment>() };
 		FMassMoveTargetFragment& moveTarget{ entityView.GetFragmentData<FMassMoveTargetFragment>() };
 
-		transform.GetMutableTransform().SetLocation(GetActorLocation());
+		// Randomly setting spawnpoint based on spawn area width and length
+		FVector disp = { FMath::RandRange(-halflen,halflen), FMath::RandRange(-halfwid, halfwid), 0 };
 
-		// Be stationary on spawn
-		moveTarget.Center = GetActorLocation();
+		// Turned and scaled with the spawner, like the area the Blueprint draws
+		const FVector spawnPoint{ GetActorTransform().TransformPosition(disp) };
+		transform.GetMutableTransform().SetLocation(spawnPoint);
+
+		// Be stationary on spawn (where it stands: standing agents steer back to Center while they wait for a path)
+		moveTarget.Center = spawnPoint;
 		moveTarget.DistanceToGoal = 0.f;
 		moveTarget.CreateNewAction(EMassMovementAction::Stand, *world);
 	}
+}
+
+bool ASpawnerWaypoint::HasWalkWithoutTarget() const
+{
+	for (const FControllerEntry& entry : controllers) {
+		if (entry.IsStep<FControllerFloorFragment>() && !entry.HasTarget()) {
+			return true;
+		}
+	}
+	return false;
 }

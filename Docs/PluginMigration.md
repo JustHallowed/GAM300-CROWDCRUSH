@@ -25,10 +25,10 @@ CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
 
 | Plugin | Files (from `Source/Gam300`) | Depends on |
 |---|---|---|
-| **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `Waypoint`, `WaypointHandlerSubsystem` | Mass, NavigationSystem, AIModule, NavCorridor |
+| **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdSpawnerMarker`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `Controller*Processor`, `Controller*Fragment` | Mass, NavigationSystem, AIModule, NavCorridor |
 | **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | Mass only |
 | **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | Mass, DeveloperSettings |
-| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem` | CrowdSim, ImGui, Json, JsonUtilities |
+| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h`, `Content/UI/Fonts`) | CrowdSim, ImGui, Json, JsonUtilities |
 | stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all of the above |
 
 Notes:
@@ -192,7 +192,7 @@ another module, that path no longer exists. A redirect tells the engine where it
 What referenced these types when this was written:
 - **Placed in levels** (`Prototype1`, `Prototype2`, `MetaAudio`, `testCrowd`, `DemoWalk`): `CrowdSpawner`,
   `SpawnerWaypoint`, `DensityHeatmap`, `ThroughputTrigger`, `Waypoint`.
-- **Blueprints and data assets**: `waypointbp` (child of `AWaypoint`) and `DA_CrowdAgent` (`UCrowdAgentTrait`).
+- **Blueprints and data assets**: `waypointbp` (child of `AWaypoint`), `spawnerwaypointbp` (child of `ASpawnerWaypoint`) and `DA_CrowdAgent` (`UCrowdAgentTrait`).
   `SpawnerWaypoint`'s step list (`FControllerEntry`) stores controller fragment struct paths
   (`/Script/Gam300.ControllerFloorFragment` ...), so those structs need `StructRedirects` too.
 
@@ -201,10 +201,10 @@ use others. As of this writing:
 
 | Plugin | Classes (`ClassRedirects`) | Structs (`StructRedirects`) | Enums (`EnumRedirects`) |
 |---|---|---|---|
-| CrowdSim | `CrowdAgentProcessor`, `CrowdAgentTrait`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `CrowdSpawner`, `Waypoint`, `WaypointHandlerSubsystem` | `CrowdAgentFragment`, `CrowdSettings` | |
+| CrowdSim | `CrowdAgentProcessor`, `CrowdAgentTrait`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `CrowdSpawner`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `ControllerFloorProcessor`, `ControllerEndProcessor`, `ControllerLoopProcessor`, `ControllerQueueProcessor` | `CrowdAgentFragment`, `CrowdSettings`, `ControllerEntry`, `ControllerBaseFragment`, `ControllerFloorFragment`, `ControllerEndFragment`, `ControllerLoopFragment`, `ControllerQueueFragment`, `ControllerIndexFragment`, `ControllerStorageFragment` | `EControllerNameMode` |
 | CrowdAnalytics | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxyComponent`, `ThroughputAgentProxyPool`, `ThroughputAgentProxyProcessor` | | `EHeatmapMode`, `EHeatmapColorScale` |
 | CrowdAudio | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | | |
-| LayoutEditor | `ImGuiSystem`, `LayoutEditorSystem` | `LayoutObjectType`, `LayoutObject`, `LayoutSaveObject`, `LayoutSaveFile` | |
+| LayoutEditor | `ImGuiSystem`, `LayoutEditorSystem` | `LayoutObjectType`, `LayoutObject`, `LayoutSaveStep`, `LayoutSaveObject`, `LayoutSaveModel`, `LayoutSaveFile` | |
 
 Rules:
 - **Keep the redirects permanently.** They cost almost nothing, and branches or levels saved before the move
@@ -215,7 +215,7 @@ Rules:
   Mass Processor CDO tunables by then, they are keyed by class path too.
 - **Leave the `ActiveGameNameRedirects` lines in `DefaultEngine.ini`** (`TP_Blank` → `Gam300`). They're
   unrelated.
-- **JSON layout files aren't affected.** They store type names like `"Wall"`, not class paths.
+- **JSON layout files store a few type paths.** Objects are stored by type name (`"Wall"`), but since version 7 a spawner's `Steps` store `/Script/Gam300.Controller*Fragment` and `/Script/Gam300.Waypoint` paths. `FromSaveStep` loads them with `LoadObject`/`LoadClass`, so the redirects above keep old layouts working; without them their steps are left out on load.
 
 ## Project-specific gotchas
 
@@ -223,7 +223,8 @@ Rules:
   - `DensityHeatmap.cpp` → `/Game/Heatmap/M_DensityHeatmap`
   - `ThroughputTrigger.cpp` → `/Game/CrowdCrush/M_ThroughputTint`
   - `ImGuiSystem.cpp` → `/Game/CrowdCrush/M_SelectionOutline`
-  - `LayoutEditorSystem.cpp` → `/Game/CustomBlueprints/waypointbp`
+  - `LayoutEditorSystem.cpp` → `/Game/CustomBlueprints/waypointbp` and `/Game/CustomBlueprints/spawnerwaypointbp`
+  - `CrowdSpawnerMarker.cpp` (both spawners) → `/Game/Mass/Config/DA_CrowdAgent` (loaded in BeginPlay), and the throughput gate's `/Game/CrowdCrush/M_ThroughputTint` for the marker disc. If that material moves into CrowdAnalytics, give CrowdSim its own copy: CrowdSim must not depend on CrowdAnalytics.
 
   They keep working after the move, but then the plugins only work inside this project. Leave them at first.
   If you want the plugins to be self-contained later, there are two options:
@@ -231,6 +232,7 @@ Rules:
     `/CrowdAnalytics/...`. Move assets with the editor open so it leaves redirectors behind, and re-check the
     cook. `CrowdCrushTests.cpp` (the "assets load" test) also lists these paths, so update it.
   - **Make the path a setting**, either a `UDeveloperSettings` property or a property on the actor.
+- **ImGui icon font**: `ImGuiTheme::GetIconFontPath` uses the project's `Content/UI/Fonts`, staged by `DirectoriesToAlwaysStageAsNonUFS`. If the font moves into LayoutEditor's `Content`, point it at `IPluginManager::Get().FindPlugin(...)->GetContentDir()` and stage that folder. `ImGuiTheme`'s free functions and `extern` colours need `LAYOUTEDITOR_API` for the `Gam300` test to link.
 - **Cooking**: `/Game/Audio` is in `DirectoriesToAlwaysCook` for the audio's soft reference. If the sound moves
   into the plugin, add the plugin's content folder there instead.
 - **`ThroughputTrigger.h` has `friend struct FThroughputTriggerTestAccess`** for the tests. That still works

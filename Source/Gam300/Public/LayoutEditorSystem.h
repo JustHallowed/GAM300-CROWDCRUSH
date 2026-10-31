@@ -3,6 +3,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "LayoutEditorSystem.generated.h"
 
+class AStaticMeshActor;
 class UMaterialInterface;
 
 class UStaticMesh;
@@ -72,10 +73,7 @@ struct FLayoutObject {
 /** Fired when a type is removed from the palette, with its index in ULayoutEditorSystem::GetObjectTypes(). */
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnObjectTypeRemoved, int32 /*TypeIndex*/);
 
-/**
- * Owns the objects placed in the layout at runtime and the commands that change them.
- * Contains no UI code: the ImGui panels (and later Qt) call these functions.
- */
+// Owns the objects placed in the layout at runtime and the commands that change them. Contains no UI code.
 UCLASS()
 class GAM300_API ULayoutEditorSystem : public UWorldSubsystem {
 	GENERATED_BODY()
@@ -113,12 +111,15 @@ public:
 	/** Number of objects of the given type currently placed. */
 	int32 GetObjectCountOfType(int32 TypeIndex) const;
 
-	/** Spawns an object of the given type standing on Location. Returns the new actor, or null on failure. */
-	AActor* SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw = 0.f);
+	/**
+	 * Spawns an object of the given type standing on Location. Returns the new actor, or null on failure.
+	 * SizeMultiplier scales a mesh type's default size (e.g. 2 on X makes a wall twice as long); actor-class types ignore it.
+	 */
+	AActor* SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw = 0.f, const FVector& SizeMultiplier = FVector::OneVector);
 
 	/**
 	 * Spawns an object with an exact transform, e.g. when loading a layout. Returns the new actor, or null on failure.
-	 * BeforeBeginPlay can set up an actor-class object before its BeginPlay runs (e.g. a crowd spawner's agent count).
+	 * BeforeBeginPlay can set up an actor-class object before its BeginPlay runs (e.g. the name a waypoint registers under).
 	 */
 	AActor* SpawnObjectAt(int32 TypeIndex, const FTransform& Transform, TFunction<void(AActor&)> BeforeBeginPlay = nullptr);
 
@@ -143,6 +144,12 @@ public:
 	/** The level object whose actor is called ActorName (its name in the level, not its list name), or null. */
 	AActor* FindLevelObject(const FString& ActorName) const;
 
+	/**
+	 * The name to show for Object: a waypoint's or spawner's own name, which spawner steps target it by (from BeginPlay on),
+	 * otherwise its list name, e.g. Wall_3.
+	 */
+	const FString& GetObjectName(const FLayoutObject& Object) const;
+
 	/** Number of objects placed by the user, i.e. not counting level objects. */
 	int32 GetPlacedObjectCount() const;
 
@@ -155,15 +162,37 @@ public:
 	/** True if objects of this type are throughput gates (AThroughputTrigger) counting the agents walking through them. */
 	bool IsGateType(int32 TypeIndex) const;
 
-	/** True if objects of this type are crowd spawners. */
+	/** True if objects of this type are crowd spawners (ASpawnerWaypoint). */
 	bool IsSpawnerType(int32 TypeIndex) const;
+
+	/** True if objects of this type can be placed: not the level's own objects, not a removed imported model. */
+	bool IsPlaceableType(int32 TypeIndex) const;
+
+	/** True if objects of this type are blocks made from a mesh (not an actor class), so they can be given a size. */
+	bool IsMeshType(int32 TypeIndex) const;
+
+	/** The Waypoint and Spawner types (Add End Point / Add Start Point), or INDEX_NONE. */
+	int32 GetWaypointType() const { return WaypointTypeIndex; }
+	int32 GetSpawnerType() const { return SpawnerTypeIndex; }
+
+	/** Smallest width, length or height a block can be given, in metres. */
+	static constexpr double MinBlockSize = 0.05;
+
+	/** Size in metres (X = length, Y = width, Z = height) of a new object of a mesh type, or zero for other types. */
+	FVector GetDefaultSize(int32 TypeIndex) const;
+
+	/** Size of a block in metres (its mesh's size times its scale), or zero if it has no mesh. */
+	static FVector GetBlockSize(const AStaticMeshActor& Block);
+
+	/** Gives a block a size in metres (at least MinBlockSize), keeping its bottom where it is. Mirrored blocks stay mirrored. */
+	static void SetBlockSize(AStaticMeshActor& Block, const FVector& SizeMetres);
 
 	/** Number of placed waypoints (including the level's own, see OnWorldBeginPlay). */
 	int32 GetWaypointCount() const;
 
 	/**
 	 * Area covered by the station being built: every object except the level's own static meshes (a new map's sky sphere
-	 * or landscape would make it kilometres wide), with crowd spawners' spawn radius. Invalid if nothing is placed.
+	 * or landscape would make it kilometres wide). Invalid if nothing is placed.
 	 */
 	FBox GetLayoutBounds() const;
 
