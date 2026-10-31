@@ -1,0 +1,615 @@
+{
+	"version": 6,
+	"objects": [
+		{
+			"type": "Level",
+			"location":
+			{
+				"x": 0,
+				"y": 0,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 400,
+				"y": 400,
+				"z": 400
+			},
+			"levelActor": "StaticMeshActor_0",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -1500,
+				"y": 300,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 2799.77015758777,
+				"y": 300,
+				"z": 502.87585874673107
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -491.91255927148859,
+				"y": 301.06118774414062,
+				"z": 282.8485440250376
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 6.0932904841572357,
+				"y": 6.0932904841572357,
+				"z": 6.0932904841572357
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -653.73356592872756,
+				"y": 865.07605388693628,
+				"z": 49.500000000000114
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2.874443627942636,
+				"y": 1,
+				"z": 3.4812760880970641
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -658.07593405763737,
+				"y": 1156.6080349405113,
+				"z": 49.499983157584438
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2.9098763431575003,
+				"y": 1,
+				"z": 2.9998414624898113
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -666.13870087580335,
+				"y": 1461.5202569803794,
+				"z": 49.499996478346702
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2.589566635728997,
+				"y": 1,
+				"z": 2.589566635728997
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -648.44820588367782,
+				"y": -51.705876289090043,
+				"z": 53.070942099641414
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2.9582015350432385,
+				"y": 1,
+				"z": 2.9582015350432385
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -650.05551522770986,
+				"y": -351.26017814943816,
+				"z": 49.499991826465546
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 3.0683259461376338,
+				"y": 1,
+				"z": 3.0683259461376338
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -661.03189849797729,
+				"y": -635.22207635971313,
+				"z": 49.500025706860811
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 3.1906811066132272,
+				"y": 1,
+				"z": 3.1906811066132272
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -650.04341729528994,
+				"y": -950.69403076171875,
+				"z": 49.5
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 3.095665699345413,
+				"y": 1,
+				"z": 3.095665699345413
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 1451.6376953125,
+				"y": -842.02248144966961,
+				"z": 49.5
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 22.790331477169293
+			},
+			"scale":
+			{
+				"x": 4.7860289383502552,
+				"y": 18.33645140797201,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 2280.7747903661598,
+				"y": 343.11736575355724,
+				"z": 453.54150957207776
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 11.827555173015345,
+				"y": 56.448756731703966,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 1459.7273019593526,
+				"y": 983.67744102656582,
+				"z": -55.437482289621528
+			},
+			"rotation":
+			{
+				"pitch": -0.044062965127238833,
+				"yaw": -179.5464838359886,
+				"roll": 27.755703335287482
+			},
+			"scale":
+			{
+				"x": 4.8190642123390353,
+				"y": 21.471086078807019,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 1212.9105224609375,
+				"y": -2521.3149790339676,
+				"z": 49.500000000000909
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 33.250936617649685,
+				"y": 1,
+				"z": 20.263399984230841
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": -799.68798719421591,
+				"y": -1457.9047469909092,
+				"z": 49.499999999999886
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": -90.536682057191001,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 9.134918429959443,
+				"y": 0.10089064100944636,
+				"z": 2.9791556263635739
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": -601.28638437262748,
+				"y": -2195.5266844749858,
+				"z": 49.499998445863184
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": -54.21529589551487,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 6.9136374546478292,
+				"y": 0.093826837952290854,
+				"z": 2.9010591048749808
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 811.19586394630824,
+				"y": 3207.1875541388317,
+				"z": 178.08555809745803
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 40.726704835063217,
+				"y": 1,
+				"z": 28.740485148875333
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Floor",
+			"location":
+			{
+				"x": 1275.5198187246451,
+				"y": -97.216816590542408,
+				"z": -189.20543907941624
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 0.40000000000000002
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Floor",
+			"location":
+			{
+				"x": 1563.7245916738639,
+				"y": 188.92335064578572,
+				"z": 16.276584068837792
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 6.6301945469072576,
+				"y": 6.6301945469072576,
+				"z": 0.40000000000000002
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": -764.8184123125227,
+				"y": 2339.0663223657575,
+				"z": 66.276548168400609
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.327769656795638,
+				"roll": -0
+			},
+			"scale":
+			{
+				"x": 16.583868557509753,
+				"y": 0.10614225719368126,
+				"z": 2.648220255109587
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"numberOfAgents": -1,
+			"spawnRadius": -1
+		}
+	],
+	"models": []
+}

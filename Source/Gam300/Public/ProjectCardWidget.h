@@ -1,16 +1,20 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
-#include "ProjectSystem.h"
+#include "ProjectFiles.h"
 #include "ProjectCardWidget.generated.h"
 
 class UButton;
 class UTextBlock;
 
+DECLARE_DELEGATE_OneParam(FOnProjectOpenFailed, const FString& /*Error*/);
+
 /**
- * One project in the start menu: title, details and an Open Project button.
+ * One project in the start menu: title, details, and Open and Remove buttons.
  * The look is designed in WBP_ProjectCard, a Widget Blueprint made from this class; its widgets named TitleText,
- * DetailText and OpenButton are used automatically.
+ * DetailText, OpenButton and RemoveButton are used automatically. Without a RemoveButton, one is made in code after
+ * OpenButton (if that is in a vertical or horizontal box).
+ * A project folder that isn't where the list says asks for its new place when opened.
  */
 UCLASS()
 class GAM300_API UProjectCardWidget : public UUserWidget {
@@ -18,6 +22,12 @@ class GAM300_API UProjectCardWidget : public UUserWidget {
 
 public:
 	void SetProject(const FProjectInfo& InProject);
+
+	/** Opening the project failed; the menu shows why */
+	FOnProjectOpenFailed OnOpenFailed;
+
+	/** The project was taken off the list; the menu refills it */
+	FSimpleDelegate OnRemoved;
 
 protected:
 	virtual void NativeOnInitialized() override;
@@ -31,9 +41,16 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UButton> OpenButton;
 
+	/** Takes a project folder off the list (the folder stays). Hidden for station levels. */
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UButton> RemoveButton;
+
 private:
 	UFUNCTION()
 	void HandleOpenClicked();
+
+	UFUNCTION()
+	void HandleRemoveClicked();
 
 	FProjectInfo Project;
 };

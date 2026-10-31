@@ -1,81 +1,141 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "ProjectFiles.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "ProjectSystem.generated.h"
 
-/** One project: a level to open, plus the layout saved under the project's name. */
-USTRUCT()
-struct FProjectInfo {
-	GENERATED_BODY()
-
-	/** Also the name of its layout file (Saved/Layouts/<Name>.json) */
-	UPROPERTY()
-	FString Name;
-
-	/** Level it opens, e.g. /Game/Heatmap/Prototype1 */
-	UPROPERTY()
-	FString MapPath;
-
-	/** When it was last opened. Zero if never. */
-	UPROPERTY()
-	FDateTime LastOpened;
-};
-
-/** What Saved/Projects.json holds: the projects created from the menu and when each project was last opened. */
-USTRUCT()
-struct FProjectListFile {
-	GENERATED_BODY()
-
-	UPROPERTY()
-	TArray<FProjectInfo> Projects;
-};
+class ULayoutEditorSystem;
 
 //Find create and open project for start menu
-//Project is level and layout, layout is saved under project name
+//A project is a folder anywhere on disk (FProjectFiles), or a station level from the content
+//The project list only remembers where the folders are, like Unity Hub / the Epic launcher
 //Stay alive when level change, can load project layout once the level open
+//No dialogs here: the menu asks the user for files and folders and passes the paths in
 UCLASS()
 class GAM300_API UProjectSystem : public UGameInstanceSubsystem {
 	GENERATED_BODY()
 
 public:
+	/** The project system of WorldContext's game instance, or null */
+	static UProjectSystem* Get(const UObject* WorldContext);
+
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
-	/** Every project, most recently opened first. */
+	/** Every project, most recently opened first. Project folders that aren't there any more have bMissing set. */
 	TArray<FProjectInfo> GetProjects() const;
 
 	/** The Count most recently opened projects. */
 	TArray<FProjectInfo> GetRecentProjects(int32 Count = 3) const;
 
-	/** A project name that isn't taken yet, e.g. "Untitled Project 2". */
+	/** Folder New Project creates project folders in: the last one picked, or Documents/CrowdCrush Projects */
+	FString GetNewProjectLocation() const;
+
+	/** Sets that folder (remembered in the project list). */
+	void SetNewProjectLocation(const FString& Folder);
+
+	/**
+	 * A project name that is free in the new-project location and not used by a listed project, e.g. "Untitled Project 2".
+	 * Empty if the first FProjectFiles::MaxNameNumber are all taken.
+	 */
 	FString MakeUniqueProjectName(const FString& BaseName = TEXT("Untitled Project")) const;
 
-	/** Creates a project on the empty level and opens it. Returns false if the name is empty or taken. */
-	bool CreateProject(const FString& ProjectName);
+	/**
+	 * Creates a project folder in GetNewProjectLocation() on the empty level, and opens it. Fails (OutError) if the name
+	 * is empty after cleaning, the folder is taken or can't be written, or the new project doesn't open (its folder is then removed).
+	 */
+	bool CreateProject(const FString& ProjectName, FString& OutError);
 
-	/** Opens a project's level; its saved layout is loaded once the level is in. */
-	bool OpenProject(const FString& ProjectName);
+	/**
+	 * Opens a project's level; its saved layout is loaded once the level is in. A project folder is opened as its .ccproj
+	 * says now (FProjectFiles::ResolveProject), and recorded in the list with the time. Fails (OutError) if the .ccproj
+	 * can't be read or its level isn't a station level or an empty level.
+	 */
+	bool OpenProject(const FProjectInfo& Project, FString& OutError);
+
+	/** Opens the project whose .ccproj is at ProjectFile (as OpenProject), adding it to the list if it isn't in it. */
+	bool OpenProjectFile(const FString& ProjectFile, FString& OutError);
+
+	/**
+	 * For a missing project: opens the .ccproj at NewProjectFile instead and replaces the old entry with it. If that file
+	 * can't be opened (OutError), the old entry stays. Station levels can't be relocated.
+	 */
+	bool RelocateProject(const FProjectInfo& Project, const FString& NewProjectFile, FString& OutError);
+
+	/** Takes a project folder off the list. The folder itself is left alone. Station levels can't be removed. */
+	void RemoveProject(const FProjectInfo& Project);
 
 	/** Goes back to the start menu. */
 	void ReturnToMenu();
 
-	/** Name of the open project (also its layout name), or empty when no project is open (e.g. a level started directly). */
-	FString GetCurrentProjectName() const { return CurrentProject; }
+	/** A project is open (not, e.g., a level started directly) */
+	bool HasOpenProject() const { return !CurrentLayoutFile.IsEmpty(); }
+
+	/** Name of the open project, or empty when none is open */
+	FString GetCurrentProjectName() const { return CurrentProject.Name; }
+
+	/** Project is the open one (FProjectFiles::IsSameProject). False when none is open. */
+	bool IsCurrentProject(const FProjectInfo& Project) const { return HasOpenProject() && FProjectFiles::IsSameProject(Project, CurrentProject); }
+
+	/** The open project is a station level (its layout is the named layout of its name). False when none is open. */
+	bool IsCurrentProjectStationLevel() const { return HasOpenProject() && CurrentProject.IsStationLevel(); }
+
+	/**
+	 * The file File > Save project writes, or empty when none is open: a project folder's Layout.json, or for a station
+	 * level the named layout of its name (FLayoutSaveLoad::GetLayoutFilePath: the team's file in the editor, a user copy in the game)
+	 */
+	FString GetCurrentLayoutFile() const { return CurrentLayoutFile; }
+
+	/**
+	 * Saves the layout to the open project. False with a message if no project is open, its .ccproj is gone (moved or
+	 * deleted while open), or saving failed.
+	 */
+	bool SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage);
+
+	/** The open station level has a user copy of its layout (saved in the .exe), which overrides the team's layout of the same name */
+	bool CanRevertToTeamLayout() const;
+
+	/**
+	 * Deletes the user copy of the station level's layout and opens the level again with the team's layout. Unsaved
+	 * changes are lost. False with a message if the copy couldn't be deleted.
+	 */
+	bool RevertToTeamLayout(FString& OutMessage);
 
 private:
 	/** Station levels found in the content, as projects (not yet merged with the saved list). */
 	TArray<FProjectInfo> FindStationLevels() const;
 
-	void LoadProjectList();
-	void SaveProjectList() const;
+	/** A level a project may open: a station level or one of the empty levels */
+	bool IsKnownLevel(const FString& MapPath) const;
+
+	/** Resolves Project (FProjectFiles::ResolveProject), lets Record put it in the list with the time, and enters it */
+	bool OpenResolved(const FProjectInfo& Project, TFunctionRef<void(FProjectListFile&, const FProjectInfo&)> Record, FString& OutError);
+
+	/** Makes the resolved Project the open one and opens its level (its layout is loaded in HandleMapLoaded) */
+	void EnterProject(const FProjectInfo& Project);
+
+	/**
+	 * Changes the project list and saves it. The list is read again first: another instance (the .exe next to PIE) may
+	 * have changed the file since. If it can't be read, the list in memory is changed instead. Nothing is saved over a
+	 * list from a newer version.
+	 */
+	void ModifyProjectList(TFunctionRef<void(FProjectListFile&)> Change);
+
+	/**
+	 * The open project's layout file that exists, or empty for a new project. A station level's is the
+	 * named layout of its name wherever it is (FLayoutSaveLoad::FindLayoutFile), which may not be where it's saved.
+	 */
+	FString FindLayoutFileToLoad() const;
 
 	/** Loads the open project's layout once its level is in. */
 	void HandleMapLoaded(UWorld* World);
 
-	/** Projects created with New Project, and last-opened times of every project */
-	TArray<FProjectInfo> SavedProjects;
+	/** The project list as last read or written */
+	FProjectListFile ProjectList;
 
-	FString CurrentProject;
-	FString CurrentProjectMap;
+	FProjectInfo CurrentProject;
+	FString CurrentLayoutFile;
+	/** The layout file the open project was loaded from, if any. Can differ from CurrentLayoutFile for station levels. */
+	FString LoadedLayoutFile;
 	FDelegateHandle MapLoadedHandle;
 };

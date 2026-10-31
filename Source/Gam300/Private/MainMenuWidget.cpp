@@ -5,43 +5,17 @@
 #include "Components/PanelWidget.h"
 #include "Components/TextBlock.h"
 #include "Components/WidgetSwitcher.h"
-#include "Engine/GameInstance.h"
+#include "FileDialogs.h"
+#include "MenuWidgets.h"
 #include "ProjectCardWidget.h"
 #include "ProjectSystem.h"
 #include "Styling/CoreStyle.h"
 
-namespace {
-	UProjectSystem* GetProjectSystem(const UUserWidget& Widget) {
-		const UGameInstance* GameInstance = Widget.GetGameInstance();
-		return GameInstance ? GameInstance->GetSubsystem<UProjectSystem>() : nullptr;
-	}
-
-	// Default sidebar button look (Home, New Project, My Projects, Getting Started), a rounded box, Hover when hovered or pressed
-	FSlateBrush RoundedBrush(const FLinearColor& Fill) {
-		FSlateBrush Brush;
-		Brush.DrawAs = ESlateBrushDrawType::RoundedBox;
-		Brush.TintColor = FSlateColor(Fill);
-		Brush.OutlineSettings = FSlateBrushOutlineSettings(4.f, FSlateColor(FLinearColor::Transparent), 0.f);
-		Brush.OutlineSettings.RoundingType = ESlateBrushRoundingType::FixedRadius;
-		return Brush;
-	}
-
-	FButtonStyle SidebarStyle(const FLinearColor& Fill, const FLinearColor& Hover) {
-		FButtonStyle Style;
-		Style.SetNormal(RoundedBrush(Fill));
-		Style.SetHovered(RoundedBrush(Hover));
-		Style.SetPressed(RoundedBrush(Hover * 0.9f));
-		Style.SetNormalPadding(FMargin(16.f, 8.f));
-		Style.SetPressedPadding(FMargin(16.f, 9.f, 16.f, 7.f));
-		return Style;
-	}
-}
-
 UMainMenuWidget::UMainMenuWidget(const FObjectInitializer& ObjectInitializer) : Super(ObjectInitializer) {
 	// The figma mockup's look
 	const FLinearColor Blue = FLinearColor::FromSRGBColor(FColor(0x4F, 0xA3, 0xE0));	//Set to the Blue color used in figma
-	SidebarButtonStyle = SidebarStyle(FLinearColor::Transparent, FLinearColor(1.f, 1.f, 1.f, 0.08f));	//Unselected tabs are transparent (invisible box), faint white on hover
-	SidebarSelectedStyle = SidebarStyle(Blue, Blue * 1.15f);	//Selected tab is filled blue, a bit lighter on hover
+	SidebarButtonStyle = MenuWidgets::RoundedButtonStyle(FLinearColor::Transparent, FLinearColor(1.f, 1.f, 1.f, 0.08f));	//Unselected tabs are transparent (invisible box), faint white on hover
+	SidebarSelectedStyle = MenuWidgets::RoundedButtonStyle(Blue, Blue * 1.15f);	//Selected tab is filled blue, a bit lighter on hover
 }
 
 //Only run once when menu is created, it connect buttons and fills the projects
@@ -57,6 +31,28 @@ void UMainMenuWidget::NativeOnInitialized() {
 	// NO TUTORIAL VIDEO YET!!
 	if (WatchTutorialButton) WatchTutorialButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleGettingStartedClicked);
 	if (CreateProjectButton) CreateProjectButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleCreateProjectClicked);
+
+	//Project folder controls the Designer doesn't have yet are made here. Remove this once WBP_MainMenu has them.
+	//They're action buttons in the selected tab's filled blue look.
+	const FButtonStyle& ActionButtonStyle = SidebarSelectedStyle;
+	if (!ChangeLocationButton) {
+		UButton* Button = MenuWidgets::MakeTextButton(*WidgetTree, TEXT("Change location..."), ActionButtonStyle);
+		if (MenuWidgets::InsertAfter(CreateProjectButton, Button)) {
+			ChangeLocationButton = Button;
+		}
+	}
+	if (!OpenProjectButton) {
+		OpenProjectButton = MenuWidgets::MakeTextButton(*WidgetTree, TEXT("Open project file..."), ActionButtonStyle);
+		bOpenProjectButtonMadeInCode = true;
+	}
+	if (!OpenProjectMessage) {
+		OpenProjectMessage = WidgetTree->ConstructWidget<UTextBlock>();
+		OpenProjectMessage->SetFont(FCoreStyle::GetDefaultFontStyle("Regular", 12));
+		OpenProjectMessage->SetAutoWrapText(true);
+		bOpenProjectMessageMadeInCode = true;
+	}
+	if (ChangeLocationButton) ChangeLocationButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleChangeLocationClicked);
+	OpenProjectButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleOpenProjectClicked);
 
 	//Show project cards, and start on home page
 	RefreshProjects();
@@ -79,13 +75,45 @@ void UMainMenuWidget::ShowPage(EPage Page) {
 	}
 
 	if (Page == EPage::NewProject && ProjectNameBox) {
-		if (const UProjectSystem* Projects = GetProjectSystem(*this)) {
+		if (const UProjectSystem* Projects = UProjectSystem::Get(this)) {
 			ProjectNameBox->SetText(FText::FromString(Projects->MakeUniqueProjectName()));
 		}
-		if (NewProjectMessage) {
-			NewProjectMessage->SetText(FText::GetEmpty());
-		}
+		ShowNewProjectMessage(FString());
 	}
+	if (Page == EPage::MyProjects) {
+		ShowOpenProjectMessage(FString());
+	}
+}
+
+void UMainMenuWidget::ShowNewProjectMessage(const FString& Error) {
+	const UProjectSystem* Projects = UProjectSystem::Get(this);
+	const FString Location = Projects ? FString::Printf(TEXT("Location: %s"), *Projects->GetNewProjectLocation()) : FString();
+	if (ProjectLocationText) {
+		ProjectLocationText->SetText(FText::FromString(Location));
+		if (NewProjectMessage) {
+			NewProjectMessage->SetText(FText::FromString(Error));
+		}
+	} else if (NewProjectMessage) {
+		NewProjectMessage->SetText(FText::FromString(Error.IsEmpty() ? Location : Error + TEXT("\n") + Location));
+	}
+}
+
+void UMainMenuWidget::ShowOpenProjectMessage(const FString& Error) {
+	// A card on Home has no message area there, so its error is shown on My Projects.
+	// ShowPage clears the message, so the error is set after it.
+	if (!Error.IsEmpty() && PageSwitcher && PageSwitcher->GetActiveWidgetIndex() != static_cast<int32>(EPage::MyProjects)) {
+		ShowPage(EPage::MyProjects);
+	}
+	if (OpenProjectMessage) {
+		OpenProjectMessage->SetText(FText::FromString(Error));
+		OpenProjectMessage->SetVisibility(Error.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
+}
+
+void UMainMenuWidget::HandleCardOpenFailed(const FString& Error) {
+	// The project may have been moved or deleted since the cards were made: show it as Not found now
+	RefreshProjects();
+	ShowOpenProjectMessage(Error);
 }
 
 void UMainMenuWidget::RefreshProjects() {
@@ -95,15 +123,22 @@ void UMainMenuWidget::RefreshProjects() {
 
 //Fill the project box with project cards (most recently open first)
 void UMainMenuWidget::FillProjects(UPanelWidget* Box, int32 MaxCount) {
-	const UProjectSystem* Projects = GetProjectSystem(*this);
+	const UProjectSystem* Projects = UProjectSystem::Get(this);
 	if (!Box || !Projects || !ProjectCardClass) return;	// ProjectCardClass is WBP_ProjectCard, set in WBP_MainMenu
 
 	Box->ClearChildren();	//Remove old cards
+	if (Box == AllProjectsBox) {
+		if (bOpenProjectButtonMadeInCode) Box->AddChild(OpenProjectButton);
+		if (bOpenProjectMessageMadeInCode) Box->AddChild(OpenProjectMessage);
+	}
+
 	const TArray<FProjectInfo> List = Projects->GetRecentProjects(MaxCount);
 	for (const FProjectInfo& Project : List) {
 		//Copy of WBP_ProjectCard showing the project
 		UProjectCardWidget* Card = CreateWidget<UProjectCardWidget>(this, ProjectCardClass);
 		Card->SetProject(Project);
+		Card->OnOpenFailed.BindUObject(this, &UMainMenuWidget::HandleCardOpenFailed);
+		Card->OnRemoved.BindUObject(this, &UMainMenuWidget::RefreshProjects);
 		Box->AddChild(Card);
 	}
 	//If no project yet, show message instead of leaving it empty
@@ -121,10 +156,33 @@ void UMainMenuWidget::HandleMyProjectsClicked() { ShowPage(EPage::MyProjects); }
 void UMainMenuWidget::HandleGettingStartedClicked() { ShowPage(EPage::GettingStarted); }
 
 void UMainMenuWidget::HandleCreateProjectClicked() {
-	UProjectSystem* Projects = GetProjectSystem(*this);
+	UProjectSystem* Projects = UProjectSystem::Get(this);
 	if (!Projects || !ProjectNameBox) return;
 
-	if (!Projects->CreateProject(ProjectNameBox->GetText().ToString()) && NewProjectMessage) {
-		NewProjectMessage->SetText(FText::FromString(TEXT("Choose a name that isn't empty and isn't used by another project.")));
+	FString Error;
+	if (!Projects->CreateProject(ProjectNameBox->GetText().ToString(), Error)) {
+		ShowNewProjectMessage(Error);
 	}
+}
+
+void UMainMenuWidget::HandleChangeLocationClicked() {
+	UProjectSystem* Projects = UProjectSystem::Get(this);
+	if (!Projects) return;
+
+	FString Folder, Error;
+	if (FileDialogs::PickFolder(GetWorld(), TEXT("Folder for new projects"), Projects->GetNewProjectLocation(), Folder, Error)) {
+		Projects->SetNewProjectLocation(Folder);
+	}
+	ShowNewProjectMessage(Error);	//The new folder, or why the dialog failed (nothing when cancelled)
+}
+
+void UMainMenuWidget::HandleOpenProjectClicked() {
+	UProjectSystem* Projects = UProjectSystem::Get(this);
+	if (!Projects) return;
+
+	FString ProjectFile, Error;
+	if (FileDialogs::OpenFile(GetWorld(), TEXT("Open project"), MenuWidgets::ProjectFileFilter, Projects->GetNewProjectLocation(), ProjectFile, Error)) {
+		Projects->OpenProjectFile(ProjectFile, Error);
+	}
+	ShowOpenProjectMessage(Error);	//Nothing when it opened or the dialog was cancelled
 }

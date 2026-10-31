@@ -14,8 +14,10 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/ViewportSplitScreen.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "FolderUtils.h"
 #include "GameFramework/Pawn.h"
 #include "HAL/IConsoleManager.h"
 #include "GameFramework/PlayerController.h"
@@ -365,12 +367,13 @@ UImGuiSystem::UImGuiSystem() {
 void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
 
-	// A project opened from the start menu saves its layout under the project's name
-	const UGameInstance* GameInstance = InWorld.GetGameInstance();
-	const UProjectSystem* Projects = GameInstance ? GameInstance->GetSubsystem<UProjectSystem>() : nullptr;
-	if (Projects && !Projects->GetCurrentProjectName().IsEmpty()) {
+	// A station level's layout is the named layout of the level's name, so the Layouts panel starts on it.
+	// Project folders save into their folder with File > Save instead.
+	const UProjectSystem* Projects = UProjectSystem::Get(&InWorld);
+	if (Projects && Projects->IsCurrentProjectStationLevel()) {
 		FCStringAnsi::Strncpy(LayoutNameBuffer, TCHAR_TO_UTF8(*Projects->GetCurrentProjectName()), UE_ARRAY_COUNT(LayoutNameBuffer));
 	}
+	Thumbnails = MakeUnique<FLayoutThumbnails>();
 
 	if (UModelImportSubsystem* ModelImport = InWorld.GetSubsystem<UModelImportSubsystem>()) {
 		ModelImport->OnModelImported.AddUObject(this, &UImGuiSystem::HandleModelImported);
@@ -405,6 +408,9 @@ void UImGuiSystem::Deinitialize() {
 
 	// Give the whole window back to the 3D view, e.g. for the next level
 	SetGameViewRect(FVector2f::ZeroVector, FVector2f::UnitVector);
+	// Destroys the preview world along with the game world
+	Thumbnails.Reset();
+
 	Super::Deinitialize();
 }
 
@@ -504,11 +510,14 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 			ImGui::EndPopup();
 		}
 
+		const UProjectSystem* Projects = GetProjectSystem();
 		const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
 		if (TopBarButton("Save", ButtonY)) {
 			SaveOrAskForName(Layout);
 		}
-		if (LayoutName.IsEmpty()) {
+		if (Projects && Projects->HasOpenProject()) {
+			ImGui::SetItemTooltip("Save project \"%s\"", TCHAR_TO_UTF8(*Projects->GetCurrentProjectName()));
+		} else if (LayoutName.IsEmpty()) {
 			ImGui::SetItemTooltip("Choose a name to save under");
 		} else {
 			ImGui::SetItemTooltip("Save as \"%s\"", TCHAR_TO_UTF8(*LayoutName));
@@ -574,10 +583,7 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	UProjectSystem* Projects = GetProjectSystem();
 	// Read once per opening: listing projects scans the level folders (synchronously in the editor)
 	if (ImGui::IsWindowAppearing()) {
-		RecentProjectNames.Reset();
-		for (const FProjectInfo& Project : Projects ? Projects->GetRecentProjects(RecentProjectsInMenu) : TArray<FProjectInfo>()) {
-			RecentProjectNames.Add(Project.Name);
-		}
+		RecentProjects = Projects ? Projects->GetRecentProjects(RecentProjectsInMenu) : TArray<FProjectInfo>();
 	}
 
 	// New and Open switch level, so they ask first (DrawProjectPopups)
@@ -586,16 +592,20 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	}
 	if (ImGui::BeginMenu(ICON_FA_CLOCK_ROTATE_LEFT "  Open Recent", Projects != nullptr)) {
 		bool bAnyOther = false;
-		for (int32 Index = 0; Index < RecentProjectNames.Num(); ++Index) {
-			const FString& Name = RecentProjectNames[Index];
-			if (Name == Projects->GetCurrentProjectName()) {
+		for (int32 Index = 0; Index < RecentProjects.Num(); ++Index) {
+			const FProjectInfo& Project = RecentProjects[Index];
+			if (Projects->IsCurrentProject(Project)) {
 				continue;
 			}
 			bAnyOther = true;
 			ImGui::PushID(Index);
-			if (ImGui::MenuItem(TCHAR_TO_UTF8(*(EscapeLabel(Name) + TEXT("###Project"))))) {
-				ProjectToOpen = Name;
+			// A project folder that was moved or deleted can't be opened from here (the start menu can find it again)
+			if (ImGui::MenuItem(TCHAR_TO_UTF8(*(EscapeLabel(Project.Name) + TEXT("###Project"))), nullptr, false, !Project.bMissing)) {
+				ProjectToOpen = Project;
 				bAskOpenProject = true;
+			}
+			if (Project.bMissing) {
+				ImGui::SetItemTooltip("Not found: %s", TCHAR_TO_UTF8(*Project.ProjectFile));
 			}
 			ImGui::PopID();
 		}
@@ -606,14 +616,27 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	}
 
 	ImGui::Separator();
-	// Like the Save button: without a name yet it asks for one
+	// Like the Save button: the open project, or (a level started directly) the layout name, asking for one if there's none yet
 	const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
-	const FString SaveLabel = LayoutName.IsEmpty() ? FString(TEXT("Save...")) : FString::Printf(TEXT("Save \"%s\""), *EscapeLabel(LayoutName));
+	FString SaveLabel;
+	if (Projects && Projects->HasOpenProject()) {
+		SaveLabel = FString::Printf(TEXT("Save project \"%s\""), *EscapeLabel(Projects->GetCurrentProjectName()));
+	} else {
+		SaveLabel = LayoutName.IsEmpty() ? FString(TEXT("Save...")) : FString::Printf(TEXT("Save \"%s\""), *EscapeLabel(LayoutName));
+	}
 	if (ImGui::MenuItem(TCHAR_TO_UTF8(*(UTF8_TO_TCHAR(ICON_FA_FLOPPY_DISK "  ") + SaveLabel + TEXT("###Save"))))) {
 		SaveOrAskForName(Layout);
 	}
 	if (ImGui::MenuItem(ICON_FA_FOLDER_OPEN "  Save As / Load...")) {
 		OpenSaveLoadWindow();
+	}
+	// A station level saved in the .exe keeps the user's copy: this goes back to the team's layout
+	if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to team layout")) {
+		// Reopens the level; unsaved changes are lost, like Back to Menu
+		if (!Projects->RevertToTeamLayout(SaveLoadMessage)) {
+			bSaveLoadFailed = true;
+			SaveLoadMessageTime = FPlatformTime::Seconds();
+		}
 	}
 
 	ImGui::Separator();
@@ -669,7 +692,11 @@ void UImGuiSystem::ReturnToMenu() {
 }
 
 void UImGuiSystem::SaveOrAskForName(ULayoutEditorSystem& Layout) {
-	if (FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer)).IsEmpty()) {
+	if (UProjectSystem* Projects = GetProjectSystem(); Projects && Projects->HasOpenProject()) {
+		bSaveLoadFailed = !Projects->SaveCurrentProject(Layout, SaveLoadMessage);
+		SaveLoadMessageTime = FPlatformTime::Seconds();
+		bSavedLayoutsDirty = true; // It may be one of the named layouts (station levels)
+	} else if (FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer)).IsEmpty()) {
 		OpenSaveLoadWindow();
 	} else {
 		SaveLayout(Layout);
@@ -878,7 +905,10 @@ void UImGuiSystem::DrawBlockPalette(ULayoutEditorSystem& Layout) {
 		const bool bImported = ModelImport && ModelImport->IsImportedType(TypeIndex);
 		const bool bActive = (PlacingTypeIndex == TypeIndex);
 		ImGui::PushID(TypeIndex);
-		if (ImGuiTheme::IconTile(GetTypeIcon(Layout, TypeIndex, bImported), bActive, BlockTileSize)) {
+		// The type's preview picture once rendered (at most one per frame), its icon until then
+		UTexture2D* Thumbnail = Thumbnails ? Thumbnails->FindOrRender(TypeIndex, Type) : nullptr;
+		const bool bClicked = Thumbnail ? ImGuiTheme::ImageTile(Thumbnail, bActive, BlockTileSize) : ImGuiTheme::IconTile(GetTypeIcon(Layout, TypeIndex, bImported), bActive, BlockTileSize);
+		if (bClicked) {
 			// Clicking the active type again stops placing
 			StartPlacing(Layout, bActive ? INDEX_NONE : TypeIndex);
 		}
@@ -1421,7 +1451,7 @@ void UImGuiSystem::DrawProjectPopups() {
 	// File > New Project...: a name for it (a free one to start with), then it opens on the empty station level
 	if (bOpenNewProjectPopup) {
 		FCStringAnsi::Strncpy(NewProjectNameBuffer, TCHAR_TO_UTF8(*Projects->MakeUniqueProjectName()), UE_ARRAY_COUNT(NewProjectNameBuffer));
-		bNewProjectFailed = false;
+		ProjectError.Reset();
 		ImGui::OpenPopup(NewProjectPopupName);
 		bOpenNewProjectPopup = false;
 	}
@@ -1429,10 +1459,11 @@ void UImGuiSystem::DrawProjectPopups() {
 	if (ImGui::BeginPopupModal(NewProjectPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 		ImGui::TextUnformatted("A new project on the empty station level.\nUnsaved changes to this layout will be lost.");
 		ImGui::InputText("Name", NewProjectNameBuffer, UE_ARRAY_COUNT(NewProjectNameBuffer));
+		ImGui::TextDisabled("Folder: %s", TCHAR_TO_UTF8(*Projects->GetNewProjectLocation()));
 		if (ImGuiTheme::AccentButton("Create")) {
 			// Opens the new project's level, which ends this world
-			bNewProjectFailed = !Projects->CreateProject(UTF8_TO_TCHAR(NewProjectNameBuffer));
-			if (!bNewProjectFailed) {
+			ProjectError.Reset();
+			if (Projects->CreateProject(UTF8_TO_TCHAR(NewProjectNameBuffer), ProjectError)) {
 				ImGui::CloseCurrentPopup();
 			}
 		}
@@ -1440,8 +1471,8 @@ void UImGuiSystem::DrawProjectPopups() {
 		if (ImGui::Button("Cancel")) {
 			ImGui::CloseCurrentPopup();
 		}
-		if (bNewProjectFailed) {
-			ImGui::TextColored(ImGuiTheme::FailureColor, "Pick another name: this one is empty or already taken");
+		if (!ProjectError.IsEmpty()) {
+			ImGui::TextColored(ImGuiTheme::FailureColor, "%s", TCHAR_TO_UTF8(*ProjectError));
 		}
 		ImGui::EndPopup();
 	}
@@ -1449,18 +1480,25 @@ void UImGuiSystem::DrawProjectPopups() {
 	// File > Open Recent
 	if (bAskOpenProject) {
 		ImGui::OpenPopup(ConfirmOpenProjectPopupName);
+		ProjectError.Reset();
 		bAskOpenProject = false;
 	}
 	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 	if (ImGui::BeginPopupModal(ConfirmOpenProjectPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-		ImGui::Text("Open \"%s\"?\nUnsaved changes to this layout will be lost.", TCHAR_TO_UTF8(*ProjectToOpen));
+		ImGui::Text("Open \"%s\"?\nUnsaved changes to this layout will be lost.", TCHAR_TO_UTF8(*ProjectToOpen.Name));
 		if (ImGuiTheme::AccentButton("Open")) {
-			ImGui::CloseCurrentPopup();
-			Projects->OpenProject(ProjectToOpen);
+			// Stays open with the reason if the project can't be opened (e.g. its .ccproj was changed or removed)
+			ProjectError.Reset();
+			if (Projects->OpenProject(ProjectToOpen, ProjectError)) {
+				ImGui::CloseCurrentPopup();
+			}
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Cancel")) {
 			ImGui::CloseCurrentPopup();
+		}
+		if (!ProjectError.IsEmpty()) {
+			ImGui::TextColored(ImGuiTheme::FailureColor, "%s", TCHAR_TO_UTF8(*ProjectError));
 		}
 		ImGui::EndPopup();
 	}
@@ -1937,6 +1975,9 @@ void UImGuiSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 	if (PlacingTypeIndex == TypeIndex) {
 		PlacingTypeIndex = INDEX_NONE;
 	}
+	if (Thumbnails) {
+		Thumbnails->Remove(TypeIndex);
+	}
 
 	// Only if the gizmo is on an object of this type: its objects are about to be destroyed, the rest stay
 	if (const ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
@@ -2120,7 +2161,14 @@ void UImGuiSystem::DrawSaveLoadWindow(ULayoutEditorSystem& Layout) {
 	}
 
 	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+	const UProjectSystem* Projects = UProjectSystem::Get(this);
+	if (Projects && Projects->HasOpenProject() && !Projects->IsCurrentProjectStationLevel()) {
+		ImGui::TextWrapped("File > Save project saves to %s. Layouts saved here are separate copies.", TCHAR_TO_UTF8(*Projects->GetCurrentLayoutFile()));
+	}
 	ImGui::TextWrapped("Folder: %s", TCHAR_TO_UTF8(*FLayoutSaveLoad::GetLayoutDirectory()));
+	if (!FolderUtils::IsSamePath(FLayoutSaveLoad::GetLayoutDirectory(), FLayoutSaveLoad::GetTeamLayoutDirectory())) {
+		ImGui::TextWrapped("Also lists the team's layouts in %s; saving one keeps your own copy.", TCHAR_TO_UTF8(*FLayoutSaveLoad::GetTeamLayoutDirectory()));
+	}
 	ImGui::TextWrapped("Imported models are saved in <name>_Models next to the .json: copy both to share a layout.");
 	ImGui::PopStyleColor();
 

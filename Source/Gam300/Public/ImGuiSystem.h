@@ -1,5 +1,8 @@
 #pragma once
 #include "CoreMinimal.h"
+// Not just forward-declared: UHT defines the destructor in the .gen.cpp, where TUniquePtr needs the full type
+#include "LayoutThumbnails.h"
+#include "ProjectFiles.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "ConfigStore.h"
 #include "Avoidance/MassAvoidanceFragments.h"
@@ -68,7 +71,7 @@ private:
 	/** Bar along the top: logo, File / Create menus, Save, Load, View menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
 	void DrawTopBar(ULayoutEditorSystem& Layout);
 
-	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Back to Menu, Exit. */
+	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Revert to team layout, Back to Menu, Exit. */
 	void DrawFileMenu(ULayoutEditorSystem& Layout);
 
 	/** Create menu's items: every type that can be placed, and Stop placing. */
@@ -83,7 +86,10 @@ private:
 	/** Back to the start menu; unsaved changes are lost. */
 	void ReturnToMenu();
 
-	/** Saves under the current name, or opens the Save / Load dialog to ask for one when there is none. */
+	/**
+	 * Saves the open project (UProjectSystem::SaveCurrentProject). With none open (a level started directly), saves under
+	 * the current name, or opens the Save / Load dialog to ask for one when there is none.
+	 */
 	void SaveOrAskForName(ULayoutEditorSystem& Layout);
 
 	/** Docks the panels into their default places: Place / Edit, Crowd & Ambient Settings and Objects tabbed on the right, Simulation under the 3D view. */
@@ -233,14 +239,16 @@ private:
 	bool bAskOpenProject = false;
 
 	/** Projects listed in File > Open Recent, read when the File menu opens. */
-	TArray<FString> RecentProjectNames;
+	TArray<FProjectInfo> RecentProjects;
 
-	/** Name typed for File > New Project (UTF-8), and whether creating it failed (name empty or taken). */
+	/** Name typed for File > New Project (UTF-8) */
 	char NewProjectNameBuffer[64] = "";
-	bool bNewProjectFailed = false;
+
+	/** Why the last New Project or Open Recent failed, shown in its popup. Empty if it didn't. */
+	FString ProjectError;
 
 	/** Project picked in File > Open Recent, opened once confirmed. */
-	FString ProjectToOpen;
+	FProjectInfo ProjectToOpen;
 
 	/** Part of the game window the 3D view was last fitted to (fractions of the window), to only re-layout on change. */
 	FVector2f GameViewOrigin = FVector2f::ZeroVector;
@@ -254,6 +262,9 @@ private:
 
 	/** Size in metres (X = length, Y = width, Z = height) given to new blocks. Reset to the type's own size when a block type is picked. */
 	FVector PlacementSize = FVector::OneVector;
+
+	/** Preview pictures on the block palette's tiles. Created at BeginPlay, so only in worlds that show the panel. */
+	TUniquePtr<FLayoutThumbnails> Thumbnails;
 
 	/** Selected objects in the order they were selected (Ctrl+click selects several). The last one has the gizmo. */
 	TArray<TWeakObjectPtr<AActor>> SelectedActors;

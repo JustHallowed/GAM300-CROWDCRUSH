@@ -22,6 +22,10 @@ public class Gam300 : ModuleRules
 		// The Windows Open dialog (GetOpenFileNameW) needs comdlg32.lib, which UBT links for every Windows target.
 		PrivateDependencyModuleNames.AddRange(new string[] { "UMG", "Slate", "SlateCore", "glTFRuntime", "HTTP" });
 
+		// The team's named layouts (FLayoutSaveLoad::GetTeamLayoutDirectory) are plain files read at runtime: staged with
+		// the .exe as loose files. The wildcard is expanded when UBT runs, so a new layout ships after the next build.
+		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/...", StagedFileType.NonUFS);
+
 		// Uncomment if you are using online features
 		// PrivateDependencyModuleNames.Add("OnlineSubsystem");
 

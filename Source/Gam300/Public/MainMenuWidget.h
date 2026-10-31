@@ -15,7 +15,8 @@ class UWidgetSwitcher;
  * The start menu: Home (recent projects), New Project, My Projects and Getting Started pages.
  * All behaviour is here in C++ (it calls UProjectSystem); the look is designed in WBP_MainMenu, a Widget Blueprint made
  * from this class. Its widgets named like the properties below (HomeButton, RecentProjectsBox, ...) are picked up
- * automatically, and any that are missing are simply not used.
+ * automatically. Most that are missing are simply not used; the project folder ones (ChangeLocationButton,
+ * OpenProjectButton, OpenProjectMessage) are made in code when missing, so those features work before the Designer has them.
  */
 UCLASS()
 class GAM300_API UMainMenuWidget : public UUserWidget {
@@ -57,9 +58,17 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UEditableTextBox> ProjectNameBox;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> CreateProjectButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UTextBlock> NewProjectMessage;
+	/** Folder the project will be made in. When missing, NewProjectMessage says it. */
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UTextBlock> ProjectLocationText;
+	/** Picks that folder. When missing, one is put after CreateProjectButton (if that is in a vertical or horizontal box). */
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> ChangeLocationButton;
 
 	// My Projects
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UPanelWidget> AllProjectsBox;
+	/** Opens a .ccproj from anywhere. When missing, one is put at the top of AllProjectsBox. */
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> OpenProjectButton;
+	/** Why a project couldn't be opened. When missing, one is put at the top of AllProjectsBox. */
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UTextBlock> OpenProjectMessage;
 
 private:
 	enum class EPage : int32 { Home, NewProject, MyProjects, GettingStarted };
@@ -69,9 +78,25 @@ private:
 	void RefreshProjects();
 	void FillProjects(UPanelWidget* Box, int32 MaxCount);
 
+	/** Shows Error (may be empty) on the New Project page, with the folder the project will be made in. */
+	void ShowNewProjectMessage(const FString& Error);
+	/** Shows why a project couldn't be opened (from a card or Open project), on My Projects. */
+	void ShowOpenProjectMessage(const FString& Error);
+	/** A card's project didn't open: the cards are made again (it may be Not found now) and the error shown. */
+	void HandleCardOpenFailed(const FString& Error);
+
+	/**
+	 * OpenProjectButton / OpenProjectMessage were made in code (not in the Designer), so FillProjects puts them back
+	 * at the top of AllProjectsBox each time it clears it. Each can be in the Designer on its own.
+	 */
+	bool bOpenProjectButtonMadeInCode = false;
+	bool bOpenProjectMessageMadeInCode = false;
+
 	UFUNCTION() void HandleHomeClicked();
 	UFUNCTION() void HandleNewProjectClicked();
 	UFUNCTION() void HandleMyProjectsClicked();
 	UFUNCTION() void HandleGettingStartedClicked();
 	UFUNCTION() void HandleCreateProjectClicked();
+	UFUNCTION() void HandleChangeLocationClicked();
+	UFUNCTION() void HandleOpenProjectClicked();
 };

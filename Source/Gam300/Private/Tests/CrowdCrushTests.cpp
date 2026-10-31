@@ -21,6 +21,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "FolderUtils.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
@@ -37,9 +38,11 @@
 #include "MassEntitySubsystem.h"
 #include "MassNavigationFragments.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
+#include "ProjectFiles.h"
 #include "Sound/SoundBase.h"
 #include "SpawnerWaypoint.h"
 #include "Waypoint.h"
@@ -439,7 +442,9 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 	for (const TCHAR Illegal : FString(TEXT("/\\:*?\"<>|"))) {
 		TestFalse(FString::Printf(TEXT("'%c' removed"), Illegal), Cleaned.Contains(FString::Chr(Illegal)));
 	}
-	TestFalse(TEXT("Layout directory is the Saved/Layouts folder"), FLayoutSaveLoad::GetLayoutDirectory().IsEmpty());
+	TestEqual(TEXT("Trailing dots dropped (Windows would)"), FLayoutSaveLoad::CleanLayoutName(TEXT("station.")), FString(TEXT("station")));
+	TestEqual(TEXT("Device names get a suffix"), FLayoutSaveLoad::CleanLayoutName(TEXT("CON")), FString(TEXT("CON layout")));
+	TestFalse(TEXT("Layout directory is set"), FLayoutSaveLoad::GetLayoutDirectory().IsEmpty());
 	TestTrue(TEXT("Layout directory name"), FLayoutSaveLoad::GetLayoutDirectory().EndsWith(TEXT("Layouts")));
 	return true;
 }
@@ -724,6 +729,14 @@ bool FCrowdCrushLayoutImportedModels::RunTest(const FString& Parameters) {
 	const bool bSavedWithoutCache = FLayoutSaveLoad::Save(*Layout, Name, Message);
 	TestTrue(TEXT("Save without a cache copy: ") + Message, bSavedWithoutCache);
 	TestTrue(TEXT("Layout's copy kept"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectory(Name) / SaveFile.Models[0].File));
+
+	// Still no cache copy, saved to another file (a station level's first user copy after loading the team's): the
+	// model is copied from the file it was loaded from
+	const FString OtherFile = FPaths::ConvertRelativePathToFull(FPaths::AutomationTransientDir() / TEXT("CrowdCrushTest_OtherFile/Layout.json"));
+	ON_SCOPE_EXIT { FileManager.DeleteDirectory(*FPaths::GetPath(OtherFile), false, true); };
+	const bool bSavedElsewhere = FLayoutSaveLoad::SaveToFile(*Layout, OtherFile, Message, FLayoutSaveLoad::GetLayoutFilePath(Name));
+	TestTrue(TEXT("Save to another file: ") + Message, bSavedElsewhere);
+	TestTrue(TEXT("Model copied from the loaded file's copy"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectoryForFile(OtherFile) / SaveFile.Models[0].File));
 
 	// Loading again finds the model in the palette instead of importing a second copy
 	const int32 TypeCount = Layout->GetObjectTypes().Num();
@@ -2081,6 +2094,407 @@ bool FCrowdCrushAudioSettingsDefaults::RunTest(const FString& Parameters) {
 	Test->FootstepSounds.Reset();
 	Test->DiscreteSound = SomeSound;
 	TestTrue(TEXT("Footsteps mode falls back to the discrete sound"), Test->HasDiscreteSound());
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Projects: project folders (.ccproj), the project list, and moving version-1 projects into folders
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace CrowdCrushTests {
+	/** A new empty folder for the test, deleted with everything in it when it goes out of scope. */
+	struct FTempFolder {
+		FString Path = FolderUtils::NormalizePath(FPaths::AutomationTransientDir() / (TEXT("CrowdCrushTest_") + FGuid::NewGuid().ToString()));
+
+		FTempFolder() { IFileManager::Get().MakeDirectory(*Path, true); }
+		~FTempFolder() { IFileManager::Get().DeleteDirectory(*Path, false, true); }
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushProjectCreate, "CrowdCrush.Projects.CreateAndRead", CC_TEST_FLAGS)
+bool FCrowdCrushProjectCreate::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTempFolder Location;
+	const FString Map = TEXT("/Game/CrowdCrush/EmptyStationOpenWorldNoPartition");
+
+	FString ProjectFile, Error;
+	if (!TestTrue(TEXT("Create"), FProjectFiles::CreateProject(Location.Path, TEXT("  My Station  "), Map, ProjectFile, Error))) return false;
+	TestTrue(TEXT("In <Location>/<Name>/<Name>.ccproj"), FolderUtils::IsSamePath(ProjectFile, Location.Path / TEXT("My Station/My Station.ccproj")));
+	TestTrue(TEXT(".ccproj written"), FPaths::FileExists(ProjectFile));
+	TestTrue(TEXT("Layout next to it"), FolderUtils::IsSamePath(FProjectFiles::GetLayoutFile(ProjectFile), Location.Path / TEXT("My Station/Layout.json")));
+	TestFalse(TEXT("No layout yet: a new project starts empty"), FPaths::FileExists(FProjectFiles::GetLayoutFile(ProjectFile)));
+
+	FProjectManifest Manifest;
+	if (!TestTrue(TEXT("Read back"), FProjectFiles::ReadManifest(ProjectFile, Manifest, Error))) return false;
+	TestEqual(TEXT("Name, trimmed"), Manifest.Name, FString(TEXT("My Station")));
+	TestEqual(TEXT("Map"), Manifest.MapPath, Map);
+
+	FString Second;
+	TestFalse(TEXT("Same name in the same place fails"), FProjectFiles::CreateProject(Location.Path, TEXT("My Station"), Map, Second, Error));
+	TestFalse(TEXT("It says why"), Error.IsEmpty());
+	TestFalse(TEXT("Empty name fails"), FProjectFiles::CreateProject(Location.Path, TEXT("   "), Map, Second, Error));
+	TestTrue(TEXT("Characters not allowed in folder names are removed"), FProjectFiles::CreateProject(Location.Path, TEXT("a/b:c"), Map, Second, Error)
+		&& FPaths::GetPath(Second).StartsWith(Location.Path) && !FPaths::GetCleanFilename(FPaths::GetPath(Second)).Contains(TEXT(":")));
+
+	// Names Windows would change or refuse as folder names
+	TestEqual(TEXT("Trailing dots dropped"), FProjectFiles::CleanProjectName(TEXT("Station. ")), FString(TEXT("Station")));
+	TestEqual(TEXT("Device names get a suffix"), FProjectFiles::CleanProjectName(TEXT("con")), FString(TEXT("con project")));
+	TestEqual(TEXT("Ordinary names unchanged"), FProjectFiles::CleanProjectName(TEXT("Tanah Merah (2)")), FString(TEXT("Tanah Merah (2)")));
+
+	// Name suggestions: the first free one, skipping folders that exist and names the list already has
+	TestEqual(TEXT("Suggestions are numbered"), FProjectFiles::MakeUniqueProjectName(Location.Path, TEXT("My Station"), [](const FString&) { return false; }), FString(TEXT("My Station 1")));
+	FString Numbered;
+	FProjectFiles::CreateProject(Location.Path, TEXT("Untitled Project 1"), Map, Numbered, Error);
+	TestEqual(TEXT("Suggestion skips an existing folder"), FProjectFiles::MakeUniqueProjectName(Location.Path, TEXT("Untitled Project"), [](const FString&) { return false; }), FString(TEXT("Untitled Project 2")));
+	TestEqual(TEXT("Suggestion skips listed names"), FProjectFiles::MakeUniqueProjectName(Location.Path, TEXT("Untitled Project"),
+		[](const FString& Name) { return Name == TEXT("Untitled Project 2"); }), FString(TEXT("Untitled Project 3")));
+	TestTrue(TEXT("Gives up after MaxNameNumber"), FProjectFiles::MakeUniqueName([](int32 Number) { return FString::FromInt(Number); }, [](const FString&) { return true; }).IsEmpty());
+
+	// A file in the way counts as taken, both for the name suggestion and for CreateProject
+	FFileHelper::SaveStringToFile(TEXT("x"), *(Location.Path / TEXT("Blocked")));
+	TestFalse(TEXT("A file of that name: not free"), FProjectFiles::IsProjectFolderFree(Location.Path, TEXT("Blocked")));
+	TestFalse(TEXT("CreateProject refuses it too"), FProjectFiles::CreateProject(Location.Path, TEXT("Blocked"), Map, Second, Error));
+	TestTrue(TEXT("Unused name: free"), FProjectFiles::IsProjectFolderFree(Location.Path, TEXT("Unused")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFolders, "CrowdCrush.Layout.SaveLoad.Folders", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutFolders::RunTest(const FString& Parameters) {
+	// The team's layouts are in the project (in git, staged with the .exe) but not in Content; the user's are outside
+	// the install folder, next to the project list
+	const FString ProjectDir = FolderUtils::NormalizePath(FPaths::ProjectDir());
+	TestTrue(TEXT("Team layouts in <Project>/StationLayouts"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetTeamLayoutDirectory(), ProjectDir / TEXT("StationLayouts")));
+	TestFalse(TEXT("User layouts not in the project"), FPaths::IsUnderDirectory(FLayoutSaveLoad::GetUserLayoutDirectory(), ProjectDir));
+	TestTrue(TEXT("User layouts next to the project list"), FolderUtils::IsSamePath(FPaths::GetPath(FLayoutSaveLoad::GetUserLayoutDirectory()), FPaths::GetPath(FProjectFiles::GetProjectListPath())));
+	TestTrue(TEXT("The editor (tests) saves the team's layouts"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetLayoutDirectory(), FLayoutSaveLoad::GetTeamLayoutDirectory()));
+	TestTrue(TEXT("Saved to <GetLayoutDirectory>/<Name>.json"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetLayoutFilePath(TEXT("S")), FLayoutSaveLoad::GetLayoutDirectory() / TEXT("S.json")));
+	const TArray<FString> Search = FLayoutSaveLoad::GetLayoutSearchDirectories();
+	TestTrue(TEXT("Searched: saving folder first, legacy last"), Search.Num() == 3 && FolderUtils::IsSamePath(Search[0], FLayoutSaveLoad::GetLayoutDirectory())
+		&& FolderUtils::IsSamePath(Search[2], FLayoutSaveLoad::GetLegacyLayoutDirectory()));
+
+	// Finding a layout: the first folder that has it (in the game: the user's copy, the team's, the legacy one)
+	CrowdCrushTests::FTempFolder Folder;
+	const TArray<FString> Directories = { Folder.Path / TEXT("User"), Folder.Path / TEXT("Team"), Folder.Path / TEXT("Legacy") };
+	auto Find = [&Directories](const TCHAR* Name) { return FLayoutSaveLoad::FindLayoutFile(Name, Directories); };
+	TestTrue(TEXT("None yet: empty"), Find(TEXT("S")).IsEmpty());
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[2] / TEXT("S.json")));
+	TestTrue(TEXT("Only legacy: legacy"), FolderUtils::IsSamePath(Find(TEXT("S")), Directories[2] / TEXT("S.json")));
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[1] / TEXT("S.json")));
+	TestTrue(TEXT("Team's wins over legacy"), FolderUtils::IsSamePath(Find(TEXT("S")), Directories[1] / TEXT("S.json")));
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[0] / TEXT("S.json")));
+	TestTrue(TEXT("User's wins"), FolderUtils::IsSamePath(Find(TEXT("S")), Directories[0] / TEXT("S.json")));
+	TestTrue(TEXT("Other names not matched"), Find(TEXT("Other")).IsEmpty());
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Folder.Path / TEXT("Outside.json")));
+	TestTrue(TEXT("Names can't lead out of the folders"), Find(TEXT("../Outside")).IsEmpty());
+
+	// The list has every name once, from all folders
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[1] / TEXT("TeamOnly.json")));
+	FFileHelper::SaveStringToFile(TEXT("{}"), *(Directories[2] / TEXT("OldOnly.json")));
+	TestEqual(TEXT("Listed once each, sorted"), FLayoutSaveLoad::FindSavedLayouts(Directories), TArray<FString>({ TEXT("OldOnly"), TEXT("S"), TEXT("TeamOnly") }));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushProjectManifestErrors, "CrowdCrush.Projects.ManifestErrors", CC_TEST_FLAGS)
+bool FCrowdCrushProjectManifestErrors::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTempFolder Folder;
+	FProjectManifest Manifest;
+	FString Error;
+
+	TestFalse(TEXT("Missing file fails"), FProjectFiles::ReadManifest(Folder.Path / TEXT("Nothing.ccproj"), Manifest, Error));
+	TestFalse(TEXT("It says why"), Error.IsEmpty());
+
+	const FString Corrupt = Folder.Path / TEXT("Corrupt.ccproj");
+	FFileHelper::SaveStringToFile(TEXT("{ not json"), *Corrupt);
+	TestFalse(TEXT("Corrupt file fails"), FProjectFiles::ReadManifest(Corrupt, Manifest, Error));
+
+	const FString NoMap = Folder.Path / TEXT("NoMap.ccproj");
+	FFileHelper::SaveStringToFile(TEXT("{ \"Version\": 1, \"Name\": \"x\" }"), *NoMap);
+	TestFalse(TEXT("A file without a level isn't a project"), FProjectFiles::ReadManifest(NoMap, Manifest, Error));
+
+	const FString Future = Folder.Path / TEXT("Future.ccproj");
+	FFileHelper::SaveStringToFile(TEXT("{ \"Version\": 99, \"Name\": \"x\", \"MapPath\": \"/Game/X\" }"), *Future);
+	TestFalse(TEXT("Newer version refused"), FProjectFiles::ReadManifest(Future, Manifest, Error));
+
+	const FString NoName = Folder.Path / TEXT("Renamed.ccproj");
+	FFileHelper::SaveStringToFile(TEXT("{ \"Version\": 1, \"MapPath\": \"/Game/X\" }"), *NoName);
+	if (TestTrue(TEXT("No name is fine"), FProjectFiles::ReadManifest(NoName, Manifest, Error))) {
+		TestEqual(TEXT("It gets the file's name"), Manifest.Name, FString(TEXT("Renamed")));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushProjectList, "CrowdCrush.Projects.ProjectList", CC_TEST_FLAGS)
+bool FCrowdCrushProjectList::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTempFolder Folder;
+	const FString ListPath = Folder.Path / TEXT("Sub/Projects.json");
+
+	FProjectListFile List;
+	TestTrue(TEXT("No file: missing"), FProjectFiles::LoadProjectList(ListPath, List) == EProjectListRead::Missing);
+	TestEqual(TEXT("Empty"), List.Projects.Num(), 0);
+
+	List.LastLocation = TEXT("D:/Somewhere");
+	FProjectInfo& Project = List.Projects.AddDefaulted_GetRef();
+	Project.Name = TEXT("A");
+	Project.MapPath = TEXT("/Game/X");
+	Project.ProjectFile = TEXT("D:/Somewhere/A/A.ccproj");
+	Project.LastOpened = FDateTime(2026, 10, 29, 12, 0, 0);
+	Project.bMissing = true;
+	if (!TestTrue(TEXT("Save (makes its folder)"), FProjectFiles::SaveProjectList(ListPath, List))) return false;
+
+	FProjectListFile Loaded;
+	if (!TestTrue(TEXT("Load"), FProjectFiles::LoadProjectList(ListPath, Loaded) == EProjectListRead::Read)) return false;
+	TestEqual(TEXT("Location"), Loaded.LastLocation, List.LastLocation);
+	if (!TestEqual(TEXT("One project"), Loaded.Projects.Num(), 1)) return false;
+	TestEqual(TEXT("Path"), Loaded.Projects[0].ProjectFile, Project.ProjectFile);
+	TestEqual(TEXT("Opened"), Loaded.Projects[0].LastOpened, Project.LastOpened);
+	TestFalse(TEXT("bMissing isn't saved"), Loaded.Projects[0].bMissing);
+	TestFalse(TEXT("A project folder isn't a station level"), Loaded.Projects[0].IsStationLevel());
+
+	TestTrue(TEXT("Paths compare with either slash and any case"), FolderUtils::IsSamePath(TEXT("D:\\Somewhere\\a\\A.CCPROJ"), TEXT("D:/Somewhere/A/A.ccproj")));
+	TestFalse(TEXT("Different files differ"), FolderUtils::IsSamePath(TEXT("D:/Somewhere/A/A.ccproj"), TEXT("D:/Somewhere/B/B.ccproj")));
+	TestTrue(TEXT("Network paths keep their leading //"), FolderUtils::NormalizePath(TEXT("\\\\server\\share\\P\\P.ccproj")).StartsWith(TEXT("//server/share/")));
+	TestTrue(TEXT("Doubled slashes inside a path don't matter"), FolderUtils::IsSamePath(TEXT("D:/Somewhere//A/A.ccproj"), TEXT("D:/Somewhere/A/A.ccproj")));
+
+	// A list written by a newer version isn't overwritten (its new fields would be lost)
+	FFileHelper::SaveStringToFile(TEXT("{ \"Version\": 99, \"Projects\": [] }"), *ListPath);
+	TestFalse(TEXT("Newer list not overwritten"), FProjectFiles::SaveProjectList(ListPath, List));
+	FString Json;
+	FFileHelper::LoadFileToString(Json, *ListPath);
+	TestTrue(TEXT("Still the newer file"), Json.Contains(TEXT("99")));
+
+	// A damaged list (crash, bad hand edit) reads as unreadable, not missing, and is kept as .bad when saved over
+	FFileHelper::SaveStringToFile(TEXT("{ not json"), *ListPath);
+	FProjectListFile Damaged;
+	TestTrue(TEXT("Damaged list: unreadable"), FProjectFiles::LoadProjectList(ListPath, Damaged) == EProjectListRead::Unreadable);
+	TestTrue(TEXT("Saving over it works"), FProjectFiles::SaveProjectList(ListPath, List));
+	FString Backup;
+	TestTrue(TEXT("The damaged file is kept as .bad"), FFileHelper::LoadFileToString(Backup, *(ListPath + TEXT(".bad"))) && Backup.Contains(TEXT("not json")));
+	TestFalse(TEXT("No .tmp left behind"), FPaths::FileExists(ListPath + TEXT(".tmp")));
+
+	// A save stopped after deleting the old list but before renaming the new one: the finished .tmp is read
+	IFileManager::Get().Move(*(ListPath + TEXT(".tmp")), *ListPath);
+	FProjectListFile FromTemp;
+	if (TestTrue(TEXT("Only the .tmp: read"), FProjectFiles::LoadProjectList(ListPath, FromTemp) == EProjectListRead::Read)) {
+		TestEqual(TEXT("With its projects"), FromTemp.Projects.Num(), 1);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushProjectResolve, "CrowdCrush.Projects.ResolveAndRelocate", CC_TEST_FLAGS)
+bool FCrowdCrushProjectResolve::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTempFolder Location;
+	const FString Map = TEXT("/Game/CrowdCrush/EmptyStationOpenWorldNoPartition");
+	const auto IsKnownLevel = [&Map](const FString& MapPath) { return MapPath == Map || MapPath == TEXT("/Game/Stations/DemoWalk"); };
+	FString ProjectFile, Error;
+	if (!TestTrue(TEXT("Create"), FProjectFiles::CreateProject(Location.Path, TEXT("Real Name"), Map, ProjectFile, Error))) return false;
+
+	// The list's copy may be out of date: the .ccproj wins
+	FProjectInfo Stale;
+	Stale.Name = TEXT("Old Name");
+	Stale.MapPath = TEXT("/Game/Old");
+	Stale.ProjectFile = ProjectFile.Replace(TEXT("/"), TEXT("\\"));
+	Stale.bMissing = true;
+	FProjectInfo Resolved;
+	if (TestTrue(TEXT("Resolves"), FProjectFiles::ResolveProject(Stale, IsKnownLevel, Resolved, Error))) {
+		TestEqual(TEXT("Name from the .ccproj"), Resolved.Name, FString(TEXT("Real Name")));
+		TestEqual(TEXT("Level from the .ccproj"), Resolved.MapPath, Map);
+		TestEqual(TEXT("Path normalized"), Resolved.ProjectFile, ProjectFile);
+		TestFalse(TEXT("Not missing"), Resolved.bMissing);
+	}
+
+	FProjectInfo Station;
+	Station.Name = TEXT("DemoWalk");
+	Station.MapPath = TEXT("/Game/Stations/DemoWalk");
+	TestTrue(TEXT("Station levels resolve as they are"), FProjectFiles::ResolveProject(Station, IsKnownLevel, Resolved, Error) && Resolved.MapPath == Station.MapPath);
+
+	FProjectInfo Gone = Stale;
+	Gone.ProjectFile = Location.Path / TEXT("Gone/Gone.ccproj");
+	Error.Reset();
+	TestFalse(TEXT("A missing .ccproj fails"), FProjectFiles::ResolveProject(Gone, IsKnownLevel, Resolved, Error));
+	TestFalse(TEXT("It says why"), Error.IsEmpty());
+
+	FString OtherLevel;
+	FProjectFiles::CreateProject(Location.Path, TEXT("Elsewhere"), TEXT("/Game/NotInThisBuild"), OtherLevel, Error);
+	FProjectInfo Unknown;
+	Unknown.ProjectFile = OtherLevel;
+	Error.Reset();
+	TestFalse(TEXT("A level this build doesn't have fails"), FProjectFiles::ResolveProject(Unknown, IsKnownLevel, Resolved, Error));
+	TestTrue(TEXT("It names the level"), Error.Contains(TEXT("/Game/NotInThisBuild")));
+
+	// Relocating replaces the old entry; relocating to the same file keeps one entry
+	FProjectListFile List;
+	FProjectFiles::RecordOpened(List, Gone);
+	FProjectFiles::ResolveProject(Stale, IsKnownLevel, Resolved, Error);
+	FProjectFiles::RecordRelocated(List, Gone.ProjectFile, Resolved);
+	TestEqual(TEXT("One entry after relocating"), List.Projects.Num(), 1);
+	TestTrue(TEXT("The new place"), FolderUtils::IsSamePath(List.Projects[0].ProjectFile, ProjectFile));
+	FProjectFiles::RecordRelocated(List, ProjectFile, Resolved);
+	TestEqual(TEXT("Same file: still one entry"), List.Projects.Num(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushProjectListBookkeeping, "CrowdCrush.Projects.ListBookkeeping", CC_TEST_FLAGS)
+bool FCrowdCrushProjectListBookkeeping::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTempFolder Location;
+	const FString Map = TEXT("/Game/CrowdCrush/EmptyStationOpenWorldNoPartition");
+	FString ProjectFile, Error;
+	if (!TestTrue(TEXT("Create"), FProjectFiles::CreateProject(Location.Path, TEXT("Here"), Map, ProjectFile, Error))) return false;
+
+	FProjectInfo Station;
+	Station.Name = TEXT("DemoWalk");
+	Station.MapPath = TEXT("/Game/Stations/DemoWalk");
+	FProjectInfo GoneStation;
+	GoneStation.MapPath = TEXT("/Game/Stations/Deleted");
+
+	FProjectInfo Folder;
+	Folder.Name = TEXT("Here");
+	Folder.MapPath = Map;
+	Folder.ProjectFile = ProjectFile;
+	FProjectInfo Gone = Folder;
+	Gone.Name = TEXT("Gone");
+	Gone.ProjectFile = Location.Path / TEXT("Gone/Gone.ccproj");
+
+	FProjectListFile List;
+	Folder.LastOpened = FDateTime(2026, 1, 1);
+	FProjectFiles::RecordOpened(List, Folder);
+	Station.LastOpened = FDateTime(2026, 2, 1);
+	FProjectFiles::RecordOpened(List, Station);
+	FProjectFiles::RecordOpened(List, Gone);
+	FProjectFiles::RecordOpened(List, GoneStation);
+
+	// Opening again (the path written another way) replaces the entry
+	FProjectInfo Reopened = Folder;
+	Reopened.ProjectFile = ProjectFile.Replace(TEXT("/"), TEXT("\\"));
+	Reopened.LastOpened = FDateTime(2026, 3, 1);
+	FProjectFiles::RecordOpened(List, Reopened);
+	TestEqual(TEXT("No duplicate entries"), List.Projects.Num(), 4);
+
+	FProjectInfo FreshStation = Station;
+	FreshStation.LastOpened = FDateTime();
+	const TArray<FProjectInfo> Merged = FProjectFiles::MergeProjects({ FreshStation }, List);
+	if (!TestEqual(TEXT("Station level, folder, missing folder; deleted level left out"), Merged.Num(), 3)) return false;
+	TestTrue(TEXT("Most recent first"), Merged[0].ProjectFile == Reopened.ProjectFile);
+	TestEqual(TEXT("Station keeps its opened time"), Merged[1].LastOpened, Station.LastOpened);
+	TestFalse(TEXT("Existing folder isn't missing"), Merged[0].bMissing);
+	TestTrue(TEXT("Gone folder is missing"), Merged[2].bMissing);
+
+	FProjectFiles::RemoveProject(List, Gone.ProjectFile);
+	TestNull(TEXT("Removed"), FProjectFiles::FindProject(List, Gone));
+	TestNotNull(TEXT("Others stay"), FProjectFiles::FindProject(List, Folder));
+	FProjectFiles::RemoveProject(List, FString());
+	TestNotNull(TEXT("Station entries can't be removed"), FProjectFiles::FindProject(List, Station));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushProjectMigrate, "CrowdCrush.Projects.MigrateOldProject", CC_TEST_FLAGS)
+bool FCrowdCrushProjectMigrate::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTempFolder OldLayouts, Location;
+	const FString Map = TEXT("/Game/CrowdCrush/EmptyStationOpenWorld");
+
+	// A version-1 project: Saved/Layouts/<Name>.json with a model in <Name>_Models
+	FFileHelper::SaveStringToFile(TEXT("{ \"Version\": 6 }"), *(OldLayouts.Path / TEXT("Old.json")));
+	FFileHelper::SaveStringToFile(TEXT("model"), *(OldLayouts.Path / TEXT("Old_Models/Duck/Duck.glb")));
+
+	FString ProjectFile, Error;
+	if (!TestTrue(TEXT("Migrate"), FProjectFiles::MigrateOldProject(TEXT("Old"), Map, OldLayouts.Path, Location.Path, ProjectFile, Error))) return false;
+	TestTrue(TEXT("Its own folder"), FolderUtils::IsSamePath(ProjectFile, Location.Path / TEXT("Old/Old.ccproj")));
+	TestTrue(TEXT("Layout copied"), FPaths::FileExists(FProjectFiles::GetLayoutFile(ProjectFile)));
+	TestTrue(TEXT("Models copied next to it"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectoryForFile(FProjectFiles::GetLayoutFile(ProjectFile)) / TEXT("Duck/Duck.glb")));
+	TestTrue(TEXT("Old files kept"), FPaths::FileExists(OldLayouts.Path / TEXT("Old.json")));
+
+	FProjectManifest Manifest;
+	if (TestTrue(TEXT("Manifest"), FProjectFiles::ReadManifest(ProjectFile, Manifest, Error))) {
+		TestEqual(TEXT("Keeps its level"), Manifest.MapPath, Map);
+	}
+
+	FString Again;
+	TestTrue(TEXT("Migrating again reuses the folder"), FProjectFiles::MigrateOldProject(TEXT("Old"), Map, OldLayouts.Path, Location.Path, Again, Error) && FolderUtils::IsSamePath(Again, ProjectFile));
+
+	// A folder of that name holding something else isn't touched
+	IFileManager::Get().MakeDirectory(*(Location.Path / TEXT("Taken")), true);
+	FString TakenProjectFile;
+	if (TestTrue(TEXT("Never saved, name taken"), FProjectFiles::MigrateOldProject(TEXT("Taken"), Map, OldLayouts.Path, Location.Path, TakenProjectFile, Error))) {
+		TestTrue(TEXT("Goes to <Name> (2)"), FolderUtils::IsSamePath(TakenProjectFile, Location.Path / TEXT("Taken (2)/Taken (2).ccproj")));
+		TestFalse(TEXT("No layout: it was never saved"), FPaths::FileExists(FProjectFiles::GetLayoutFile(TakenProjectFile)));
+	}
+
+	// A project the user made with the same name and level isn't mistaken for an earlier migration
+	FString UserMade;
+	FProjectFiles::CreateProject(Location.Path, TEXT("Untitled Project 1"), Map, UserMade, Error);
+	FString Migrated;
+	if (TestTrue(TEXT("Same name as a user's project"), FProjectFiles::MigrateOldProject(TEXT("Untitled Project 1"), Map, OldLayouts.Path, Location.Path, Migrated, Error))) {
+		TestFalse(TEXT("Not the user's folder"), FolderUtils::IsSamePath(Migrated, UserMade));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushProjectMigrateList, "CrowdCrush.Projects.MigrateOldProjectList", CC_TEST_FLAGS)
+bool FCrowdCrushProjectMigrateList::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTempFolder OldSaved, Location;
+	const FString OldListPath = OldSaved.Path / TEXT("Projects.json");
+	const FString OldLayouts = OldSaved.Path / TEXT("Layouts");
+	const auto IsFolderProject = [](const FString& MapPath) { return MapPath == TEXT("/Game/CrowdCrush/EmptyStationOpenWorld"); };
+	FProjectListFile List;
+	TArray<FString> Errors;
+
+	TestFalse(TEXT("No old list: nothing to do"), FProjectFiles::MigrateOldProjectList(OldListPath, OldLayouts, Location.Path, IsFolderProject, List, Errors));
+
+	// Version 1: two projects made with New Project and a station level's opened time. "Blocked" can't get a folder.
+	FFileHelper::SaveStringToFile(TEXT("{ \"Projects\": ["
+		"{ \"Name\": \"Mine\", \"MapPath\": \"/Game/CrowdCrush/EmptyStationOpenWorld\", \"LastOpened\": \"2026.10.01-10.00.00\" },"
+		"{ \"Name\": \"Blocked\", \"MapPath\": \"/Game/CrowdCrush/EmptyStationOpenWorld\" },"
+		"{ \"Name\": \"DemoWalk\", \"MapPath\": \"/Game/Stations/DemoWalk\", \"LastOpened\": \"2026.10.02-10.00.00\" } ] }"), *OldListPath);
+	FFileHelper::SaveStringToFile(TEXT("{ \"Version\": 6 }"), *(OldLayouts / TEXT("Mine.json")));
+	// Every folder name MigrateOldProject would try for "Blocked" is a file, so it fails
+	FFileHelper::SaveStringToFile(TEXT("x"), *(Location.Path / TEXT("Blocked")));
+	for (int32 Number = 2; Number <= FProjectFiles::MaxNameNumber; ++Number) {
+		FFileHelper::SaveStringToFile(TEXT("x"), *(Location.Path / FString::Printf(TEXT("Blocked (%d)"), Number)));
+	}
+
+	TestTrue(TEXT("Old list read"), FProjectFiles::MigrateOldProjectList(OldListPath, OldLayouts, Location.Path, IsFolderProject, List, Errors));
+	TestEqual(TEXT("One failed"), Errors.Num(), 1);
+	TestTrue(TEXT("Migrating leaves the old list alone"), FPaths::FileExists(OldListPath));
+	if (!TestEqual(TEXT("Mine and DemoWalk listed"), List.Projects.Num(), 2)) return false;
+	const FProjectInfo* Mine = List.Projects.FindByPredicate([](const FProjectInfo& P) { return P.Name == TEXT("Mine"); });
+	const FProjectInfo* Demo = List.Projects.FindByPredicate([](const FProjectInfo& P) { return P.Name == TEXT("DemoWalk"); });
+	if (!TestNotNull(TEXT("Mine"), Mine) || !TestNotNull(TEXT("DemoWalk"), Demo)) return false;
+	TestFalse(TEXT("Mine is a folder now"), Mine->IsStationLevel());
+	TestTrue(TEXT("With its layout"), FPaths::FileExists(FProjectFiles::GetLayoutFile(Mine->ProjectFile)));
+	TestEqual(TEXT("Keeps its opened time"), Mine->LastOpened, FDateTime(2026, 10, 1, 10, 0, 0));
+	TestTrue(TEXT("DemoWalk stays a station level"), Demo->IsStationLevel());
+	TestEqual(TEXT("DemoWalk keeps its opened time"), Demo->LastOpened, FDateTime(2026, 10, 2, 10, 0, 0));
+
+	// Next start, with the way cleared: every project copied, no duplicates, the old list set aside
+	IFileManager::Get().Delete(*(Location.Path / TEXT("Blocked")));
+	Errors.Reset();
+	TestTrue(TEXT("Again"), FProjectFiles::MigrateOldProjectList(OldListPath, OldLayouts, Location.Path, IsFolderProject, List, Errors));
+	TestEqual(TEXT("No errors"), Errors.Num(), 0);
+	TestEqual(TEXT("Blocked added, nothing twice"), List.Projects.Num(), 3);
+	TestTrue(TEXT("Retire"), FProjectFiles::RetireOldProjectList(OldListPath));
+	TestFalse(TEXT("Old list renamed"), FPaths::FileExists(OldListPath));
+	TestTrue(TEXT("Kept as .migrated"), FPaths::FileExists(OldListPath + TEXT(".migrated")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutProjectFile, "CrowdCrush.Layout.SaveLoad.ProjectFolder", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutProjectFile::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	CrowdCrushTests::FTempFolder Folder;
+	const FString FilePath = Folder.Path / TEXT("Nested/Layout.json");
+
+	Layout->SpawnObjectAt(Layout->FindObjectType(TEXT("Wall")), FTransform(FVector(100, 200, 150)));
+	FString Message;
+	if (!TestTrue(TEXT("Save to a path (makes its folder)"), FLayoutSaveLoad::SaveToFile(*Layout, FilePath, Message))) return false;
+	TestTrue(TEXT("File there"), FPaths::FileExists(FilePath));
+
+	Layout->DeleteAllObjects();
+	if (!TestTrue(TEXT("Load from the path"), FLayoutSaveLoad::LoadFromFile(*Layout, FilePath, Message))) return false;
+	if (TestEqual(TEXT("Object back"), Layout->GetObjects().Num(), 1)) {
+		TestTrue(TEXT("Where it was"), Layout->GetObjects()[0].Actor->GetActorLocation().Equals(FVector(100, 200, 150), 0.1));
+	}
+	TestTrue(TEXT("Model folder is <file>_Models"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetModelDirectoryForFile(FilePath), Folder.Path / TEXT("Nested/Layout_Models")));
+	TestTrue(TEXT("Named layouts' model folder unchanged"), FolderUtils::IsSamePath(FLayoutSaveLoad::GetModelDirectory(TEXT("x")), FLayoutSaveLoad::GetLayoutDirectory() / TEXT("x_Models")));
 	return true;
 }
 

@@ -28,7 +28,7 @@ CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor
 | **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdSpawnerMarker`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `Controller*Processor`, `Controller*Fragment` | Mass, NavigationSystem, AIModule, NavCorridor |
 | **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | Mass only |
 | **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | Mass, DeveloperSettings |
-| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h`, `Content/UI/Fonts`) | CrowdSim, ImGui, Json, JsonUtilities |
+| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h`, `Content/UI/Fonts`), `ProjectFiles`, `ProjectSystem`, `FileDialogs`, `FolderUtils`, `ModelImportSubsystem`, `LayoutThumbnails`, `MainMenuWidget`, `ProjectCardWidget`, `MenuWidgets`, `MainMenuGameMode` | CrowdSim, ImGui, Json, JsonUtilities, UMG, Slate, SlateCore, glTFRuntime, HTTP, AssetRegistry |
 | stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all of the above |
 
 Notes:
@@ -204,7 +204,7 @@ use others. As of this writing:
 | CrowdSim | `CrowdAgentProcessor`, `CrowdAgentTrait`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `CrowdSpawner`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `ControllerFloorProcessor`, `ControllerEndProcessor`, `ControllerLoopProcessor`, `ControllerQueueProcessor` | `CrowdAgentFragment`, `CrowdSettings`, `ControllerEntry`, `ControllerBaseFragment`, `ControllerFloorFragment`, `ControllerEndFragment`, `ControllerLoopFragment`, `ControllerQueueFragment`, `ControllerIndexFragment`, `ControllerStorageFragment` | `EControllerNameMode` |
 | CrowdAnalytics | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxyComponent`, `ThroughputAgentProxyPool`, `ThroughputAgentProxyProcessor` | | `EHeatmapMode`, `EHeatmapColorScale` |
 | CrowdAudio | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | | |
-| LayoutEditor | `ImGuiSystem`, `LayoutEditorSystem` | `LayoutObjectType`, `LayoutObject`, `LayoutSaveStep`, `LayoutSaveObject`, `LayoutSaveModel`, `LayoutSaveFile` | |
+| LayoutEditor | `ImGuiSystem`, `LayoutEditorSystem`, `ProjectSystem`, `ModelImportSubsystem`, `MainMenuWidget`, `ProjectCardWidget`, `MainMenuGameMode` | `LayoutObjectType`, `LayoutObject`, `LayoutSaveStep`, `LayoutSaveObject`, `LayoutSaveModel`, `LayoutSaveFile`, `ProjectManifest`, `ProjectInfo`, `ProjectListFile` | |
 
 Rules:
 - **Keep the redirects permanently.** They cost almost nothing, and branches or levels saved before the move
@@ -235,6 +235,10 @@ Rules:
 - **ImGui icon font**: `ImGuiTheme::GetIconFontPath` uses the project's `Content/UI/Fonts`, staged by `DirectoriesToAlwaysStageAsNonUFS`. If the font moves into LayoutEditor's `Content`, point it at `IPluginManager::Get().FindPlugin(...)->GetContentDir()` and stage that folder. `ImGuiTheme`'s free functions and `extern` colours need `LAYOUTEDITOR_API` for the `Gam300` test to link.
 - **Cooking**: `/Game/Audio` is in `DirectoriesToAlwaysCook` for the audio's soft reference. If the sound moves
   into the plugin, add the plugin's content folder there instead.
+- **Staging station layouts**: `Gam300.Build.cs` stages `$(ProjectDir)/StationLayouts/...` as NonUFS
+  (`RuntimeDependencies`), and `FLayoutSaveLoad::GetTeamLayoutDirectory` reads that folder. When `FLayoutSaveLoad`
+  moves into LayoutEditor, move the `RuntimeDependencies` line into its `Build.cs` (keep `$(ProjectDir)`: the
+  layouts are project data, not plugin data) and keep the two in step.
 - **`ThroughputTrigger.h` has `friend struct FThroughputTriggerTestAccess`** for the tests. That still works
   from `Gam300`, because the whole class is exported with the API macro.
 - **Mass processors and subsystems register themselves** from whatever module they're in. Nothing else needs

@@ -249,6 +249,21 @@ namespace ImGuiTheme {
 		return bPressed;
 	}
 
+	bool ImageTile(ImTextureRef Texture, bool bActive, float Size) {
+		// The border is drawn inside the frame padding, so the picture stays clear of it
+		const float Padding = bActive ? 3.f : 2.f;
+		ImGui::PushStyleColor(ImGuiCol_Button, Field);
+		ImGui::PushStyleColor(ImGuiCol_Border, bActive ? IconColor : Border);
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, bActive ? 2.5f : 1.f);
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.f);
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(Padding, Padding));
+		const float ImageSize = FMath::Max(1.f, Size - Padding * 2.f);
+		const bool bPressed = ImGui::ImageButton("##ImageTile", Texture, ImVec2(ImageSize, ImageSize));
+		ImGui::PopStyleVar(3);
+		ImGui::PopStyleColor(2);
+		return bPressed;
+	}
+
 	bool SmallIconButton(const char* Glyph) {
 		ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.f, 0.f, 0.f, 0.f));
 		ImGui::PushStyleColor(ImGuiCol_Text, IconColor);

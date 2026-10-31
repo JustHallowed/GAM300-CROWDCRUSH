@@ -44,6 +44,9 @@ namespace ImGuiTheme {
 	// Square tile with a big icon (one Font Awesome glyph), outlined brighter while bActive. 
 	bool IconTile(const char* Glyph, bool bActive, float Size);
 
+	// IconTile with a picture filling it instead of the icon. Its ImGui ID is "##ImageTile".
+	bool ImageTile(ImTextureRef Texture, bool bActive, float Size);
+
 	// Small icon-only button with a background only while hovered, e.g. the pencil and bin in a list. 
 	bool SmallIconButton(const char* Glyph);
 
