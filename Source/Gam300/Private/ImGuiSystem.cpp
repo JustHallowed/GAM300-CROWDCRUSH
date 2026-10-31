@@ -25,6 +25,8 @@
 #include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
 
+#include "Avoidance/MassAvoidanceTrait.h"
+
 #include <imgui.h>
 #include <imgui_internal.h> // DockBuilder, to set up the default panel layout
 
@@ -892,12 +894,75 @@ void UImGuiSystem::DrawAgentSettingsWindow() {
 	bChanged |= ImGui::SliderFloat("Personal space", &Settings.PersonalSpace, 0.15f, 0.6f, "%.2f m");
 	ImGui::SetItemTooltip("Body radius: no two agents come closer than twice this. 0.28 m is about shoulder width.");
 
-	if (bChanged) {
-		SettingsSubsystem->SetSettings(Settings);
-	}
+	if (bChanged) SettingsSubsystem->SetSettings(Settings);
 
-	if (ImGui::Button("Reset agent settings")) {
-		SettingsSubsystem->ResetSettings();
+	if (ImGui::Button("Reset agent settings")) SettingsSubsystem->ResetSettings();
+
+	// Avoidance parameters
+	ImGui::SeparatorText("Entity Config");
+
+	if (!bConfigsLoaded) {
+		ConfigStore.Refresh();
+		bConfigsLoaded = true;
+	}
+	if (ImGui::Button("Rescan Configs")) ConfigStore.Refresh();
+
+	const TArray<FConfigStore::FEntry>& Entries{ ConfigStore.GetEntries() };
+
+	if (Entries.IsEmpty()) ImGui::TextDisabled("No DA_ Mass entity configs found in /Game/Mass/Config.");
+	else {
+		if (!Entries.IsValidIndex(SelectedConfigIndex)) SelectedConfigIndex = 0;
+
+		if (ImGui::BeginCombo("Entity Config", TCHAR_TO_UTF8(*Entries[SelectedConfigIndex].Name))) {
+			for (int32 Index{}; Index < Entries.Num(); ++Index) {
+				const bool bSelected{ Index == SelectedConfigIndex };
+				if (ImGui::Selectable(TCHAR_TO_UTF8(*Entries[Index].Name), bSelected)) SelectedConfigIndex = Index;
+				if(bSelected) ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+
+		const auto& Selected{ Entries[SelectedConfigIndex] };
+
+			ImGui::SeparatorText("Avoidance");
+
+			const FMassMovingAvoidanceParameters* Avoidance{ ConfigStore.FindTraitProperty<UMassObstacleAvoidanceTrait, FMassMovingAvoidanceParameters>(Selected, TEXT("MovingParameters")) };
+			if (!Avoidance) ImGui::TextDisabled("%s has no Obstacle Avoidance trait.", TCHAR_TO_UTF8(*Selected.Name));
+			else {
+				auto& P{ LiveAvoidance.FindOrAdd(Selected.Name, *Avoidance) };
+				bool bAvoidanceChanged{ false };
+
+				bAvoidanceChanged |= ImGui::DragFloat("Obstacle Detection Distance (cm)", &P.ObstacleDetectionDistance, 1.f, 0.f, 2000.f);
+				bAvoidanceChanged |= ImGui::DragFloat("Obstacle Separation Stiffness", &P.ObstacleSeparationStiffness, 1.f, 0.f, 1000.f);
+				bAvoidanceChanged |= ImGui::DragFloat("Environment Separation Distance (cm)", &P.EnvironmentSeparationDistance, 1.f, 0.f, 1000.f);
+				bAvoidanceChanged |= ImGui::DragFloat("Predictive Avoidance Distance (cm)", &P.PredictiveAvoidanceDistance, 1.f, 0.f, 2000.f);
+				bAvoidanceChanged |= ImGui::DragFloat("Predictive Avoidance Radius Scale", &P.PredictiveAvoidanceRadiusScale, 0.01f, 0.f, 5.f);
+				bAvoidanceChanged |= ImGui::DragFloat("Predictive Avoidance Time", &P.PredictiveAvoidanceTime, 0.01f, 0.f, 5.f);
+				bAvoidanceChanged |= ImGui::DragFloat("Start of Path Avoidance Scale", &P.StartOfPathAvoidanceScale, 0.01f, 0.f, 5.f);
+				bAvoidanceChanged |= ImGui::DragFloat("End of Path Avoidance Scale", &P.EndOfPathAvoidanceScale, 0.01f, 0.f, 5.f);
+			
+				if (ImGui::Button("Reset to asset")) {
+					P = *Avoidance;
+					bAvoidanceChanged = true;
+				}
+
+				ImGui::SameLine();
+				if (ImGui::Button("Copy values")) {
+					const FString Text{ FString::Printf(
+						TEXT("%s\nObstacleDetectionDistance=%.2f\nObstacleSeparationStiffness=%.2f\nEnvironmentSeparationDistance=%.2f\n")
+						TEXT("PredictiveAvoidanceDistance=%.2f\nPredictiveAvoidanceRadiusScale=%.3f\nPredictiveAvoidanceTime=%.3f\n")
+						TEXT("StartOfPathAvoidanceScale=%.3f\nEndOfPathAvoidanceScale=%.3f"),
+						*Selected.Name, P.ObstacleDetectionDistance, P.ObstacleSeparationStiffness, P.EnvironmentSeparationDistance,
+						P.PredictiveAvoidanceDistance, P.PredictiveAvoidanceRadiusScale, P.PredictiveAvoidanceTime,
+						P.StartOfPathAvoidanceScale, P.EndOfPathAvoidanceScale) };
+					ImGui::SetClipboardText(TCHAR_TO_UTF8(*Text));
+				}
+
+				if (bAvoidanceChanged && !FConfigStore::ApplySharedFragment(*GetWorld(), Selected, P)) {
+					UE_LOG(LogTemp, Warning, TEXT("Config: %s has no moving avoidance shared fragment"), *Selected.Name);
+				}
+			}
+
 	}
 
 	ImGui::End();

@@ -1,6 +1,8 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "ConfigStore.h"
+#include "Avoidance/MassAvoidanceFragments.h"
 #include "ImGuiSystem.generated.h"
 
 class ACrowdSpawner;
@@ -203,6 +205,12 @@ private:
 	/** Post-process material that outlines whatever is drawn into Custom Depth */
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> SelectionOutlineMaterial;
+
+	// Agent Configs
+	TMap<FString, FMassMovingAvoidanceParameters> LiveAvoidance;
+	FConfigStore ConfigStore;
+	int32 SelectedConfigIndex{ INDEX_NONE };
+	bool bConfigsLoaded{};
 
 	/** Actors currently drawn into Custom Depth, i.e. currently outlined */
 	TArray<TWeakObjectPtr<AActor>> OutlinedActors;
