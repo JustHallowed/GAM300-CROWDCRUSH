@@ -68,8 +68,17 @@ FString FLayoutSaveLoad::CleanLayoutName(const FString& LayoutName) {
 	return FolderUtils::MakeSafeFolderName(FPaths::MakeValidFileName(LayoutName), TEXT(" layout"));
 }
 
+FString FLayoutSaveLoad::LayoutDirectoryOverride;
+
 FString FLayoutSaveLoad::GetLayoutDirectory() {
+	if (!LayoutDirectoryOverride.IsEmpty()) {
+		return LayoutDirectoryOverride;
+	}
 	return GIsEditor ? GetTeamLayoutDirectory() : GetUserLayoutDirectory();
+}
+
+void FLayoutSaveLoad::SetLayoutDirectoryOverride(const FString& Directory) {
+	LayoutDirectoryOverride = Directory.IsEmpty() ? FString() : FolderUtils::NormalizePath(Directory);
 }
 
 FString FLayoutSaveLoad::GetTeamLayoutDirectory() {
@@ -204,7 +213,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 
 	// The layout as saved before, whose model copies are used for models that have no complete copy in the cache
 	// (e.g. loaded from this layout on a computer where copying it into the cache failed). Usually this same file; a
-	// station level's user copy is first saved after loading the team's file.
+	// station's user copy is first saved after loading the team's file.
 	FLayoutSaveFile PreviousFile;
 	const FString PreviousPath = PreviousFilePath.IsEmpty() ? FilePath : PreviousFilePath;
 	const FString PreviousModelDir = GetModelDirectoryForFile(PreviousPath);

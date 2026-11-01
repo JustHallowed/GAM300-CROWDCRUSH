@@ -6,7 +6,7 @@
 #include "Engine/DeveloperSettings.h"
 #include "StationMapSettings.generated.h"
 
-/** One clickable station on the OSM station map and the simulation level it opens. */
+/** One clickable station on the OSM station map and the station it opens. */
 USTRUCT()
 struct FStationMapEntry
 {
@@ -20,13 +20,14 @@ struct FStationMapEntry
 	UPROPERTY(EditAnywhere, Category = "Station")
 	int64 OsmBuildingId = 0;
 
-	// Simulation level opened on click. Empty = no simulation yet (shown grey).
+	// Station opened on click: the name of its layout in StationLayouts/ (as listed in the start menu), e.g. "DemoWalk".
+	// Empty = no simulation yet (shown grey).
 	UPROPERTY(EditAnywhere, Category = "Station")
-	TSoftObjectPtr<UWorld> Level;
+	FString TargetStation;
 };
 
 /**
- * The OSM station map level, which stations it shows and the level each one opens (Project Settings -> Game ->
+ * The OSM station map level, which stations it shows and the station each one opens (Project Settings -> Game ->
  * Station Map). Saved in DefaultGame.ini, so it ships in the .exe. Adding a station is one row here:
  * UStationBrowserSubsystem spawns a marker for it on the map, or updates the marker already placed on that building.
  */

@@ -28,23 +28,23 @@ struct FProjectManifest {
 	FString MigratedFrom;
 };
 
-/** One project in the start menu: a project folder, or a station level (which is a project by itself). */
+/** One project in the start menu: a project folder, or a station (a team layout, which is a project by itself). */
 USTRUCT()
 struct FProjectInfo {
 	GENERATED_BODY()
 
 	/**
-	 * Station levels: the level's name, which is also the name of its layout (a named layout, FLayoutSaveLoad).
-	 * Project folders: the name in its .ccproj when it was last opened.
+	 * Stations: the name of the team layout (StationLayouts/<Name>.json, a named layout, FLayoutSaveLoad), which tells
+	 * stations apart. Project folders: the name in its .ccproj when it was last opened.
 	 */
 	UPROPERTY()
 	FString Name;
 
-	/** Level it opens, e.g. /Game/Heatmap/Prototype1 */
+	/** Level it opens: an empty level, which the layout fills. Station entries saved before 2026-10-31 name the station's old level, which ResolveProject replaces. */
 	UPROPERTY()
 	FString MapPath;
 
-	/** Full path of the project's .ccproj. Empty for station levels. */
+	/** Full path of the project's .ccproj. Empty for stations. */
 	UPROPERTY()
 	FString ProjectFile;
 
@@ -55,12 +55,12 @@ struct FProjectInfo {
 	/** The .ccproj isn't there any more (moved, renamed or deleted). Not saved: checked when the list is made. */
 	bool bMissing = false;
 
-	bool IsStationLevel() const { return ProjectFile.IsEmpty(); }
+	bool IsStation() const { return ProjectFile.IsEmpty(); }
 };
 
 /**
  * The list of known projects, like a launcher's recent-projects list. It only points at project folders; deleting it
- * loses the list, not the projects. Station levels are in it only for their last-opened time.
+ * loses the list, not the projects. Stations are in it only for their last-opened time.
  */
 USTRUCT()
 struct FProjectListFile {
@@ -138,11 +138,12 @@ public:
 	static bool ReadManifest(const FString& ProjectFile, FProjectManifest& OutManifest, FString& OutError);
 
 	/**
-	 * What opening Project means now: station levels as they are; project folders as their .ccproj says (its name and
-	 * level win over the list's copy), with the path normalized. Fails (OutError) if the .ccproj can't be read or its
-	 * level isn't one IsKnownLevel accepts.
+	 * What opening Project means now: stations on StationMapPath, whatever level the entry names; project folders as
+	 * their .ccproj says (its name and level win over the list's copy), with the path normalized. Fails (OutError) if
+	 * the .ccproj can't be read or its level isn't one IsKnownLevel accepts.
 	 */
-	static bool ResolveProject(const FProjectInfo& Project, TFunctionRef<bool(const FString& MapPath)> IsKnownLevel, FProjectInfo& OutResolved, FString& OutError);
+	static bool ResolveProject(const FProjectInfo& Project, const FString& StationMapPath, TFunctionRef<bool(const FString& MapPath)> IsKnownLevel,
+		FProjectInfo& OutResolved, FString& OutError);
 
 	/**
 	 * Reads the project list into OutList; empty unless Read. A newer version is read as it is. If only <Path>.tmp is
@@ -157,7 +158,7 @@ public:
 	 */
 	static bool SaveProjectList(const FString& Path, const FProjectListFile& List);
 
-	/** A and B are the same project: the same .ccproj path, or for station levels the same level */
+	/** A and B are the same project: the same .ccproj path, or for stations the same name (ignoring case, like the layout file) */
 	static bool IsSameProject(const FProjectInfo& A, const FProjectInfo& B);
 
 	/** The entry for Project in List (IsSameProject), or null */
@@ -173,11 +174,11 @@ public:
 	static void RemoveProject(FProjectListFile& List, const FString& ProjectFile);
 
 	/**
-	 * What the menu shows: the station levels (with their last-opened time from List) and List's project folders, with
-	 * bMissing set where the .ccproj is gone. Station-level entries whose level no longer exists are left out.
+	 * What the menu shows: the stations (with their last-opened time from List) and List's project folders, with
+	 * bMissing set where the .ccproj is gone. Station entries whose layout no longer exists are left out.
 	 * Most recently opened first.
 	 */
-	static TArray<FProjectInfo> MergeProjects(const TArray<FProjectInfo>& StationLevels, const FProjectListFile& List);
+	static TArray<FProjectInfo> MergeProjects(const TArray<FProjectInfo>& Stations, const FProjectListFile& List);
 
 	/**
 	 * Copies one version-1 project (its layout in OldLayoutDirectory/<Name>.json and <Name>_Models) into a project folder
@@ -188,7 +189,7 @@ public:
 
 	/**
 	 * Copies the projects of a version-1 list (OldListPath) into InOutList: entries IsFolderProject accepts (by level)
-	 * become project folders (MigrateOldProject), the others are station levels and keep their last-opened time.
+	 * become project folders (MigrateOldProject), the others are stations and keep their last-opened time.
 	 * Projects that failed are added to OutErrors and left out; calling it again tries them again without adding
 	 * entries twice. Returns false if there was no readable old list. The old list is left as it is: see RetireOldProjectList.
 	 */

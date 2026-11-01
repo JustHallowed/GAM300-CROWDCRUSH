@@ -191,7 +191,7 @@ another module, that path no longer exists. A redirect tells the engine where it
 ```
 
 What referenced these types when this was written:
-- **Placed in levels** (`Prototype1`, `Prototype2`, `MetaAudio`, `testCrowd`, `DemoWalk`): `CrowdSpawner`,
+- **Placed in levels** (`Prototype1`, `Prototype2`, `MetaAudio`, `testCrowd`): `CrowdSpawner`,
   `SpawnerWaypoint`, `DensityHeatmap`, `ThroughputTrigger`, `Waypoint`.
 - **Blueprints and data assets**: `waypointbp` (child of `AWaypoint`), `spawnerwaypointbp` (child of `ASpawnerWaypoint`) and `DA_CrowdAgent` (`UCrowdAgentTrait`).
   `SpawnerWaypoint`'s step list (`FControllerEntry`) stores controller fragment struct paths
@@ -216,7 +216,7 @@ Rules:
   Mass Processor CDO tunables by then, they are keyed by class path too.
 - **Leave the `ActiveGameNameRedirects` lines in `DefaultEngine.ini`** (`TP_Blank` → `Gam300`). They're
   unrelated.
-- **JSON layout files store a few type paths.** Objects are stored by type name (`"Wall"`), but since version 7 a spawner's `Steps` store `/Script/Gam300.Controller*Fragment` and `/Script/Gam300.Waypoint` paths. `FromSaveStep` loads them with `LoadObject`/`LoadClass`, so the redirects above keep old layouts working; without them their steps are left out on load.
+- **JSON layout files store a few type paths** (the stations in `StationLayouts/`, user projects). Objects are stored by type name (`"Wall"`), but since version 7 a spawner's `Steps` store `/Script/Gam300.Controller*Fragment` paths and their target's class path (an `ABaseWaypoint` subclass, e.g. `/Script/Gam300.SpawnerWaypoint`). `FromSaveStep` loads them with `LoadObject`/`LoadClass`, so the redirects above keep old layouts working; without them their steps are left out on load. `CrowdCrush.Projects.StationLayoutsLoad` checks that every station still loads and its steps find their targets.
 
 ## Project-specific gotchas
 
@@ -227,6 +227,8 @@ Rules:
   - `LayoutEditorSystem.cpp` → `/Game/CustomBlueprints/waypointbp` and `/Game/CustomBlueprints/spawnerwaypointbp`
   - `CrowdSpawnerMarker.cpp` (both spawners) → `/Game/Mass/Config/DA_CrowdAgent` (loaded in BeginPlay), and the throughput gate's `/Game/CrowdCrush/M_ThroughputTint` for the marker disc. If that material moves into CrowdAnalytics, give CrowdSim its own copy: CrowdSim must not depend on CrowdAnalytics.
   - `StationMarker.cpp` → `/Game/CrowdCrush/M_ThroughputTint`
+  - `RuntimeHeatmapSubsystem.cpp` → `/Game/Heatmap/M_DensityHeatmap`
+  - `ProjectSystem.cpp` → `/Game/CrowdCrush/MainMenu` and the empty levels `/Game/CrowdCrush/EmptyStationOpenWorldNoPartition` (every station and new project opens on it) and `/Game/CrowdCrush/EmptyStationOpenWorld`
 
   They keep working after the move, but then the plugins only work inside this project. Leave them at first.
   If you want the plugins to be self-contained later, there are two options:
@@ -235,8 +237,9 @@ Rules:
     cook. `CrowdCrushTests.cpp` (the "assets load" test) also lists these paths, so update it.
   - **Make the path a setting**, either a `UDeveloperSettings` property or a property on the actor.
 - **ImGui icon font**: `ImGuiTheme::GetIconFontPath` uses the project's `Content/UI/Fonts`, staged by `DirectoriesToAlwaysStageAsNonUFS`. If the font moves into LayoutEditor's `Content`, point it at `IPluginManager::Get().FindPlugin(...)->GetContentDir()` and stage that folder. `ImGuiTheme`'s free functions and `extern` colours need `LAYOUTEDITOR_API` for the `Gam300` test to link.
-- **Cooking**: `/Game/Audio` is in `DirectoriesToAlwaysCook` for the audio's soft reference. If the sound moves
-  into the plugin, add the plugin's content folder there instead.
+- **Cooking**: `DirectoriesToAlwaysCook` has `/Game/Audio` (the audio's soft reference), `/Game/CustomBlueprints`
+  (`waypointbp`/`spawnerwaypointbp`, loaded by path) and `/Game/Mass/Config` (`DA_CrowdAgent`, loaded by path). If
+  these move into a plugin, add the plugin's content folder there instead.
 - **Staging station layouts**: `Gam300.Build.cs` stages `$(ProjectDir)/StationLayouts/...` as NonUFS
   (`RuntimeDependencies`), and `FLayoutSaveLoad::GetTeamLayoutDirectory` reads that folder. When `FLayoutSaveLoad`
   moves into LayoutEditor, move the `RuntimeDependencies` line into its `Build.cs` (keep `$(ProjectDir)`: the

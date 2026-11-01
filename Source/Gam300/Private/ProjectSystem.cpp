@@ -1,5 +1,4 @@
 #include "ProjectSystem.h"
-#include "AssetRegistry/IAssetRegistry.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "FolderUtils.h"
@@ -7,8 +6,8 @@
 #include "Kismet/GameplayStatics.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
-#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "StationBrowserSubsystem.h"
 #include "TimerManager.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -16,19 +15,29 @@ DEFINE_LOG_CATEGORY_STATIC(LogProjectSystem, Log, All);
 
 namespace {
 	const TCHAR* MenuMap = TEXT("/Game/CrowdCrush/MainMenu");
+	// New projects and every station open on this level; the layout fills it
 	const TCHAR* EmptyMap = TEXT("/Game/CrowdCrush/EmptyStationOpenWorldNoPartition");
 	// New Project's level before EmptyMap. Projects made with it keep it: their layouts name its level objects, and
 	// loading one in EmptyMap would delete EmptyMap's floor as a level object missing from the file.
 	const TCHAR* OldEmptyMap = TEXT("/Game/CrowdCrush/EmptyStationOpenWorld");
 
-	// Every level in this folder is a project. New station levels go here and appear in the menu by themselves.
-	const TCHAR* StationFolder = TEXT("/Game/Stations");
-	// Station levels outside that folder (Prototype1)
-	const TCHAR* ExtraStationMaps[] = { TEXT("/Game/Heatmap/Prototype1") };
-
-	/** A level New Project has used: its projects are project folders, not station levels */
+	/** A level a project may open: one New Project has used. Its projects are project folders, or (EmptyMap) stations. */
 	bool IsEmptyProjectLevel(const FString& MapPath) {
 		return MapPath == EmptyMap || MapPath == OldEmptyMap;
+	}
+
+	/** UStationBrowserSubsystem::OpenStationHandler: a click on the station map opens the station in that game instance */
+	bool OpenStationFromMap(const UObject* WorldContext, const FString& StationName, FString& OutMapPath, FString& OutError) {
+		UProjectSystem* Projects = UProjectSystem::Get(WorldContext);
+		if (!Projects) {
+			OutError = TEXT("there's no project system");
+			return false;
+		}
+		if (!Projects->OpenStation(StationName, OutError)) {
+			return false;
+		}
+		OutMapPath = Projects->GetCurrentProjectMapPath();
+		return true;
 	}
 }
 
@@ -62,6 +71,8 @@ void UProjectSystem::Initialize(FSubsystemCollectionBase& Collection) {
 	}
 
 	MapLoadedHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &UProjectSystem::HandleMapLoaded);	//Load project layout into it after level finish loading
+	// Clicking a station on the station map. A plain function, the same for every game instance (PIE with several clients).
+	UStationBrowserSubsystem::OpenStationHandler.BindStatic(&OpenStationFromMap);
 }
 
 void UProjectSystem::Deinitialize() {
@@ -69,43 +80,19 @@ void UProjectSystem::Deinitialize() {
 	Super::Deinitialize();
 }
 
-TArray<FProjectInfo> UProjectSystem::FindStationLevels() const {
-	IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
-#if WITH_EDITOR
-	// Outside a packaged game the asset registry may still be scanning at startup to make sure folders are in it
-	TArray<FString> Folders = { StationFolder };
-	for (const TCHAR* MapPath : ExtraStationMaps) {
-		Folders.AddUnique(FPackageName::GetLongPackagePath(MapPath));
+TArray<FProjectInfo> UProjectSystem::FindStations() const {
+	// Every team layout is a station. Not the user's own copies: those only replace a station's layout (FindLayoutFileToLoad).
+	TArray<FProjectInfo> Stations;
+	for (const FString& LayoutName : FLayoutSaveLoad::FindSavedLayouts({ FLayoutSaveLoad::GetTeamLayoutDirectory() })) {
+		FProjectInfo& Station = Stations.AddDefaulted_GetRef();
+		Station.Name = LayoutName;
+		Station.MapPath = EmptyMap;
 	}
-	AssetRegistry.ScanPathsSynchronous(Folders);
-#endif
-
-	// All levels + prototype1
-	TArray<FAssetData> Assets;
-	AssetRegistry.GetAssetsByPath(FName(StationFolder), Assets, true);
-	for (const TCHAR* MapPath : ExtraStationMaps) {
-		AssetRegistry.GetAssetsByPackageName(FName(MapPath), Assets);
-	}
-
-	//Keep only level, one project each
-	TArray<FProjectInfo> Levels;
-	for (const FAssetData& Asset : Assets) {
-		if (Asset.AssetClassPath == UWorld::StaticClass()->GetClassPathName()) {
-			FProjectInfo& Level = Levels.AddDefaulted_GetRef();
-			Level.Name = Asset.AssetName.ToString();
-			Level.MapPath = Asset.PackageName.ToString();
-		}
-	}
-	return Levels;
-}
-
-bool UProjectSystem::IsKnownLevel(const FString& MapPath) const {
-	return IsEmptyProjectLevel(MapPath)
-		|| FindStationLevels().ContainsByPredicate([&MapPath](const FProjectInfo& Level) { return Level.MapPath == MapPath; });
+	return Stations;
 }
 
 TArray<FProjectInfo> UProjectSystem::GetProjects() const {
-	return FProjectFiles::MergeProjects(FindStationLevels(), ProjectList);
+	return FProjectFiles::MergeProjects(FindStations(), ProjectList);
 }
 
 TArray<FProjectInfo> UProjectSystem::GetRecentProjects(int32 Count) const {
@@ -148,6 +135,12 @@ bool UProjectSystem::OpenProject(const FProjectInfo& Project, FString& OutError)
 	return OpenResolved(Project, [](FProjectListFile& List, const FProjectInfo& Opened) { FProjectFiles::RecordOpened(List, Opened); }, OutError);
 }
 
+bool UProjectSystem::OpenStation(const FString& StationName, FString& OutError) {
+	FProjectInfo Station;
+	Station.Name = StationName;
+	return OpenProject(Station, OutError);
+}
+
 bool UProjectSystem::OpenProjectFile(const FString& ProjectFile, FString& OutError) {
 	FProjectInfo Project;
 	Project.ProjectFile = ProjectFile;
@@ -155,8 +148,8 @@ bool UProjectSystem::OpenProjectFile(const FString& ProjectFile, FString& OutErr
 }
 
 bool UProjectSystem::RelocateProject(const FProjectInfo& Project, const FString& NewProjectFile, FString& OutError) {
-	if (Project.IsStationLevel()) {
-		OutError = FString::Printf(TEXT("%s is a station level, not a project folder"), *Project.Name);
+	if (Project.IsStation()) {
+		OutError = FString::Printf(TEXT("%s is a station, not a project folder"), *Project.Name);
 		return false;
 	}
 
@@ -167,8 +160,13 @@ bool UProjectSystem::RelocateProject(const FProjectInfo& Project, const FString&
 }
 
 bool UProjectSystem::OpenResolved(const FProjectInfo& Project, TFunctionRef<void(FProjectListFile&, const FProjectInfo&)> Record, FString& OutError) {
+	// A station is a team layout (FindStations); the user's own copy only replaces its layout once it's open
+	if (Project.IsStation() && FLayoutSaveLoad::FindLayoutFile(Project.Name, { FLayoutSaveLoad::GetTeamLayoutDirectory() }).IsEmpty()) {
+		OutError = FString::Printf(TEXT("There's no station %s (no %s.json in %s)"), *Project.Name, *Project.Name, *FLayoutSaveLoad::GetTeamLayoutDirectory());
+		return false;
+	}
 	FProjectInfo Opened;
-	if (!FProjectFiles::ResolveProject(Project, [this](const FString& MapPath) { return IsKnownLevel(MapPath); }, Opened, OutError)) {
+	if (!FProjectFiles::ResolveProject(Project, EmptyMap, IsEmptyProjectLevel, Opened, OutError)) {
 		return false;
 	}
 
@@ -181,14 +179,14 @@ bool UProjectSystem::OpenResolved(const FProjectInfo& Project, TFunctionRef<void
 
 void UProjectSystem::EnterProject(const FProjectInfo& Project) {
 	CurrentProject = Project;
-	// A station level's layout is the named layout of its name (the team's file in the editor, a user copy in the game)
-	CurrentLayoutFile = Project.IsStationLevel() ? FLayoutSaveLoad::GetLayoutFilePath(Project.Name) : FProjectFiles::GetLayoutFile(Project.ProjectFile);
+	// A station's layout is the named layout of its name (the team's file in the editor, a user copy in the game)
+	CurrentLayoutFile = Project.IsStation() ? FLayoutSaveLoad::GetLayoutFilePath(Project.Name) : FProjectFiles::GetLayoutFile(Project.ProjectFile);
 	LoadedLayoutFile.Empty();
 	UGameplayStatics::OpenLevel(GetGameInstance(), FName(*Project.MapPath));
 }
 
 void UProjectSystem::RemoveProject(const FProjectInfo& Project) {
-	if (Project.IsStationLevel()) return;
+	if (Project.IsStation()) return;
 
 	ModifyProjectList([&Project](FProjectListFile& List) { FProjectFiles::RemoveProject(List, Project.ProjectFile); });
 }
@@ -206,7 +204,7 @@ bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FStri
 		return false;
 	}
 	// Saving would make a new folder with only the layout in it, which the menu can't open
-	if (!CurrentProject.IsStationLevel() && !FPaths::FileExists(CurrentProject.ProjectFile)) {
+	if (!CurrentProject.IsStation() && !FPaths::FileExists(CurrentProject.ProjectFile)) {
 		OutMessage = FString::Printf(TEXT("Not saved: %s was moved or deleted. Go back to the menu and open the project from where it is now."), *CurrentProject.ProjectFile);
 		return false;
 	}
@@ -221,16 +219,16 @@ bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FStri
 }
 
 FString UProjectSystem::FindLayoutFileToLoad() const {
-	if (!CurrentProject.IsStationLevel()) {
+	if (!CurrentProject.IsStation()) {
 		return FPaths::FileExists(CurrentLayoutFile) ? CurrentLayoutFile : FString();
 	}
-	// The named layout of the level's name: the user's copy (game), else the team's, else the one in Saved/Layouts
+	// The named layout of the station's name: the user's copy (game), else the team's, else the one in Saved/Layouts
 	return FLayoutSaveLoad::FindLayoutFile(CurrentProject.Name);
 }
 
 bool UProjectSystem::CanRevertToTeamLayout() const {
 	// Only in the game (the editor saves the team's file itself), and only if there's a team layout to go back to
-	return HasOpenProject() && CurrentProject.IsStationLevel()
+	return HasOpenProject() && CurrentProject.IsStation()
 		&& !FolderUtils::IsSamePath(FLayoutSaveLoad::GetLayoutDirectory(), FLayoutSaveLoad::GetTeamLayoutDirectory())
 		&& FPaths::FileExists(CurrentLayoutFile)
 		&& !FLayoutSaveLoad::FindLayoutFile(CurrentProject.Name, { FLayoutSaveLoad::GetTeamLayoutDirectory() }).IsEmpty();
@@ -241,13 +239,15 @@ bool UProjectSystem::RevertToTeamLayout(FString& OutMessage) {
 		OutMessage = TEXT("There's no saved copy of this station's layout to revert");
 		return false;
 	}
-	// Deleting the user's copy makes the level load the team's layout when it's opened again (unsaved changes are lost).
+	// Deleting the user's copy makes the station load the team's layout when it's opened again (unsaved changes are lost).
 	// If it can't be deleted, reopening would load the same copy and only lose the changes.
 	if (!IFileManager::Get().Delete(*CurrentLayoutFile, false, true, true)) {
 		OutMessage = FString::Printf(TEXT("Not reverted: %s couldn't be deleted (close any program using it and try again)"), *CurrentLayoutFile);
 		return false;
 	}
 	IFileManager::Get().DeleteDirectory(*FLayoutSaveLoad::GetModelDirectoryForFile(CurrentLayoutFile), false, true);
+	// Opened from the station map, it keeps Back to Map
+	UStationBrowserSubsystem::NotifyStationReopening(GetGameInstance()->GetWorld());
 	EnterProject(CurrentProject);
 	return true;
 }

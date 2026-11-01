@@ -27,7 +27,7 @@ void AMainMenuPlayerController::BeginPlay() {
 
 void AMainMenuPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason) {
 	// UI-only input makes the game viewport ignore game input, and the viewport outlives the level. Without this the
-	// station level opened from the menu got no keyboard or mouse input (no WASD, camera or gizmo).
+	// station opened from the menu got no keyboard or mouse input (no WASD, camera or gizmo).
 	// Put the viewport back to the project's defaults, as if the menu had never been shown.
 	if (UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr) {
 		const UInputSettings* InputSettings = GetDefault<UInputSettings>();

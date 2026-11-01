@@ -150,10 +150,13 @@ bool FProjectFiles::ReadManifest(const FString& ProjectFile, FProjectManifest& O
 	return true;
 }
 
-bool FProjectFiles::ResolveProject(const FProjectInfo& Project, TFunctionRef<bool(const FString& MapPath)> IsKnownLevel, FProjectInfo& OutResolved, FString& OutError) {
+bool FProjectFiles::ResolveProject(const FProjectInfo& Project, const FString& StationMapPath, TFunctionRef<bool(const FString& MapPath)> IsKnownLevel,
+	FProjectInfo& OutResolved, FString& OutError) {
 	FProjectInfo Resolved = Project;
 	Resolved.bMissing = false;
-	if (!Project.IsStationLevel()) {
+	if (Project.IsStation()) {
+		Resolved.MapPath = StationMapPath;
+	} else {
 		FProjectManifest Manifest;
 		if (!ReadManifest(Project.ProjectFile, Manifest, OutError)) {
 			return false;
@@ -215,9 +218,9 @@ bool FProjectFiles::SaveProjectList(const FString& Path, const FProjectListFile&
 }
 
 bool FProjectFiles::IsSameProject(const FProjectInfo& A, const FProjectInfo& B) {
-	return A.IsStationLevel()
-		? B.IsStationLevel() && A.MapPath == B.MapPath
-		: FolderUtils::IsSamePath(A.ProjectFile, B.ProjectFile);
+	return A.IsStation()
+		? B.IsStation() && A.Name.Equals(B.Name, ESearchCase::IgnoreCase)
+		: !B.IsStation() && FolderUtils::IsSamePath(A.ProjectFile, B.ProjectFile);
 }
 
 FProjectInfo* FProjectFiles::FindProject(FProjectListFile& List, const FProjectInfo& Project) {
@@ -242,17 +245,17 @@ void FProjectFiles::RecordRelocated(FProjectListFile& List, const FString& OldPr
 }
 
 void FProjectFiles::RemoveProject(FProjectListFile& List, const FString& ProjectFile) {
-	List.Projects.RemoveAll([&ProjectFile](const FProjectInfo& Saved) { return !Saved.IsStationLevel() && FolderUtils::IsSamePath(Saved.ProjectFile, ProjectFile); });
+	List.Projects.RemoveAll([&ProjectFile](const FProjectInfo& Saved) { return !Saved.IsStation() && FolderUtils::IsSamePath(Saved.ProjectFile, ProjectFile); });
 }
 
-TArray<FProjectInfo> FProjectFiles::MergeProjects(const TArray<FProjectInfo>& StationLevels, const FProjectListFile& List) {
-	TArray<FProjectInfo> Projects = StationLevels;
+TArray<FProjectInfo> FProjectFiles::MergeProjects(const TArray<FProjectInfo>& Stations, const FProjectListFile& List) {
+	TArray<FProjectInfo> Projects = Stations;
 	for (const FProjectInfo& Saved : List.Projects) {
-		if (!Saved.IsStationLevel()) {
+		if (!Saved.IsStation()) {
 			FProjectInfo& Project = Projects.Add_GetRef(Saved);
 			Project.bMissing = !FPaths::FileExists(Project.ProjectFile);
-		} else if (FProjectInfo* Level = Projects.FindByPredicate([&Saved](const FProjectInfo& Info) { return Info.IsStationLevel() && Info.MapPath == Saved.MapPath; })) {
-			Level->LastOpened = Saved.LastOpened;
+		} else if (FProjectInfo* Station = Projects.FindByPredicate([&Saved](const FProjectInfo& Info) { return IsSameProject(Saved, Info); })) {
+			Station->LastOpened = Saved.LastOpened;
 		}
 	}
 
@@ -323,7 +326,7 @@ bool FProjectFiles::MigrateOldProject(const FString& Name, const FString& MapPat
 
 bool FProjectFiles::MigrateOldProjectList(const FString& OldListPath, const FString& OldLayoutDirectory, const FString& Location,
 	TFunctionRef<bool(const FString& MapPath)> IsFolderProject, FProjectListFile& InOutList, TArray<FString>& OutErrors) {
-	// Version-1 entries have the same fields minus ProjectFile, so they read as station-level entries
+	// Version-1 entries have the same fields minus ProjectFile, so they read as station entries
 	FProjectListFile OldList;
 	if (LoadProjectList(OldListPath, OldList) != EProjectListRead::Read) {
 		return false;

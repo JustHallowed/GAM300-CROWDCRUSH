@@ -4,7 +4,6 @@
 #include "Components/TextBlock.h"
 #include "FileDialogs.h"
 #include "MenuWidgets.h"
-#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ProjectSystem.h"
 
@@ -34,15 +33,15 @@ void UProjectCardWidget::SetProject(const FProjectInfo& InProject) {
 		TitleText->SetText(FText::FromString(Project.Name));
 	}
 	if (DetailText) {
-		// Station levels show their level, project folders where they are
+		// Stations say so, project folders where they are
 		const FString Opened = Project.LastOpened.GetTicks() > 0 ? Project.LastOpened.ToString(TEXT("%d/%m/%Y, %H:%M")) : TEXT("never");
 		const FString Detail = Project.bMissing
 			? FString::Printf(TEXT("Not found at %s\nClick Open to locate the .ccproj"), *Project.ProjectFile)
-			: FString::Printf(TEXT("%s\nLast opened: %s"), Project.IsStationLevel() ? *FPackageName::GetShortName(Project.MapPath) : *FPaths::GetPath(Project.ProjectFile), *Opened);
+			: FString::Printf(TEXT("%s\nLast opened: %s"), Project.IsStation() ? TEXT("Station") : *FPaths::GetPath(Project.ProjectFile), *Opened);
 		DetailText->SetText(FText::FromString(Detail));
 	}
 	if (RemoveButton) {
-		RemoveButton->SetVisibility(Project.IsStationLevel() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+		RemoveButton->SetVisibility(Project.IsStation() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
 	}
 }
 
@@ -52,7 +51,7 @@ void UProjectCardWidget::HandleOpenClicked() {
 
 	FString Error;
 	// Checked again now: the folder may have been moved since the card was made
-	const bool bMissing = Project.bMissing || (!Project.IsStationLevel() && !FPaths::FileExists(Project.ProjectFile));
+	const bool bMissing = Project.bMissing || (!Project.IsStation() && !FPaths::FileExists(Project.ProjectFile));
 	if (!bMissing) {
 		Projects->OpenProject(Project, Error);
 	} else {

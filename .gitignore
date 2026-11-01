@@ -79,6 +79,3 @@ actions-runner/*
 
 # Sample glTF models downloaded for testing runtime model import
 TestModels/
-
-# Layouts the automation tests write into the team folder (left behind only if a run is aborted)
-StationLayouts/CrowdCrushTest*

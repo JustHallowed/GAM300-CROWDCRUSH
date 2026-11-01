@@ -1,0 +1,311 @@
+{
+	"version": 7,
+	"objects": [
+		{
+			"type": "Level",
+			"location": {
+				"x": 0,
+				"y": 0,
+				"z": 0
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale": {
+				"x": 400,
+				"y": 400,
+				"z": 400
+			},
+			"levelActor": "StaticMeshActor_0",
+			"planeSize": {
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea": {
+				"x": -1,
+				"y": -1
+			},
+			"steps": []
+		},
+		{
+			"type": "Level",
+			"location": {
+				"x": 0,
+				"y": 0,
+				"z": -0.5
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale": {
+				"x": 30,
+				"y": 30,
+				"z": 8
+			},
+			"levelActor": "Floor_0",
+			"planeSize": {
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea": {
+				"x": -1,
+				"y": -1
+			},
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location": {
+				"x": -1500,
+				"y": 300,
+				"z": 0
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale": {
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize": {
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "Waypoint_0",
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea": {
+				"x": -1,
+				"y": -1
+			},
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location": {
+				"x": 1500,
+				"y": 300,
+				"z": 0
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale": {
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize": {
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "Waypoint_1",
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea": {
+				"x": -1,
+				"y": -1
+			},
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location": {
+				"x": -600,
+				"y": -100,
+				"z": 100
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale": {
+				"x": 2,
+				"y": 2,
+				"z": 2
+			},
+			"levelActor": "",
+			"planeSize": {
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea": {
+				"x": -1,
+				"y": -1
+			},
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location": {
+				"x": 0,
+				"y": 100,
+				"z": 100
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale": {
+				"x": 2,
+				"y": 2,
+				"z": 2
+			},
+			"levelActor": "",
+			"planeSize": {
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea": {
+				"x": -1,
+				"y": -1
+			},
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location": {
+				"x": 600,
+				"y": -100,
+				"z": 100
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale": {
+				"x": 2,
+				"y": 2,
+				"z": 2
+			},
+			"levelActor": "",
+			"planeSize": {
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea": {
+				"x": -1,
+				"y": -1
+			},
+			"steps": []
+		},
+		{
+			"type": "Spawner",
+			"location": {
+				"x": -1500,
+				"y": 0,
+				"z": 0
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale": {
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize": {
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "SpawnerWest",
+			"batchCount": 1,
+			"spawnDelay": 5,
+			"spawnArea": {
+				"x": 1,
+				"y": 1
+			},
+			"steps": [
+				{
+					"stepType": "/Script/Gam300.ControllerFloorFragment",
+					"targetClass": "/Script/Gam300.SpawnerWaypoint",
+					"mode": "NAME",
+					"target": "SpawnerEast"
+				},
+				{
+					"stepType": "/Script/Gam300.ControllerEndFragment",
+					"targetClass": "",
+					"mode": "NAME",
+					"target": ""
+				}
+			]
+		},
+		{
+			"type": "Spawner",
+			"location": {
+				"x": 1500,
+				"y": 0,
+				"z": 0
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale": {
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize": {
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "SpawnerEast",
+			"batchCount": 1,
+			"spawnDelay": 5,
+			"spawnArea": {
+				"x": 1,
+				"y": 1
+			},
+			"steps": [
+				{
+					"stepType": "/Script/Gam300.ControllerFloorFragment",
+					"targetClass": "/Script/Gam300.SpawnerWaypoint",
+					"mode": "NAME",
+					"target": "SpawnerWest"
+				},
+				{
+					"stepType": "/Script/Gam300.ControllerEndFragment",
+					"targetClass": "",
+					"mode": "NAME",
+					"target": ""
+				}
+			]
+		}
+	],
+	"models": []
+}

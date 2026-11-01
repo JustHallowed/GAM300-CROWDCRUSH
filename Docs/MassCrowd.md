@@ -15,19 +15,18 @@ Summary in [CLAUDE.md](../CLAUDE.md); details here.
   - No re-planning: an agent plans its path once when a Floor step starts. Walls/cubes placed or moved while it walks are walked through; `UCrowdGroundProcessor` then lifts it onto the navmesh on the obstacle's top. Agents starting later path around. Fix planned: re-plan on `OnNavigationGenerationFinishedDelegate` using `FCrowdAgentFragment::PathVersion`, as `UCrowdAgentProcessor` did.
   - Nothing creates waypoint sets, so `SET` steps find nothing; spawn points (random within `spawnLength` x `spawnWidth` m, turned and scaled with the spawner) not projected onto the navmesh; `spawnDelayVariance` isn't in the layout editor or saved in layouts.
   - Agents already walking keep the steps they spawned with (edits in the layout editor apply to new batches).
-- Used in `/Game/Heatmap/Prototype2` (junbo's level), `/Game/Stations/DemoWalk` and `DemoWalkV2`.
-## Demo level `/Game/Stations/DemoWalk`
+- Used in `/Game/Heatmap/Prototype2` (junbo's level) and the stations `DemoWalk`, `DemoWalkV2` and `MRTStation`.
+## Demo station `DemoWalk`
 
-Listed in the start menu as project *DemoWalk*. A copy of `EmptyStationOpenWorldNoPartition` with:
-- Two `ASpawnerWaypoint`s 30 m apart (`SpawnerWest` at x = −15 m, `SpawnerEast` at +15 m; `DA_CrowdAgent`, 1 agent every 5 s each). Each sends its agents to the other (steps Floor, NAME mode, class `SpawnerWaypoint`, then End), so two streams walk in opposite directions and despawn on arrival (~8 agents at a time). The targets are the auto-names `SpawnerWaypoint_0` (West) / `_1` (East), which follow the order the spawners were placed in this non-World-Partition level; delete and re-place them in a different order and the targets must be swapped.
-- Two `waypointbp`s 3 m beside the spawners, added so the runtime navmesh and heatmap cover the route (no longer needed: spawners now count for `GetLayoutBounds`).
-- Three 2 m cubes on the route (Fill Collision Underneath ticked), adopted as Level objects.
-- A station level rather than a saved layout: made before layouts stored `ASpawnerWaypoint` (version 7). Planned: ship it as a built-in layout instead.
+A station (`StationLayouts/DemoWalk.json`, listed in the start menu, on the empty level). Until 2026-10-31 it was the level `/Game/Stations/DemoWalk`, converted to a layout then and removed. The layout:
+- Two spawners 30 m apart (x = −15 m and +15 m; `DA_CrowdAgent`, 1 agent every 5 s each), named `SpawnerWaypoint_0` (West) / `SpawnerWaypoint_1` (East): the names they got in the old level, saved so the steps keep working. Each sends its agents to the other (steps Floor, NAME mode, class `SpawnerWaypoint`, then End), so two streams walk in opposite directions and despawn on arrival (~8 agents at a time).
+- Two waypoints 3 m beside the spawners (`Waypoint_0` / `Waypoint_1`), which no step uses: added so the runtime navmesh and heatmap covered the route before spawners counted for `GetLayoutBounds`.
+- Three 2 m boxes on the route, and the empty level's floor and sky as level objects.
 - Setting `TInstancedStruct` fields (`FControllerEntry::Fragment`) through the MCP's `set_properties`: `"fragment":{"_structType":"/Script/Gam300.ControllerFloorFragment"}` works.
 
-## Demo level `/Game/Stations/DemoWalkV2`
+## Demo station `DemoWalkV2`
 
-A copy of `DemoWalk` whose spawners are `spawnerwaypointbp` (the Blueprint the layout editor places) instead of the bare C++ class, with explicit `WaypointName`s `SpawnerWest` / `SpawnerEast` that the steps target, so the targets no longer depend on placement order. Everything else as in `DemoWalk`.
+`DemoWalk` with its spawners named `SpawnerWest` / `SpawnerEast`, which the steps target. Everything else as in `DemoWalk`. (The old level used `spawnerwaypointbp` here and the bare C++ class in `DemoWalk`; layouts always place `spawnerwaypointbp`.)
 
 ## StateTree (work in progress, not used)
 

@@ -15,10 +15,10 @@ class UTextRenderComponent;
 /**
  * A clickable station on the OSM station map. It highlights the station's real footprint (OsmBuildingId, read
  * from the map's database) with a tinted block and a name label. Hovering brightens it; clicking opens the
- * station's simulation level (TargetLevel) through UStationBrowserSubsystem, which remembers the map so the
+ * station's simulation (TargetStation) through UStationBrowserSubsystem, which remembers the map so the
  * simulation can return to it.
  *
- * StationName and TargetLevel are replaced by the station list (Project Settings -> Game -> Station Map) when the
+ * StationName and TargetStation are replaced by the station list (Project Settings -> Game -> Station Map) when the
  * list has this building, and the list spawns markers for buildings without one.
  *
  * Needs a player controller with click events on; hover comes from the controller calling SetHovered
@@ -39,9 +39,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Station")
 	int64 OsmBuildingId = 35091648;
 
-	// Simulation level opened on click. Empty = no simulation yet (shown grey).
+	// Station opened on click: the name of its layout in StationLayouts/. Empty = no simulation yet (shown grey).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Station")
-	TSoftObjectPtr<UWorld> TargetLevel;
+	FString TargetStation;
 
 	// Map the footprint is read from. Empty = the first OSM map in the level.
 	UPROPERTY(EditAnywhere, Category = "Station")
@@ -70,9 +70,9 @@ public:
 	TObjectPtr<UMaterialInterface> TintMaterial;
 
 	UFUNCTION(BlueprintPure, Category = "Station")
-	bool HasSimulation() const { return !TargetLevel.IsNull(); }
+	bool HasSimulation() const { return !TargetStation.IsEmpty(); }
 
-	// Opens TargetLevel (does nothing when there is none)
+	// Opens TargetStation (does nothing when there is none)
 	UFUNCTION(BlueprintCallable, Category = "Station")
 	void OpenSimulation();
 

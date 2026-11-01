@@ -41,7 +41,7 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UButton> OpenButton;
 
-	/** Takes a project folder off the list (the folder stays). Hidden for station levels. */
+	/** Takes a project folder off the list (the folder stays). Hidden for stations. */
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UButton> RemoveButton;
 

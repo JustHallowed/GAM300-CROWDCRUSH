@@ -369,10 +369,10 @@ UImGuiSystem::UImGuiSystem() {
 void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
 
-	// A station level's layout is the named layout of the level's name, so the Layouts panel starts on it.
+	// A station's layout is the named layout of its name, so the Save / Load dialog starts on it.
 	// Project folders save into their folder with File > Save instead.
 	const UProjectSystem* Projects = UProjectSystem::Get(&InWorld);
-	if (Projects && Projects->IsCurrentProjectStationLevel()) {
+	if (Projects && Projects->IsCurrentProjectStation()) {
 		FCStringAnsi::Strncpy(LayoutNameBuffer, TCHAR_TO_UTF8(*Projects->GetCurrentProjectName()), UE_ARRAY_COUNT(LayoutNameBuffer));
 	}
 	Thumbnails = MakeUnique<FLayoutThumbnails>();
@@ -419,7 +419,7 @@ void UImGuiSystem::Deinitialize() {
 void UImGuiSystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
 
-	// The start menu is UMG; the editor is only for station levels
+	// The start menu is UMG; the editor is only for stations and projects
 	if (Cast<AMainMenuGameMode>(GetWorld()->GetAuthGameMode())) return;
 
 	// The station map (OSM) has no layout to edit
@@ -649,7 +649,7 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	if (ImGui::MenuItem(ICON_FA_FOLDER_OPEN "  Save As / Load...")) {
 		OpenSaveLoadWindow();
 	}
-	// A station level saved in the .exe keeps the user's copy: this goes back to the team's layout
+	// A station saved in the .exe keeps the user's copy: this goes back to the team's layout
 	if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to team layout")) {
 		// Reopens the level; unsaved changes are lost, like Back to Menu
 		if (!Projects->RevertToTeamLayout(SaveLoadMessage)) {
@@ -719,7 +719,7 @@ void UImGuiSystem::SaveOrAskForName(ULayoutEditorSystem& Layout) {
 	if (UProjectSystem* Projects = GetProjectSystem(); Projects && Projects->HasOpenProject()) {
 		bSaveLoadFailed = !Projects->SaveCurrentProject(Layout, SaveLoadMessage);
 		SaveLoadMessageTime = FPlatformTime::Seconds();
-		bSavedLayoutsDirty = true; // It may be one of the named layouts (station levels)
+		bSavedLayoutsDirty = true; // It may be one of the named layouts (stations)
 	} else if (FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer)).IsEmpty()) {
 		OpenSaveLoadWindow();
 	} else {
@@ -1472,7 +1472,7 @@ void UImGuiSystem::DrawProjectPopups() {
 		return;
 	}
 
-	// File > New Project...: a name for it (a free one to start with), then it opens on the empty station level
+	// File > New Project...: a name for it (a free one to start with), then it opens on the empty level
 	if (bOpenNewProjectPopup) {
 		FCStringAnsi::Strncpy(NewProjectNameBuffer, TCHAR_TO_UTF8(*Projects->MakeUniqueProjectName()), UE_ARRAY_COUNT(NewProjectNameBuffer));
 		ProjectError.Reset();
@@ -1481,7 +1481,7 @@ void UImGuiSystem::DrawProjectPopups() {
 	}
 	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 	if (ImGui::BeginPopupModal(NewProjectPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-		ImGui::TextUnformatted("A new project on the empty station level.\nUnsaved changes to this layout will be lost.");
+		ImGui::TextUnformatted("A new project on the empty level.\nUnsaved changes to this layout will be lost.");
 		ImGui::InputText("Name", NewProjectNameBuffer, UE_ARRAY_COUNT(NewProjectNameBuffer));
 		ImGui::TextDisabled("Folder: %s", TCHAR_TO_UTF8(*Projects->GetNewProjectLocation()));
 		if (ImGuiTheme::AccentButton("Create")) {
@@ -2186,12 +2186,15 @@ void UImGuiSystem::DrawSaveLoadWindow(ULayoutEditorSystem& Layout) {
 
 	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
 	const UProjectSystem* Projects = UProjectSystem::Get(this);
-	if (Projects && Projects->HasOpenProject() && !Projects->IsCurrentProjectStationLevel()) {
+	if (Projects && Projects->HasOpenProject() && !Projects->IsCurrentProjectStation()) {
 		ImGui::TextWrapped("File > Save project saves to %s. Layouts saved here are separate copies.", TCHAR_TO_UTF8(*Projects->GetCurrentLayoutFile()));
 	}
 	ImGui::TextWrapped("Folder: %s", TCHAR_TO_UTF8(*FLayoutSaveLoad::GetLayoutDirectory()));
 	if (!FolderUtils::IsSamePath(FLayoutSaveLoad::GetLayoutDirectory(), FLayoutSaveLoad::GetTeamLayoutDirectory())) {
 		ImGui::TextWrapped("Also lists the team's layouts in %s; saving one keeps your own copy.", TCHAR_TO_UTF8(*FLayoutSaveLoad::GetTeamLayoutDirectory()));
+	} else {
+		// The editor saves into the team's folder, where every layout is a station
+		ImGui::TextWrapped("Every layout saved here is a station: it's listed in the start menu and packaged into the .exe.");
 	}
 	ImGui::TextWrapped("Imported models are saved in <name>_Models next to the .json: copy both to share a layout.");
 	ImGui::PopStyleColor();

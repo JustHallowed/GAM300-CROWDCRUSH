@@ -105,7 +105,7 @@ struct FLayoutSaveFile {
 
 /**
  * Saves and loads layouts as JSON files, with copies of the imported models they use in <name>_Models next to the file.
- * Named layouts (the Layouts panel; a station level's layout is the one named after the level) are saved in
+ * Named layouts (the Save / Load dialog; a station's layout is the named layout of its name) are saved in
  * GetLayoutDirectory and looked for in GetLayoutSearchDirectories; a project folder's layout is a file in its own folder
  * (SaveToFile / LoadFromFile). Only handles files: the objects themselves are owned by ULayoutEditorSystem.
  */
@@ -116,6 +116,12 @@ public:
 	 * user's folder in the game (.exe, -game), which can't write to its install folder.
 	 */
 	static FString GetLayoutDirectory();
+
+	/**
+	 * Tests only: GetLayoutDirectory returns Directory instead, until this is called again with an empty one. Keeps test
+	 * layouts out of StationLayouts/, where every file is a station in the start menu and ships with the .exe.
+	 */
+	static void SetLayoutDirectoryOverride(const FString& Directory);
 
 	/**
 	 * The team's named layouts, tracked in git and staged with the .exe as loose files: <Project>/StationLayouts
@@ -173,10 +179,14 @@ public:
 	/**
 	 * Save, to the layout file at FilePath (its folder is created if needed) and its _Models folder. Models with no
 	 * complete cache copy are copied from PreviousFilePath's models: the file the layout was loaded from, if it isn't
-	 * FilePath (a station level's user copy saved for the first time). Empty: FilePath itself.
+	 * FilePath (a station's user copy saved for the first time). Empty: FilePath itself.
 	 */
 	static bool SaveToFile(const ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage, const FString& PreviousFilePath = FString());
 
 	/** Load, from the layout file at FilePath and its _Models folder. */
 	static bool LoadFromFile(ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage);
+
+private:
+	/** SetLayoutDirectoryOverride's folder, or empty */
+	static FString LayoutDirectoryOverride;
 };

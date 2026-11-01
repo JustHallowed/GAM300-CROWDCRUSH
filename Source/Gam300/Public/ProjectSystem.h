@@ -7,7 +7,7 @@
 class ULayoutEditorSystem;
 
 //Find create and open project for start menu
-//A project is a folder anywhere on disk (FProjectFiles), or a station level from the content
+//A project is a folder anywhere on disk (FProjectFiles), or a station: a team layout in StationLayouts/, on the empty level
 //The project list only remembers where the folders are, like Unity Hub / the Epic launcher
 //Stay alive when level change, can load project layout once the level open
 //No dialogs here: the menu asks the user for files and folders and passes the paths in
@@ -49,20 +49,23 @@ public:
 	/**
 	 * Opens a project's level; its saved layout is loaded once the level is in. A project folder is opened as its .ccproj
 	 * says now (FProjectFiles::ResolveProject), and recorded in the list with the time. Fails (OutError) if the .ccproj
-	 * can't be read or its level isn't a station level or an empty level.
+	 * can't be read or its level isn't an empty level, or a station has no team layout (StationLayouts/<Name>.json).
 	 */
 	bool OpenProject(const FProjectInfo& Project, FString& OutError);
+
+	/** Opens the station whose team layout is StationName (as OpenProject). Also how the station map opens one. */
+	bool OpenStation(const FString& StationName, FString& OutError);
 
 	/** Opens the project whose .ccproj is at ProjectFile (as OpenProject), adding it to the list if it isn't in it. */
 	bool OpenProjectFile(const FString& ProjectFile, FString& OutError);
 
 	/**
 	 * For a missing project: opens the .ccproj at NewProjectFile instead and replaces the old entry with it. If that file
-	 * can't be opened (OutError), the old entry stays. Station levels can't be relocated.
+	 * can't be opened (OutError), the old entry stays. Stations can't be relocated.
 	 */
 	bool RelocateProject(const FProjectInfo& Project, const FString& NewProjectFile, FString& OutError);
 
-	/** Takes a project folder off the list. The folder itself is left alone. Station levels can't be removed. */
+	/** Takes a project folder off the list. The folder itself is left alone. Stations can't be removed. */
 	void RemoveProject(const FProjectInfo& Project);
 
 	/** Goes back to the start menu. */
@@ -74,15 +77,18 @@ public:
 	/** Name of the open project, or empty when none is open */
 	FString GetCurrentProjectName() const { return CurrentProject.Name; }
 
+	/** Level the open project is on (package name), or empty when none is open */
+	FString GetCurrentProjectMapPath() const { return CurrentProject.MapPath; }
+
 	/** Project is the open one (FProjectFiles::IsSameProject). False when none is open. */
 	bool IsCurrentProject(const FProjectInfo& Project) const { return HasOpenProject() && FProjectFiles::IsSameProject(Project, CurrentProject); }
 
-	/** The open project is a station level (its layout is the named layout of its name). False when none is open. */
-	bool IsCurrentProjectStationLevel() const { return HasOpenProject() && CurrentProject.IsStationLevel(); }
+	/** The open project is a station (its layout is the named layout of its name). False when none is open. */
+	bool IsCurrentProjectStation() const { return HasOpenProject() && CurrentProject.IsStation(); }
 
 	/**
 	 * The file File > Save project writes, or empty when none is open: a project folder's Layout.json, or for a station
-	 * level the named layout of its name (FLayoutSaveLoad::GetLayoutFilePath: the team's file in the editor, a user copy in the game)
+	 * the named layout of its name (FLayoutSaveLoad::GetLayoutFilePath: the team's file in the editor, a user copy in the game)
 	 */
 	FString GetCurrentLayoutFile() const { return CurrentLayoutFile; }
 
@@ -92,21 +98,18 @@ public:
 	 */
 	bool SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage);
 
-	/** The open station level has a user copy of its layout (saved in the .exe), which overrides the team's layout of the same name */
+	/** The open station has a user copy of its layout (saved in the .exe), which overrides the team's layout of the same name */
 	bool CanRevertToTeamLayout() const;
 
 	/**
-	 * Deletes the user copy of the station level's layout and opens the level again with the team's layout. Unsaved
+	 * Deletes the user copy of the station's layout and opens the station again with the team's layout. Unsaved
 	 * changes are lost. False with a message if the copy couldn't be deleted.
 	 */
 	bool RevertToTeamLayout(FString& OutMessage);
 
 private:
-	/** Station levels found in the content, as projects (not yet merged with the saved list). */
-	TArray<FProjectInfo> FindStationLevels() const;
-
-	/** A level a project may open: a station level or one of the empty levels */
-	bool IsKnownLevel(const FString& MapPath) const;
+	/** The stations: every team layout (FLayoutSaveLoad::GetTeamLayoutDirectory), as projects (not yet merged with the saved list). */
+	TArray<FProjectInfo> FindStations() const;
 
 	/** Resolves Project (FProjectFiles::ResolveProject), lets Record put it in the list with the time, and enters it */
 	bool OpenResolved(const FProjectInfo& Project, TFunctionRef<void(FProjectListFile&, const FProjectInfo&)> Record, FString& OutError);
@@ -122,7 +125,7 @@ private:
 	void ModifyProjectList(TFunctionRef<void(FProjectListFile&)> Change);
 
 	/**
-	 * The open project's layout file that exists, or empty for a new project. A station level's is the
+	 * The open project's layout file that exists, or empty for a new project. A station's is the
 	 * named layout of its name wherever it is (FLayoutSaveLoad::FindLayoutFile), which may not be where it's saved.
 	 */
 	FString FindLayoutFileToLoad() const;
@@ -135,7 +138,7 @@ private:
 
 	FProjectInfo CurrentProject;
 	FString CurrentLayoutFile;
-	/** The layout file the open project was loaded from, if any. Can differ from CurrentLayoutFile for station levels. */
+	/** The layout file the open project was loaded from, if any. Can differ from CurrentLayoutFile for stations. */
 	FString LoadedLayoutFile;
 	FDelegateHandle MapLoadedHandle;
 };

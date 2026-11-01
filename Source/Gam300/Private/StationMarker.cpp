@@ -156,6 +156,6 @@ void AStationMarker::OpenSimulation()
 	// The subsystem exists in every Game/PIE world, the only worlds where a station can be clicked
 	if (UStationBrowserSubsystem* Browser = GetWorld()->GetSubsystem<UStationBrowserSubsystem>())
 	{
-		Browser->OpenStation(TargetLevel);
+		Browser->OpenStation(TargetStation);
 	}
 }

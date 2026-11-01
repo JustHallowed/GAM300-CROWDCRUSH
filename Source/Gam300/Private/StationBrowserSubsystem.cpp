@@ -15,8 +15,13 @@
 
 #include <imgui.h>
 
+DEFINE_LOG_CATEGORY_STATIC(LogStationBrowser, Log, All);
+
+FOpenStationHandler UStationBrowserSubsystem::OpenStationHandler;
 FString UStationBrowserSubsystem::LastMapLevel;
-FString UStationBrowserSubsystem::LastStationLevel;
+FString UStationBrowserSubsystem::StationLevel;
+bool UStationBrowserSubsystem::bStationOpening = false;
+TWeakObjectPtr<const UWorld> UStationBrowserSubsystem::StationWorld;
 TWeakObjectPtr<const UGameInstance> UStationBrowserSubsystem::StateOwner;
 
 namespace
@@ -45,20 +50,25 @@ void UStationBrowserSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		return;
 	}
 
-	// Anywhere but the map and the station opened from it (e.g. the start menu or a project) there's no map to go
-	// back to. Nor in a new game instance (a new PIE session), whatever the level.
-	if (StateOwner.Get() != InWorld.GetGameInstance() || StationBrowserLevelName(InWorld) != LastStationLevel)
+	// The world OpenStation opened is the station. Anywhere after it (e.g. the start menu or a project, or the default
+	// map if opening the station failed) there's no map to go back to. Nor in a new game instance (a new PIE session).
+	if (bStationOpening && StateOwner.Get() == InWorld.GetGameInstance() && StationBrowserLevelName(InWorld) == StationLevel)
+	{
+		StationWorld = &InWorld;
+	}
+	else
 	{
 		LastMapLevel.Reset();
-		LastStationLevel.Reset();
+		StationWorld.Reset();
 	}
+	bStationOpening = false;
 }
 
 void UStationBrowserSubsystem::ApplyStationList(UWorld& InWorld)
 {
 	for (const FStationMapEntry& Entry : GetDefault<UStationMapSettings>()->Stations)
 	{
-		// A marker already placed on this building takes the list's name and level
+		// A marker already placed on this building takes the list's name and station
 		AStationMarker* Marker = nullptr;
 		for (TActorIterator<AStationMarker> It(&InWorld); It; ++It)
 		{
@@ -72,7 +82,7 @@ void UStationBrowserSubsystem::ApplyStationList(UWorld& InWorld)
 		if (Marker)
 		{
 			Marker->StationName = Entry.StationName;
-			Marker->TargetLevel = Entry.Level;
+			Marker->TargetStation = Entry.TargetStation;
 			continue;
 		}
 
@@ -82,7 +92,7 @@ void UStationBrowserSubsystem::ApplyStationList(UWorld& InWorld)
 		{
 			Marker->StationName = Entry.StationName;
 			Marker->OsmBuildingId = Entry.OsmBuildingId;
-			Marker->TargetLevel = Entry.Level;
+			Marker->TargetStation = Entry.TargetStation;
 			Marker->FinishSpawning(FTransform::Identity);
 		}
 	}
@@ -99,21 +109,42 @@ bool UStationBrowserSubsystem::IsStationMap() const
 	return GameMode && GameMode->IsA<AStationBrowserGameMode>();
 }
 
-void UStationBrowserSubsystem::OpenStation(const TSoftObjectPtr<UWorld>& Level)
+void UStationBrowserSubsystem::OpenStation(const FString& StationName)
 {
-	if (Level.IsNull()) return;
+	if (StationName.IsEmpty()) return;
 
+	if (!OpenStationHandler.IsBound())
+	{
+		OpenStationError = FString::Printf(TEXT("%s can't be opened: nothing opens stations (no project system)"), *StationName);
+		UE_LOG(LogStationBrowser, Warning, TEXT("%s"), *OpenStationError);
+		return;
+	}
+	// The handler only starts the level change (OpenLevel), so the station's world begins play later
+	FString MapPath;
+	if (!OpenStationHandler.Execute(this, StationName, MapPath, OpenStationError))
+	{
+		UE_LOG(LogStationBrowser, Warning, TEXT("Can't open %s: %s"), *StationName, *OpenStationError);
+		return;
+	}
+	OpenStationError.Reset();
 	LastMapLevel = StationBrowserLevelName(*GetWorld());
-	// In PIE the marker's soft reference can carry the PIE prefix too
-	LastStationLevel = UWorld::RemovePIEPrefix(Level.ToSoftObjectPath().GetLongPackageName());
+	StationLevel = MapPath;
 	StateOwner = GetWorld()->GetGameInstance();
-	UGameplayStatics::OpenLevelBySoftObjectPtr(this, Level);
+	bStationOpening = true;
+}
+
+void UStationBrowserSubsystem::NotifyStationReopening(const UWorld* World)
+{
+	if (World && StationWorld.Get() == World && StateOwner.Get() == World->GetGameInstance())
+	{
+		bStationOpening = true;
+	}
 }
 
 bool UStationBrowserSubsystem::CanReturnToMap() const
 {
 	return !LastMapLevel.IsEmpty() && StateOwner.Get() == GetWorld()->GetGameInstance() && !IsStationMap()
-		&& StationBrowserLevelName(*GetWorld()) == LastStationLevel;
+		&& StationWorld.Get() == GetWorld();
 }
 
 void UStationBrowserSubsystem::ReturnToMap()
@@ -171,6 +202,10 @@ void UStationBrowserSubsystem::DrawMapHint()
 	ImGui::Begin("Station map", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
 	ImGui::Text("Click a station to open its crowd simulation");
 	ImGui::TextDisabled("WASD / arrows or right-drag: pan    Mouse wheel: zoom");
+	if (!OpenStationError.IsEmpty())
+	{
+		ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "%s", TCHAR_TO_UTF8(*OpenStationError));
+	}
 	// The map is only opened from the start menu, so no project is open here: just reopen the menu level
 	if (ImGui::Button("Back to menu"))
 	{

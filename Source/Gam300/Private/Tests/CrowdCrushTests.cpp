@@ -92,24 +92,26 @@ namespace CrowdCrushTests {
 		}
 	};
 
-	/** Writes a layout file by hand, and deletes every file it wrote when it goes out of scope. */
+	/**
+	 * While it exists, named layouts are saved in a new temporary folder (FLayoutSaveLoad::SetLayoutDirectoryOverride)
+	 * instead of StationLayouts/, where they would be stations; deleted with everything in it when it goes out of scope.
+	 * Write puts a layout file there by hand.
+	 */
 	struct FTempLayoutFiles {
-		TArray<FString> Names;
+		const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushTest_") + FGuid::NewGuid().ToString()) / TEXT("Layouts");
+
+		FTempLayoutFiles() { FLayoutSaveLoad::SetLayoutDirectoryOverride(Directory); }
 
 		void Write(const FString& Name, const FString& Json) {
 			FFileHelper::SaveStringToFile(Json, *(FLayoutSaveLoad::GetLayoutDirectory() / (Name + TEXT(".json"))));
-			Names.Add(Name);
 		}
 
-		FString Reserve(const FString& Name) {
-			Names.Add(Name);
-			return Name;
-		}
+		/** Only names a layout the test saves itself or expects not to exist; nothing to clean up beyond the folder */
+		FString Reserve(const FString& Name) { return Name; }
 
 		~FTempLayoutFiles() {
-			for (const FString& Name : Names) {
-				IFileManager::Get().Delete(*(FLayoutSaveLoad::GetLayoutDirectory() / (Name + TEXT(".json"))), false, true, true);
-			}
+			FLayoutSaveLoad::SetLayoutDirectoryOverride(FString());
+			IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Directory), false, true);
 		}
 	};
 
@@ -734,7 +736,7 @@ bool FCrowdCrushLayoutImportedModels::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Save without a cache copy: ") + Message, bSavedWithoutCache);
 	TestTrue(TEXT("Layout's copy kept"), FPaths::FileExists(FLayoutSaveLoad::GetModelDirectory(Name) / SaveFile.Models[0].File));
 
-	// Still no cache copy, saved to another file (a station level's first user copy after loading the team's): the
+	// Still no cache copy, saved to another file (a station's first user copy after loading the team's): the
 	// model is copied from the file it was loaded from
 	const FString OtherFile = FPaths::ConvertRelativePathToFull(FPaths::AutomationTransientDir() / TEXT("CrowdCrushTest_OtherFile/Layout.json"));
 	ON_SCOPE_EXIT { FileManager.DeleteDirectory(*FPaths::GetPath(OtherFile), false, true); };
@@ -2251,7 +2253,7 @@ bool FCrowdCrushProjectList::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Path"), Loaded.Projects[0].ProjectFile, Project.ProjectFile);
 	TestEqual(TEXT("Opened"), Loaded.Projects[0].LastOpened, Project.LastOpened);
 	TestFalse(TEXT("bMissing isn't saved"), Loaded.Projects[0].bMissing);
-	TestFalse(TEXT("A project folder isn't a station level"), Loaded.Projects[0].IsStationLevel());
+	TestFalse(TEXT("A project folder isn't a station"), Loaded.Projects[0].IsStation());
 
 	TestTrue(TEXT("Paths compare with either slash and any case"), FolderUtils::IsSamePath(TEXT("D:\\Somewhere\\a\\A.CCPROJ"), TEXT("D:/Somewhere/A/A.ccproj")));
 	TestFalse(TEXT("Different files differ"), FolderUtils::IsSamePath(TEXT("D:/Somewhere/A/A.ccproj"), TEXT("D:/Somewhere/B/B.ccproj")));
@@ -2287,7 +2289,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushProjectResolve, "CrowdCrush.Projects
 bool FCrowdCrushProjectResolve::RunTest(const FString& Parameters) {
 	CrowdCrushTests::FTempFolder Location;
 	const FString Map = TEXT("/Game/CrowdCrush/EmptyStationOpenWorldNoPartition");
-	const auto IsKnownLevel = [&Map](const FString& MapPath) { return MapPath == Map || MapPath == TEXT("/Game/Stations/DemoWalk"); };
+	const auto IsKnownLevel = [&Map](const FString& MapPath) { return MapPath == Map; };
 	FString ProjectFile, Error;
 	if (!TestTrue(TEXT("Create"), FProjectFiles::CreateProject(Location.Path, TEXT("Real Name"), Map, ProjectFile, Error))) return false;
 
@@ -2298,22 +2300,24 @@ bool FCrowdCrushProjectResolve::RunTest(const FString& Parameters) {
 	Stale.ProjectFile = ProjectFile.Replace(TEXT("/"), TEXT("\\"));
 	Stale.bMissing = true;
 	FProjectInfo Resolved;
-	if (TestTrue(TEXT("Resolves"), FProjectFiles::ResolveProject(Stale, IsKnownLevel, Resolved, Error))) {
+	if (TestTrue(TEXT("Resolves"), FProjectFiles::ResolveProject(Stale, Map, IsKnownLevel, Resolved, Error))) {
 		TestEqual(TEXT("Name from the .ccproj"), Resolved.Name, FString(TEXT("Real Name")));
 		TestEqual(TEXT("Level from the .ccproj"), Resolved.MapPath, Map);
 		TestEqual(TEXT("Path normalized"), Resolved.ProjectFile, ProjectFile);
 		TestFalse(TEXT("Not missing"), Resolved.bMissing);
 	}
 
+	// A station opens on the stations' level, also from a list entry saved before 2026-10-31 that names its old level
 	FProjectInfo Station;
 	Station.Name = TEXT("DemoWalk");
 	Station.MapPath = TEXT("/Game/Stations/DemoWalk");
-	TestTrue(TEXT("Station levels resolve as they are"), FProjectFiles::ResolveProject(Station, IsKnownLevel, Resolved, Error) && Resolved.MapPath == Station.MapPath);
+	TestTrue(TEXT("Stations resolve on the stations' level"), FProjectFiles::ResolveProject(Station, Map, IsKnownLevel, Resolved, Error)
+		&& Resolved.Name == Station.Name && Resolved.MapPath == Map && Resolved.IsStation());
 
 	FProjectInfo Gone = Stale;
 	Gone.ProjectFile = Location.Path / TEXT("Gone/Gone.ccproj");
 	Error.Reset();
-	TestFalse(TEXT("A missing .ccproj fails"), FProjectFiles::ResolveProject(Gone, IsKnownLevel, Resolved, Error));
+	TestFalse(TEXT("A missing .ccproj fails"), FProjectFiles::ResolveProject(Gone, Map, IsKnownLevel, Resolved, Error));
 	TestFalse(TEXT("It says why"), Error.IsEmpty());
 
 	FString OtherLevel;
@@ -2321,13 +2325,13 @@ bool FCrowdCrushProjectResolve::RunTest(const FString& Parameters) {
 	FProjectInfo Unknown;
 	Unknown.ProjectFile = OtherLevel;
 	Error.Reset();
-	TestFalse(TEXT("A level this build doesn't have fails"), FProjectFiles::ResolveProject(Unknown, IsKnownLevel, Resolved, Error));
+	TestFalse(TEXT("A level this build doesn't have fails"), FProjectFiles::ResolveProject(Unknown, Map, IsKnownLevel, Resolved, Error));
 	TestTrue(TEXT("It names the level"), Error.Contains(TEXT("/Game/NotInThisBuild")));
 
 	// Relocating replaces the old entry; relocating to the same file keeps one entry
 	FProjectListFile List;
 	FProjectFiles::RecordOpened(List, Gone);
-	FProjectFiles::ResolveProject(Stale, IsKnownLevel, Resolved, Error);
+	FProjectFiles::ResolveProject(Stale, Map, IsKnownLevel, Resolved, Error);
 	FProjectFiles::RecordRelocated(List, Gone.ProjectFile, Resolved);
 	TestEqual(TEXT("One entry after relocating"), List.Projects.Num(), 1);
 	TestTrue(TEXT("The new place"), FolderUtils::IsSamePath(List.Projects[0].ProjectFile, ProjectFile));
@@ -2343,11 +2347,13 @@ bool FCrowdCrushProjectListBookkeeping::RunTest(const FString& Parameters) {
 	FString ProjectFile, Error;
 	if (!TestTrue(TEXT("Create"), FProjectFiles::CreateProject(Location.Path, TEXT("Here"), Map, ProjectFile, Error))) return false;
 
+	// Stations are told apart by name: an entry saved before 2026-10-31 names the station's old level
 	FProjectInfo Station;
 	Station.Name = TEXT("DemoWalk");
 	Station.MapPath = TEXT("/Game/Stations/DemoWalk");
 	FProjectInfo GoneStation;
-	GoneStation.MapPath = TEXT("/Game/Stations/Deleted");
+	GoneStation.Name = TEXT("Deleted");
+	GoneStation.MapPath = Map;
 
 	FProjectInfo Folder;
 	Folder.Name = TEXT("Here");
@@ -2372,10 +2378,17 @@ bool FCrowdCrushProjectListBookkeeping::RunTest(const FString& Parameters) {
 	FProjectFiles::RecordOpened(List, Reopened);
 	TestEqual(TEXT("No duplicate entries"), List.Projects.Num(), 4);
 
-	FProjectInfo FreshStation = Station;
-	FreshStation.LastOpened = FDateTime();
+	// The stations as listed now (UProjectSystem::FindStations): every one on the empty level
+	FProjectInfo FreshStation;
+	FreshStation.Name = TEXT("demowalk");
+	FreshStation.MapPath = Map;
+	TestTrue(TEXT("Same station: same name, any case or level"), FProjectFiles::IsSameProject(FreshStation, Station));
+	TestFalse(TEXT("Stations with other names differ"), FProjectFiles::IsSameProject(FreshStation, GoneStation));
+	FProjectInfo FolderNamedLikeStation = Folder;
+	FolderNamedLikeStation.Name = Station.Name;
+	TestFalse(TEXT("A project folder is never a station"), FProjectFiles::IsSameProject(Station, FolderNamedLikeStation) || FProjectFiles::IsSameProject(FolderNamedLikeStation, Station));
 	const TArray<FProjectInfo> Merged = FProjectFiles::MergeProjects({ FreshStation }, List);
-	if (!TestEqual(TEXT("Station level, folder, missing folder; deleted level left out"), Merged.Num(), 3)) return false;
+	if (!TestEqual(TEXT("Station, folder, missing folder; station without a layout left out"), Merged.Num(), 3)) return false;
 	TestTrue(TEXT("Most recent first"), Merged[0].ProjectFile == Reopened.ProjectFile);
 	TestEqual(TEXT("Station keeps its opened time"), Merged[1].LastOpened, Station.LastOpened);
 	TestFalse(TEXT("Existing folder isn't missing"), Merged[0].bMissing);
@@ -2386,6 +2399,52 @@ bool FCrowdCrushProjectListBookkeeping::RunTest(const FString& Parameters) {
 	TestNotNull(TEXT("Others stay"), FProjectFiles::FindProject(List, Folder));
 	FProjectFiles::RemoveProject(List, FString());
 	TestNotNull(TEXT("Station entries can't be removed"), FProjectFiles::FindProject(List, Station));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStationLayouts, "CrowdCrush.Projects.StationLayoutsLoad", CC_TEST_FLAGS)
+bool FCrowdCrushStationLayouts::RunTest(const FString& Parameters) {
+	// Every team layout is a station opened on the empty level (UProjectSystem::FindStations): each must load there completely
+	const UWorld* EmptyLevel = LoadObject<UWorld>(nullptr, TEXT("/Game/CrowdCrush/EmptyStationOpenWorldNoPartition.EmptyStationOpenWorldNoPartition"));
+	if (!TestNotNull(TEXT("The empty level loads"), EmptyLevel)) return false;
+	const TArray<FString> Stations = FLayoutSaveLoad::FindSavedLayouts({ FLayoutSaveLoad::GetTeamLayoutDirectory() });
+	TestTrue(TEXT("There are stations"), Stations.Num() > 0);
+
+	for (const FString& Station : Stations) {
+		// The empty level's meshes under their names, which layouts move or delete as level objects
+		CrowdCrushTests::FTestWorld TestWorld([EmptyLevel](UWorld& World) {
+			for (const AActor* Actor : EmptyLevel->PersistentLevel->Actors) {
+				if (const AStaticMeshActor* LevelMesh = Cast<AStaticMeshActor>(Actor)) {
+					FActorSpawnParameters Params;
+					Params.Name = LevelMesh->GetFName();
+					World.SpawnActor<AStaticMeshActor>(Params)->GetStaticMeshComponent()->SetStaticMesh(LevelMesh->GetStaticMeshComponent()->GetStaticMesh());
+				}
+			}
+		});
+		ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+		const UWaypointHandlerSubsystem* Waypoints = TestWorld.World->GetSubsystem<UWaypointHandlerSubsystem>();
+		if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Waypoint handler exists"), Waypoints)) return false;
+
+		// The team's file itself, not a user copy of the same name
+		const FString FilePath = FLayoutSaveLoad::GetTeamLayoutDirectory() / (Station + TEXT(".json"));
+		FLayoutSaveFile File;
+		FString JsonText, Message;
+		if (!TestTrue(FString::Printf(TEXT("%s is a layout file"), *Station), FFileHelper::LoadFileToString(JsonText, *FilePath)
+			&& FJsonObjectConverter::JsonObjectStringToUStruct(JsonText, &File))) continue;
+		if (!TestTrue(FString::Printf(TEXT("%s loads"), *Station), FLayoutSaveLoad::LoadFromFile(*Layout, FilePath, Message))) continue;
+
+		// Level objects not in the file are deleted, so only an object that failed to load or a missing level object makes a difference
+		TestEqual(FString::Printf(TEXT("%s: every object loaded (%s)"), *Station, *Message), Layout->GetObjects().Num(), File.Objects.Num());
+		for (const FLayoutObject& Object : Layout->GetObjects()) {
+			const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor);
+			if (!Spawner) continue;
+			for (const FControllerEntry& Step : Spawner->controllers) {
+				if (Step.ActorClass) {
+					TestNotNull(FString::Printf(TEXT("%s: %s's step finds %s"), *Station, *Spawner->GetWaypointName(), *Step.Name), Waypoints->GetWaypointByName(Step.ActorClass, Step.Name));
+				}
+			}
+		}
+	}
 	return true;
 }
 
@@ -2442,7 +2501,7 @@ bool FCrowdCrushProjectMigrateList::RunTest(const FString& Parameters) {
 
 	TestFalse(TEXT("No old list: nothing to do"), FProjectFiles::MigrateOldProjectList(OldListPath, OldLayouts, Location.Path, IsFolderProject, List, Errors));
 
-	// Version 1: two projects made with New Project and a station level's opened time. "Blocked" can't get a folder.
+	// Version 1: two projects made with New Project and a station's opened time. "Blocked" can't get a folder.
 	FFileHelper::SaveStringToFile(TEXT("{ \"Projects\": ["
 		"{ \"Name\": \"Mine\", \"MapPath\": \"/Game/CrowdCrush/EmptyStationOpenWorld\", \"LastOpened\": \"2026.10.01-10.00.00\" },"
 		"{ \"Name\": \"Blocked\", \"MapPath\": \"/Game/CrowdCrush/EmptyStationOpenWorld\" },"
@@ -2461,10 +2520,10 @@ bool FCrowdCrushProjectMigrateList::RunTest(const FString& Parameters) {
 	const FProjectInfo* Mine = List.Projects.FindByPredicate([](const FProjectInfo& P) { return P.Name == TEXT("Mine"); });
 	const FProjectInfo* Demo = List.Projects.FindByPredicate([](const FProjectInfo& P) { return P.Name == TEXT("DemoWalk"); });
 	if (!TestNotNull(TEXT("Mine"), Mine) || !TestNotNull(TEXT("DemoWalk"), Demo)) return false;
-	TestFalse(TEXT("Mine is a folder now"), Mine->IsStationLevel());
+	TestFalse(TEXT("Mine is a folder now"), Mine->IsStation());
 	TestTrue(TEXT("With its layout"), FPaths::FileExists(FProjectFiles::GetLayoutFile(Mine->ProjectFile)));
 	TestEqual(TEXT("Keeps its opened time"), Mine->LastOpened, FDateTime(2026, 10, 1, 10, 0, 0));
-	TestTrue(TEXT("DemoWalk stays a station level"), Demo->IsStationLevel());
+	TestTrue(TEXT("DemoWalk stays a station"), Demo->IsStation());
 	TestEqual(TEXT("DemoWalk keeps its opened time"), Demo->LastOpened, FDateTime(2026, 10, 2, 10, 0, 0));
 
 	// Next start, with the way cleared: every project copied, no duplicates, the old list set aside
@@ -2594,7 +2653,7 @@ bool FCrowdCrushStationMapGround::RunTest(const FString& Parameters) {
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStationMapSettings, "CrowdCrush.StationMap.SettingsLevelsExist", CC_TEST_FLAGS)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStationMapSettings, "CrowdCrush.StationMap.SettingsStationsExist", CC_TEST_FLAGS)
 bool FCrowdCrushStationMapSettings::RunTest(const FString& Parameters) {
 	const UStationMapSettings* Settings = GetDefault<UStationMapSettings>();
 	auto LevelExists = [](const TSoftObjectPtr<UWorld>& Level) {
@@ -2603,11 +2662,12 @@ bool FCrowdCrushStationMapSettings::RunTest(const FString& Parameters) {
 
 	TestTrue(TEXT("The map level exists"), LevelExists(Settings->MapLevel));
 	TestTrue(TEXT("At least one station is listed"), Settings->Stations.Num() > 0);
-	for (const FStationMapEntry& Station : Settings->Stations) {
-		TestTrue(FString::Printf(TEXT("%s has an OSM building id"), *Station.StationName), Station.OsmBuildingId != 0);
-		// An empty level is allowed (shown grey); a set one must exist
-		if (!Station.Level.IsNull()) {
-			TestTrue(FString::Printf(TEXT("%s's level exists"), *Station.StationName), LevelExists(Station.Level));
+	for (const FStationMapEntry& Entry : Settings->Stations) {
+		TestTrue(FString::Printf(TEXT("%s has an OSM building id"), *Entry.StationName), Entry.OsmBuildingId != 0);
+		// No station is allowed (shown grey); a set one must be a team layout, which the start menu lists too
+		if (!Entry.TargetStation.IsEmpty()) {
+			TestFalse(FString::Printf(TEXT("%s's station %s is a team layout"), *Entry.StationName, *Entry.TargetStation),
+				FLayoutSaveLoad::FindLayoutFile(Entry.TargetStation, { FLayoutSaveLoad::GetTeamLayoutDirectory() }).IsEmpty());
 		}
 	}
 	return true;
@@ -2624,6 +2684,8 @@ bool FCrowdCrushAssetsLoadable::RunTest(const FString& Parameters) {
 		TEXT("/Game/Heatmap/M_DensityHeatmap.M_DensityHeatmap"),
 		TEXT("/Game/CrowdCrush/M_SelectionOutline.M_SelectionOutline"),
 		TEXT("/Game/CrowdCrush/M_ThroughputTint.M_ThroughputTint"),
+		// Spawners load it by path in BeginPlay; without it no agents spawn
+		TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent"),
 	};
 	for (const TCHAR* Path : Assets) {
 		TestNotNull(FString::Printf(TEXT("%s loads"), Path), StaticLoadObject(UObject::StaticClass(), nullptr, Path));
