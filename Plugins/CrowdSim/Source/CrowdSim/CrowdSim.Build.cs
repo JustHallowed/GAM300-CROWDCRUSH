@@ -12,7 +12,7 @@ public class CrowdSim : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core", "CoreUObject", "Engine",
 			"MassEntity", "MassCore", "MassCommon", "MassSpawner", "MassNavigation", "MassNavMeshNavigation", "MassAIBehavior",
-			"StateTreeModule", "NavCorridor", "NavigationSystem"
+			"StateTreeModule", "NavCorridor", "NavigationSystem",
 		});
 
 		// Only the .cpp files: movement and representation fragments, actor and signal subsystems

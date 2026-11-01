@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "MassEntityTypes.h"
-
+#include "CrowdPersonality.h"
 #include "CrowdAgentFragment.generated.h"
 
 class ACrowdSpawner;
@@ -13,6 +13,9 @@ struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment {
 
 	UPROPERTY()
 	TWeakObjectPtr<ACrowdSpawner> Spawner;
+
+	UPROPERTY()
+	FCrowdPersonality Personality;
 
 	UPROPERTY()
 	int32 CrowdID{};
