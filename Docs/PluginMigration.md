@@ -1,8 +1,8 @@
 # Moving the C++ code into plugins
 
-A plan for splitting `Source/Gam300` into plugins, to be done at a later stage. Written 2026-10-24 against
-`theo-plugins`. Class and file lists will have changed by the time this is done, so re-check them first
-(see [Before you start](#before-you-start)).
+A plan for splitting `Source/Gam300` into plugins. Written 2026-10-24 against `theo-plugins`; file lists, the
+redirect table and the order re-checked on 2026-11-01, when the migration started (five separate plugins; the
+team agreed the `Gam300.uproject` change).
 
 - [Target layout](#target-layout)
 - [Before you start](#before-you-start)
@@ -17,18 +17,23 @@ A plan for splitting `Source/Gam300` into plugins, to be done at a later stage. 
 The code already falls into groups that only depend on each other in one direction:
 
 ```
-CrowdAnalytics    CrowdAudio        CrowdSim  <──  LayoutEditor  ──>  StationMap
-       \               |               |               |               /
-        └──────────────┴──────── Gam300 ───────────────┴──────────────┘
-                    (game module: tests)
+CrowdAudio    CrowdAnalytics    CrowdSim    StationMap
+     ↑              ↑              ↑            ↑
+     └──────────────┴── LayoutEditor ───────────┘
+
+Gam300 (game module: tests) depends on all five
 ```
+
+LayoutEditor depends on all four others: it places throughput gates (`LayoutEditorSystem`, `LayoutSaveLoad`,
+`ImGuiSystem` include `ThroughputTrigger`), creates the runtime heatmap, shows audio debug (`ImGuiSystem` includes
+`CrowdAudioSubsystem`) and hosts the station map hooks. The four others depend on nothing of ours.
 
 | Plugin | Files (from `Source/Gam300`) | Depends on |
 |---|---|---|
-| **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdSpawnerMarker`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `Controller*Processor`, `Controller*Fragment` | Mass, NavigationSystem, AIModule, NavCorridor |
+| **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdSpawnerMarker`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `Controller*Processor`, `Controller*Fragment`, `ChooseWaypointTask`, `DespawnCrowdTask` (StateTree tasks), `NavmeshCallbackGenerator` | Mass, NavigationSystem, AIModule, NavCorridor, StateTree |
 | **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | Mass only |
-| **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | Mass, DeveloperSettings |
-| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h`, `Content/UI/Fonts`), `ProjectFiles`, `ProjectSystem`, `FileDialogs`, `FolderUtils`, `ModelImportSubsystem`, `LayoutThumbnails`, `MainMenuWidget`, `ProjectCardWidget`, `MenuWidgets`, `MainMenuGameMode` | CrowdSim, ImGui, Json, JsonUtilities, UMG, Slate, SlateCore, glTFRuntime, HTTP, AssetRegistry |
+| **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` (+ `CrowdAudioSubsystemDebug.cpp`), `CrowdAudioSpace`, `CrowdAudioVoices` | Mass, NavigationSystem, DeveloperSettings |
+| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h` and its licence, `Content/UI/Fonts`), `ConfigStore`, `ProjectFiles`, `ProjectSystem`, `FileDialogs`, `FolderUtils`, `ModelImportSubsystem`, `LayoutThumbnails`, `MainMenuWidget`, `ProjectCardWidget`, `MenuWidgets` (private header), `MainMenuGameMode`, `RuntimeHeatmapSubsystem`, `RuntimeNavigationSubsystem` | CrowdSim, CrowdAnalytics, CrowdAudio, StationMap, ImGui, Json, JsonUtilities, UMG, Slate, SlateCore, glTFRuntime, HTTP, AssetRegistry |
 | **StationMap** | `OsmMapActor`, `StationMarker`, `StationBrowserGameMode`, `StationBrowserSubsystem`, `StationMapSettings` | SQLiteCore, ProceduralMeshComponent, ImGui, DeveloperSettings, EngineSettings |
 | stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all of the above |
 
@@ -36,11 +41,14 @@ Notes:
 - `Gam300` has to stay: the targets (`Gam300.Target.cs`, `Gam300Editor.Target.cs`) need a game module. It becomes
   a thin module that depends on the plugins. The tests stay in it because they cover every plugin. The test
   names remain `CrowdCrush.*`, so the CI workflow's `Automation RunTests CrowdCrush` keeps working.
+- `RuntimeHeatmapSubsystem` and `RuntimeNavigationSubsystem` size the heatmap and navmesh to
+  `ULayoutEditorSystem::GetLayoutBounds()`, so they go in LayoutEditor (in CrowdAnalytics or CrowdSim they would
+  need LayoutEditor: a cycle).
 - `DensityHeatmap.cpp` includes `CrowdAgentFragment.h` but doesn't use it. Remove that include, otherwise
   CrowdAnalytics would need to depend on CrowdSim.
-- **Alternative:** one `CrowdCrush` plugin containing these four as modules. That's less bookkeeping if
-  the features never need to be switched on or off separately. The steps are the same; only the `.uplugin`
-  files differ.
+- **Exports for cross-module use**: the `Controller*Fragment` structs had no API macro but `ImGuiSystem` and the
+  tests use them (`StaticStruct()`), so they get `CROWDSIM_API`. The tests call `ImGuiTheme` free functions, so
+  those get `LAYOUTEDITOR_API`.
 
 ## Before you start
 
@@ -190,30 +198,39 @@ another module, that path no longer exists. A redirect tells the engine where it
 +EnumRedirects=(OldName="/Script/Gam300.EHeatmapMode",NewName="/Script/CrowdAnalytics.EHeatmapMode")
 ```
 
-What referenced these types when this was written:
-- **Placed in levels** (`Prototype1`, `Prototype2`, `MetaAudio`, `testCrowd`): `CrowdSpawner`,
-  `SpawnerWaypoint`, `DensityHeatmap`, `ThroughputTrigger`, `Waypoint`.
-- **Blueprints and data assets**: `waypointbp` (child of `AWaypoint`), `spawnerwaypointbp` (child of `ASpawnerWaypoint`) and `DA_CrowdAgent` (`UCrowdAgentTrait`).
+What referenced these types on 2026-11-01:
+- **Placed in levels** (`Prototype1`, `Prototype2`, `MetaAudio`, `testCrowd`, external actors): `CrowdSpawner`,
+  `SpawnerWaypoint`, `DensityHeatmap`, `ThroughputTrigger`, `Waypoint`, `NavmeshCallbackGenerator` (`Prototype2`).
+  `/Game/OSM/StationMap` places `OsmMapActor` and `StationMarker`.
+- **Blueprints and data assets**: `waypointbp` (child of `AWaypoint`), `spawnerwaypointbp` (child of `ASpawnerWaypoint`),
+  `DA_CrowdAgent` (`UCrowdAgentTrait`), `ST_Crowd` (the StateTree tasks), and the menu: `BP_MainMenuGameMode`
+  (`AMainMenuGameMode`), `WBP_MainMenu` (`UMainMenuWidget`), `WBP_ProjectCard` (`UProjectCardWidget`).
   `SpawnerWaypoint`'s step list (`FControllerEntry`) stores controller fragment struct paths
   (`/Script/Gam300.ControllerFloorFragment` ...), so those structs need `StructRedirects` too.
 
 Add a redirect for **every** reflected type that moves, not just the ones above, because teammates' branches may
-use others. As of this writing:
+use others. As of 2026-11-01:
 
 | Plugin | Classes (`ClassRedirects`) | Structs (`StructRedirects`) | Enums (`EnumRedirects`) |
 |---|---|---|---|
-| CrowdSim | `CrowdAgentProcessor`, `CrowdAgentTrait`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `CrowdSpawner`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `ControllerFloorProcessor`, `ControllerEndProcessor`, `ControllerLoopProcessor`, `ControllerQueueProcessor` | `CrowdAgentFragment`, `CrowdSettings`, `ControllerEntry`, `ControllerBaseFragment`, `ControllerFloorFragment`, `ControllerEndFragment`, `ControllerLoopFragment`, `ControllerQueueFragment`, `ControllerIndexFragment`, `ControllerStorageFragment` | `EControllerNameMode` |
+| CrowdSim | `CrowdAgentProcessor`, `CrowdAgentTrait`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `CrowdSpawner`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `ControllerFloorProcessor`, `ControllerEndProcessor`, `ControllerLoopProcessor`, `ControllerQueueProcessor`, `NavmeshCallbackGenerator` | `CrowdAgentFragment`, `CrowdSettings`, `ControllerEntry`, `ControllerBaseFragment`, `ControllerFloorFragment`, `ControllerEndFragment`, `ControllerLoopFragment`, `ControllerQueueFragment`, `ControllerIndexFragment`, `ControllerStorageFragment`, `ChooseWaypointTask`, `ChooseWaypointInstanceData`, `DespawnCrowdTask`, `DespawnCrowdInstanceData` | `EControllerNameMode` |
 | CrowdAnalytics | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxyComponent`, `ThroughputAgentProxyPool`, `ThroughputAgentProxyProcessor` | | `EHeatmapMode`, `EHeatmapColorScale` |
-| CrowdAudio | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | | |
-| LayoutEditor | `ImGuiSystem`, `LayoutEditorSystem`, `ProjectSystem`, `ModelImportSubsystem`, `MainMenuWidget`, `ProjectCardWidget`, `MainMenuGameMode` | `LayoutObjectType`, `LayoutObject`, `LayoutSaveStep`, `LayoutSaveObject`, `LayoutSaveModel`, `LayoutSaveFile`, `ProjectManifest`, `ProjectInfo`, `ProjectListFile` | |
+| CrowdAudio | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` | | `ECrowdAudioVoiceMode` |
+| StationMap | `OsmMapActor`, `StationMarker`, `StationBrowserPawn`, `StationBrowserController`, `StationBrowserGameMode`, `StationBrowserSubsystem`, `StationMapSettings` | `StationMapEntry` | |
+| LayoutEditor | `ImGuiSystem`, `LayoutEditorSystem`, `ProjectSystem`, `ModelImportSubsystem`, `MainMenuWidget`, `ProjectCardWidget`, `MainMenuGameMode`, `MainMenuPlayerController`, `RuntimeHeatmapSubsystem`, `RuntimeNavigationSubsystem` | `LayoutObjectType`, `LayoutObject`, `LayoutSaveStep`, `LayoutSaveObject`, `LayoutSaveModel`, `LayoutSaveFile`, `ProjectManifest`, `ProjectInfo`, `ProjectListFile` | |
 
 Rules:
 - **Keep the redirects permanently.** They cost almost nothing, and branches or levels saved before the move
   keep loading. Resaving every World Partition actor to drop them isn't worth it.
-- **Redirects don't cover config sections.** Rename those by hand: `[/Script/Gam300.CrowdAudioSettings]` in
-  `DefaultGame.ini` → `[/Script/CrowdAudio.CrowdAudioSettings]`. Otherwise the audio settings silently fall
-  back to their defaults. Also search `Config/` for any other `/Script/Gam300.` section. If someone has saved
-  Mass Processor CDO tunables by then, they are keyed by class path too.
+- **Redirects don't cover config sections.** Rename those by hand in `DefaultGame.ini`:
+  `[/Script/Gam300.CrowdAudioSettings]` → `[/Script/CrowdAudio.CrowdAudioSettings]` (otherwise the audio settings
+  silently fall back to their defaults) and `[/Script/Gam300.StationMapSettings]` →
+  `[/Script/StationMap.StationMapSettings]` (otherwise the map silently has no stations). Also search `Config/`
+  for any other `/Script/Gam300.` section. If someone has saved Mass Processor CDO tunables by then, they are
+  keyed by class path too.
+- **Existing property redirects**: `DefaultEngine.ini` renames `/Script/Gam300.CrowdSpawner.WanderRadius` to
+  `SpawnRadius`. When `CrowdSpawner` moves, add the same line with `/Script/CrowdSim.` paths next to it rather
+  than relying on redirects chaining.
 - **Leave the `ActiveGameNameRedirects` lines in `DefaultEngine.ini`** (`TP_Blank` → `Gam300`). They're
   unrelated.
 - **JSON layout files store a few type paths** (the stations in `StationLayouts/`, user projects). Objects are stored by type name (`"Wall"`), but since version 7 a spawner's `Steps` store `/Script/Gam300.Controller*Fragment` paths and their target's class path (an `ABaseWaypoint` subclass, e.g. `/Script/Gam300.SpawnerWaypoint`). `FromSaveStep` loads them with `LoadObject`/`LoadClass`, so the redirects above keep old layouts working; without them their steps are left out on load. `CrowdCrush.Projects.StationLayoutsLoad` checks that every station still loads and its steps find their targets.
@@ -228,6 +245,7 @@ Rules:
   - `CrowdSpawnerMarker.cpp` (both spawners) → `/Game/Mass/Config/DA_CrowdAgent` (loaded in BeginPlay), and the throughput gate's `/Game/CrowdCrush/M_ThroughputTint` for the marker disc. If that material moves into CrowdAnalytics, give CrowdSim its own copy: CrowdSim must not depend on CrowdAnalytics.
   - `StationMarker.cpp` → `/Game/CrowdCrush/M_ThroughputTint`
   - `RuntimeHeatmapSubsystem.cpp` → `/Game/Heatmap/M_DensityHeatmap`
+  - `ConfigStore.cpp` → `/Game/Mass/Config` (scans it for `DA_` entity configs)
   - `ProjectSystem.cpp` → `/Game/CrowdCrush/MainMenu` and the empty levels `/Game/CrowdCrush/EmptyStationOpenWorldNoPartition` (every station and new project opens on it) and `/Game/CrowdCrush/EmptyStationOpenWorld`
 
   They keep working after the move, but then the plugins only work inside this project. Leave them at first.
@@ -256,7 +274,8 @@ Rules:
    exercises the whole process with the least risk.
 2. **CrowdAnalytics**: the heatmap and throughput actors placed in levels.
 3. **CrowdSim**: the most referenced (`waypointbp`, `DA_CrowdAgent`, spawners in every level).
-4. **LayoutEditor**: depends on CrowdSim.
+4. **StationMap**: `/Game/OSM/StationMap` places its actors; its settings hold the station list.
+5. **LayoutEditor**: depends on all four.
 
 Commit after each plugin and check:
 - [ ] `BuildProject.bat` succeeds, with no new warnings about missing plugin dependencies.
