@@ -13,7 +13,7 @@
  * Query-only and overlap-only: it never blocks anything, affects the navmesh or shows up in traces.
  */
 UCLASS(ClassGroup = (Crowd))
-class GAM300_API UThroughputAgentProxyComponent : public USphereComponent
+class CROWDANALYTICS_API UThroughputAgentProxyComponent : public USphereComponent
 {
 	GENERATED_BODY()
 
@@ -29,7 +29,7 @@ public:
  * never saved.
  */
 UCLASS(Transient, NotPlaceable)
-class GAM300_API AThroughputAgentProxyPool : public AActor
+class CROWDANALYTICS_API AThroughputAgentProxyPool : public AActor
 {
 	GENERATED_BODY()
 

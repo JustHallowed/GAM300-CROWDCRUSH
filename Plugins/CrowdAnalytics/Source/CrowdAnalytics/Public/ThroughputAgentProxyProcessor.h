@@ -13,7 +13,7 @@ class AThroughputAgentProxyPool;
  * planes count the crossings their overlaps found.
  */
 UCLASS()
-class GAM300_API UThroughputAgentProxyProcessor : public UMassProcessor
+class CROWDANALYTICS_API UThroughputAgentProxyProcessor : public UMassProcessor
 {
 	GENERATED_BODY()
 

@@ -16,7 +16,7 @@ public class Gam300 : ModuleRules
 		});
 
 		// Our feature plugins (Plugins/, see Docs/PluginMigration.md) that the code still in Gam300 and the tests use
-		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdAudio" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdAudio", "CrowdAnalytics" });
 
 		PrivateDependencyModuleNames.AddRange(new string[] { "ImGui", "Json", "JsonUtilities", "AssetRegistry" });
 

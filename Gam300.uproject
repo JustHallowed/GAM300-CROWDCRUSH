@@ -64,6 +64,10 @@
 		{
 			"Name": "CrowdAudio",
 			"Enabled": true
+		},
+		{
+			"Name": "CrowdAnalytics",
+			"Enabled": true
 		}
 	]
 }

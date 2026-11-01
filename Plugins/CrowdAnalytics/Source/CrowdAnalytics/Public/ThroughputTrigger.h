@@ -35,7 +35,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnThroughputAgentCrossed, AThroughp
  * The actor doesn't tick. Crossings are counted, broadcast and shown on the label only when they happen.
  */
 UCLASS()
-class GAM300_API AThroughputTrigger : public AActor
+class CROWDANALYTICS_API AThroughputTrigger : public AActor
 {
 	GENERATED_BODY()
 

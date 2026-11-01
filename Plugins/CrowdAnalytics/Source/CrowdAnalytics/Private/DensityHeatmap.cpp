@@ -10,13 +10,9 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityManager.h"
-#include "MassEntityView.h"
-#include "MassSpawnerSubsystem.h"
-#include "CrowdAgentFragment.h"
+#include "MassEntityQuery.h"
+#include "MassExecutionContext.h"
 #include "Mass/EntityFragments.h"
-#include "MassRepresentationFragments.h"
-#include "MassActorSubsystem.h"
-#include "MassNavigationFragments.h"
 
 namespace
 {

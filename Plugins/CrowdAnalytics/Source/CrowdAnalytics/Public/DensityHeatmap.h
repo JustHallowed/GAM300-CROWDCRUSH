@@ -35,7 +35,7 @@ enum class EHeatmapColorScale : uint8
  * and projects the result onto the floor with a decal.
  */
 UCLASS()
-class GAM300_API ADensityHeatmap : public AActor
+class CROWDANALYTICS_API ADensityHeatmap : public AActor
 {
 	GENERATED_BODY()
 
