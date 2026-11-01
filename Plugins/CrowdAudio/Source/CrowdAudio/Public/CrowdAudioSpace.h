@@ -80,7 +80,7 @@ namespace CrowdAudio {
 	 * and 1-65 per frame (64 horizontal plus the one up), probe radius at least 2 m, decays 0.1-20 s, wet and gain
 	 * 0-1, smoothing times not negative. Pairs may still be in either order (see MakeSpaceMapping).
 	 */
-	GAM300_API FSpaceTuning ClampSpaceTuning(const FSpaceTuning& Tuning);
+	CROWDAUDIO_API FSpaceTuning ClampSpaceTuning(const FSpaceTuning& Tuning);
 
 	/** What the rays around the listener found. */
 	struct FSpaceProbe {
@@ -119,33 +119,33 @@ namespace CrowdAudio {
 	 * Direction of ray Index of a fan: NumHorizontal rays evenly spread around the horizon, starting along +X, and
 	 * Index >= NumHorizontal straight up (to find a ceiling).
 	 */
-	GAM300_API FVector ProbeDirection(int32 Index, int32 NumHorizontal);
+	CROWDAUDIO_API FVector ProbeDirection(int32 Index, int32 NumHorizontal);
 
 	/**
 	 * Where the fan is traced from. FloorDistance is how far below the camera the floor is (cm, negative = none found).
 	 * A camera flying high above the station (the usual editing view) would send every ray over the walls and hear
 	 * open air, while the crowd it listens to is inside: then the fan starts at EarHeight above the floor below.
 	 */
-	GAM300_API FVector ProbeOrigin(const FVector& Listener, float FloorDistance);
+	CROWDAUDIO_API FVector ProbeOrigin(const FVector& Listener, float FloorDistance);
 
 	/**
 	 * Summarises a fan. Horizontal and Ceiling are hit distances (cm), negative (or MaxDistance and beyond) for a ray that
 	 * hit nothing. Enclosure is the fraction of horizontal rays that hit, reduced without a ceiling (see OpenSkyEnclosure).
 	 */
-	GAM300_API FSpaceProbe SummariseProbe(TConstArrayView<float> Horizontal, float Ceiling, float MaxDistance);
+	CROWDAUDIO_API FSpaceProbe SummariseProbe(TConstArrayView<float> Horizontal, float Ceiling, float MaxDistance);
 
 	/**
 	 * The mapping from the settings (sizes in m): either pair may be given in any order, and both sizes are capped at
 	 * the probe radius, since a miss counts as the probe radius and no larger size is ever measured.
 	 */
-	GAM300_API FSpaceMapping MakeSpaceMapping(float SmallSizeM, float LargeSizeM, float ProbeRadiusM, float MinDecay, float MaxDecay, float MaxWet);
+	CROWDAUDIO_API FSpaceMapping MakeSpaceMapping(float SmallSizeM, float LargeSizeM, float ProbeRadiusM, float MinDecay, float MaxDecay, float MaxWet);
 
 	/** The reverb for a space: tail grows with the room size, volume with the enclosure. */
-	GAM300_API FReverbTarget MapToReverb(const FSpaceProbe& Probe, const FSpaceMapping& Mapping);
+	CROWDAUDIO_API FReverbTarget MapToReverb(const FSpaceProbe& Probe, const FSpaceMapping& Mapping);
 
 	/**
 	 * Whether to activate Target now, Applied being what was last activated SecondsSinceApplied ago: right away when
 	 * nothing is active, at most every ReverbUpdateInterval when it changed noticeably, otherwise every ReverbRefreshInterval.
 	 */
-	GAM300_API bool ShouldApplyReverb(bool bActive, float SecondsSinceApplied, const FReverbTarget& Applied, const FReverbTarget& Target);
+	CROWDAUDIO_API bool ShouldApplyReverb(bool bActive, float SecondsSinceApplied, const FReverbTarget& Applied, const FReverbTarget& Target);
 }

@@ -21,7 +21,7 @@
  * agents slower than FootstepMinSpeed only stay candidates if they already have a voice.
  */
 UCLASS()
-class GAM300_API UCrowdAudioProcessor : public UMassProcessor {
+class CROWDAUDIO_API UCrowdAudioProcessor : public UMassProcessor {
 	GENERATED_BODY()
 
 public:

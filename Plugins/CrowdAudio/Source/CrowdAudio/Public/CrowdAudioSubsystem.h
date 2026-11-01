@@ -32,7 +32,7 @@ struct FCollisionQueryParams;
  * Not tickable while paused: the game pause stops world time, and the sound pauses with the world.
  */
 UCLASS()
-class GAM300_API UCrowdAudioSubsystem : public UTickableWorldSubsystem {
+class CROWDAUDIO_API UCrowdAudioSubsystem : public UTickableWorldSubsystem {
 	GENERATED_BODY()
 
 public:

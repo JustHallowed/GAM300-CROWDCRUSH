@@ -60,6 +60,10 @@
 		{
 			"Name": "SQLiteCore",
 			"Enabled": true
+		},
+		{
+			"Name": "CrowdAudio",
+			"Enabled": true
 		}
 	]
 }

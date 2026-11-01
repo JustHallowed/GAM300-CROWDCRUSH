@@ -22,7 +22,7 @@ enum class ECrowdAudioVoiceMode : uint8 {
  * See UCrowdAudioSubsystem / UCrowdAudioProcessor.
  */
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Crowd Audio"))
-class GAM300_API UCrowdAudioSettings : public UDeveloperSettings {
+class CROWDAUDIO_API UCrowdAudioSettings : public UDeveloperSettings {
 	GENERATED_BODY()
 
 public:

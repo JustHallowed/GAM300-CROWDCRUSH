@@ -15,6 +15,9 @@ public class Gam300 : ModuleRules
 			"AssetRegistry"
 		});
 
+		// Our feature plugins (Plugins/, see Docs/PluginMigration.md) that the code still in Gam300 and the tests use
+		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdAudio" });
+
 		PrivateDependencyModuleNames.AddRange(new string[] { "ImGui", "Json", "JsonUtilities", "AssetRegistry" });
 
 		// OSM station map: SQLiteCore and ProceduralMeshComponent for AOsmMapActor, EngineSettings for UGameMapsSettings
