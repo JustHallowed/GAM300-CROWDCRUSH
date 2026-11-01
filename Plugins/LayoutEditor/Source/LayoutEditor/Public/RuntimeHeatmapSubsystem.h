@@ -7,7 +7,7 @@ class ADensityHeatmap;
 class UMaterialInterface;
 
 UCLASS()
-class GAM300_API URuntimeHeatmapSubsystem : public UTickableWorldSubsystem {
+class LAYOUTEDITOR_API URuntimeHeatmapSubsystem : public UTickableWorldSubsystem {
 	GENERATED_BODY()
 
 public:

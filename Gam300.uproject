@@ -9,11 +9,7 @@
 			"Type": "Runtime",
 			"LoadingPhase": "Default",
 			"AdditionalDependencies": [
-				"Engine",
-				"AIModule",
-				"NavigationSystem",
-				"MassEntity",
-				"MassSpawner"
+				"Engine"
 			]
 		}
 	],
@@ -75,6 +71,10 @@
 		},
 		{
 			"Name": "StationMap",
+			"Enabled": true
+		},
+		{
+			"Name": "LayoutEditor",
 			"Enabled": true
 		}
 	]

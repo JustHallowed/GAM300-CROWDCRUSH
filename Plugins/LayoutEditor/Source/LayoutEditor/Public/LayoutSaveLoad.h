@@ -7,16 +7,17 @@
 
 class ULayoutEditorSystem;
 
-/** One step of a spawner (FControllerEntry) as stored in a layout file. Types are saved by path, e.g. "/Script/Gam300.Waypoint". */
+/** One step of a spawner (FControllerEntry) as stored in a layout file. Types are saved by path, e.g. "/Script/CrowdSim.Waypoint".
+ *  Files saved before the plugin migration (version 7) have /Script/Gam300.* paths, which FromSaveStep redirects. */
 USTRUCT()
 struct FLayoutSaveStep {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	FString StepType;	//Step struct: "/Script/Gam300.ControllerFloorFragment" (walk to the target), "/Script/Gam300.ControllerEndFragment" (despawn)...
+	FString StepType;	//Step struct: "/Script/CrowdSim.ControllerFloorFragment" (walk to the target), "/Script/CrowdSim.ControllerEndFragment" (despawn)...
 
 	UPROPERTY()
-	FString TargetClass;	//Class the target registered under, e.g. "/Script/Gam300.Waypoint". Empty for steps without a target
+	FString TargetClass;	//Class the target registered under, e.g. "/Script/CrowdSim.Waypoint". Empty for steps without a target
 
 	UPROPERTY()
 	FString Mode;	//EControllerNameMode: "NAME" (the waypoint called Target) or "SET" (a random one from the set called Target)
@@ -94,7 +95,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 7;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps
+	int32 Version = 8;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;
@@ -109,7 +110,7 @@ struct FLayoutSaveFile {
  * GetLayoutDirectory and looked for in GetLayoutSearchDirectories; a project folder's layout is a file in its own folder
  * (SaveToFile / LoadFromFile). Only handles files: the objects themselves are owned by ULayoutEditorSystem.
  */
-class GAM300_API FLayoutSaveLoad {
+class LAYOUTEDITOR_API FLayoutSaveLoad {
 public:
 	/**
 	 * Folder named layouts are saved in: the team's folder in the editor (incl. PIE), so they're committed, and the
@@ -125,7 +126,7 @@ public:
 
 	/**
 	 * The team's named layouts, tracked in git and staged with the .exe as loose files: <Project>/StationLayouts
-	 * (RuntimeDependencies in Gam300.Build.cs). Not in Content, where the editor would offer to import their models.
+	 * (RuntimeDependencies in LayoutEditor.Build.cs). Not in Content, where the editor would offer to import their models.
 	 */
 	static FString GetTeamLayoutDirectory();
 

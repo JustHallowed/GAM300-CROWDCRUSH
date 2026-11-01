@@ -10,7 +10,7 @@ class ANavMeshBoundsVolume;
 class ARecastNavMesh;
 
 UCLASS()
-class GAM300_API URuntimeNavigationSubsystem : public UTickableWorldSubsystem {
+class LAYOUTEDITOR_API URuntimeNavigationSubsystem : public UTickableWorldSubsystem {
 	GENERATED_BODY()
 
 public:

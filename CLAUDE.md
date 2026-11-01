@@ -2,11 +2,11 @@
 
 ## Project
 
-Crowd simulation of Singapore MRT stations, built in Unreal Engine 5.8 (C++ module `Gam300`). MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, runtime gizmos for placing/moving walls.
+Crowd simulation of Singapore MRT stations, built in Unreal Engine 5.8 (C++ in five project plugins plus the game module `Gam300`). MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, runtime gizmos for placing/moving walls.
 
 **Target: a standalone packaged `.exe`.** Users edit the station layout and run the crowd simulation inside the running game. Anything that only works in the editor (editor-only modules, editor utilities, placing actors by hand, `WITH_EDITOR` paths) doesn't count as done; runtime features must work in a Development/Shipping `.exe`.
 
-Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEditor.md](Docs/LayoutEditor.md), [Docs/CrowdAudio.md](Docs/CrowdAudio.md), [Docs/StationMap.md](Docs/StationMap.md), [Docs/PluginMigration.md](Docs/PluginMigration.md). Keep them up to date along with this file.
+Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEditor.md](Docs/LayoutEditor.md), [Docs/CrowdAudio.md](Docs/CrowdAudio.md), [Docs/StationMap.md](Docs/StationMap.md), [Docs/PluginDevelopment.md](Docs/PluginDevelopment.md), [Docs/PluginMigration.md](Docs/PluginMigration.md). Keep them up to date along with this file.
 
 ### Levels
 
@@ -17,20 +17,19 @@ Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEdi
 - The older levels are World Partition (actors in `Content/__ExternalActors__/<map path>/`). New levels are made **without** World Partition: a station is a few hundred metres and the simulation needs all of it loaded, and without it BeginPlay order follows placement order.
 - **Stations are layouts, not levels** (the levels in `/Game/Stations` were converted and removed on 2026-10-31): build one in the layout editor (PIE) and save it under the station's name. In the editor that writes `StationLayouts/<name>.json`; commit it and it's in the menu and the `.exe`.
 - Don't modify teammates' levels — duplicate into a new level instead.
-- C++: `Source/Gam300/`. Blueprints: `Content/CustomBlueprints/` (`waypointbp` = child of `AWaypoint`, `spawnerwaypointbp` = child of `ASpawnerWaypoint`, both placed by the layout editor), `Content/CrowdCrush/` (game mode, camera pawn, menu, empty levels). Mass config: `Content/Mass/Config/DA_CrowdAgent`.
+- C++: `Plugins/<Plugin>/Source/<Plugin>/` (see below); `Source/Gam300/` holds only the module and the tests. Blueprints: `Content/CustomBlueprints/` (`waypointbp` = child of `AWaypoint`, `spawnerwaypointbp` = child of `ASpawnerWaypoint`, both placed by the layout editor), `Content/CrowdCrush/` (game mode, camera pawn, menu, empty levels). Mass config: `Content/Mass/Config/DA_CrowdAgent`.
 
-## Code organisation: features become plugins
+## Code organisation: one plugin per feature
 
-Features are meant to live in their own plugins: **CrowdSim** (agents, spawner, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **LayoutEditor** (layout editor, save/load, ImGui panel), **StationMap** (OSM station map). `Gam300` stays as a thin game module with the automation tests. Dependencies only go one way: LayoutEditor → CrowdSim and StationMap; CrowdAnalytics and CrowdAudio depend on neither.
+The C++ lives in five project plugins in `Plugins/` (moved out of `Source/Gam300` on 2026-11-01): **CrowdSim** (agents, spawners and steps, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **StationMap** (OSM station map), **LayoutEditor** (layout editor, save/load, projects and start menu, model import, ImGui panels, the runtime navmesh/heatmap subsystems). `Gam300` is a thin game module with the automation tests. Dependencies only go one way: LayoutEditor → the other four; those four depend on nothing of ours, not even each other. How to change a plugin or make a new one: **[Docs/PluginDevelopment.md](Docs/PluginDevelopment.md)**; how the move was done and the redirects: [Docs/PluginMigration.md](Docs/PluginMigration.md).
 
-The move is planned for a later stage — until then all code stays in `Source/Gam300`. Plan (target layout, `.uplugin`/`Build.cs` templates, the `CoreRedirects` every moved class/struct/enum needs, checks): **[Docs/PluginMigration.md](Docs/PluginMigration.md)**. Don't start the migration unasked.
-
-Writing code now, keep it easy to split:
-- One feature per set of files; include another feature's header only when needed — each cross-include becomes a plugin dependency. Nothing in CrowdSim may include LayoutEditor, ImGui or analytics headers (no cycles).
+Adding code:
+- New code goes in its plugin's `Public`/`Private` with that plugin's `<MODULE>_API` macro (`CROWDSIM_API`, `LAYOUTEDITOR_API`, ...). A plain struct or free function used from another module (e.g. the tests) needs the macro too.
+- A new engine module goes in that plugin's `Build.cs` (and its engine/project plugin in the `.uplugin` `"Plugins"`). CrowdSim, CrowdAnalytics, CrowdAudio and StationMap include no header of LayoutEditor or of each other. If one of them really needs another, add it to its `Build.cs` and `.uplugin`, check it can't create a cycle, and update the diagram in the migration doc.
+- Moving or renaming a reflected type needs a `CoreRedirects` entry in `DefaultEngine.ini`; a moved `UDeveloperSettings` class also needs its config section renamed. `LoadObject`/`LoadClass` on a saved type path don't follow class/struct redirects: run the path through `FCoreRedirects::GetRedirectedName` (as `FromSaveStep` does).
 - No new hard-coded `/Game/...` asset paths in C++ — use a `UPROPERTY` on the actor or a settings class. Existing ones are listed in the migration doc.
-- A new feature that fits none of the four plugins gets its own plugin in the plan — add it to the doc's target layout.
-
-After the migration (update this section then): new code goes in its plugin with that plugin's `<MODULE>_API` macro; new module dependencies go in that plugin's `Build.cs` (and the engine/project plugin in its `.uplugin` `"Plugins"`); moving or renaming a reflected type needs a new `CoreRedirects` entry; a new plugin or module needs a full build with the editor closed.
+- A new plugin or module needs a full build with the editor closed; Live Coding can't load it.
+- A new feature that fits none of the five gets its own plugin; add it to the doc's target layout.
 
 ## Feature review (required after every feature)
 
@@ -59,7 +58,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
 - **Agent AI is junbo's system** (decided 2026-10-25): `ASpawnerWaypoint` spawns a batch every `spawnDelay` (5 s) and gives each agent a list of steps (`FControllerEntry`: Floor = walk to a named/set waypoint, End = despawn; Loop and Queue are stubs), run by `UControllerFloorProcessor` / `UControllerEndProcessor` on `UBaseControllerProcessor`; waypoints register in `UWaypointHandlerSubsystem` under their `WaypointName`, or the first free `<Class>_<n>` in BeginPlay order.
   - Moving a waypoint or spawner re-routes the agents heading to it once it has stood still for 0.2 s (`MovedWaypoint` queues it; `UControllerFloorProcessor` applies it on the game thread).
-  - In the layout editor as type **Spawner**, with a step editor; layouts (version 7) save its steps and every waypoint's `WaypointName`, which steps target.
+  - In the layout editor as type **Spawner**, with a step editor; layouts (version 7+) save its steps and every waypoint's `WaypointName`, which steps target.
   - Known gaps: no re-planning when the navmesh changes (agents already walking go through newly placed/moved obstacles, then get lifted onto their tops by `UCrowdGroundProcessor`); `SET` steps find nothing (no sets are made); `ANavmeshCallbackGenerator` re-plans all agents when the navmesh rebuilds, but only in levels that place it (`Prototype2`). Full list in the doc.
   - Waypoint and spawner meshes must not affect navigation (a navmesh hole there strands agents): `ABaseWaypoint` turns it off in OnConstruction and BeginPlay (`spawnerwaypointbp`'s Cube had it on).
   - Everything in a Mass **const shared fragment** must be a `UPROPERTY`: `GetOrCreateConstSharedFragment` shares by a CRC of reflected properties (fixed 2026-10-25 for `FControllerStorageFragment`, where all spawners got the first spawner's steps).
@@ -115,7 +114,7 @@ Details: [Docs/StationMap.md](Docs/StationMap.md).
 Details (start menu, projects, layout files, model import): [Docs/LayoutEditor.md](Docs/LayoutEditor.md).
 - `BP_CCGameMode` (`GlobalDefaultGameMode`, so every level) → `BP_CCPawn` (free-fly camera, gizmo; **R** switches move/rotate/scale) + `BP_TransformGizmo` (third-party Mytaverse pack, attaches only to `Selectable` actors). `UImGuiSystem` (ImGui top bar and panels, look in `ImGuiTheme`) drives the gizmo by reflection — renaming `ActivateGizmo`/`DeactivateGizmo`/`Target` in the Blueprint breaks it.
 - `ULayoutEditorSystem` places Wall, Pillar, Barrier, Box, Floor, Waypoint, Throughput Gate, Spawner (`ASpawnerWaypoint`) and imported models; adopts level waypoints, gates, spawners and plain `StaticMeshActor`s (as **Level** objects). The runtime navmesh/heatmap cover `GetLayoutBounds()`, which **excludes Level objects** — a level needs at least one counted object (e.g. a waypoint) for agents to walk.
-- Projects: stations are the team's named layouts in `StationLayouts/` (every file there is listed in the menu, told apart by name, and opens on the empty level), in git and staged into the `.exe` by `RuntimeDependencies`; every layout saved from the editor's Save / Load dialog lands there and becomes a station; the `.exe` saves per-user copies to `%LOCALAPPDATA%/CrowdCrush/StationLayouts` (File → Revert to team layout drops a station's); old ones in `Saved/Layouts` are still listed and loaded. User projects are hub-style folders anywhere on disk (`<Name>/<Name>.ccproj` + `Layout.json` + `Layout_Models/`), listed by path in `%LOCALAPPDATA%/CrowdCrush/Projects.json`; old `Saved/Projects.json` projects are copied into `Documents/CrowdCrush Projects` at startup. `Saved/` is git-ignored and not packaged. Layout file version 7.
+- Projects: stations are the team's named layouts in `StationLayouts/` (every file there is listed in the menu, told apart by name, and opens on the empty level), in git and staged into the `.exe` by `RuntimeDependencies`; every layout saved from the editor's Save / Load dialog lands there and becomes a station; the `.exe` saves per-user copies to `%LOCALAPPDATA%/CrowdCrush/StationLayouts` (File → Revert to team layout drops a station's); old ones in `Saved/Layouts` are still listed and loaded. User projects are hub-style folders anywhere on disk (`<Name>/<Name>.ccproj` + `Layout.json` + `Layout_Models/`), listed by path in `%LOCALAPPDATA%/CrowdCrush/Projects.json`; old `Saved/Projects.json` projects are copied into `Documents/CrowdCrush Projects` at startup. `Saved/` is git-ignored and not packaged. Layout file version 8.
 - Imported `.gltf`/`.glb` models (glTFRuntime, `Plugins/glTFRuntime`) are cached in `Saved/ImportedModels/` and reloaded one per frame at startup.
 
 Packaging: `GameDefaultMap` and `EditorStartupMap` = `/Game/CrowdCrush/MainMenu`; `MapsToCook` lists `MainMenu`, both empty levels, `/Game/OSM/StationMap` and `Prototype1` (not in the menu any more, but the only cooked level referencing `M_DensityHeatmap`/`M_ThroughputTint`) (`DefaultGame.ini`); `DirectoriesToAlwaysCook`: `/Game/Audio`, `/Game/CustomBlueprints` (the layout editor loads `waypointbp`/`spawnerwaypointbp` by path), `/Game/Mass/Config` (spawners load `DA_CrowdAgent` by path), `/glTFRuntime`; `Content/UI/Fonts` (the ImGui icon font, a plain `.ttf`) and `Content/OsmData` (the OSM map database, opened by SQLite) are staged as loose files (`DirectoriesToAlwaysStageAsNonUFS`). Moving a World Partition level (e.g. `Prototype1`) while it isn't open only moves its loaded actors. Development build (`-nocompileeditor` while the editor is open):
@@ -132,9 +131,10 @@ Open items for the `.exe`:
 
 - Junbo's AI gaps (above and in [Docs/MassCrowd.md](Docs/MassCrowd.md)).
 - **No unstick safeguard**: an agent that can't make progress stands there forever.
+- Every session logs one `VerifyImport: Failed to find script package ... '/Script/Gam300'` warning since the plugin migration: harmless, old assets still import the now-empty module's package ([details](Docs/PluginMigration.md)).
 - The editor has crashed in Slate/PropertyEditor while stopping PIE (a Details panel showing a PIE object) — not our code.
 - `MI_DefaultColorway` lacks the *InstancedStaticMeshes* usage flag (warning; default material used in game).
-- Minor: `DensityHeatmap.cpp` rebuilds its Mass query every sample; `Gam300.uproject` doesn't list `NavCorridor`/`StateTree` (UBT warnings, harmless); the `gizmo` branch committed an `actions-runner/` folder (~99 MB) that belongs in `.gitignore`.
+- Minor: `DensityHeatmap.cpp` rebuilds its Mass query every sample; the `gizmo` branch committed an `actions-runner/` folder (~99 MB) that belongs in `.gitignore`.
 
 ## MVP status
 

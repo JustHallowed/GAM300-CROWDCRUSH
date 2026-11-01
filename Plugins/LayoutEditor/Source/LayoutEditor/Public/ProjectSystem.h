@@ -12,7 +12,7 @@ class ULayoutEditorSystem;
 //Stay alive when level change, can load project layout once the level open
 //No dialogs here: the menu asks the user for files and folders and passes the paths in
 UCLASS()
-class GAM300_API UProjectSystem : public UGameInstanceSubsystem {
+class LAYOUTEDITOR_API UProjectSystem : public UGameInstanceSubsystem {
 	GENERATED_BODY()
 
 public:

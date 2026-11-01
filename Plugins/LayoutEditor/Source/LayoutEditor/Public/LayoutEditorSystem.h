@@ -75,7 +75,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnObjectTypeRemoved, int32 /*TypeIndex*/);
 
 // Owns the objects placed in the layout at runtime and the commands that change them. Contains no UI code.
 UCLASS()
-class GAM300_API ULayoutEditorSystem : public UWorldSubsystem {
+class LAYOUTEDITOR_API ULayoutEditorSystem : public UWorldSubsystem {
 	GENERATED_BODY()
 
 public:

@@ -22,7 +22,7 @@ A station (`StationLayouts/DemoWalk.json`, listed in the start menu, on the empt
 - Two spawners 30 m apart (x = −15 m and +15 m; `DA_CrowdAgent`, 1 agent every 5 s each), named `SpawnerWaypoint_0` (West) / `SpawnerWaypoint_1` (East): the names they got in the old level, saved so the steps keep working. Each sends its agents to the other (steps Floor, NAME mode, class `SpawnerWaypoint`, then End), so two streams walk in opposite directions and despawn on arrival (~8 agents at a time).
 - Two waypoints 3 m beside the spawners (`Waypoint_0` / `Waypoint_1`), which no step uses: added so the runtime navmesh and heatmap covered the route before spawners counted for `GetLayoutBounds`.
 - Three 2 m boxes on the route, and the empty level's floor and sky as level objects.
-- Setting `TInstancedStruct` fields (`FControllerEntry::Fragment`) through the MCP's `set_properties`: `"fragment":{"_structType":"/Script/Gam300.ControllerFloorFragment"}` works.
+- Setting `TInstancedStruct` fields (`FControllerEntry::Fragment`) through the MCP's `set_properties`: `"fragment":{"_structType":"/Script/CrowdSim.ControllerFloorFragment"}` works.
 
 ## Demo station `DemoWalkV2`
 

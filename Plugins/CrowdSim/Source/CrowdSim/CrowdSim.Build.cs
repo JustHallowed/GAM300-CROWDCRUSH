@@ -17,7 +17,7 @@ public class CrowdSim : ModuleRules
 
 		// Only the .cpp files: movement and representation fragments, actor and signal subsystems
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MassMovement", "MassRepresentation", "MassActors", "MassSignals", "AIModule"
+			"MassMovement", "MassRepresentation", "MassActors", "MassSignals"
 		});
 	}
 }

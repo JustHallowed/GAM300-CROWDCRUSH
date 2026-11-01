@@ -16,8 +16,8 @@ namespace FileDialogs {
 	 * Picks an existing file. Filter is pairs of "description\0pattern\0" ended by an extra \0, e.g.
 	 * TEXT("Projects (*.ccproj)\0*.ccproj\0"). StartFolder may be empty.
 	 */
-	GAM300_API bool OpenFile(const UWorld* World, const TCHAR* Title, const TCHAR* Filter, const FString& StartFolder, FString& OutPath, FString& OutError);
+	LAYOUTEDITOR_API bool OpenFile(const UWorld* World, const TCHAR* Title, const TCHAR* Filter, const FString& StartFolder, FString& OutPath, FString& OutError);
 
 	/** Picks an existing folder. Starts in StartFolder if it exists. */
-	GAM300_API bool PickFolder(const UWorld* World, const TCHAR* Title, const FString& StartFolder, FString& OutFolder, FString& OutError);
+	LAYOUTEDITOR_API bool PickFolder(const UWorld* World, const TCHAR* Title, const FString& StartFolder, FString& OutFolder, FString& OutError);
 }

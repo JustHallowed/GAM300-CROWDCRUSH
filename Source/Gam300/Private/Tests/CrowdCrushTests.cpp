@@ -458,7 +458,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 7);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 8);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -2435,7 +2435,8 @@ bool FCrowdCrushStationLayouts::RunTest(const FString& Parameters) {
 
 		// Level objects not in the file are deleted, so only an object that failed to load or a missing level object makes a difference
 		TestEqual(FString::Printf(TEXT("%s: every object loaded (%s)"), *Station, *Message), Layout->GetObjects().Num(), File.Objects.Num());
-		// Steps whose type path doesn't resolve (e.g. /Script/Gam300.* without its redirect) are left out silently
+		// A type path that doesn't resolve (e.g. /Script/Gam300.* without its redirect) only logs a warning: the step is left
+		// out, or a target class is dropped and the step kept without its target
 		int32 StepsInFile = 0, StepsLoaded = 0, TargetsInFile = 0, TargetsLoaded = 0;
 		for (const FLayoutSaveObject& Saved : File.Objects) {
 			StepsInFile += Saved.Steps.Num();

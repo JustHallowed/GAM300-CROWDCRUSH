@@ -28,7 +28,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnModelImported, int32 /*TypeIndex*/);
  * locked, or whose name isn't usable as a type name, are skipped and reported in the panel.
  */
 UCLASS()
-class GAM300_API UModelImportSubsystem : public UWorldSubsystem {
+class LAYOUTEDITOR_API UModelImportSubsystem : public UWorldSubsystem {
 	GENERATED_BODY()
 
 public:

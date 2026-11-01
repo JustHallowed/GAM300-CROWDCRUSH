@@ -19,7 +19,7 @@ class UProjectSystem;
 //Set up and handle things to be drawn on screen, and handle what happens next when click.
 //Each of the looks like colours, fonts, icons, button styles are in ImguiTheme.h
 UCLASS()
-class GAM300_API UImGuiSystem : public UTickableWorldSubsystem {
+class LAYOUTEDITOR_API UImGuiSystem : public UTickableWorldSubsystem {
 	GENERATED_BODY()
 
 public:

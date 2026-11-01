@@ -8,7 +8,7 @@ class UUserWidget;
 
 // Shows the game mode's menu widget with a mouse cursor and UI-only input.
 UCLASS()
-class GAM300_API AMainMenuPlayerController : public APlayerController {
+class LAYOUTEDITOR_API AMainMenuPlayerController : public APlayerController {
 	GENERATED_BODY()
 
 public:
@@ -25,7 +25,7 @@ protected:
  // Game mode of the MainMenu level: no camera pawn or editor tools, just the menu. The level uses BP_MainMenuGameMode,
  // a Blueprint of this class, as its GameMode Override, so the menu widget can be picked in the editor.
 UCLASS()
-class GAM300_API AMainMenuGameMode : public AGameModeBase {
+class LAYOUTEDITOR_API AMainMenuGameMode : public AGameModeBase {
 	GENERATED_BODY()
 
 public:

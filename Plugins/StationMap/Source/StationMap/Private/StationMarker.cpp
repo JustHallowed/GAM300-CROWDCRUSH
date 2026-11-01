@@ -18,8 +18,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogStationMarker, Log, All);
 
 namespace
 {
-	// M_ThroughputTint's parameters: colour, and opacity separately. Marker-prefixed because the unity build puts
-	// this file together with ThroughputTrigger.cpp, which has its own TintColorParam/LabelGap.
+	// M_ThroughputTint's parameters: colour, and opacity separately
 	const FName MarkerColorParam(TEXT("Color"));
 	const FName MarkerOpacityParam(TEXT("Opacity"));
 

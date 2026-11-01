@@ -13,9 +13,9 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ModelImportSubsystem.h"
-#include "UObject/CoreRedirects.h"
 #include "SpawnerWaypoint.h"
 #include "ThroughputTrigger.h"
+#include "UObject/CoreRedirects.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogLayoutSaveLoad, Log, All);
 
@@ -64,6 +64,9 @@ namespace {
 		OutEntry.Fragment.InitializeAsScriptStruct(StepStruct);
 		OutEntry.ActorClass = Step.TargetClass.IsEmpty() ? nullptr
 			: LoadClass<ABaseWaypoint>(nullptr, *RedirectedTypePath(Step.TargetClass, ECoreRedirectFlags::Type_Class));
+		if (!Step.TargetClass.IsEmpty() && !OutEntry.ActorClass) {
+			UE_LOG(LogLayoutSaveLoad, Warning, TEXT("Spawner step target class %s isn't a waypoint class, the step is kept without its target"), *Step.TargetClass);
+		}
 		const int64 Mode = StaticEnum<EControllerNameMode>()->GetValueByNameString(Step.Mode);
 		OutEntry.Mode = Mode == INDEX_NONE ? EControllerNameMode::NAME : EControllerNameMode(Mode);
 		OutEntry.Name = Step.Target;
@@ -90,7 +93,7 @@ void FLayoutSaveLoad::SetLayoutDirectoryOverride(const FString& Directory) {
 }
 
 FString FLayoutSaveLoad::GetTeamLayoutDirectory() {
-	// Must match the RuntimeDependencies folder in Gam300.Build.cs, which puts it in the .exe
+	// Must match the RuntimeDependencies folder in LayoutEditor.Build.cs, which puts it in the .exe
 	return FolderUtils::NormalizePath(FPaths::ProjectDir() / TEXT("StationLayouts"));
 }
 

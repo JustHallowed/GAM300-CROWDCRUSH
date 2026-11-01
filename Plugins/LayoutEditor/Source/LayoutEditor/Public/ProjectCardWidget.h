@@ -17,7 +17,7 @@ DECLARE_DELEGATE_OneParam(FOnProjectOpenFailed, const FString& /*Error*/);
  * A project folder that isn't where the list says asks for its new place when opened.
  */
 UCLASS()
-class GAM300_API UProjectCardWidget : public UUserWidget {
+class LAYOUTEDITOR_API UProjectCardWidget : public UUserWidget {
 	GENERATED_BODY()
 
 public:

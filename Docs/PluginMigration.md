@@ -1,8 +1,23 @@
 # Moving the C++ code into plugins
 
-A plan for splitting `Source/Gam300` into plugins. Written 2026-10-24 against `theo-plugins`; file lists, the
-redirect table and the order re-checked on 2026-11-01, when the migration started (five separate plugins; the
-team agreed the `Gam300.uproject` change).
+**Done on 2026-11-01** (`theo-plugins`): the code from `Source/Gam300` now lives in five plugins in `Plugins/`, and
+`Gam300` holds only the module and the tests. This doc was the plan (written 2026-10-24); it is kept as the record
+of how the move was done and why. **Adding code from now on: see [PluginDevelopment.md](PluginDevelopment.md).** The
+sections from [Before you start](#before-you-start) to [Order and checks](#order-and-checks) describe the move
+as it was done; [Steps for one plugin](#steps-for-one-plugin) still applies when a new plugin is added. What came up
+during the move:
+- `LoadObject`/`LoadClass` don't follow class/struct redirects, so old layouts lost their spawner steps until
+  `FromSaveStep` applied them itself (see [Redirects](#redirects)).
+- Plain structs and free functions used from another module needed the API macro: the `Controller*Fragment`
+  structs, `FStationMapEntry`, `FOsmMeshSection`, the `ImGuiTheme` functions.
+- Engine modules `Gam300` had listed for everything had to be named in each plugin (e.g. StationMap needed
+  `InputCore` for `EKeys`). Moving NavCorridor/StateTree to CrowdSim's `.uplugin` removed the two UBT warnings.
+- `Gam300` has no reflected types any more, so the `/Script/Gam300` script package doesn't exist. Every asset saved
+  before the move still imports it, and the first one loaded in a session logs `VerifyImport: Failed to find script
+  package for import object 'Package /Script/Gam300'` (once: the linker then remembers it as missing). Harmless:
+  each type import is redirected on its own, and cooking resaves the imports. Resaving an asset in the editor
+  drops it for that asset. Not silenced with `+PackageRedirects=(OldName="/Script/Gam300",Removed=true)`: that
+  would hide the real package if `Gam300` ever gets a reflected type again.
 
 - [Target layout](#target-layout)
 - [Before you start](#before-you-start)
@@ -28,14 +43,14 @@ LayoutEditor depends on all four others: it places throughput gates (`LayoutEdit
 `ImGuiSystem` include `ThroughputTrigger`), creates the runtime heatmap, shows audio debug (`ImGuiSystem` includes
 `CrowdAudioSubsystem`) and hosts the station map hooks. The four others depend on nothing of ours.
 
-| Plugin | Files (from `Source/Gam300`) | Depends on |
+| Plugin | Files (from `Source/Gam300`) | Depends on (our plugins; engine modules: see its `Build.cs`) |
 |---|---|---|
-| **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdSpawnerMarker`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `Controller*Processor`, `Controller*Fragment`, `ChooseWaypointTask`, `DespawnCrowdTask` (StateTree tasks), `NavmeshCallbackGenerator` | Mass, NavigationSystem, AIModule, NavCorridor, StateTree |
-| **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | Mass only |
-| **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` (+ `CrowdAudioSubsystemDebug.cpp`), `CrowdAudioSpace`, `CrowdAudioVoices` | Mass, NavigationSystem, DeveloperSettings |
-| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h` and its licence, `Content/UI/Fonts`), `ConfigStore`, `ProjectFiles`, `ProjectSystem`, `FileDialogs`, `FolderUtils`, `ModelImportSubsystem`, `LayoutThumbnails`, `MainMenuWidget`, `ProjectCardWidget`, `MenuWidgets` (private header), `MainMenuGameMode`, `RuntimeHeatmapSubsystem`, `RuntimeNavigationSubsystem` | CrowdSim, CrowdAnalytics, CrowdAudio, StationMap, ImGui, Json, JsonUtilities, UMG, Slate, SlateCore, glTFRuntime, HTTP, AssetRegistry |
-| **StationMap** | `OsmMapActor`, `StationMarker`, `StationBrowserGameMode`, `StationBrowserSubsystem`, `StationMapSettings` | SQLiteCore, ProceduralMeshComponent, ImGui, DeveloperSettings, EngineSettings |
-| stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all of the above |
+| **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdSpawnerMarker`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `Controller*Processor`, `Controller*Fragment`, `ChooseWaypointTask`, `DespawnCrowdTask` (StateTree tasks), `NavmeshCallbackGenerator` | — |
+| **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | — |
+| **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` (+ `CrowdAudioSubsystemDebug.cpp`), `CrowdAudioSpace`, `CrowdAudioVoices` | — |
+| **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h` and its licence, `Content/UI/Fonts`), `ConfigStore`, `ProjectFiles`, `ProjectSystem`, `FileDialogs`, `FolderUtils`, `ModelImportSubsystem`, `LayoutThumbnails`, `MainMenuWidget`, `ProjectCardWidget`, `MenuWidgets` (private header), `MainMenuGameMode`, `RuntimeHeatmapSubsystem`, `RuntimeNavigationSubsystem` | CrowdSim, CrowdAnalytics, CrowdAudio, StationMap |
+| **StationMap** | `OsmMapActor`, `StationMarker`, `StationBrowserGameMode`, `StationBrowserSubsystem`, `StationMapSettings` | — |
+| stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all five |
 
 Notes:
 - `Gam300` has to stay: the targets (`Gam300.Target.cs`, `Gam300Editor.Target.cs`) need a game module. It becomes
@@ -44,13 +59,15 @@ Notes:
 - `RuntimeHeatmapSubsystem` and `RuntimeNavigationSubsystem` size the heatmap and navmesh to
   `ULayoutEditorSystem::GetLayoutBounds()`, so they go in LayoutEditor (in CrowdAnalytics or CrowdSim they would
   need LayoutEditor: a cycle).
-- `DensityHeatmap.cpp` includes `CrowdAgentFragment.h` but doesn't use it. Remove that include, otherwise
-  CrowdAnalytics would need to depend on CrowdSim.
+- `DensityHeatmap.cpp` included `CrowdAgentFragment.h` without using it; the include was removed, otherwise
+  CrowdAnalytics would have needed to depend on CrowdSim.
 - **Exports for cross-module use**: the `Controller*Fragment` structs had no API macro but `ImGuiSystem` and the
   tests use them (`StaticStruct()`), so they get `CROWDSIM_API`. The tests call `ImGuiTheme` free functions, so
   those get `LAYOUTEDITOR_API`.
 
 ## Before you start
+
+*Historical: the checks run before the move (2026-11-01), against the old `Source/Gam300`.*
 
 1. **Merge or finish every open branch that changes `Source/Gam300`.** Moving files under someone's open branch
    gives them painful merges.
@@ -116,10 +133,11 @@ That way, branches that still change the old paths merge cleanly.
 }
 ```
 
-- **`Type`**: use `Runtime` for everything that has to be in the `.exe`, which is all four plugins. `Editor`
+- **`Type`**: use `Runtime` for everything that has to be in the `.exe`, which is all five plugins. `Editor`
   modules are left out of a packaged build.
 - **`"Plugins"`** lists every engine or project plugin whose modules this plugin uses. Leaving one out produces
-  warnings like the current `NavCorridor` one. LayoutEditor must list `ImGui` and `CrowdSim`.
+  a UBT warning ("does not list plugin ... as a dependency"). LayoutEditor lists the other four, `ImGui`,
+  `glTFRuntime`, `MassGameplay` and `MassAI`.
 
 ### 3. `CrowdAudio.Build.cs`
 
@@ -141,7 +159,7 @@ public class CrowdAudio : ModuleRules
 
 - **Public vs private**: put a module in `Public` only if this plugin's *headers* include it. If only the
   `.cpp` files use it, it goes in `PrivateDependencyModuleNames`.
-- **Starting point**: copy the relevant entries from `Gam300.Build.cs`. A missing module shows up in the build
+- **Starting point**: copy the relevant entries from the closest existing plugin's `Build.cs`. A missing module shows up in the build
   as `cannot open include file` or `unresolved external symbol`.
 - **Trim `Gam300.Build.cs` afterwards.** Add each new plugin module that `Gam300` (the tests)
   still includes, and remove the engine modules only the moved code needed. For example, `DeveloperSettings` was
@@ -233,7 +251,7 @@ Rules:
   than relying on redirects chaining.
 - **Leave the `ActiveGameNameRedirects` lines in `DefaultEngine.ini`** (`TP_Blank` → `Gam300`). They're
   unrelated.
-- **JSON layout files store a few type paths** (the stations in `StationLayouts/`, user projects). Objects are stored by type name (`"Wall"`), but since version 7 a spawner's `Steps` store `/Script/Gam300.Controller*Fragment` paths and their target's class path (an `ABaseWaypoint` subclass, e.g. `/Script/Gam300.SpawnerWaypoint`). `LoadObject`/`LoadClass` only follow *package* redirects, not class/struct redirects (those are applied when assets resolve their imports), so `FromSaveStep` (`LayoutSaveLoad.cpp`) runs each path through `FCoreRedirects::GetRedirectedName` first; without that, or without the redirects above, old layouts' steps are left out on load (found when CrowdSim moved). `CrowdCrush.Projects.StationLayoutsLoad` checks that every station loads all its steps and step targets, and that they find their waypoints; `CrowdCrush.Layout.SaveLoad.SpawnerRoundTrip` loads a `/Script/Gam300.ControllerEndFragment` step. Any other code that loads a saved type path by string needs the same treatment.
+- **JSON layout files store a few type paths** (the stations in `StationLayouts/`, user projects). Objects are stored by type name (`"Wall"`), but since version 7 a spawner's `Steps` store `/Script/Gam300.Controller*Fragment` paths and their target's class path (an `ABaseWaypoint` subclass, e.g. `/Script/Gam300.SpawnerWaypoint`). `LoadObject`/`LoadClass` only follow *package* redirects, not class/struct redirects (those are applied when assets resolve their imports), so `FromSaveStep` (`LayoutSaveLoad.cpp`) runs each path through `FCoreRedirects::GetRedirectedName` first; without that, or without the redirects above, old layouts' steps are left out on load (found when CrowdSim moved). `CrowdCrush.Projects.StationLayoutsLoad` checks that every station loads all its steps and step targets, and that they find their waypoints; `CrowdCrush.Layout.SaveLoad.SpawnerRoundTrip` loads a `/Script/Gam300.ControllerEndFragment` step. The other direction doesn't work: a build from before the move can't load the new paths, so the layout version went to 8 and such builds refuse new files ("saved by a newer version") instead of loading spawners without steps and losing them on the next save. Any other code that loads a saved type path by string needs the same treatment.
 
 ## Project-specific gotchas
 
@@ -258,17 +276,17 @@ Rules:
 - **Cooking**: `DirectoriesToAlwaysCook` has `/Game/Audio` (the audio's soft reference), `/Game/CustomBlueprints`
   (`waypointbp`/`spawnerwaypointbp`, loaded by path) and `/Game/Mass/Config` (`DA_CrowdAgent`, loaded by path). If
   these move into a plugin, add the plugin's content folder there instead.
-- **Staging station layouts**: `Gam300.Build.cs` stages `$(ProjectDir)/StationLayouts/...` as NonUFS
-  (`RuntimeDependencies`), and `FLayoutSaveLoad::GetTeamLayoutDirectory` reads that folder. When `FLayoutSaveLoad`
-  moves into LayoutEditor, move the `RuntimeDependencies` line into its `Build.cs` (keep `$(ProjectDir)`: the
-  layouts are project data, not plugin data) and keep the two in step.
+- **Staging station layouts**: `LayoutEditor.Build.cs` stages `$(ProjectDir)/StationLayouts/...` as NonUFS
+  (`RuntimeDependencies`, moved there from `Gam300.Build.cs`; `$(ProjectDir)` because the layouts are project data,
+  not plugin data), and `FLayoutSaveLoad::GetTeamLayoutDirectory` reads that folder. Keep the two in step.
 - **`ThroughputTrigger.h` has `friend struct FThroughputTriggerTestAccess`** for the tests. That still works
   from `Gam300`, because the whole class is exported with the API macro.
 - **Mass processors and subsystems register themselves** from whatever module they're in. Nothing else needs
   wiring up.
-- **Update `CLAUDE.md`**: it names `Source/Gam300/...` paths in many places.
 
 ## Order and checks
+
+*Historical: the order used on 2026-11-01. The checklist is still the one to use after moving a type.*
 
 1. **CrowdAudio first, as a pilot.** No level or Blueprint references it, only the config section, so it
    exercises the whole process with the least risk.
@@ -290,36 +308,5 @@ Commit after each plugin and check:
 
 ## Adding features
 
-### Until the migration happens
-
-Nothing extra is needed: keep adding code to `Source/Gam300` as now. A few habits make the later split easier:
-- **Keep features in their own files**, and include another feature's header only when you really need it. Every
-  cross-include is a plugin dependency later. In particular, nothing in CrowdSim should include LayoutEditor,
-  ImGui or analytics headers.
-- **Avoid new hard-coded `/Game/...` paths.** Prefer a `UPROPERTY` on the actor or a settings class.
-- **When you add a class, struct or enum,** it goes in the redirect table at migration time. The
-  [Before you start](#before-you-start) commands pick it up, so there's nothing to record now.
-
-### After the migration
-
-For a feature that fits an existing plugin:
-1. Put the files in that plugin's `Source/<Plugin>/Public` and `Private`, and use that plugin's API macro
-   (e.g. `CROWDSIM_API`), not `GAM300_API`.
-2. If the code uses a new engine module, add it to **that plugin's** `Build.cs`. If the module comes from an
-   engine plugin, also add the plugin to the `.uplugin`'s `"Plugins"` list.
-3. If the code needs another of our plugins, add that plugin's module to `Build.cs` **and** the plugin to the
-   `.uplugin`. Check the arrow direction in [Target layout](#target-layout): if the other plugin already
-   depends on this one, the build fails with a circular dependency. Put the code in the dependent plugin,
-   or move the shared part down into the lower plugin.
-4. A new `UDeveloperSettings` class saves to `[/Script/<PluginModule>.<Class>]`.
-5. If the tests in `Gam300` cover the new code, make sure `Gam300.Build.cs` lists the plugin's module.
-6. New classes need **no redirects**. Redirects are only for types that move or get renamed.
-
-For a feature that deserves its own plugin, repeat [Steps for one plugin](#steps-for-one-plugin): folder,
-`.uplugin`, `Build.cs`, module file, API macro, `.uproject` entry, full build.
-
-Later moves:
-- **Moving or renaming a class** (between plugins, or back to `Gam300`) needs a new redirect, the same as during
-  the migration.
-- **Adding a new module or plugin** always needs a full build with the editor closed. Live Coding can't load
-  it. Changing code inside an existing plugin works with Live Coding as it does now.
+Moved to **[PluginDevelopment.md](PluginDevelopment.md)**: changing an existing plugin, making a new one, moving or
+renaming types, and the build/test checklist.

@@ -19,7 +19,7 @@ class UWidgetSwitcher;
  * OpenProjectButton, OpenProjectMessage) are made in code when missing, so those features work before the Designer has them.
  */
 UCLASS()
-class GAM300_API UMainMenuWidget : public UUserWidget {
+class LAYOUTEDITOR_API UMainMenuWidget : public UUserWidget {
 	GENERATED_BODY()
 
 public:

@@ -15,7 +15,7 @@ The start menu's **Station Map** tab opens a map of the real streets (`/Game/OSM
 
 ## Adding a station
 
-Project Settings → Game → **Station Map** → Stations → **+** (saved in `DefaultGame.ini` `[/Script/Gam300.StationMapSettings]`, so it ships in the `.exe`):
+Project Settings → Game → **Station Map** → Stations → **+** (saved in `DefaultGame.ini` `[/Script/StationMap.StationMapSettings]`, so it ships in the `.exe`):
 - **Station Name**: the label on the map.
 - **Osm Building Id**: the building's "Way" number on openstreetmap.org. It must be inside the map's database (`Content/OsmData/map_extended.db`, the prof's Punggol sample).
 - **Target Station**: the station to open, by the name of its layout in `StationLayouts/` (as the start menu lists it), e.g. `DemoWalk`. Empty = grey "No simulation yet". `CrowdCrush.StationMap.SettingsStationsExist` checks the layout exists.

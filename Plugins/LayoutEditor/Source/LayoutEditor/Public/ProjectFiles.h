@@ -90,7 +90,7 @@ enum class EProjectListRead : uint8 {
  * Project folders and the project list: files, and the list's bookkeeping. No dialogs and no level loading, which are
  * the menu's and UProjectSystem's jobs, so all of it can be tested with temporary folders.
  */
-class GAM300_API FProjectFiles {
+class LAYOUTEDITOR_API FProjectFiles {
 public:
 	/** ".ccproj" */
 	static const TCHAR* const Extension;

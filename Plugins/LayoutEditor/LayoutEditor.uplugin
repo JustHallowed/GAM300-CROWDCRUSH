@@ -1,0 +1,50 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Layout Editor",
+	"Description": "Runtime station layout editor: placing and editing objects, save/load, projects and start menu, model import, the ImGui panels.",
+	"Category": "CrowdCrush",
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "LayoutEditor",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "CrowdSim",
+			"Enabled": true
+		},
+		{
+			"Name": "CrowdAnalytics",
+			"Enabled": true
+		},
+		{
+			"Name": "CrowdAudio",
+			"Enabled": true
+		},
+		{
+			"Name": "StationMap",
+			"Enabled": true
+		},
+		{
+			"Name": "ImGui",
+			"Enabled": true
+		},
+		{
+			"Name": "glTFRuntime",
+			"Enabled": true
+		},
+		{
+			"Name": "MassGameplay",
+			"Enabled": true
+		},
+		{
+			"Name": "MassAI",
+			"Enabled": true
+		}
+	]
+}
