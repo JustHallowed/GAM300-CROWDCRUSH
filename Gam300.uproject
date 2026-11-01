@@ -72,6 +72,10 @@
 		{
 			"Name": "CrowdSim",
 			"Enabled": true
+		},
+		{
+			"Name": "StationMap",
+			"Enabled": true
 		}
 	]
 }

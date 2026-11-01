@@ -16,13 +16,12 @@ public class Gam300 : ModuleRules
 		});
 
 		// Our feature plugins (Plugins/, see Docs/PluginMigration.md) that the code still in Gam300 and the tests use
-		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdAudio", "CrowdAnalytics", "CrowdSim" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdAudio", "CrowdAnalytics", "CrowdSim", "StationMap" });
 
 		PrivateDependencyModuleNames.AddRange(new string[] { "ImGui", "Json", "JsonUtilities", "AssetRegistry" });
 
-		// OSM station map: SQLiteCore and ProceduralMeshComponent for AOsmMapActor, EngineSettings for UGameMapsSettings
-		// (the map's Back to menu button)
-		PrivateDependencyModuleNames.AddRange(new string[] { "SQLiteCore", "ProceduralMeshComponent", "EngineSettings" });
+		// The tests check the station map's meshes (UProceduralMeshComponent)
+		PrivateDependencyModuleNames.Add("ProceduralMeshComponent");
 
 		// UMG for the main menu. Runtime model import (UModelImportSubsystem): glTFRuntime loads the models, Slate for the
 		// drag-and-drop target on the game viewport, HTTP only for URL-decoding file names the way glTFRuntime does.

@@ -25,7 +25,7 @@ DECLARE_DELEGATE_RetVal_FourParams(bool, FOpenStationHandler, const UObject* /*W
  *   (UImGuiSystem) and the M key (not while typing in an ImGui field or while a popup is open).
  */
 UCLASS()
-class GAM300_API UStationBrowserSubsystem : public UTickableWorldSubsystem
+class STATIONMAP_API UStationBrowserSubsystem : public UTickableWorldSubsystem
 {
 	GENERATED_BODY()
 

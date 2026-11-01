@@ -16,7 +16,7 @@ class UCameraComponent;
  * tilted PitchDeg below the horizon, facing north (+X).
  */
 UCLASS()
-class GAM300_API AStationBrowserPawn : public APawn
+class STATIONMAP_API AStationBrowserPawn : public APawn
 {
 	GENERATED_BODY()
 
@@ -66,7 +66,7 @@ private:
  * viewport itself is the widget directly under the cursor, which an overlay on the viewport (e.g. ImGui's) prevents.
  */
 UCLASS()
-class GAM300_API AStationBrowserController : public APlayerController
+class STATIONMAP_API AStationBrowserController : public APlayerController
 {
 	GENERATED_BODY()
 
@@ -101,7 +101,7 @@ private:
  * camera instead of the layout editor's free-fly pawn and gizmo.
  */
 UCLASS()
-class GAM300_API AStationBrowserGameMode : public AGameModeBase
+class STATIONMAP_API AStationBrowserGameMode : public AGameModeBase
 {
 	GENERATED_BODY()
 

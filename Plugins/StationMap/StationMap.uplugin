@@ -1,0 +1,30 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Station Map",
+	"Description": "OSM street map of the station area (read from Content/OsmData with SQLite); clicking a highlighted station opens it.",
+	"Category": "CrowdCrush",
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "StationMap",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "SQLiteCore",
+			"Enabled": true
+		},
+		{
+			"Name": "ProceduralMeshComponent",
+			"Enabled": true
+		},
+		{
+			"Name": "ImGui",
+			"Enabled": true
+		}
+	]
+}

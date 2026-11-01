@@ -25,7 +25,7 @@ class UTextRenderComponent;
  * (AStationBrowserController).
  */
 UCLASS()
-class GAM300_API AStationMarker : public AActor
+class STATIONMAP_API AStationMarker : public AActor
 {
 	GENERATED_BODY()
 

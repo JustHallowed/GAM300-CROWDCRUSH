@@ -8,7 +8,7 @@
 
 /** One clickable station on the OSM station map and the station it opens. */
 USTRUCT()
-struct FStationMapEntry
+struct STATIONMAP_API FStationMapEntry
 {
 	GENERATED_BODY()
 
@@ -32,7 +32,7 @@ struct FStationMapEntry
  * UStationBrowserSubsystem spawns a marker for it on the map, or updates the marker already placed on that building.
  */
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Station Map"))
-class GAM300_API UStationMapSettings : public UDeveloperSettings
+class STATIONMAP_API UStationMapSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
 

@@ -13,7 +13,7 @@ class UMaterialInterface;
 class UProceduralMeshComponent;
 
 // Geometry of one colour, uploaded as one mesh section (one draw call)
-struct FOsmMeshSection
+struct STATIONMAP_API FOsmMeshSection
 {
 	TArray<FVector> Vertices;
 	TArray<int32> Triangles;
@@ -51,7 +51,7 @@ struct FOsmMeshSection
  * Z = 0 is street level.
  */
 UCLASS()
-class GAM300_API AOsmMapActor : public AActor
+class STATIONMAP_API AOsmMapActor : public AActor
 {
 	GENERATED_BODY()
 
