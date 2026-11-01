@@ -8,7 +8,7 @@
 
 // This class is only for filter purposes. It does not and will not do anything. Please use the other derived waypoint classes instead.
 UCLASS(Abstract)
-class GAM300_API ABaseWaypoint : public AActor
+class CROWDSIM_API ABaseWaypoint : public AActor
 {
 	GENERATED_BODY()
 

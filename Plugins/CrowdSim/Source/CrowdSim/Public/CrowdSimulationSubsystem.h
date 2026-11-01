@@ -16,7 +16,7 @@
  * The navmesh still rebuilds while paused, so agents re-plan around anything placed once play resumes.
  */
 UCLASS()
-class GAM300_API UCrowdSimulationSubsystem : public UWorldSubsystem {
+class CROWDSIM_API UCrowdSimulationSubsystem : public UWorldSubsystem {
 	GENERATED_BODY()
 
 public:

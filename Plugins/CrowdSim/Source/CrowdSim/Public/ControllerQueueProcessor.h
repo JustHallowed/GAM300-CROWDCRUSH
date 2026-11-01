@@ -10,7 +10,7 @@
  * Processes entities carrying FControllerQueueFragment
  */
 UCLASS()
-class GAM300_API UControllerQueueProcessor : public UBaseControllerProcessor
+class CROWDSIM_API UControllerQueueProcessor : public UBaseControllerProcessor
 {
 	GENERATED_BODY()
 public:

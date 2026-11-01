@@ -13,7 +13,7 @@
  * the processor that uses it, and add a control in UImGuiSystem::DrawAgentSettingsWindow.
  */
 USTRUCT(BlueprintType)
-struct GAM300_API FCrowdSettings {
+struct CROWDSIM_API FCrowdSettings {
 	GENERATED_BODY()
 
 	// Average walking speed. Each agent keeps its own ±10% variation around it.
@@ -46,7 +46,7 @@ struct GAM300_API FCrowdSettings {
  * Owns the live crowd settings. Processors read them every frame, so changes apply immediately.
  */
 UCLASS()
-class GAM300_API UCrowdSettingsSubsystem : public UWorldSubsystem {
+class CROWDSIM_API UCrowdSettingsSubsystem : public UWorldSubsystem {
 	GENERATED_BODY()
 
 public:

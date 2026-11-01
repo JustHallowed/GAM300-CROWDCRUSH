@@ -5,7 +5,7 @@
 #include "ControllerIndexFragment.generated.h"
 
 USTRUCT()
-struct FControllerIndexFragment : public FMassFragment
+struct CROWDSIM_API FControllerIndexFragment : public FMassFragment
 {
 	GENERATED_BODY()
 

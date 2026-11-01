@@ -8,7 +8,7 @@
 #include "Waypoint.generated.h"
 
 UCLASS()
-class GAM300_API AWaypoint : public ABaseWaypoint
+class CROWDSIM_API AWaypoint : public ABaseWaypoint
 {
 	GENERATED_BODY()
 	

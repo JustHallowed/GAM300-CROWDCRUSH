@@ -10,7 +10,7 @@
  * Processes entities carrying FControllerFloorFragment
  */
 UCLASS()
-class GAM300_API UControllerFloorProcessor : public UBaseControllerProcessor
+class CROWDSIM_API UControllerFloorProcessor : public UBaseControllerProcessor
 {
 	GENERATED_BODY()
 public:

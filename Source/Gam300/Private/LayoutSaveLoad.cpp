@@ -13,6 +13,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ModelImportSubsystem.h"
+#include "UObject/CoreRedirects.h"
 #include "SpawnerWaypoint.h"
 #include "ThroughputTrigger.h"
 
@@ -46,16 +47,23 @@ namespace {
 		return Step;
 	}
 
+	/** A type path from a layout file with the [CoreRedirects] struct or class redirects applied. LoadObject/LoadClass only
+	 *  follow package redirects, and files saved before the plugin migration name /Script/Gam300.* types. */
+	FString RedirectedTypePath(const FString& Path, const ECoreRedirectFlags Type) {
+		return FCoreRedirects::GetRedirectedName(Type, FCoreRedirectObjectName(Path)).ToString();
+	}
+
 	/** The step, or false if its step struct isn't one (e.g. renamed since, or a hand-edited file); such steps are left out. */
 	bool FromSaveStep(const FLayoutSaveStep& Step, FControllerEntry& OutEntry) {
-		// LoadObject, not FindObject, so CoreRedirects apply once the types have moved to a plugin
-		const UScriptStruct* StepStruct = Step.StepType.IsEmpty() ? nullptr : LoadObject<UScriptStruct>(nullptr, *Step.StepType);
+		const UScriptStruct* StepStruct = Step.StepType.IsEmpty() ? nullptr
+			: LoadObject<UScriptStruct>(nullptr, *RedirectedTypePath(Step.StepType, ECoreRedirectFlags::Type_Struct));
 		if (!StepStruct || !StepStruct->IsChildOf(FControllerBaseFragment::StaticStruct()) || StepStruct == FControllerBaseFragment::StaticStruct()) {
 			UE_LOG(LogLayoutSaveLoad, Warning, TEXT("Spawner step %s isn't a step type, left out"), *Step.StepType);
 			return false;
 		}
 		OutEntry.Fragment.InitializeAsScriptStruct(StepStruct);
-		OutEntry.ActorClass = Step.TargetClass.IsEmpty() ? nullptr : LoadClass<ABaseWaypoint>(nullptr, *Step.TargetClass);
+		OutEntry.ActorClass = Step.TargetClass.IsEmpty() ? nullptr
+			: LoadClass<ABaseWaypoint>(nullptr, *RedirectedTypePath(Step.TargetClass, ECoreRedirectFlags::Type_Class));
 		const int64 Mode = StaticEnum<EControllerNameMode>()->GetValueByNameString(Step.Mode);
 		OutEntry.Mode = Mode == INDEX_NONE ? EControllerNameMode::NAME : EControllerNameMode(Mode);
 		OutEntry.Name = Step.Target;

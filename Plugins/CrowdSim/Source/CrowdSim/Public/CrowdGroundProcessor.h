@@ -17,7 +17,7 @@
  * Uses the navmesh rather than a physics trace so an agent pushed against a placed wall can't pop up on top of it.
  */
 UCLASS()
-class GAM300_API UCrowdGroundProcessor : public UMassProcessor {
+class CROWDSIM_API UCrowdGroundProcessor : public UMassProcessor {
 	GENERATED_BODY()
 
 public:

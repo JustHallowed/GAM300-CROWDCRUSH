@@ -18,7 +18,7 @@ struct FChooseWaypointInstanceData {
 };
 
 USTRUCT(meta = (DisplayName = "Choose Waypoint"))
-struct GAM300_API FChooseWaypointTask : public FMassStateTreeTaskBase {
+struct CROWDSIM_API FChooseWaypointTask : public FMassStateTreeTaskBase {
 	GENERATED_BODY()
 	using FInstanceDataType = FChooseWaypointInstanceData;
 

@@ -17,7 +17,7 @@
  * Body size is the live PersonalSpace setting (UCrowdSettingsSubsystem).
  */
 UCLASS()
-class GAM300_API UCrowdCollisionProcessor : public UMassProcessor {
+class CROWDSIM_API UCrowdCollisionProcessor : public UMassProcessor {
 	GENERATED_BODY()
 
 public:

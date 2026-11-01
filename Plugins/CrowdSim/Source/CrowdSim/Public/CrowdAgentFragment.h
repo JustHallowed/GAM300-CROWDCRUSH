@@ -8,7 +8,7 @@
 class ACrowdSpawner;
 
 USTRUCT()
-struct GAM300_API FCrowdAgentFragment : public FMassFragment { 
+struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment { 
 	GENERATED_BODY()
 
 	UPROPERTY()

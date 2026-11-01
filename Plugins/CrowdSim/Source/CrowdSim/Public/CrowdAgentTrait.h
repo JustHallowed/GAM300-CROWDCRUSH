@@ -6,7 +6,7 @@
 #include "CrowdAgentTrait.generated.h"
 
 UCLASS()
-class GAM300_API UCrowdAgentTrait : public UMassEntityTraitBase {
+class CROWDSIM_API UCrowdAgentTrait : public UMassEntityTraitBase {
 	GENERATED_BODY()
 	
 public:

@@ -8,7 +8,7 @@
 #include "NavmeshCallbackGenerator.generated.h"
 
 UCLASS()
-class GAM300_API ANavmeshCallbackGenerator : public AActor
+class CROWDSIM_API ANavmeshCallbackGenerator : public AActor
 {
 	GENERATED_BODY()
 	

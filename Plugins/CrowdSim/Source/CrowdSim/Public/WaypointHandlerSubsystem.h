@@ -17,7 +17,7 @@ struct FMassEntityManager;
  * 
  */
 UCLASS()
-class GAM300_API UWaypointHandlerSubsystem : public UWorldSubsystem
+class CROWDSIM_API UWaypointHandlerSubsystem : public UWorldSubsystem
 {
 	GENERATED_BODY()
 public:

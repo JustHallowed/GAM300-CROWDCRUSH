@@ -6,7 +6,7 @@
 #include "ControllerStorageFragment.generated.h"
 
 USTRUCT()
-struct FControllerStorageFragment : public FMassConstSharedFragment
+struct CROWDSIM_API FControllerStorageFragment : public FMassConstSharedFragment
 {
 	GENERATED_BODY()
 

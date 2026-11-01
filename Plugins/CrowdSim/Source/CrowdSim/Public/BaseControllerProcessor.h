@@ -25,7 +25,7 @@ struct FMassNavMeshShortPathFragment;
  * 
  */
 UCLASS(Abstract)
-class GAM300_API UBaseControllerProcessor : public UMassProcessor
+class CROWDSIM_API UBaseControllerProcessor : public UMassProcessor
 {
 	GENERATED_BODY()
 public:

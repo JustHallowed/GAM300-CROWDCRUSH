@@ -17,7 +17,7 @@ class UStaticMeshComponent;
  * and deleting the spawner removes its agents. Agents that despawn (ST_Crowd's Despawn task, work in progress) are replaced.
  */
 UCLASS()
-class GAM300_API ACrowdSpawner : public AActor {
+class CROWDSIM_API ACrowdSpawner : public AActor {
 	GENERATED_BODY()
 
 public:

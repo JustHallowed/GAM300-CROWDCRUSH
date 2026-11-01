@@ -17,7 +17,7 @@ struct FMassNavMeshShortPathFragment;
  * Walking speed, waiting time, arrival spread and lanes come live from UCrowdSettingsSubsystem.
  */
 UCLASS()
-class GAM300_API UCrowdAgentProcessor : public UMassProcessor {
+class CROWDSIM_API UCrowdAgentProcessor : public UMassProcessor {
 	GENERATED_BODY()
 
 public:

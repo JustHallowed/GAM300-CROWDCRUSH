@@ -68,6 +68,10 @@
 		{
 			"Name": "CrowdAnalytics",
 			"Enabled": true
+		},
+		{
+			"Name": "CrowdSim",
+			"Enabled": true
 		}
 	]
 }

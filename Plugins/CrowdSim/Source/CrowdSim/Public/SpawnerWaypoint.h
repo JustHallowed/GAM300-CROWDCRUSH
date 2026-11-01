@@ -47,7 +47,7 @@ struct FControllerEntry
 
 
 UCLASS()
-class GAM300_API ASpawnerWaypoint : public ABaseWaypoint
+class CROWDSIM_API ASpawnerWaypoint : public ABaseWaypoint
 {
 	GENERATED_BODY()
 	

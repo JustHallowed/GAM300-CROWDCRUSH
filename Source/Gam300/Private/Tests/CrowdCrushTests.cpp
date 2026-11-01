@@ -2435,15 +2435,27 @@ bool FCrowdCrushStationLayouts::RunTest(const FString& Parameters) {
 
 		// Level objects not in the file are deleted, so only an object that failed to load or a missing level object makes a difference
 		TestEqual(FString::Printf(TEXT("%s: every object loaded (%s)"), *Station, *Message), Layout->GetObjects().Num(), File.Objects.Num());
+		// Steps whose type path doesn't resolve (e.g. /Script/Gam300.* without its redirect) are left out silently
+		int32 StepsInFile = 0, StepsLoaded = 0, TargetsInFile = 0, TargetsLoaded = 0;
+		for (const FLayoutSaveObject& Saved : File.Objects) {
+			StepsInFile += Saved.Steps.Num();
+			for (const FLayoutSaveStep& Step : Saved.Steps) {
+				TargetsInFile += Step.TargetClass.IsEmpty() ? 0 : 1;
+			}
+		}
 		for (const FLayoutObject& Object : Layout->GetObjects()) {
 			const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor);
 			if (!Spawner) continue;
+			StepsLoaded += Spawner->controllers.Num();
 			for (const FControllerEntry& Step : Spawner->controllers) {
 				if (Step.ActorClass) {
+					++TargetsLoaded;
 					TestNotNull(FString::Printf(TEXT("%s: %s's step finds %s"), *Station, *Spawner->GetWaypointName(), *Step.Name), Waypoints->GetWaypointByName(Step.ActorClass, Step.Name));
 				}
 			}
 		}
+		TestEqual(FString::Printf(TEXT("%s: every step loaded"), *Station), StepsLoaded, StepsInFile);
+		TestEqual(FString::Printf(TEXT("%s: every step's target class loaded"), *Station), TargetsLoaded, TargetsInFile);
 	}
 	return true;
 }

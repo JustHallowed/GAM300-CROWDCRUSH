@@ -5,7 +5,7 @@
 #include "ControllerQueueFragment.generated.h"
 
 USTRUCT()
-struct FControllerQueueFragment : public FControllerBaseFragment
+struct CROWDSIM_API FControllerQueueFragment : public FControllerBaseFragment
 {
 	GENERATED_BODY()
 };

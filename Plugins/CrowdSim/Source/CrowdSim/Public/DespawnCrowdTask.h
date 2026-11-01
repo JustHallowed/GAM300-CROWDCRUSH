@@ -24,7 +24,7 @@ struct FDespawnCrowdInstanceData {
 };
 
 USTRUCT(meta = (DisplayName = "Despawn Crowd"))
-struct GAM300_API FDespawnCrowdTask : public FMassStateTreeTaskBase {
+struct CROWDSIM_API FDespawnCrowdTask : public FMassStateTreeTaskBase {
 	GENERATED_BODY()
 	using FInstanceDataType = FDespawnCrowdInstanceData;
 

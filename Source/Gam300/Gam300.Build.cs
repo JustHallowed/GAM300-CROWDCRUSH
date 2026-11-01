@@ -11,12 +11,12 @@ public class Gam300 : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[] { 
 			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput",
 			"MassCore", "MassEntity", "MassCommon", "MassMovement", "MassNavigation", "MassAIBehavior", "MassRepresentation", "MassActors",
-			"MassNavMeshNavigation", "NavCorridor", "NavigationSystem", "AIModule", "DeveloperSettings", "StateTreeModule", "MassSignals",
+			"MassNavMeshNavigation", "NavigationSystem", "AIModule", "DeveloperSettings", "MassSignals",
 			"AssetRegistry"
 		});
 
 		// Our feature plugins (Plugins/, see Docs/PluginMigration.md) that the code still in Gam300 and the tests use
-		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdAudio", "CrowdAnalytics" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdAudio", "CrowdAnalytics", "CrowdSim" });
 
 		PrivateDependencyModuleNames.AddRange(new string[] { "ImGui", "Json", "JsonUtilities", "AssetRegistry" });
 
