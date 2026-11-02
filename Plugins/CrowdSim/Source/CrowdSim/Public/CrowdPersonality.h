@@ -33,7 +33,6 @@ struct CROWDSIM_API FCrowdPersonality {
 			case ECrowdTrait::PATIENCE: return Patience;
 			case ECrowdTrait::NERVOUSNESS: return Nervousness;
 		}
-
 		return 0.5f;
 	}
 };

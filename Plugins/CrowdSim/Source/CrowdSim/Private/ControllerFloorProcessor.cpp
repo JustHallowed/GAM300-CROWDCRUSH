@@ -28,6 +28,7 @@ void UControllerFloorProcessor::ConfigureQueries(const TSharedRef<FMassEntityMan
 }
 
 void UControllerFloorProcessor::Execute(FMassEntityManager& entityManager, FMassExecutionContext& context) {
+	return; /*
 	UWorld* world{ context.GetWorld() };
 	UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(world) };
 	if (!world || !navSys) return;
@@ -39,7 +40,7 @@ void UControllerFloorProcessor::Execute(FMassEntityManager& entityManager, FMass
 
 	RegisterStationaryAgents(entityManager, context, world, navSys);
 	UpdateAllAgents(entityManager, context, world, navSys);
-	DeregisterFinishedAgents(entityManager, context, world, navSys);
+	DeregisterFinishedAgents(entityManager, context, world, navSys); */
 }
 
 void UControllerFloorProcessor::RegisterStationaryAgents(FMassEntityManager& entityManager, FMassExecutionContext& context, UWorld* world, UNavigationSystemV1* navSys) {

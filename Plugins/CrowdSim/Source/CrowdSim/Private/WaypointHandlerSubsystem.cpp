@@ -10,6 +10,9 @@
 #include "MassNavigationFragments.h"
 #include "CrowdAgentFragment.h"
 
+#include "MassStateTreeTypes.h"
+#include "MassSignalSubsystem.h"
+
 void UWaypointHandlerSubsystem::Initialize(FSubsystemCollectionBase& ) {
 	UE_LOG(LogCore, Display, TEXT("Waypoint Handler Initialized"))
 }
@@ -54,6 +57,9 @@ void UWaypointHandlerSubsystem::MovedWaypoint(ABaseWaypoint* waypoint) {
 
 void UWaypointHandlerSubsystem::UpdateAgentsOfMovedWaypoints(FMassEntityManager& entityManager) {
 	UWorld* world{ GetWorld() };
+	UMassSignalSubsystem* signals{ world ? world->GetSubsystem<UMassSignalSubsystem>() : nullptr };
+
+	TArray<FMassEntityHandle> toWake;
 
 	for (const TWeakObjectPtr<ABaseWaypoint>& moved : movedWaypoints) {
 		ABaseWaypoint* waypoint{ moved.Get() };
@@ -61,28 +67,19 @@ void UWaypointHandlerSubsystem::UpdateAgentsOfMovedWaypoints(FMassEntityManager&
 		if (!agentArray) continue;
 
 		for (FMassEntityHandle handle : *agentArray) {
-
 			FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, handle) };
 			if (!entityView.IsValid()) continue;
 
-			FMassMoveTargetFragment* moveTarget{ entityView.GetFragmentDataPtr<FMassMoveTargetFragment>() };
 			FCrowdAgentFragment* crowdFragment{ entityView.GetFragmentDataPtr<FCrowdAgentFragment>() };
-			const FTransformFragment* transform{ entityView.GetFragmentDataPtr<FTransformFragment>() };
-			if (!moveTarget || !crowdFragment || !transform) continue;
+			if (!crowdFragment) continue;	
 
 			crowdFragment->Destination = waypoint->GetSettledLocation();
-			crowdFragment->bMovingToWaypoint = false;
-			// An agent waiting because its target was unreachable tries again now: the new position may be reachable
-			crowdFragment->PathRetryTimeLeft = 0.f;
-
-			// Stand where it is: UControllerFloorProcessor then asks for a path to the new position (DistanceToGoal 0 like
-			// any standing agent, so if this waypoint is deleted later the agent picks another target instead of standing forever)
-			moveTarget->Center = transform->GetTransform().GetLocation();
-			moveTarget->DistanceToGoal = 0.f;
-			moveTarget->CreateNewAction(EMassMovementAction::Stand, *world);
+			toWake.Add(handle);
 		}
 	}
 	movedWaypoints.Reset();
+
+	if (signals && !toWake.IsEmpty()) signals->SignalEntities(UE::Mass::Signals::StateTreeActivate, toWake);
 }
 
 void UWaypointHandlerSubsystem::AddAgentToWaypoint(AActor* waypoint, FMassEntityHandle agent) {

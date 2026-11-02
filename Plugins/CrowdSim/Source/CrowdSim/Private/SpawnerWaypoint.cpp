@@ -17,6 +17,7 @@
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
 #include "CrowdSpawnerMarker.h"
+#include "CrowdPersonalityProfile.h"
 
 // Sets default values
 ASpawnerWaypoint::ASpawnerWaypoint()
@@ -189,6 +190,11 @@ void ASpawnerWaypoint::SpawnAgent()
 
 		FTransformFragment& transform{ entityView.GetFragmentData<FTransformFragment>() };
 		FMassMoveTargetFragment& moveTarget{ entityView.GetFragmentData<FMassMoveTargetFragment>() };
+
+		// Each agent rolls its own personality from this spawner's profile (neutral values if none is assigned)
+		if (FCrowdAgentFragment * crowd{ entityView.GetFragmentDataPtr<FCrowdAgentFragment>() }) {
+			crowd->Personality = personality ? personality->Roll() : FCrowdPersonality{};
+		}
 
 		// Randomly setting spawnpoint based on spawn area width and length
 		FVector disp = { FMath::RandRange(-halflen,halflen), FMath::RandRange(-halfwid, halfwid), 0 };

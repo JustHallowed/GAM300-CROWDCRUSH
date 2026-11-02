@@ -1,5 +1,6 @@
 #include "LoadPersonalityTask.h"
 #include "StateTreeLinker.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 bool FLoadPersonalityTask::Link(FStateTreeLinker& Linker) {
 	Linker.LinkExternalData(CrowdHandle);
@@ -7,6 +8,7 @@ bool FLoadPersonalityTask::Link(FStateTreeLinker& Linker) {
 }
 
 EStateTreeRunStatus FLoadPersonalityTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
+	TRACE_CPUPROFILER_EVENT_SCOPE(Load_Personality_Enter);
 	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
 

@@ -25,6 +25,7 @@ struct CROWDSIM_API FLoadPersonalityTask : public FMassStateTreeTaskBase {
 	GENERATED_BODY()
 	using FInstanceDataType = FLoadPersonalityInstanceData;
 
+	FLoadPersonalityTask() { bShouldCallTick = false; }
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
 	virtual bool Link(FStateTreeLinker& Linker) override;
 	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
