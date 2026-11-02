@@ -194,6 +194,7 @@ void ASpawnerWaypoint::SpawnAgent()
 		// Each agent rolls its own personality from this spawner's profile (neutral values if none is assigned)
 		if (FCrowdAgentFragment * crowd{ entityView.GetFragmentDataPtr<FCrowdAgentFragment>() }) {
 			crowd->Personality = personality ? personality->Roll() : FCrowdPersonality{};
+			crowd->PersonalityProfile = personality;
 		}
 
 		// Randomly setting spawnpoint based on spawn area width and length

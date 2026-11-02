@@ -25,6 +25,17 @@ struct CROWDSIM_API FCrowdPersonality {
 	UPROPERTY()
 	float Nervousness{ 0.5f };
 
+	// Stats in real units, rolled from UCrowdPersonalityProfile. 0 = not set (no profile): Set Walk Speed then uses the
+	// movement default, UCrowdCollisionProcessor the Crowd & Ambient Settings personal space
+	UPROPERTY()
+	float WalkSpeed{ 0.f };	// cm/s
+
+	UPROPERTY()
+	float PersonalSpace{ 0.f };	// body radius kept clear of others, cm
+
+	// The body radius this agent keeps clear, cm: its own, or DefaultCm (the Crowd & Ambient Settings personal space) without one
+	float GetPersonalSpace(float DefaultCm) const { return PersonalSpace > 0.f ? PersonalSpace : DefaultCm; }
+
 	float Get(ECrowdTrait Trait) const {
 		switch (Trait) {
 			case ECrowdTrait::PACE: return Pace;

@@ -14,10 +14,12 @@ bool FSetWalkSpeedTask::Link(FStateTreeLinker& Linker) {
 
 EStateTreeRunStatus FSetWalkSpeedTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
 	TRACE_CPUPROFILER_EVENT_SCOPE(Set_WalkSpeed_Enter);
-	const float Pace{ Context.GetExternalData(CrowdHandle).Personality.Pace };
+	const float PersonalitySpeed{ Context.GetExternalData(CrowdHandle).Personality.WalkSpeed };
 	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementHandle) };
-	
-	const float Speed{ Movement.DefaultDesiredSpeed * Pace };
+
+	// The speed rolled from the agent's personality profile, or the agent config's default without one.
+	// (Was DefaultDesiredSpeed * Pace, which made every agent walk at about half speed.)
+	const float Speed{ PersonalitySpeed > 0.f ? PersonalitySpeed : Movement.DefaultDesiredSpeed };
 	Context.GetExternalData(MoveTargetHandle).DesiredSpeed.Set(FMath::Min(Speed, Movement.MaxSpeed));
 
 	return EStateTreeRunStatus::Succeeded;

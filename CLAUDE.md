@@ -49,20 +49,21 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 65 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 69 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
 ## Mass crowd
 
 Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
-- **Agent AI is junbo's system** (decided 2026-10-25): `ASpawnerWaypoint` spawns a batch every `spawnDelay` (5 s) and gives each agent a list of steps (`FControllerEntry`: Floor = walk to a named/set waypoint, End = despawn; Loop and Queue are stubs), run by `UControllerFloorProcessor` / `UControllerEndProcessor` on `UBaseControllerProcessor`; waypoints register in `UWaypointHandlerSubsystem` under their `WaypointName`, or the first free `<Class>_<n>` in BeginPlay order.
-  - Moving a waypoint or spawner re-routes the agents heading to it once it has stood still for 0.2 s (`MovedWaypoint` queues it; `UControllerFloorProcessor` applies it on the game thread).
+- **Agent AI is junbo's system** (decided 2026-10-25): `ASpawnerWaypoint` spawns a batch every `spawnDelay` (5 s) and gives each agent a list of steps (`FControllerEntry`: Floor = walk to a named/set waypoint, End = despawn; Loop and Queue are stubs), run by the StateTree `ST_Crowd` on `DA_CrowdAgent` (since 2026-11-02; `UControllerFloorProcessor` is disabled): Claim Waypoint → Walk To Destination (`FWalkToDestinationTask`) → Arrived (Release, Advance) per Floor step, Despawn at End, Retry (a pause) after a failed path, Linger/Wander by personality roll, stuck detection while walking; personality profiles (`PP_*`, set per spawner) give traits plus walking speed and personal space; debug view `crowd.debug.agents` / View → Agent debug (rings in personality colour, labels with state); waypoints register in `UWaypointHandlerSubsystem` under their `WaypointName`, or the first free `<Class>_<n>` in BeginPlay order.
+  - Moving a waypoint or spawner re-routes the agents heading to it once it has stood still for 0.2 s (`MovedWaypoint` queues it; `UWaypointHandlerSubsystem::Tick` applies it). Walking agents also re-plan when the navmesh rebuilds (placed/moved walls): the subsystem bumps `GetNavVersion` at most every 0.5 s and wakes them spread over 0.5 s.
   - In the layout editor as type **Spawner**, with a step editor; layouts (version 7+) save its steps and every waypoint's `WaypointName`, which steps target.
-  - Known gaps: no re-planning when the navmesh changes (agents already walking go through newly placed/moved obstacles, then get lifted onto their tops by `UCrowdGroundProcessor`); `SET` steps find nothing (no sets are made); `ANavmeshCallbackGenerator` re-plans all agents when the navmesh rebuilds, but only in levels that place it (`Prototype2`). Full list in the doc.
+  - **A state that fails straight back into itself is a per-frame loop**: the Mass StateTree processor re-ticks non-Running trees every frame. Failures must go through a state that waits (Retry, Waiting for Waypoint); that loop (Walk → Root → Walk on an unreachable destination) was the 2026-11-02 performance collapse.
+  - Known gaps: `SET` steps find nothing (no sets are made); Loop/Queue steps only wait; `ANavmeshCallbackGenerator` no longer does anything. Full list in the doc.
   - Waypoint and spawner meshes must not affect navigation (a navmesh hole there strands agents): `ABaseWaypoint` turns it off in OnConstruction and BeginPlay (`spawnerwaypointbp`'s Cube had it on).
   - Everything in a Mass **const shared fragment** must be a `UPROPERTY`: `GetOrCreateConstSharedFragment` shares by a CRC of reflected properties (fixed 2026-10-25 for `FControllerStorageFragment`, where all spawners got the first spawner's steps).
-- The older `ACrowdSpawner` + `UCrowdAgentProcessor` system is still compiled (Prototype1 places it; no longer in the layout editor), but the processor is switched off on purpose (`Execute` returns immediately): its agents stand still. Of the Crowd & Ambient Settings sliders only Walking speed applies; the others do nothing. The StateTree (`ST_Crowd`) is work in progress and not on `DA_CrowdAgent`.
+- The older `ACrowdSpawner` + `UCrowdAgentProcessor` system is still compiled (Prototype1 places it; no longer in the layout editor), but the processor is switched off on purpose (`Execute` returns immediately): its agents stand still. Of the Crowd & Ambient Settings sliders only Personal space applies, and only to agents without a personality profile (Walking speed was read by the disabled processors; ST_Crowd uses the profile's WalkSpeed or the agent config default).
 - Always active for every agent: `UCrowdCollisionProcessor` (hard non-overlap), `UCrowdGroundProcessor` (Z = navmesh under the agent), the engine's path following, avoidance tuned for dense crowds. Agents are T-pose (no walk animation).
 
 ## Play / pause
@@ -130,7 +131,7 @@ Open items for the `.exe`:
 ## Known problems
 
 - Junbo's AI gaps (above and in [Docs/MassCrowd.md](Docs/MassCrowd.md)).
-- **No unstick safeguard**: an agent that can't make progress stands there forever.
+- Unstick: walking agents that stop making progress count as arrived near their waypoint or retry with a new path (Walk To Destination, 2026-11-03); standing agents (Linger) have none.
 - Every session logs one `VerifyImport: Failed to find script package ... '/Script/Gam300'` warning since the plugin migration: harmless, old assets still import the now-empty module's package ([details](Docs/PluginMigration.md)).
 - The editor has crashed in Slate/PropertyEditor while stopping PIE (a Details panel showing a PIE object) — not our code.
 - `MI_DefaultColorway` lacks the *InstancedStaticMeshes* usage flag (warning; default material used in game).
@@ -140,7 +141,7 @@ Open items for the `.exe`:
 
 | Feature | Status |
 |---|---|
-| AI agents | Junbo's spawner/step system (walk to waypoints, despawn), placeable and editable in the layout editor; demo in `DemoWalk`. No re-planning, loops or queues yet; T-pose |
+| AI agents | Junbo's spawner/step system (walk to waypoints, despawn), placeable and editable in the layout editor; demo in `DemoWalk`. StateTree `ST_Crowd`; re-plans on waypoint moves and navmesh changes. No loops or queues yet; T-pose |
 | Nav mesh | Dynamic (runtime navmesh in new levels, `Prototype1`); runtime walls cut it |
 | Waypoints | Editable at runtime; junbo's steps target them by name. No routes yet |
 | Density heatmap | Done; created automatically in new levels |

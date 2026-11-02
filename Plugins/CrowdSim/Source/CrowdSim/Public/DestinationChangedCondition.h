@@ -18,6 +18,8 @@ struct FDestinationChangedInstanceData {
 	float Tolerance{ 10.f };	// how much the waypoint needs to move before agent replans (in cm)
 };
 
+// Not used by ST_Crowd: superseded by FWalkToDestinationTask, which re-paths itself when Destination moves. Don't put it
+// back on Walk to re-enter the state: that re-requests the path every time it changes
 USTRUCT(meta = (DisplayName = "Destination Changed"))
 struct CROWDSIM_API FDestinationChangedCondition: public FMassStateTreeConditionBase {
 	GENERATED_BODY()

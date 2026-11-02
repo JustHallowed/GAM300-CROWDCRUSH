@@ -7,16 +7,13 @@
 
 struct FCrowdAgentFragment;
 struct FTransformFragment;
-struct FAgentRadiusFragment;
 
 USTRUCT()
 struct FAtDestinationInstanceData {
 	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, Category = Parameter, meta = (ClampMin = "0"))
-	float SameFloorHeight{ 100.f };
 };
 
+// True when the agent stands at the waypoint it claimed (FCrowdAgentFragment::IsAtDestination)
 USTRUCT(meta = (DisplayName = "At Destination"))
 struct CROWDSIM_API FAtDestinationCondition: public FMassStateTreeConditionBase {
 	GENERATED_BODY()
@@ -29,5 +26,4 @@ struct CROWDSIM_API FAtDestinationCondition: public FMassStateTreeConditionBase 
 
 	TStateTreeExternalDataHandle<FCrowdAgentFragment> CrowdHandle;
 	TStateTreeExternalDataHandle<FTransformFragment> TransformHandle;
-	TStateTreeExternalDataHandle<FAgentRadiusFragment> AgentRadiusHandle;
 };

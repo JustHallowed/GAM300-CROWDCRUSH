@@ -12,5 +12,6 @@ bool FPersonalityRollCondition::TestCondition(FStateTreeExecutionContext& Contex
 
 	const float Chance{ FMath::Lerp(Data.ChanceAtZero, Data.ChanceAtOne, Crowd.Personality.Get(Data.Trait)) };
 
-	return FMath::Rand() < Chance;
+	// FRand (0..1), not Rand (an integer up to RAND_MAX), which made the roll pass only when it returned 0
+	return FMath::FRand() < Chance;
 }

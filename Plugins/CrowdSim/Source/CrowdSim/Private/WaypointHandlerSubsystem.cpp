@@ -10,14 +10,122 @@
 #include "MassNavigationFragments.h"
 #include "CrowdAgentFragment.h"
 
+#include "MassEntitySubsystem.h"
 #include "MassStateTreeTypes.h"
 #include "MassSignalSubsystem.h"
+#include "NavigationSystem.h"
 
-void UWaypointHandlerSubsystem::Initialize(FSubsystemCollectionBase& ) {
+namespace WaypointHandler {
+	// How far around a waypoint actor to look for navmesh to walk to (a waypoint's pivot can be above the floor)
+	const static FVector WalkDestinationExtent{ 100.f, 100.f, 300.f };
+}
+
+void UWaypointHandlerSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
+	Super::Initialize(Collection);
 	UE_LOG(LogCore, Display, TEXT("Waypoint Handler Initialized"))
 }
-void UWaypointHandlerSubsystem::Deinitialize() {
 
+void UWaypointHandlerSubsystem::Deinitialize() {
+	if (UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) }) {
+		navSys->OnNavigationGenerationFinishedDelegate.RemoveDynamic(this, &UWaypointHandlerSubsystem::OnNavigationGenerationFinished);
+	}
+	Super::Deinitialize();
+}
+
+void UWaypointHandlerSubsystem::OnWorldBeginPlay(UWorld& InWorld) {
+	Super::OnWorldBeginPlay(InWorld);
+
+	// The navigation system exists by now (also the one URuntimeNavigationSubsystem adds to levels without navigation)
+	if (UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(&InWorld) }) {
+		navSys->OnNavigationGenerationFinishedDelegate.AddUniqueDynamic(this, &UWaypointHandlerSubsystem::OnNavigationGenerationFinished);
+	}
+}
+
+TStatId UWaypointHandlerSubsystem::GetStatId() const {
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UWaypointHandlerSubsystem, STATGROUP_Tickables);
+}
+
+void UWaypointHandlerSubsystem::Tick(float DeltaTime) {
+	Super::Tick(DeltaTime);
+
+	navChangeCooldown = FMath::Max(navChangeCooldown - DeltaTime, 0.f);
+	const bool bBumpNavVersion{ bNavChanged && navChangeCooldown <= 0.f };
+	if (movedWaypoints.IsEmpty() && !bBumpNavVersion) return;
+
+	UMassEntitySubsystem* entitySubsystem{ GetWorld()->GetSubsystem<UMassEntitySubsystem>() };
+	if (!entitySubsystem) return;
+	FMassEntityManager& entityManager{ entitySubsystem->GetMutableEntityManager() };
+
+	if (!movedWaypoints.IsEmpty()) {
+		UpdateAgentsOfMovedWaypoints(entityManager);
+	}
+
+	if (bBumpNavVersion) {
+		bNavChanged = false;
+		navChangeCooldown = NavChangeInterval;
+		++navVersion;
+
+		// Only agents that have a waypoint can be walking to one. Their destinations are projected again too: a waypoint
+		// claimed before there was navmesh under it (the runtime navmesh builds after BeginPlay, or a floor placed later)
+		// would otherwise keep its raw pivot as the destination, which agents can't stand on
+		TArray<FMassEntityHandle> toWake;
+		for (TPair<AActor*, TArray<FMassEntityHandle>>& waypointAgents : agentStore) {
+			if (const ABaseWaypoint* waypoint{ Cast<ABaseWaypoint>(waypointAgents.Key) }) {
+				RefreshAgentsOf(*waypoint, waypointAgents.Value, entityManager, toWake);
+			}
+		}
+		// Spread over NavChangeInterval: each walking agent finds a new path (on the game thread) when its signal arrives,
+		// and a big crowd doing that in one frame is a hitch every time a wall is dragged
+		SignalAgents(toWake, NavChangeInterval);
+	}
+}
+
+void UWaypointHandlerSubsystem::OnNavigationGenerationFinished(ANavigationData*) {
+	bNavChanged = true;
+}
+
+void UWaypointHandlerSubsystem::RefreshAgentsOf(const ABaseWaypoint& waypoint, TArray<FMassEntityHandle>& agents,
+	FMassEntityManager& entityManager, TArray<FMassEntityHandle>& outAlive) const {
+	const FVector destination{ GetWalkDestination(waypoint) };
+
+	// Agents destroyed without releasing the waypoint (e.g. their spawner was deleted) leave their handle behind: drop those
+	agents.RemoveAll([&](FMassEntityHandle handle) {
+		FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, handle) };
+		FCrowdAgentFragment* crowdFragment{ entityView.IsValid() ? entityView.GetFragmentDataPtr<FCrowdAgentFragment>() : nullptr };
+		if (!crowdFragment) return true;
+
+		// FWalkToDestinationTask sees a changed Destination when the signal ticks its StateTree, and asks for a path there
+		// A crowd arrival was for the old spot
+		if (!crowdFragment->Destination.Equals(destination, 1.f)) crowdFragment->bArrivedInCrowd = false;
+		crowdFragment->Destination = destination;
+		outAlive.Add(handle);
+		return false;
+	});
+}
+
+void UWaypointHandlerSubsystem::SignalAgents(const TArray<FMassEntityHandle>& agents, float spreadSeconds) const {
+	if (agents.IsEmpty()) return;
+	UMassSignalSubsystem* signals{ GetWorld()->GetSubsystem<UMassSignalSubsystem>() };
+	if (!signals) return;
+
+	if (spreadSeconds <= 0.f) {
+		signals->SignalEntities(UE::Mass::Signals::StateTreeActivate, agents);
+		return;
+	}
+	for (const FMassEntityHandle agent : agents) {
+		signals->DelaySignalEntity(UE::Mass::Signals::StateTreeActivate, agent, FMath::FRand() * spreadSeconds);
+	}
+}
+
+FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypoint) const {
+	const FVector location{ waypoint.GetSettledLocation() };
+	const UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) };
+
+	FNavLocation onNavmesh;
+	if (navSys && navSys->ProjectPointToNavigation(location, onNavmesh, WaypointHandler::WalkDestinationExtent)) {
+		return onNavmesh.Location;
+	}
+	return location;
 }
 
 FString UWaypointHandlerSubsystem::RegisterWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& name) {
@@ -48,6 +156,11 @@ void UWaypointHandlerSubsystem::DeregisterWaypoint(const UClass* waypointClass, 
 		map->Remove(name);
 		UE_LOG(LogCore, Display, TEXT("Removed waypoint of type: %s, name: %s"), *GetTypeKey(waypointClass), *name);
 	}
+
+	// Its agents' target is gone: wake them so they stop walking there and look for their step's target again
+	if (const TArray<FMassEntityHandle>* agents{ agentStore.Find(waypoint) }) {
+		SignalAgents(*agents);
+	}
 	agentStore.Remove(waypoint);
 }
 
@@ -56,30 +169,17 @@ void UWaypointHandlerSubsystem::MovedWaypoint(ABaseWaypoint* waypoint) {
 }
 
 void UWaypointHandlerSubsystem::UpdateAgentsOfMovedWaypoints(FMassEntityManager& entityManager) {
-	UWorld* world{ GetWorld() };
-	UMassSignalSubsystem* signals{ world ? world->GetSubsystem<UMassSignalSubsystem>() : nullptr };
-
 	TArray<FMassEntityHandle> toWake;
 
 	for (const TWeakObjectPtr<ABaseWaypoint>& moved : movedWaypoints) {
 		ABaseWaypoint* waypoint{ moved.Get() };
-		const TArray<FMassEntityHandle>* agentArray{ waypoint ? agentStore.Find(waypoint) : nullptr };
-		if (!agentArray) continue;
-
-		for (FMassEntityHandle handle : *agentArray) {
-			FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, handle) };
-			if (!entityView.IsValid()) continue;
-
-			FCrowdAgentFragment* crowdFragment{ entityView.GetFragmentDataPtr<FCrowdAgentFragment>() };
-			if (!crowdFragment) continue;	
-
-			crowdFragment->Destination = waypoint->GetSettledLocation();
-			toWake.Add(handle);
+		if (TArray<FMassEntityHandle>* agentArray{ waypoint ? agentStore.Find(waypoint) : nullptr }) {
+			RefreshAgentsOf(*waypoint, *agentArray, entityManager, toWake);
 		}
 	}
 	movedWaypoints.Reset();
 
-	if (signals && !toWake.IsEmpty()) signals->SignalEntities(UE::Mass::Signals::StateTreeActivate, toWake);
+	SignalAgents(toWake);
 }
 
 void UWaypointHandlerSubsystem::AddAgentToWaypoint(AActor* waypoint, FMassEntityHandle agent) {
@@ -89,6 +189,11 @@ void UWaypointHandlerSubsystem::AddAgentToWaypoint(AActor* waypoint, FMassEntity
 void UWaypointHandlerSubsystem::RemoveAgentFromWaypoint(AActor* waypoint, FMassEntityHandle agent) {
 	auto* agentArray = agentStore.Find(waypoint);
 	if (agentArray) agentArray->Remove(agent);
+}
+
+int32 UWaypointHandlerSubsystem::GetNumAgentsOf(const AActor* waypoint) const {
+	const TArray<FMassEntityHandle>* agents{ agentStore.Find(waypoint) };
+	return agents ? agents->Num() : 0;
 }
 
 AActor* UWaypointHandlerSubsystem::ChooseRandomWaypoint(const FControllerEntry& controllerEntry) const {

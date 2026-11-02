@@ -20,5 +20,6 @@ EStateTreeRunStatus FReleaseWaypointTask::EnterState(FStateTreeExecutionContext&
 		Context.GetExternalData(WaypointsHandle).RemoveAgentFromWaypoint(Waypoint, MassContext.GetEntity());
 	
 	Crowd.TargetWaypoint.Reset();
+	Crowd.bArrivedInCrowd = false;
 	return EStateTreeRunStatus::Succeeded;
 }

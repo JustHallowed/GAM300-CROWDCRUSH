@@ -19,9 +19,14 @@ ANavmeshCallbackGenerator::ANavmeshCallbackGenerator()
 void ANavmeshCallbackGenerator::BeginPlay()
 {
 	Super::BeginPlay();
+	// No longer listens: UWaypointHandlerSubsystem re-plans walking agents after a navmesh rebuild (GetNavVersion, read by
+	// FWalkToDestinationTask in ST_Crowd). Setting every agent to Stand here as well froze the crowd on each rebuild, and
+	// queried Mass from a delegate that can fire while Mass is processing. Kept so levels that place it (Prototype2) still load
+	/*
 	UNavigationSystemV1* navSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
 	if (navSys)
 		navSys->OnNavigationGenerationFinishedDelegate.AddDynamic(this, &ANavmeshCallbackGenerator::NavmeshGenerationCallback);
+	*/
 }
 
 void ANavmeshCallbackGenerator::NavmeshGenerationCallback(ANavigationData*) {

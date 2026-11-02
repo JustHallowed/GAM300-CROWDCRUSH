@@ -1,10 +1,15 @@
 #include "ControllerSequenceFinishedCondition.h"
+#include "ControllerEndFragment.h"
 #include "ControllerIndexFragment.h"
 #include "ControllerStorageFragment.h"
 #include "StateTreeLinker.h"
 #include "MassStateTreeDependency.h"
 #include "StructUtils/InstancedStruct.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+
+bool IsControllerSequenceFinished(const TArray<FControllerEntry>& Steps, int32 Index) {
+	return !Steps.IsValidIndex(Index) || Steps[Index].IsStep<FControllerEndFragment>();
+}
 
 bool FControllerSequenceFinishedCondition::Link(FStateTreeLinker& Linker) {
 	Linker.LinkExternalData(ControllerIndexHandle);
@@ -21,9 +26,8 @@ bool FControllerSequenceFinishedCondition::TestCondition(FStateTreeExecutionCont
 	TRACE_CPUPROFILER_EVENT_SCOPE(Controller_Sequence_Finished_Test);
 	const FControllerIndexFragment* ControllerIndex{ Context.GetExternalDataPtr(ControllerIndexHandle) };
 	const FControllerStorageFragment* ControllerStorage{ Context.GetExternalDataPtr(ControllerStorageHandle) };
+	// Not a spawner agent (no step list): never finished
 	if (!ControllerIndex || !ControllerStorage) return false;
 
-	const TArray<FControllerEntry>& ControllerList{ ControllerStorage->ControllerList };
-	if (ControllerList.IsEmpty()) return false;
-	return ControllerIndex->Index >= ControllerList.Num();
+	return IsControllerSequenceFinished(ControllerStorage->ControllerList, ControllerIndex->Index);
 }

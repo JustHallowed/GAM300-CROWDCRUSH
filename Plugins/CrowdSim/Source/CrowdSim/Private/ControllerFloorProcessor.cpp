@@ -28,6 +28,8 @@ void UControllerFloorProcessor::ConfigureQueries(const TSharedRef<FMassEntityMan
 }
 
 void UControllerFloorProcessor::Execute(FMassEntityManager& entityManager, FMassExecutionContext& context) {
+	// Replaced by ST_Crowd (Claim Waypoint, Walk To Destination, ...). Moved waypoints and navmesh rebuilds are handled by
+	// UWaypointHandlerSubsystem::Tick: don't re-enable this without removing that, or both drive the same agents
 	return; /*
 	UWorld* world{ context.GetWorld() };
 	UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(world) };
