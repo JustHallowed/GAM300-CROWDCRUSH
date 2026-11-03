@@ -90,6 +90,43 @@ public:
 		CreateWaypointSet(WaypointType::StaticClass(), setName, nameList);
 	}
 
+	// Adds the waypoint registered under name to the set, creating the set if it doesn't exist.
+	void AddWaypointToSet(const UClass* waypointClass, const FString& setName, const FString& name) {
+		AActor* waypoint{ GetWaypointByName(waypointClass, name) };
+		if (!waypoint) return;
+
+		TArray<AActor*>& set{ setStore.FindOrAdd(GetSetKey(waypointClass, setName)) };
+	}
+
+	template <typename WaypointType>
+	void AddWaypointToSet(const FString& setName, const FString& name) {
+		AddWaypointToSet(WaypointType::StaticClass(), setName, name);
+	}
+
+	// Removes the waypoint registered under name from the set.
+	void RemoveWaypointFromSet(const UClass* waypointClass, const FString& setName, const FString& name) {
+		TArray<AActor*>* set{ setStore.Find(GetSetKey(waypointClass, setName)) };
+		AActor* waypoint{ GetWaypointByName(waypointClass, name) };
+
+		if (!set) return;
+		set->Remove(waypoint);
+	}
+
+	template <typename WaypointType>
+	void RemoveWaypointFromSet(const FString& setName, const FString& name) {
+		RemoveWaypointFromSet(WaypointType::StaticClass(), setName, name);
+	}
+
+	// Deletes the whole set. Does not remove the waypoints.
+	void RemoveSet(const UClass* waypointClass, const FString& setName) {
+		setStore.Remove(GetSetKey(waypointClass, setName));
+	}
+
+	template <typename WaypointType>
+	void RemoveSet(const FString& setName) {
+		RemoveSet(WaypointType::StaticClass(), setName);
+	}
+
 	// Called by a waypoint that was moved and has stopped (ABaseWaypoint::GetSettledLocation). Only queues it: its agents
 	// are changed in Tick, as changing them now could clash with Mass running on other threads
 	void MovedWaypoint(ABaseWaypoint* waypoint);
