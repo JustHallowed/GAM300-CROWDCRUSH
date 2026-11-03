@@ -56,6 +56,7 @@
 #include "WaypointHandlerSubsystem.h"
 #include "ThroughputAgentProxy.h"
 #include "ThroughputTrigger.h"
+#include "BaseWaypoint.h"
 #include "Components/TextRenderComponent.h"
 
 #define CC_TEST_FLAGS (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
