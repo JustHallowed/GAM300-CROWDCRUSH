@@ -98,7 +98,7 @@ Details: [Docs/CrowdAudio.md](Docs/CrowdAudio.md). Nothing is placed in levels: 
 ## Station map (OSM)
 
 Details: [Docs/StationMap.md](Docs/StationMap.md).
-- Start menu → **Station Map** → `/Game/OSM/StationMap`, a map of the real Punggol streets (`AOsmMapActor`, a port of Prof Parminder's map viewer, reading `Content/OsmData/map_extended.db` with `SQLiteCore`). Clicking a highlighted station opens its station (Punggol MRT → `DemoWalk`). The stations are a list in Project Settings → Game → **Station Map** (`UStationMapSettings`): adding a row adds a station, with no map editing.
+- Start menu → **Station Map** → `/Game/OSM/StationMap`, a map of the real Punggol streets (`AOsmMapActor`, a port of Prof Parminder's map viewer, reading `Content/OsmData/map_extended.db` with `SQLiteCore`). Clicking a highlighted station opens its station (Punggol MRT → `MRTStation`). The stations are a list in Project Settings → Game → **Station Map** (`UStationMapSettings`): adding a row adds a station, with no map editing.
 - Back: File → **Back to Map** (asks first) or **M**, only in the station opened from the map (`UStationBrowserSubsystem`). The map has a **Back to menu** button.
 - Hooks in shared code: `UMainMenuWidget::AddStationMapButton` (the button is made in C++, so `WBP_MainMenu` is unchanged), in `UImGuiSystem` the map skip plus Back to Map, and in `UProjectSystem` the binding of `UStationBrowserSubsystem::OpenStationHandler` (how a click on the map opens a station) and `NotifyStationReopening` in Revert to team layout. The `.db` is staged as a loose file (`DirectoriesToAlwaysStageAsNonUFS`).
 
@@ -149,4 +149,4 @@ Open items for the `.exe`:
 | Crowd audio | Ambience, footstep voices, space reverb; heard in PIE, not checked in the `.exe` |
 | Layout editor | Place/move/scale/save objects, level objects editable, model import, start menu with projects |
 | Standalone `.exe` | Last packaged before the merges; needs a new build and hands-on test |
-| Station map (OSM) | Menu tab → Punggol street map (no World Partition) → click a station → `DemoWalk`, and back. Untested on this level; `.exe` untested |
+| Station map (OSM) | Menu tab → Punggol street map (no World Partition) → click a station → `MRTStation`, and back. Untested on this level; `.exe` untested |
