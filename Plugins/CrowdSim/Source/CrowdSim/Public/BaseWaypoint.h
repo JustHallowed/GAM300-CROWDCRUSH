@@ -35,8 +35,12 @@ public:
 	// Get a random location within it's despawn radius
 	FVector GetRandomDespawnLocation() const {
 		float halfWid = despawnWidth * 50.f; 
-		float halfLen = despathLength * 50.f;
+		float halfLen = despawnLength * 50.f;
 		return settledLocation + FVector{FMath::RandRange(-halfLen,halfLen), FMath::RandRange(-halfWid, halfWid), 0};
+	}
+
+	inline bool IsWithin(const FVector& Location, const FVector& Destination, float multiplier = 1.f) const { 
+		return FVector::Dist2D(Location, Destination) <= (arrivalTolerance * multiplier); 
 	}
 
 	//Seconds it must stand still after a move before agents are sent to the new position
@@ -46,7 +50,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Waypoint")
 	float despawnWidth{ 1.f };
 	UPROPERTY(EditAnywhere, Category = "Waypoint")
-	float despathLength{ 1.f };
+	float despawnLength{ 1.f };
+
+	UPROPERTY(EditAnywhere, Category = "Waypoint")
+	float arrivalTolerance{ 1.f };
 
 protected:
 	virtual void OnConstruction(const FTransform& Transform) override;

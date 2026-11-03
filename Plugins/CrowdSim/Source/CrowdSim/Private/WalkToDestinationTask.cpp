@@ -1,5 +1,6 @@
 #include "WalkToDestinationTask.h"
 #include "BaseControllerProcessor.h"
+#include "BaseWaypoint.h"
 #include "CrowdAgentFragment.h"
 #include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
@@ -11,7 +12,6 @@
 #include "MassStateTreeDependency.h"
 #include "MassStateTreeExecutionContext.h"
 #include "MassSignalSubsystem.h"
-#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 bool FWalkToDestinationTask::Link(FStateTreeLinker& Linker) {
 	Linker.LinkExternalData(CrowdHandle);
@@ -40,11 +40,14 @@ void FWalkToDestinationTask::GetDependencies(UE::MassBehavior::FStateTreeDepende
 }
 
 bool FWalkToDestinationTask::IsAtDestination(FStateTreeExecutionContext& Context) const {
-	return Context.GetExternalData(CrowdHandle).IsAtDestination(Context.GetExternalData(TransformHandle).GetTransform().GetLocation());
+	FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	if (!Crowd.TargetWaypoint.IsValid()) return false;
+
+	ABaseWaypoint* TargetWaypoint{ Cast<ABaseWaypoint>(Crowd.TargetWaypoint.Get()) };
+	return TargetWaypoint && (Crowd.bArrivedInCrowd || TargetWaypoint->IsWithin(Context.GetExternalData(TransformHandle).GetTransform().GetLocation(), Crowd.Destination));
 }
 
 bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) const {
-	TRACE_CPUPROFILER_EVENT_SCOPE(Walk_To_Destination_RequestPath);
 	UWorld* World{ Context.GetWorld() };
 	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
 	if (!World || !NavSys) return false;
@@ -96,7 +99,6 @@ EStateTreeRunStatus FWalkToDestinationTask::ArriveInCrowd(FStateTreeExecutionCon
 }
 
 EStateTreeRunStatus FWalkToDestinationTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
-	TRACE_CPUPROFILER_EVENT_SCOPE(Walk_To_Destination_Enter);
 	if (!Context.GetExternalData(CrowdHandle).TargetWaypoint.IsValid()) return EStateTreeRunStatus::Failed;
 	if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
 	if (!RequestPath(Context)) return EStateTreeRunStatus::Failed;
@@ -106,12 +108,13 @@ EStateTreeRunStatus FWalkToDestinationTask::EnterState(FStateTreeExecutionContex
 }
 
 EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Context, const float) const {
-	TRACE_CPUPROFILER_EVENT_SCOPE(Walk_To_Destination_Tick);
 	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
 	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
 
 	// The waypoint was deleted: give up, the state tree claims the step's target again
 	if (!Crowd.TargetWaypoint.IsValid()) return EStateTreeRunStatus::Failed;
+	ABaseWaypoint* TargetWaypoint{ Cast<ABaseWaypoint>(Crowd.TargetWaypoint.Get()) };
+	if (!TargetWaypoint) return EStateTreeRunStatus::Failed;
 
 	// The waypoint moved or the navmesh changed since the path was found: find a new one from here
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
@@ -127,7 +130,7 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// go: arrived. Further away and for a few checks in a row, fail: Retry waits, then it finds a new path
 	if (Context.GetWorld()->GetTimeSeconds() >= Data.NextProgressCheckTime) {
 		switch (DecideProgress(float(FVector::Dist2D(Location, Data.ProgressLocation)),
-			Crowd.IsWithin(Location, FCrowdAgentFragment::CrowdArrivalRadius), Data.StuckChecks)) {
+			Crowd.bArrivedInCrowd || TargetWaypoint->IsWithin(Location, Crowd.Destination, 100.f), Data.StuckChecks)) {
 			case EWalkProgress::ArrivedInCrowd: return ArriveInCrowd(Context);
 			case EWalkProgress::Stuck: return EStateTreeRunStatus::Failed;
 			case EWalkProgress::KeepWalking: break;
@@ -147,6 +150,9 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// End of the path. Pushed off the spot by the crowd but close: arrived. Somewhere else (a partial path towards an
 	// unreachable spot): fail so the state tree waits before trying again
 	if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
-	if (Crowd.IsWithin(Location, FCrowdAgentFragment::CrowdArrivalRadius)) return ArriveInCrowd(Context);
+
+	if(TargetWaypoint->IsWithin(Location, Crowd.Destination)) return ArriveInCrowd(Context);
+
+	//if (Crowd.IsWithin(Location, FCrowdAgentFragment::CrowdArrivalRadius)) return ArriveInCrowd(Context);
 	return EStateTreeRunStatus::Failed;
 }
