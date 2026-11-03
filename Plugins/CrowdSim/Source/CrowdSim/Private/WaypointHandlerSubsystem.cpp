@@ -82,6 +82,7 @@ void UWaypointHandlerSubsystem::Tick(float DeltaTime) {
 
 void UWaypointHandlerSubsystem::OnNavigationGenerationFinished(ANavigationData*) {
 	bNavChanged = true;
+	++navGeneration;
 }
 
 void UWaypointHandlerSubsystem::RefreshAgentsOf(const ABaseWaypoint& waypoint, TArray<FMassEntityHandle>& agents,

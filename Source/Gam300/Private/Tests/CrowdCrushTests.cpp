@@ -13,6 +13,9 @@
 #include "ControllerIndexFragment.h"
 #include "ControllerSequenceFinishedCondition.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdGroundFragment.h"
+#include "CrowdCollisionProcessor.h"
+#include "CrowdGroundProcessor.h"
 #include "CrowdPersonalityProfile.h"
 #include "WalkToDestinationTask.h"
 #include "CrowdAudioSettings.h"
@@ -1314,6 +1317,11 @@ bool FCrowdCrushWaypointMoved::RunTest(const FString& Parameters) {
 		Waypoint->Tick(Settle);
 	};
 
+	// Agents get a random point in the waypoint's despawn area (GetRandomDespawnLocation). No area for now, so destinations
+	// are exact and small moves can be told apart; the area is tested at the end
+	Target->despawnWidth = 0.f;
+	Target->despawnLength = 0.f;
+
 	// Dragged 2 m: nothing changes while it is still moving
 	Target->SetActorLocation(Start + FVector(100, 0, 0));
 	Target->Tick(Settle * 0.5f);
@@ -1353,6 +1361,21 @@ bool FCrowdCrushWaypointMoved::RunTest(const FString& Parameters) {
 	Waypoints->UpdateAgentsOfMovedWaypoints(Entities);
 	TestTrue(TEXT("Finished agent left alone"), CrowdOf(ToTarget).Destination.Equals(Start + FVector(225, 0, 0)));
 
+	// With a despawn area (m), a moved waypoint's agents get a point inside it, around the new position
+	Target->despawnLength = 2.f;
+	Target->despawnWidth = 1.f;
+	Waypoints->AddAgentToWaypoint(Target, ToTarget);
+	bool bAllInArea = true;
+	for (int32 i = 1; i <= 10; ++i) {
+		const FVector Moved = Start + FVector(500 + 100 * i, 0, 0);
+		MoveAndSettle(Target, Moved);
+		Waypoints->UpdateAgentsOfMovedWaypoints(Entities);
+		const FVector Offset = CrowdOf(ToTarget).Destination - Moved;
+		bAllInArea &= FMath::Abs(Offset.X) <= 100. + KINDA_SMALL_NUMBER && FMath::Abs(Offset.Y) <= 50. + KINDA_SMALL_NUMBER
+			&& FMath::IsNearlyZero(Offset.Z);
+	}
+	TestTrue(TEXT("Moved with a despawn area: destination inside the area around the new position"), bAllInArea);
+
 	// Spawners are waypoints too
 	ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Spawner")), FVector(0, 500, 0)));
 	if (!TestNotNull(TEXT("Spawner placed"), Spawner)) return false;
@@ -1379,14 +1402,25 @@ bool FCrowdCrushAgentAtDestination::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("No claimed waypoint: never there (Destination is the last step's)"), IsAtDestination(Crowd, FVector(1000, 0, 0)));
 
 	Crowd.TargetWaypoint = Waypoint;
-	const float Radius = Waypoint->arrivalTolerance;
+	// arrivalTolerance and sameFloorHeight are in m, positions in cm
+	const float Radius = Waypoint->arrivalTolerance * 100.f;
+	const float FloorHeight = Waypoint->sameFloorHeight * 100.f;
 	TestTrue(TEXT("On the spot"), IsAtDestination(Crowd, FVector(1000, 0, 0)));
 
-	// Several agents heading to one waypoint can't all stand on it (they don't overlap): a whole group must count as there
-	TestTrue(TEXT("Pushed a metre aside by the crowd"), IsAtDestination(Crowd, FVector(1000, 100, 0)));
+	// The tolerance is around the agent's own point: a group spreads over the waypoint's despawn area, one point each,
+	// instead of a wide radius around one spot
 	TestTrue(TEXT("On the edge"), IsAtDestination(Crowd, FVector(1000 + Radius, 0, 0)));
 	TestFalse(TEXT("Outside the radius"), IsAtDestination(Crowd, FVector(1000 + Radius + 10, 0, 0)));
+	TestFalse(TEXT("A metre from its point: not there yet"), IsAtDestination(Crowd, FVector(1000, 100, 0)));
+	TestTrue(TEXT("Step up within the floor height"), IsAtDestination(Crowd, FVector(1000, 0, FloorHeight - 10)));
 	TestFalse(TEXT("Floor above"), IsAtDestination(Crowd, FVector(1000, 0, 400)));
+
+	// Stuck near its spot (the crowd there in the way): arrived within crowdArrivalRadius. Not further out, where an
+	// oncoming flow is in the way: that agent would be despawned there (it was 20 m, and agents vanished mid-walk)
+	const float CrowdRadius = Waypoint->crowdArrivalRadius * 100.f;
+	TestTrue(TEXT("Stuck just short of its spot: arrived"), Waypoint->IsWithinCrowdArrival(FVector(1000 + CrowdRadius - 50, 0, 0), Crowd.Destination));
+	TestFalse(TEXT("Stuck 5 m short: not arrived"), Waypoint->IsWithinCrowdArrival(FVector(1500, 0, 0), Crowd.Destination));
+	TestFalse(TEXT("Stuck 15 m short: not arrived"), Waypoint->IsWithinCrowdArrival(FVector(2500, 0, 0), Crowd.Destination));
 
 	// Walk To Destination calls an agent stuck near a crowded waypoint arrived: At Destination must agree
 	Crowd.bArrivedInCrowd = true;
@@ -1421,6 +1455,481 @@ bool FCrowdCrushWalkProgress::RunTest(const FString& Parameters) {
 	Stuck = 0;
 	TestTrue(TEXT("Blocked near the waypoint: arrived"), FWalkToDestinationTask::DecideProgress(Barely, true, Stuck) == EWalkProgress::ArrivedInCrowd);
 	TestTrue(TEXT("Moving near the waypoint: keep walking"), FWalkToDestinationTask::DecideProgress(Walking, true, Stuck) == EWalkProgress::KeepWalking);
+	return true;
+}
+
+// A navmesh at Z = 0 with a hole for an obstacle between X = 0 and HoleEnd (a 10 cm barrier with the 40 cm agent radius
+// cut out on both sides is 90 cm). Project and Raycast behave like the engine's: 2D-nearest point within the extent, and a
+// straight walk that stops where it leaves the navmesh (at its start, when it starts off it)
+namespace CrowdGroundTest {
+	struct FFakeNavmesh {
+		double HoleEnd{ 90. };
+
+		bool IsOn(const FVector& Point) const { return Point.X <= 0. || Point.X >= HoleEnd; }
+
+		bool Project(const FVector& Point, const FVector& Extent, FVector& Out) const {
+			if (FMath::Abs(Point.Z) > Extent.Z) return false;
+			FVector Nearest{ Point.X, Point.Y, 0. };
+			if (!IsOn(Point)) Nearest.X = Point.X < HoleEnd - Point.X ? 0. : HoleEnd;
+			if (FMath::Abs(Nearest.X - Point.X) > Extent.X) return false;
+			Out = Nearest;
+			return true;
+		}
+
+		bool Raycast(const FVector& From, const FVector& To, FVector& Hit) const {
+			if (!IsOn(From)) { Hit = From; return true; }
+			const double Edge{ From.X <= 0. ? 0. : HoleEnd };
+			const bool bCrosses{ From.X <= 0. ? To.X > 0. : To.X < HoleEnd };
+			if (!bCrosses) { Hit = To; return false; }
+			const double T{ (Edge - From.X) / (To.X - From.X) };
+			Hit = From + (To - From) * T;
+			return true;
+		}
+	};
+
+	FCrowdGroundStep Step(const FFakeNavmesh& Navmesh, FCrowdGroundFragment& Ground, const FVector& Location, float DeltaTime = 0.02f) {
+		const auto Project = [&Navmesh](const FVector& P, const FVector& E, FVector& O) { return Navmesh.Project(P, E, O); };
+		const auto Raycast = [&Navmesh](const FVector& F, const FVector& T, FVector& H) { return Navmesh.Raycast(F, T, H); };
+		return StepCrowdGround(Ground, Location, DeltaTime, FCrowdGroundLimits{}, FCrowdGroundQueries{ Project, Raycast });
+	}
+
+	FCrowdGroundFragment GroundAt(const FVector& Location) {
+		FCrowdGroundFragment Ground;
+		Ground.LastGround = Location;
+		Ground.bHasGround = true;
+		return Ground;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushGroundStaysOnNavmesh, "CrowdCrush.Agents.GroundStaysOnNavmesh", CC_TEST_FLAGS)
+bool FCrowdCrushGroundStaysOnNavmesh::RunTest(const FString& Parameters) {
+	using namespace CrowdGroundTest;
+	const FFakeNavmesh Barrier;
+
+	// First contact: found around the engine's height, within GroundSearchHeight
+	FCrowdGroundFragment Fresh;
+	FCrowdGroundStep Result{ Step(Barrier, Fresh, FVector(-100., 0., 200.)) };
+	TestTrue(TEXT("First contact: put on the navmesh"), Result.bMove && Result.Location.Equals(FVector(-100., 0., 0.)));
+	TestTrue(TEXT("First contact: ground known"), Fresh.bHasGround);
+	FCrowdGroundFragment NoGround;
+	TestFalse(TEXT("No navmesh in reach: left alone"), Step(Barrier, NoGround, FVector(-100., 0., 1000.)).bMove);
+
+	// On the navmesh: only the height changes, nothing heads out
+	FCrowdGroundFragment Walking{ GroundAt(FVector(-100., 0., 0.)) };
+	Result = Step(Barrier, Walking, FVector(-90., 5., 30.));
+	TestTrue(TEXT("On the navmesh: height set, X and Y kept"), Result.Location.Equals(FVector(-90., 5., 0.)));
+	TestTrue(TEXT("On the navmesh: no outward direction"), Result.Out.IsZero());
+
+	// Pushed a few cm into the barrier: back to its edge, heading out along +X
+	FCrowdGroundFragment Pushed{ GroundAt(FVector(-5., 0., 0.)) };
+	Result = Step(Barrier, Pushed, FVector(10., 20., 0.));
+	TestTrue(TEXT("Into a wall: back to the nearest edge, sliding along it"), Result.Location.Equals(FVector(0., 20., 0.), 0.2) && Result.Location.X < 0.);
+	TestTrue(TEXT("Into a wall: out along +X"), Result.Out.Equals(FVector(1., 0., 0.)));
+
+	// Pushed past the middle of the barrier's hole: the nearest edge is the far side, so it goes back where it left
+	FCrowdGroundFragment ThroughBarrier{ GroundAt(FVector(-5., 0., 0.)) };
+	Result = Step(Barrier, ThroughBarrier, FVector(50., 0., 0.));
+	TestTrue(TEXT("Past the middle of a thin barrier: stays on its own side"), Result.Location.X <= 0. && Result.Location.X > -6.);
+
+	// A wall placed on a standing agent: its last ground is off the navmesh now, so the nearest edge is the way out
+	const FFakeNavmesh WideWall{ 200. };
+	FCrowdGroundFragment Buried{ GroundAt(FVector(60., 0., 0.)) };
+	Result = Step(WideWall, Buried, FVector(60., 0., 0.));
+	TestTrue(TEXT("Wall placed on the agent: out to the nearest edge, just inside it"), Result.Location.Equals(FVector(0., 0., 0.), 0.2) && Result.Location.X < 0.);
+
+	// Deeper in than MaxPullBack: held where it is until LostGroundTimeout, then its ground is looked for from scratch
+	const FFakeNavmesh HugeBox{ 400. };
+	FCrowdGroundFragment Lost{ GroundAt(FVector(200., 0., 0.)) };
+	Result = Step(HugeBox, Lost, FVector(200., 0., 0.), 0.3f);
+	TestTrue(TEXT("Too far in: held"), Result.bMove && Result.Location.Equals(FVector(200., 0., 0.)));
+	TestTrue(TEXT("Too far in, briefly: ground still known"), Lost.bHasGround);
+	Step(HugeBox, Lost, FVector(200., 0., 0.), 0.3f);
+	TestFalse(TEXT("Too far in for long: ground looked for again"), Lost.bHasGround);
+
+	// The floor moved down more than StepSearchHeight: not found from last frame's height (nor a wall top above it)
+	FCrowdGroundFragment Lowered{ GroundAt(FVector(-100., 0., 100.)) };
+	Result = Step(Barrier, Lowered, FVector(-100., 0., 100.));
+	TestTrue(TEXT("Floor moved down: held at its old height for now"), Result.Location.Equals(FVector(-100., 0., 100.)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushGroundOutwardVelocity, "CrowdCrush.Agents.GroundOutwardVelocity", CC_TEST_FLAGS)
+bool FCrowdCrushGroundOutwardVelocity::RunTest(const FString& Parameters) {
+	FVector IntoWall{ 100., 50., 0. };
+	RemoveOutwardVelocity(IntoWall, FVector(1., 0., 0.));
+	TestTrue(TEXT("Heading into the wall: that part removed, sliding kept"), IntoWall.Equals(FVector(0., 50., 0.)));
+
+	FVector AwayFromWall{ -100., 50., 0. };
+	RemoveOutwardVelocity(AwayFromWall, FVector(1., 0., 0.));
+	TestTrue(TEXT("Heading back in: kept"), AwayFromWall.Equals(FVector(-100., 50., 0.)));
+
+	FVector NotPulledBack{ 100., 50., 0. };
+	RemoveOutwardVelocity(NotPulledBack, FVector::ZeroVector);
+	TestTrue(TEXT("Not pulled back: unchanged"), NotPulledBack.Equals(FVector(100., 50., 0.)));
+	return true;
+}
+
+// The collision solve with walls given directly (the processor fetches them from the navmesh)
+namespace CrowdCollisionTest {
+	FCrowdWall WallFrom(double X0, double Y0, double X1, double Y1) {
+		FCrowdWall Wall;
+		Wall.Start = FVector2D(X0, Y0);
+		Wall.End = FVector2D(X1, Y1);
+		return Wall;
+	}
+
+	// The navmesh edge at X = 0 (floor at X < 0), and a corridor's edges at Y = +-60 (120 cm of navmesh: a 2 m corridor
+	// less the 40 cm agent radius each side)
+	const TArray<FCrowdWall> WallAtZero{ WallFrom(0., -100000., 0., 100000.) };
+	const TArray<FCrowdWall> Corridor{ WallFrom(-100000., 60., 100000., 60.), WallFrom(-100000., -60., 100000., -60.) };
+
+	FCrowdBody BodyAt(double X, double Y, TConstArrayView<FCrowdWall> Walls = {}, float Radius = 25.f) {
+		FCrowdBody Body;
+		Body.Location = FVector(X, Y, 0.);
+		Body.Radius = Radius;
+		Body.Walls = Walls;
+		Body.Previous = Body.Location;
+		return Body;
+	}
+
+	TArray<TPair<int32, int32>> AllPairs(int32 Num) {
+		TArray<TPair<int32, int32>> Pairs;
+		for (int32 i = 0; i < Num; ++i) for (int32 j = i + 1; j < Num; ++j) Pairs.Emplace(i, j);
+		return Pairs;
+	}
+
+	double Solve(TArray<FCrowdBody>& Bodies, int32 Frames = 1) {
+		const TArray<TPair<int32, int32>> Pairs = AllPairs(Bodies.Num());
+		double Deepest = 0.;
+		for (int32 Frame = 0; Frame < Frames; ++Frame) {
+			// Last frame's end is this frame's start (nothing walks here)
+			for (FCrowdBody& Body : Bodies) Body.Previous = Body.Location;
+			Deepest = SolveCrowdCollisions(Bodies, Pairs, MakeCrowdNeighbours(Bodies.Num(), Pairs), FCrowdCollisionLimits{});
+		}
+		return Deepest;
+	}
+
+	double WorstOverlap(const TArray<FCrowdBody>& Bodies) {
+		double Worst = 0.;
+		for (int32 i = 0; i < Bodies.Num(); ++i) for (int32 j = i + 1; j < Bodies.Num(); ++j) {
+			const double Gap = FVector::Dist2D(Bodies[i].Location, Bodies[j].Location) - (Bodies[i].Radius + Bodies[j].Radius);
+			Worst = FMath::Max(Worst, -Gap);
+		}
+		return Worst;
+	}
+
+	bool AllOnFloor(const TArray<FCrowdBody>& Bodies) {
+		for (const FCrowdBody& Body : Bodies) if (Body.Location.X > 0.) return false;
+		return true;
+	}
+
+	bool AllInCorridor(const TArray<FCrowdBody>& Bodies) {
+		for (const FCrowdBody& Body : Bodies) if (FMath::Abs(Body.Location.Y) > 60.) return false;
+		return true;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushMoveInsideWalls, "CrowdCrush.Agents.MoveInsideWalls", CC_TEST_FLAGS)
+bool FCrowdCrushMoveInsideWalls::RunTest(const FString& Parameters) {
+	using namespace CrowdCollisionTest;
+	bool bHit = false;
+
+	FVector End = MoveInsideCrowdWalls(FVector(-50., 0., 7.), FVector(-20., 10., 7.), WallAtZero, bHit);
+	TestTrue(TEXT("Clear of the wall: moved all the way, height kept"), !bHit && End.Equals(FVector(-20., 10., 7.)));
+
+	End = MoveInsideCrowdWalls(FVector(-10., 0., 0.), FVector(20., 30., 0.), WallAtZero, bHit);
+	TestTrue(TEXT("Into the wall: stopped at it"), bHit && End.X <= 0. && End.X > -0.1);
+	TestTrue(TEXT("Into the wall: slid along it for the rest"), FMath::IsNearlyEqual(End.Y, 30., 0.1));
+
+	End = MoveInsideCrowdWalls(FVector(-0.05, 0., 0.), FVector(-30., 0., 0.), WallAtZero, bHit);
+	TestTrue(TEXT("Away from the wall it stands at: free"), !bHit && End.Equals(FVector(-30., 0., 0.)));
+
+	End = MoveInsideCrowdWalls(FVector(0., 0., 0.), FVector(-30., 5., 0.), WallAtZero, bHit);
+	TestTrue(TEXT("Exactly on the wall's line (put there by the navmesh), moving in: free"), !bHit && End.Equals(FVector(-30., 5., 0.)));
+
+	// A corner (walls at X = 0 and Y = 0, floor at X < 0, Y < 0): stopped in it, never through either wall
+	const TArray<FCrowdWall> Corner{ WallFrom(0., -1000., 0., 0.), WallFrom(-1000., 0., 0., 0.) };
+	End = MoveInsideCrowdWalls(FVector(-10., -10., 0.), FVector(30., 40., 0.), Corner, bHit);
+	TestTrue(TEXT("Into a corner: stays in it"), bHit && End.X <= 0. && End.Y <= 0.);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCollisionSolve, "CrowdCrush.Agents.CollisionWallsAndBodies", CC_TEST_FLAGS)
+bool FCrowdCrushCollisionSolve::RunTest(const FString& Parameters) {
+	using namespace CrowdCollisionTest;
+
+	// Open floor: an overlapping pair ends touching, pushed half each
+	TArray<FCrowdBody> Open{ BodyAt(-300., 0.), BodyAt(-280., 0.) };
+	Solve(Open);
+	TestTrue(TEXT("Open floor: apart"), WorstOverlap(Open) <= 0.5);
+	TestTrue(TEXT("Open floor: both moved"), Open[0].Location.X < -300. && Open[1].Location.X > -280.);
+
+	// Against the wall: the agent at the wall stays on the floor, the one pushing it takes the push
+	TArray<FCrowdBody> AtWall{ BodyAt(-5., 0., WallAtZero), BodyAt(-30., 0., WallAtZero) };
+	Solve(AtWall);
+	TestTrue(TEXT("At the wall: nobody pushed into it"), AllOnFloor(AtWall));
+	TestTrue(TEXT("At the wall: apart"), WorstOverlap(AtWall) <= 0.5);
+	TestTrue(TEXT("At the wall: the agent against it is pinned"), AtWall[0].bPinned && !AtWall[1].bPinned);
+
+	// A queue pressed against the wall (5 cm into each other, so the last one has to move back 35 cm, within a frame's
+	// MaxTravelPerFrame): resolved within a few frames (the front one has room to move, so the pushes spread both ways)
+	TArray<FCrowdBody> Queue;
+	for (int32 i = 0; i < 8; ++i) Queue.Add(BodyAt(-5. - i * 45., 0., WallAtZero));
+	Solve(Queue, 3);
+	TestTrue(TEXT("Queue at the wall: nobody pushed into it"), AllOnFloor(Queue));
+	TestTrue(FString::Printf(TEXT("Queue at the wall: apart (worst %.2f cm)"), WorstOverlap(Queue)), WorstOverlap(Queue) <= 0.5);
+
+	// A packed cluster at the wall (room to spread away from it): the wall holds every frame, overlaps go
+	TArray<FCrowdBody> Cluster;
+	for (int32 i = 0; i < 20; ++i) Cluster.Add(BodyAt(-5. - (i % 4) * 20., (i / 4) * 20. - 40., WallAtZero));
+	bool bWallHeld = true;
+	for (int32 Frame = 0; Frame < 30; ++Frame) {
+		Solve(Cluster);
+		bWallHeld &= AllOnFloor(Cluster);
+	}
+	TestTrue(TEXT("Cluster at the wall: nobody pushed into it, every frame"), bWallHeld);
+	TestTrue(FString::Printf(TEXT("Cluster at the wall: apart (worst %.2f cm)"), WorstOverlap(Cluster)), WorstOverlap(Cluster) <= 0.5);
+
+	// Not moved: started outside its walls, or its walls aren't known yet. The other one takes the whole push
+	TArray<FCrowdBody> Stuck{ BodyAt(-100., 0.), BodyAt(-120., 0.) };
+	Stuck[0].bImmovable = true;
+	Solve(Stuck, 3);
+	TestTrue(TEXT("Immovable agent: not moved"), Stuck[0].Location.Equals(FVector(-100., 0., 0.)));
+	TestTrue(TEXT("Immovable agent: the other one moved away"), WorstOverlap(Stuck) <= 0.5);
+
+	// One frame never moves an agent more than MaxTravelPerFrame
+	TArray<FCrowdBody> OnTop{ BodyAt(-500., 0., {}, 200.f), BodyAt(-500.5, 0., {}, 200.f) };
+	Solve(OnTop);
+	const double Limit = FCrowdCollisionLimits{}.MaxTravelPerFrame + 0.01;
+	TestTrue(TEXT("Deep overlap: no agent moved more than MaxTravelPerFrame"),
+		FVector::Dist2D(OnTop[0].Location, FVector(-500., 0., 0.)) <= Limit && FVector::Dist2D(OnTop[1].Location, FVector(-500.5, 0., 0.)) <= Limit);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCollisionCorridor, "CrowdCrush.Agents.CollisionCorridorStream", CC_TEST_FLAGS)
+bool FCrowdCrushCollisionCorridor::RunTest(const FString& Parameters) {
+	using namespace CrowdCollisionTest;
+
+	// A stream walking down a 2 m corridor into a closed exit (a wall across it at X = 25), two abreast. As in the game,
+	// each agent walks with its own velocity, speeding up towards 4 cm a frame (2.4 m/s at 60 fps), and the processor
+	// takes away the part of its velocity heading into a push back
+	TArray<FCrowdWall> ClosedCorridor = Corridor;
+	ClosedCorridor.Add(WallFrom(25., -60., 25., 60.));
+	TArray<FCrowdBody> Stream;
+	TArray<FVector> Velocities;
+	for (int32 i = 0; i < 40; ++i) {
+		Stream.Add(BodyAt(-i * 30., (i % 2) ? 25. : -25., ClosedCorridor));
+		Velocities.Add(FVector(4., 0., 0.));
+	}
+
+	const TArray<TPair<int32, int32>> Pairs = AllPairs(Stream.Num());
+	bool bInCorridor = true;
+	double WorstOnceQueued = 0.;
+	for (int32 Frame = 0; Frame < 300; ++Frame) {
+		for (int32 i = 0; i < Stream.Num(); ++i) {
+			Stream[i].Previous = Stream[i].Location;
+			Velocities[i].X = FMath::Min(Velocities[i].X + 0.5, 4.);
+			Stream[i].Location += Velocities[i];
+			// The engine's movement doesn't stop at walls: the exit stops it (UCrowdGroundProcessor's job in the game)
+			Stream[i].Location.X = FMath::Min(Stream[i].Location.X, 24.9);
+		}
+		SolveCrowdCollisions(Stream, Pairs, MakeCrowdNeighbours(Stream.Num(), Pairs), FCrowdCollisionLimits{});
+		for (int32 i = 0; i < Stream.Num(); ++i) {
+			RespondToCrowdPush(Velocities[i], Stream[i].Pushed);
+		}
+		bInCorridor &= AllInCorridor(Stream);
+		for (const FCrowdBody& Body : Stream) bInCorridor &= Body.Location.X < 25.;
+		WorstOnceQueued = FMath::Max(WorstOnceQueued, WorstOverlap(Stream));
+	}
+	TestTrue(TEXT("Stream: nobody pushed through the corridor walls or the closed exit, every frame"), bInCorridor);
+	TestTrue(FString::Printf(TEXT("Stream: nobody inside anyone, ever (worst %.3f cm)"), WorstOnceQueued), WorstOnceQueued <= 0.001);
+	int32 AtExit = 0;
+	for (const FCrowdBody& Body : Stream) if (Body.Location.X > -100.) ++AtExit;
+	TestTrue(FString::Printf(TEXT("Stream: still walks up to the exit (%d near it)"), AtExit), AtExit >= 4);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCollisionHeadOn, "CrowdCrush.Agents.CollisionHeadOn", CC_TEST_FLAGS)
+bool FCrowdCrushCollisionHeadOn::RunTest(const FString& Parameters) {
+	using namespace CrowdCollisionTest;
+
+	// Two groups walking straight at each other on one line (the hardest case: nothing to lean on): they have to step
+	// round each other and get through, not stop dead. Each walks towards its goal, speeding up to 3 cm a frame, and its
+	// velocity answers pushes as in the processor (RespondToCrowdPush)
+	TArray<FCrowdBody> Walkers;
+	TArray<FVector> Goals, Velocities;
+	for (int32 i = 0; i < 6; ++i) {
+		Walkers.Add(BodyAt(-300. - i * 60., 0.));
+		Goals.Add(FVector(1500., 0., 0.));
+		Walkers.Add(BodyAt(300. + i * 60., 0.));
+		Goals.Add(FVector(-1500., 0., 0.));
+	}
+	Velocities.Init(FVector::ZeroVector, Walkers.Num());
+
+	const TArray<TPair<int32, int32>> Pairs = AllPairs(Walkers.Num());
+	double Worst = 0.;
+	for (int32 Frame = 0; Frame < 600; ++Frame) {
+		for (int32 i = 0; i < Walkers.Num(); ++i) {
+			Walkers[i].Previous = Walkers[i].Location;
+			Velocities[i] = (Velocities[i] + (Goals[i] - Walkers[i].Location).GetSafeNormal2D() * 0.5).GetClampedToMaxSize2D(3.);
+			Walkers[i].Location += Velocities[i];
+		}
+		SolveCrowdCollisions(Walkers, Pairs, MakeCrowdNeighbours(Walkers.Num(), Pairs), FCrowdCollisionLimits{});
+		for (int32 i = 0; i < Walkers.Num(); ++i) RespondToCrowdPush(Velocities[i], Walkers[i].Pushed);
+		Worst = FMath::Max(Worst, WorstOverlap(Walkers));
+	}
+
+	// Through: every walker past where the other group started
+	int32 Through = 0;
+	for (int32 i = 0; i < Walkers.Num(); ++i) {
+		if (Goals[i].X > 0. ? Walkers[i].Location.X > 700. : Walkers[i].Location.X < -700.) ++Through;
+	}
+	TestTrue(FString::Printf(TEXT("Head on: everyone got through (%d of %d)"), Through, Walkers.Num()), Through == Walkers.Num());
+	TestTrue(FString::Printf(TEXT("Head on: nobody inside anyone, ever (worst %.3f cm)"), Worst), Worst <= 0.001);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCollisionGantry, "CrowdCrush.Agents.CollisionGantry", CC_TEST_FLAGS)
+bool FCrowdCrushCollisionGantry::RunTest(const FString& Parameters) {
+	using namespace CrowdCollisionTest;
+
+	// A crowd walking through a gantry: a wall across a 6 m hall at X = 0 with one gap (centres can pass within 45 cm of
+	// its middle: a 1.7 m opening less the 40 cm agent radius each side). Each agent heads for the gap, then on to a goal
+	// beyond it, speeding up to 3 cm a frame, its velocity answering pushes as in the processor. They must stream
+	// through, not clog with nobody going
+	const TArray<FCrowdWall> Gantry{
+		WallFrom(-2000., 300., 0., 300.), WallFrom(-2000., -300., 0., -300.),
+		WallFrom(0., 300., 0., 45.), WallFrom(0., -45., 0., -300.),
+		WallFrom(0., 45., 2000., 45.), WallFrom(0., -45., 2000., -45.) };
+	TArray<FCrowdBody> Crowd;
+	TArray<FVector> Velocities;
+	for (int32 Row = 0; Row < 6; ++Row) for (int32 Column = 0; Column < 8; ++Column) {
+		Crowd.Add(BodyAt(-150. - Row * 60., -210. + Column * 60., Gantry));
+		Velocities.Add(FVector::ZeroVector);
+	}
+	const FVector Gap(0., 0., 0.), Goal(1500., 0., 0.);
+
+	const TArray<TPair<int32, int32>> Pairs = AllPairs(Crowd.Num());
+	double Worst = 0.;
+	int32 FirstThroughFrame = INDEX_NONE;
+	constexpr int32 Frames = 1200;
+	for (int32 Frame = 0; Frame < Frames; ++Frame) {
+		for (int32 i = 0; i < Crowd.Num(); ++i) {
+			Crowd[i].Previous = Crowd[i].Location;
+			const FVector Aim = Crowd[i].Location.X < -20. ? Gap : Goal;
+			Velocities[i] = (Velocities[i] + (Aim - Crowd[i].Location).GetSafeNormal2D() * 0.5).GetClampedToMaxSize2D(3.);
+			// The engine's movement doesn't know the walls (UCrowdGroundProcessor's job in the game): keep it inside them
+			bool bHitWall = false;
+			Crowd[i].Location = MoveInsideCrowdWalls(Crowd[i].Location, Crowd[i].Location + Velocities[i], Gantry, bHitWall);
+		}
+		SolveCrowdCollisions(Crowd, Pairs, MakeCrowdNeighbours(Crowd.Num(), Pairs), FCrowdCollisionLimits{});
+		for (int32 i = 0; i < Crowd.Num(); ++i) RespondToCrowdPush(Velocities[i], Crowd[i].Pushed);
+		Worst = FMath::Max(Worst, WorstOverlap(Crowd));
+		if (FirstThroughFrame == INDEX_NONE) {
+			for (const FCrowdBody& Body : Crowd) if (Body.Location.X > 50.) FirstThroughFrame = Frame;
+		}
+	}
+
+	int32 Through = 0;
+	for (const FCrowdBody& Body : Crowd) if (Body.Location.X > 50.) ++Through;
+	AddInfo(FString::Printf(TEXT("Gantry: %d of %d through in %d frames, the first after %d"), Through, Crowd.Num(), Frames, FirstThroughFrame));
+	TestTrue(FString::Printf(TEXT("Gantry: the crowd streams through (%d of %d in 20 s)"), Through, Crowd.Num()), Through >= Crowd.Num() / 2);
+	TestTrue(FString::Printf(TEXT("Gantry: nobody inside anyone, ever (worst %.3f cm)"), Worst), Worst <= 0.001);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWallsState, "CrowdCrush.Agents.WallsState", CC_TEST_FLAGS)
+bool FCrowdCrushWallsState::RunTest(const FString& Parameters) {
+	const FCrowdCollisionLimits Limits;
+	const float StepHeight = 45.f;
+	auto StateAt = [&](const FCrowdGroundFragment& Ground, const FVector& Location, int32 Generation, bool bBuilding) {
+		return GetCrowdWallsState(Ground, Location, Generation, bBuilding, Limits, StepHeight);
+	};
+	FCrowdGroundFragment Ground;
+	TestTrue(TEXT("Never fetched: missing"), StateAt(Ground, FVector::ZeroVector, 3, false) == ECrowdWallsState::Missing);
+
+	Ground.WallsNavGeneration = 3;
+	Ground.WallsOrigin = FVector::ZeroVector;
+	Ground.WallsRadius = 250.f;
+	TestTrue(TEXT("Near where they were fetched: current"), StateAt(Ground, FVector(100., 0., 0.), 3, false) == ECrowdWallsState::Current);
+	TestTrue(TEXT("Walked near the edge of the circle: missing"), StateAt(Ground, FVector(240., 0., 0.), 3, false) == ECrowdWallsState::Missing);
+	TestTrue(TEXT("Navmesh rebuilt since: out of date, still usable"), StateAt(Ground, FVector(100., 0., 0.), 4, false) == ECrowdWallsState::OutOfDate);
+	TestTrue(TEXT("Navmesh still rebuilding: current for now"), StateAt(Ground, FVector(100., 0., 0.), 4, true) == ECrowdWallsState::Current);
+	TestTrue(TEXT("Another floor: missing"), StateAt(Ground, FVector(0., 0., 300.), 3, false) == ECrowdWallsState::Missing);
+	Ground.WallsRadius = 125.f;
+	TestTrue(TEXT("A smaller fetch (a busy navmesh) runs out sooner"), StateAt(Ground, FVector(110., 0., 0.), 3, false) == ECrowdWallsState::Missing);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCollisionCost, "CrowdCrush.Agents.CollisionCost", CC_TEST_FLAGS)
+bool FCrowdCrushCollisionCost::RunTest(const FString& Parameters) {
+	using namespace CrowdCollisionTest;
+
+	// A crush forming: 2025 agents (bodies 50 cm across, 55 cm apart to start with) in a walled hall all walk to its
+	// middle, as in play (speeding up to 4 cm a frame, losing the velocity heading into a push back). Neighbours as the
+	// processor finds them: every pair that can meet this frame, from a fresh search each frame
+	constexpr int32 Side = 45;
+	constexpr double Low = -300., High = Side * 55. + 300.;
+	const TArray<FCrowdWall> Hall{ WallFrom(Low, Low, High, Low), WallFrom(High, Low, High, High),
+		WallFrom(High, High, Low, High), WallFrom(Low, High, Low, Low) };
+	TArray<FCrowdBody> Crowd;
+	TArray<FVector> Velocities;
+	for (int32 Row = 0; Row < Side; ++Row) for (int32 Column = 0; Column < Side; ++Column) {
+		Crowd.Add(BodyAt(Row * 55., Column * 55., Hall));
+		Velocities.Add(FVector::ZeroVector);
+	}
+	const FVector Middle((Low + High) * 0.5, (Low + High) * 0.5, 0.);
+
+	// Pairs in a coarse grid of cells (what the obstacle grid does in the processor)
+	const FCrowdCollisionLimits Limits;
+	const double Touch = 50. + Limits.NeighbourMargin, Meet = 50. + Limits.MeetMargin();
+	auto FindPairs = [&](TArray<TPair<int32, int32>>& Pairs, TArray<TPair<int32, int32>>& MeetPairs) {
+		Pairs.Reset();
+		MeetPairs.Reset();
+		TMap<FIntPoint, TArray<int32>> Cells;
+		for (int32 i = 0; i < Crowd.Num(); ++i) Cells.FindOrAdd(FIntPoint(FMath::FloorToInt32(Crowd[i].Location.X / Meet), FMath::FloorToInt32(Crowd[i].Location.Y / Meet))).Add(i);
+		for (int32 i = 0; i < Crowd.Num(); ++i) {
+			const FIntPoint Cell(FMath::FloorToInt32(Crowd[i].Location.X / Meet), FMath::FloorToInt32(Crowd[i].Location.Y / Meet));
+			for (int32 X = Cell.X - 1; X <= Cell.X + 1; ++X) for (int32 Y = Cell.Y - 1; Y <= Cell.Y + 1; ++Y) {
+				if (const TArray<int32>* Others = Cells.Find(FIntPoint(X, Y))) for (const int32 j : *Others) {
+					if (j <= i) continue;
+					const double DistanceSquared = FVector::DistSquared2D(Crowd[i].Location, Crowd[j].Location);
+					if (DistanceSquared > Meet * Meet) continue;
+					MeetPairs.Emplace(i, j);
+					if (DistanceSquared <= Touch * Touch) Pairs.Emplace(i, j);
+				}
+			}
+		}
+	};
+
+	TArray<TPair<int32, int32>> Pairs, MeetPairs;
+	bool bInHall = true;
+	double Worst = 0., WorstFrameMs = 0., TotalMs = 0.;
+	constexpr int32 Frames = 240;
+	for (int32 Frame = 0; Frame < Frames; ++Frame) {
+		for (int32 i = 0; i < Crowd.Num(); ++i) {
+			Crowd[i].Previous = Crowd[i].Location;
+			Velocities[i] = (Velocities[i] + (Middle - Crowd[i].Location).GetSafeNormal2D() * 0.5).GetClampedToMaxSize2D(4.);
+			Crowd[i].Location += Velocities[i];
+		}
+		FindPairs(Pairs, MeetPairs);
+		const double StartTime = FPlatformTime::Seconds();
+		SolveCrowdCollisions(Crowd, Pairs, MakeCrowdNeighbours(Crowd.Num(), MeetPairs), FCrowdCollisionLimits{});
+		const double FrameMs = (FPlatformTime::Seconds() - StartTime) * 1000.;
+		WorstFrameMs = FMath::Max(WorstFrameMs, FrameMs);
+		TotalMs += FrameMs;
+		for (int32 i = 0; i < Crowd.Num(); ++i) RespondToCrowdPush(Velocities[i], Crowd[i].Pushed);
+
+		for (const FCrowdBody& Body : Crowd) bInHall &= Body.Location.X > Low && Body.Location.X < High && Body.Location.Y > Low && Body.Location.Y < High;
+		for (const TPair<int32, int32>& Pair : MeetPairs) {
+			const double Gap = FVector::Dist2D(Crowd[Pair.Key].Location, Crowd[Pair.Value].Location) - 50.;
+			Worst = FMath::Max(Worst, -Gap);
+		}
+	}
+	TestTrue(TEXT("Crush: nobody through the walls, every frame"), bInHall);
+	TestTrue(FString::Printf(TEXT("Crush: nobody inside anyone, every frame (worst %.3f cm)"), Worst), Worst <= 0.001);
+	AddInfo(FString::Printf(TEXT("Solve of %d agents forming a crush: %.2f ms a frame on average, %.2f ms the worst frame (no navmesh queries)"),
+		Crowd.Num(), TotalMs / Frames, WorstFrameMs));
 	return true;
 }
 

@@ -130,7 +130,7 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// go: arrived. Further away and for a few checks in a row, fail: Retry waits, then it finds a new path
 	if (Context.GetWorld()->GetTimeSeconds() >= Data.NextProgressCheckTime) {
 		switch (DecideProgress(float(FVector::Dist2D(Location, Data.ProgressLocation)),
-			Crowd.bArrivedInCrowd || TargetWaypoint->IsWithin(Location, Crowd.Destination, 100.f), Data.StuckChecks)) {
+			Crowd.bArrivedInCrowd || TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination), Data.StuckChecks)) {
 			case EWalkProgress::ArrivedInCrowd: return ArriveInCrowd(Context);
 			case EWalkProgress::Stuck: return EStateTreeRunStatus::Failed;
 			case EWalkProgress::KeepWalking: break;
@@ -150,6 +150,6 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// End of the path. Pushed off the spot by the crowd but close: arrived. Somewhere else (a partial path towards an
 	// unreachable spot): fail so the state tree waits before trying again
 	if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
-	if(TargetWaypoint->IsWithin(Location, Crowd.Destination, 100.f)) return ArriveInCrowd(Context);
+	if(TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination)) return ArriveInCrowd(Context);
 	return EStateTreeRunStatus::Failed;
 }

@@ -102,6 +102,10 @@ public:
 	// A walking agent whose path is from an older version asks for a new one (FWalkToDestinationTask)
 	int32 GetNavVersion() const { return navVersion; }
 
+	// Goes up by one every time the navmesh has been rebuilt, unthrottled: UCrowdCollisionProcessor's cached wall edges
+	// (FCrowdGroundFragment::Walls) are only good on the navmesh they were fetched from
+	int32 GetNavGeneration() const { return navGeneration; }
+
 	// Sets the Destination of each queued waypoint's agents to its new position and wakes their StateTrees, whose
 	// FWalkToDestinationTask then finds a path there. Tick calls it; public for the tests. Game thread, outside Mass processing only
 	void UpdateAgentsOfMovedWaypoints(FMassEntityManager& entityManager);
@@ -143,6 +147,8 @@ private:
 	TArray<TWeakObjectPtr<ABaseWaypoint>> movedWaypoints;
 
 	int32 navVersion{};
+
+	int32 navGeneration{};
 
 	// The navmesh was rebuilt since navVersion last went up
 	bool bNavChanged{ false };
