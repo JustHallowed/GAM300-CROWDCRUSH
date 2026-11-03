@@ -9,7 +9,6 @@ struct FCrowdAgentFragment;
 struct FControllerStorageFragment;
 struct FControllerIndexFragment;
 
-
 USTRUCT()
 struct FClaimWaypointInstanceData {
 	GENERATED_BODY()

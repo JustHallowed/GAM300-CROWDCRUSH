@@ -64,29 +64,4 @@ struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment {
 	// none was found. ST_Crowd waits in its Retry state instead
 	UPROPERTY()
 	float PathRetryTimeLeft{};
-
-	// How close sideways to its destination an agent has arrived, in cm. Well over an agent radius: agents can't overlap
-	// (UCrowdCollisionProcessor), so with a tighter radius only one of a group heading to the same waypoint could ever arrive
-	static constexpr float ArrivalRadius{ 150.f };
-
-	// How close in height to its destination an agent has arrived, in cm: closer than a floor above or below
-	static constexpr float SameFloorHeight{ 100.f };
-
-	// An agent that stops making progress this close to its destination (cm, sideways) has arrived: the crowd at the
-	// waypoint is in the way (bArrivedInCrowd, set by Walk To Destination)
-	static constexpr float CrowdArrivalRadius{ 400.f };
-
-	// An agent at Location has reached the waypoint it claimed. False while it has no waypoint, as Destination is then the old one's.
-	// The one arrival test: the At Destination condition and Walk To Destination task must agree, or Walk succeeds where
-	// Arrived can't be entered and the state tree loops
-	bool IsAtDestination(const FVector& Location) const {
-		return TargetWaypoint.IsValid()
-			&& (bArrivedInCrowd || IsWithin(Location, ArrivalRadius));
-	}
-
-	// Within Radius of Destination sideways, and on the same floor
-	bool IsWithin(const FVector& Location, float Radius) const {
-		return FVector::Dist2D(Location, Destination) <= Radius
-			&& FMath::Abs(Location.Z - Destination.Z) <= SameFloorHeight;
-	}
 };

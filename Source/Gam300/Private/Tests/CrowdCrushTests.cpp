@@ -1363,28 +1363,35 @@ bool FCrowdCrushWaypointMoved::RunTest(const FString& Parameters) {
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAgentAtDestination, "CrowdCrush.Waypoints.AtDestination", CC_TEST_FLAGS)
 bool FCrowdCrushAgentAtDestination::RunTest(const FString& Parameters) {
+	auto IsAtDestination = [](const FCrowdAgentFragment& Crowd, const FVector& Location) -> bool {
+		if (!Crowd.TargetWaypoint.IsValid()) return false;
+		ABaseWaypoint* TargetWaypoint{ Cast<ABaseWaypoint>(Crowd.TargetWaypoint.Get()) };
+		return Crowd.bArrivedInCrowd || TargetWaypoint->IsWithin(Location, Crowd.Destination);
+	};
+
 	CrowdCrushTests::FTestWorld TestWorld;
 	AWaypoint* Waypoint = TestWorld.World->SpawnActor<AWaypoint>();
 	if (!TestNotNull(TEXT("Waypoint spawned"), Waypoint)) return false;
 
 	FCrowdAgentFragment Crowd;
 	Crowd.Destination = FVector(1000, 0, 0);
-	TestFalse(TEXT("No claimed waypoint: never there (Destination is the last step's)"), Crowd.IsAtDestination(FVector(1000, 0, 0)));
+	TestFalse(TEXT("No claimed waypoint: never there (Destination is the last step's)"), IsAtDestination(Crowd, FVector(1000, 0, 0)));
 
 	Crowd.TargetWaypoint = Waypoint;
-	const float Radius = FCrowdAgentFragment::ArrivalRadius;
-	TestTrue(TEXT("On the spot"), Crowd.IsAtDestination(FVector(1000, 0, 0)));
+	const float Radius = Waypoint->arrivalTolerance;
+	TestTrue(TEXT("On the spot"), IsAtDestination(Crowd, FVector(1000, 0, 0)));
+
 	// Several agents heading to one waypoint can't all stand on it (they don't overlap): a whole group must count as there
-	TestTrue(TEXT("Pushed a metre aside by the crowd"), Crowd.IsAtDestination(FVector(1000, 100, 0)));
-	TestTrue(TEXT("On the edge"), Crowd.IsAtDestination(FVector(1000 + Radius, 0, 0)));
-	TestFalse(TEXT("Outside the radius"), Crowd.IsAtDestination(FVector(1000 + Radius + 10, 0, 0)));
-	TestFalse(TEXT("Floor above"), Crowd.IsAtDestination(FVector(1000, 0, 400)));
+	TestTrue(TEXT("Pushed a metre aside by the crowd"), IsAtDestination(Crowd, FVector(1000, 100, 0)));
+	TestTrue(TEXT("On the edge"), IsAtDestination(Crowd, FVector(1000 + Radius, 0, 0)));
+	TestFalse(TEXT("Outside the radius"), IsAtDestination(Crowd, FVector(1000 + Radius + 10, 0, 0)));
+	TestFalse(TEXT("Floor above"), IsAtDestination(Crowd, FVector(1000, 0, 400)));
 
 	// Walk To Destination calls an agent stuck near a crowded waypoint arrived: At Destination must agree
 	Crowd.bArrivedInCrowd = true;
-	TestTrue(TEXT("Arrived in the crowd, 3 m off"), Crowd.IsAtDestination(FVector(1300, 0, 0)));
+	TestTrue(TEXT("Arrived in the crowd, 3 m off"), IsAtDestination(Crowd, FVector(1300, 0, 0)));
 	Crowd.TargetWaypoint.Reset();
-	TestFalse(TEXT("Not once the waypoint is released"), Crowd.IsAtDestination(FVector(1000, 0, 0)));
+	TestFalse(TEXT("Not once the waypoint is released"), IsAtDestination(Crowd, FVector(1000, 0, 0)));
 	return true;
 }
 

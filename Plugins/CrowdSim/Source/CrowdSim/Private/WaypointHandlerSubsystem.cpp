@@ -118,7 +118,7 @@ void UWaypointHandlerSubsystem::SignalAgents(const TArray<FMassEntityHandle>& ag
 }
 
 FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypoint) const {
-	const FVector location{ waypoint.GetSettledLocation() };
+	const FVector location{ waypoint.GetRandomDespawnLocation() };
 	const UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) };
 
 	FNavLocation onNavmesh;

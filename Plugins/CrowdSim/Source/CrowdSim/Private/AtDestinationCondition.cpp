@@ -1,5 +1,7 @@
 #include "AtDestinationCondition.h"
 #include "CrowdAgentFragment.h"
+#include "BaseWaypoint.h"
+#include "WaypointHandlerSubsystem.h"
 #include "MassCommonFragments.h"
 #include "MassStateTreeDependency.h"
 #include "StateTreeLinker.h"
@@ -16,5 +18,13 @@ void FAtDestinationCondition::GetDependencies(UE::MassBehavior::FStateTreeDepend
 }
 
 bool FAtDestinationCondition::TestCondition(FStateTreeExecutionContext& Context) const {
-	return Context.GetExternalData(CrowdHandle).IsAtDestination(Context.GetExternalData(TransformHandle).GetTransform().GetLocation());
+	FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	auto& Transform{ Context.GetExternalData(TransformHandle).GetTransform() };
+
+	if (!Crowd.TargetWaypoint.IsValid()) return false;
+	ABaseWaypoint* TargetWaypoint{ Cast<ABaseWaypoint>(Crowd.TargetWaypoint.Get()) };
+	return TargetWaypoint && (Crowd.bArrivedInCrowd || TargetWaypoint->IsWithin(Transform.GetLocation(), Crowd.Destination));
+
+	//return Crowd.TargetWaypoint.IsValid() && (Crowd.bArrivedInCrowd && IsWithin(Transform.GetLocation(), Context.GetInstanceData(*this).SameFloorHeight));
+	//return Context.GetExternalData(CrowdHandle).IsAtDestination(Context.GetExternalData(TransformHandle).GetTransform().GetLocation());
 }
