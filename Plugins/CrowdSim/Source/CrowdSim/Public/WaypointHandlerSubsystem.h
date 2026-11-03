@@ -76,11 +76,16 @@ public:
 
 	void CreateWaypointSet(const UClass* waypointClass, const FString& setName, const TArray<FString>& nameList) {
 		TArray<AActor*>& set{ setStore.FindOrAdd(GetSetKey(waypointClass, setName)) };
+
+		for (AActor* old : set) {
+			if (TArray<FString>* oldList{ waypointSetTracker.Find(old) }) oldList->Remove(setName);
+		}
 		set.Empty(nameList.Num());
 
 		for (const FString& name : nameList) {
 			if (AActor* waypoint{ GetWaypointByName(waypointClass, name) }) {
 				set.Add(waypoint);
+				waypointSetTracker.FindOrAdd(waypoint).Add(setName);
 			}
 		}
 	}
@@ -95,7 +100,8 @@ public:
 		AActor* waypoint{ GetWaypointByName(waypointClass, name) };
 		if (!waypoint) return;
 
-		TArray<AActor*>& set{ setStore.FindOrAdd(GetSetKey(waypointClass, setName)) };
+		setStore.FindOrAdd(GetSetKey(waypointClass, setName)).AddUnique(waypoint);
+		waypointSetTracker.FindOrAdd(waypoint).AddUnique(setName);
 	}
 
 	template <typename WaypointType>
@@ -110,6 +116,9 @@ public:
 
 		if (!set) return;
 		set->Remove(waypoint);
+		
+		TArray<FString>* setList{ waypointSetTracker.Find(waypoint) };
+		if (setList) setList->Remove(setName);
 	}
 
 	template <typename WaypointType>
@@ -119,6 +128,14 @@ public:
 
 	// Deletes the whole set. Does not remove the waypoints.
 	void RemoveSet(const UClass* waypointClass, const FString& setName) {
+		TArray<AActor*>* set{ setStore.Find(GetSetKey(waypointClass, setName)) };
+		if (!set) return;
+
+		for (AActor* waypoint : *set) {
+			TArray<FString>* setList{ waypointSetTracker.Find(waypoint) };
+			if (setList) setList->Remove(setName);
+		}
+
 		setStore.Remove(GetSetKey(waypointClass, setName));
 	}
 
@@ -161,6 +178,9 @@ private:
 
 	//   set name        pointer
 	TMap<FString, TArray<AActor*>> setStore;
+
+	//   pointer         set list
+	TMap<AActor*, TArray<FString>> waypointSetTracker;
 
 	// Wakes the StateTrees of these agents so their running tasks look at what changed: all now, or each at a random time
 	// within spreadSeconds

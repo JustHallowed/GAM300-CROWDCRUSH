@@ -150,6 +150,20 @@ FString UWaypointHandlerSubsystem::RegisterWaypoint(const UClass* waypointClass,
 }
 
 void UWaypointHandlerSubsystem::DeregisterWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& name) {
+
+	TArray<FString>* setList{waypointSetTracker.Find(waypoint)};
+	if (setList){
+		for (const FString& setName : *setList) {
+			// Cannot call removewaypointfromset here as it will invalidate the setList
+			TArray<AActor*>* waypointList{ setStore.Find(GetSetKey(waypointClass, setName)) };
+			if (!waypointList) continue;
+
+			waypointList->Remove(waypoint);
+		}
+		waypointSetTracker.Remove(waypoint);
+	}
+
+
 	TMap<FString, AActor*>* map{ waypointStore.Find(GetTypeKey(waypointClass)) };
 	AActor** registered{ map ? map->Find(name) : nullptr };
 	if (registered && *registered == waypoint) {
