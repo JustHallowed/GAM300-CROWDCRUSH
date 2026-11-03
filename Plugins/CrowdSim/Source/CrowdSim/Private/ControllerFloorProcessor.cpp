@@ -71,7 +71,7 @@ void UControllerFloorProcessor::RegisterStationaryAgents(FMassEntityManager& ent
 					// Where it settled, not where it is mid-drag: MovedWaypoint updates the agents once it's let go
 					// (Only ABaseWaypoints register, so every target is one)
 					const ABaseWaypoint* targetWaypoint{ CastChecked<ABaseWaypoint>(destination) };
-					crowdFragments[i].Destination = targetWaypoint->GetSettledLocation();	//Target location, use for path and arrival check
+					crowdFragments[i].Destination = targetWaypoint->GetRandomDespawnLocation();	//Target location, use for path and arrival check
 				} 
 			}
 		}
