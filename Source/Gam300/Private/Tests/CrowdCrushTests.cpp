@@ -11,7 +11,10 @@
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
 #include "ControllerIndexFragment.h"
+#include "ControllerSequenceFinishedCondition.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdPersonalityProfile.h"
+#include "WalkToDestinationTask.h"
 #include "CrowdAudioSettings.h"
 #include "CrowdAudioSpace.h"
 #include "CrowdAudioVoices.h"
@@ -1294,8 +1297,6 @@ bool FCrowdCrushWaypointMoved::RunTest(const FString& Parameters) {
 		FCrowdAgentFragment& Crowd = Entities.GetFragmentDataChecked<FCrowdAgentFragment>(Agent);
 		Crowd.TargetWaypoint = Waypoint;
 		Crowd.Destination = Waypoint->GetSettledLocation();
-		Crowd.bMovingToWaypoint = true;
-		Crowd.PathRetryTimeLeft = 0.3f;	// As if waiting after a failed path request
 		Entities.GetFragmentDataChecked<FMassMoveTargetFragment>(Agent).CreateNewAction(EMassMovementAction::Move, *World);
 		Waypoints->AddAgentToWaypoint(Waypoint, Agent);
 		return Agent;
@@ -1325,14 +1326,20 @@ bool FCrowdCrushWaypointMoved::RunTest(const FString& Parameters) {
 	Target->Tick(Settle);
 	TestTrue(TEXT("Settled at the new position"), Target->GetSettledLocation().Equals(Start + FVector(200, 0, 0)));
 	Waypoints->UpdateAgentsOfMovedWaypoints(Entities);
+	// (No navmesh in the test world, so the destination is the settled location itself.) FWalkToDestinationTask finds the new
+	// path when the signal ticks the agent's StateTree; until then it keeps walking
 	TestTrue(TEXT("Agent sent to the new position"), CrowdOf(ToTarget).Destination.Equals(Start + FVector(200, 0, 0)));
-	TestEqual(TEXT("Asks for a path straight away"), CrowdOf(ToTarget).PathRetryTimeLeft, 0.f);
-	TestFalse(TEXT("No longer on its old path"), CrowdOf(ToTarget).bMovingToWaypoint);
-	const FMassMoveTargetFragment& Move = Entities.GetFragmentDataChecked<FMassMoveTargetFragment>(ToTarget);
-	TestTrue(TEXT("Stands, waiting for a new path"), Move.GetCurrentAction() == EMassMovementAction::Stand && Move.DistanceToGoal == 0.f);
 	TestTrue(TEXT("Keeps its target (doesn't pick another)"), CrowdOf(ToTarget).TargetWaypoint.Get() == Target);
-	TestTrue(TEXT("Agents of other waypoints untouched"),
-		CrowdOf(ToOther).bMovingToWaypoint && CrowdOf(ToOther).Destination.Equals(Other->GetSettledLocation()));
+	TestTrue(TEXT("Agents of other waypoints untouched"), CrowdOf(ToOther).Destination.Equals(Other->GetSettledLocation()));
+
+	// An agent that was destroyed without releasing the waypoint is dropped from it, not updated
+	const FMassEntityHandle Destroyed = SpawnAgentTo(Target);
+	Entities.DestroyEntity(Destroyed);
+	TestEqual(TEXT("Destroyed agent still listed until the next refresh"), Waypoints->GetNumAgentsOf(Target), 2);
+	MoveAndSettle(Target, Start + FVector(210, 0, 0));
+	Waypoints->UpdateAgentsOfMovedWaypoints(Entities);
+	TestTrue(TEXT("Live agent still updated"), CrowdOf(ToTarget).Destination.Equals(Start + FVector(210, 0, 0)));
+	TestEqual(TEXT("Destroyed agent dropped"), Waypoints->GetNumAgentsOf(Target), 1);
 
 	// A small move counts too, or agents would end up 25 cm off
 	MoveAndSettle(Target, Start + FVector(225, 0, 0));
@@ -1351,6 +1358,100 @@ bool FCrowdCrushWaypointMoved::RunTest(const FString& Parameters) {
 	const FVector SpawnerMoved = Spawner->GetActorLocation() + FVector(0, 300, 0);
 	MoveAndSettle(Spawner, SpawnerMoved);
 	TestTrue(TEXT("Spawner settles at its new position"), Spawner->GetSettledLocation().Equals(SpawnerMoved));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAgentAtDestination, "CrowdCrush.Waypoints.AtDestination", CC_TEST_FLAGS)
+bool FCrowdCrushAgentAtDestination::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	AWaypoint* Waypoint = TestWorld.World->SpawnActor<AWaypoint>();
+	if (!TestNotNull(TEXT("Waypoint spawned"), Waypoint)) return false;
+
+	FCrowdAgentFragment Crowd;
+	Crowd.Destination = FVector(1000, 0, 0);
+	TestFalse(TEXT("No claimed waypoint: never there (Destination is the last step's)"), Crowd.IsAtDestination(FVector(1000, 0, 0)));
+
+	Crowd.TargetWaypoint = Waypoint;
+	const float Radius = FCrowdAgentFragment::ArrivalRadius;
+	TestTrue(TEXT("On the spot"), Crowd.IsAtDestination(FVector(1000, 0, 0)));
+	// Several agents heading to one waypoint can't all stand on it (they don't overlap): a whole group must count as there
+	TestTrue(TEXT("Pushed a metre aside by the crowd"), Crowd.IsAtDestination(FVector(1000, 100, 0)));
+	TestTrue(TEXT("On the edge"), Crowd.IsAtDestination(FVector(1000 + Radius, 0, 0)));
+	TestFalse(TEXT("Outside the radius"), Crowd.IsAtDestination(FVector(1000 + Radius + 10, 0, 0)));
+	TestFalse(TEXT("Floor above"), Crowd.IsAtDestination(FVector(1000, 0, 400)));
+
+	// Walk To Destination calls an agent stuck near a crowded waypoint arrived: At Destination must agree
+	Crowd.bArrivedInCrowd = true;
+	TestTrue(TEXT("Arrived in the crowd, 3 m off"), Crowd.IsAtDestination(FVector(1300, 0, 0)));
+	Crowd.TargetWaypoint.Reset();
+	TestFalse(TEXT("Not once the waypoint is released"), Crowd.IsAtDestination(FVector(1000, 0, 0)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWalkProgress, "CrowdCrush.Waypoints.WalkProgress", CC_TEST_FLAGS)
+bool FCrowdCrushWalkProgress::RunTest(const FString& Parameters) {
+	const float Barely = FWalkToDestinationTask::MinProgress - 1.f;
+	const float Walking = FWalkToDestinationTask::MinProgress + 1.f;
+	int32 Stuck = 0;
+
+	TestTrue(TEXT("Moving: keep walking"), FWalkToDestinationTask::DecideProgress(Walking, false, Stuck) == EWalkProgress::KeepWalking);
+	TestEqual(TEXT("No stuck checks while moving"), Stuck, 0);
+
+	// Slow dense flow far from the waypoint: one or two slow seconds aren't stuck
+	for (int32 i = 1; i < FWalkToDestinationTask::StuckChecksNeeded; ++i) {
+		TestTrue(TEXT("Barely moving, not for long yet"), FWalkToDestinationTask::DecideProgress(Barely, false, Stuck) == EWalkProgress::KeepWalking);
+	}
+	TestTrue(TEXT("Barely moving for several checks: stuck"), FWalkToDestinationTask::DecideProgress(Barely, false, Stuck) == EWalkProgress::Stuck);
+
+	// Progress in between starts the count again
+	Stuck = 0;
+	FWalkToDestinationTask::DecideProgress(Barely, false, Stuck);
+	FWalkToDestinationTask::DecideProgress(Walking, false, Stuck);
+	TestEqual(TEXT("Moving resets the count"), Stuck, 0);
+
+	// Near the waypoint, blocked by the crowd there: arrived straight away
+	Stuck = 0;
+	TestTrue(TEXT("Blocked near the waypoint: arrived"), FWalkToDestinationTask::DecideProgress(Barely, true, Stuck) == EWalkProgress::ArrivedInCrowd);
+	TestTrue(TEXT("Moving near the waypoint: keep walking"), FWalkToDestinationTask::DecideProgress(Walking, true, Stuck) == EWalkProgress::KeepWalking);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushPersonalityRoll, "CrowdCrush.Personality.Roll", CC_TEST_FLAGS)
+bool FCrowdCrushPersonalityRoll::RunTest(const FString& Parameters) {
+	UCrowdPersonalityProfile* Profile = NewObject<UCrowdPersonalityProfile>(GetTransientPackage(), TEXT("PP_Tester"));
+	Profile->WalkSpeed = FFloatInterval(0.8f, 1.0f);
+	Profile->PersonalSpace = FFloatInterval(0.4f, 0.5f);
+	Profile->Curiosity = FCrowdFloatRange(0.9f, 1.f);
+
+	for (int32 i{}; i < 20; ++i) {
+		const FCrowdPersonality Rolled = Profile->Roll();
+		// Stats are rolled in m and stored in cm, the units the movement and collision code use
+		TestTrue(TEXT("Walk speed in range, cm/s"), Rolled.WalkSpeed >= 80.f && Rolled.WalkSpeed <= 100.f);
+		TestTrue(TEXT("Personal space in range, cm"), Rolled.PersonalSpace >= 40.f && Rolled.PersonalSpace <= 50.f);
+		TestTrue(TEXT("Trait in range"), Rolled.Curiosity >= 0.9f && Rolled.Curiosity <= 1.f);
+	}
+	TestEqual(TEXT("Neutral personality sets no stats"), FCrowdPersonality{}.WalkSpeed, 0.f);
+	TestEqual(TEXT("Display name from the asset name"), Profile->GetDisplayName(), FString(TEXT("Tester")));
+	Profile->DisplayName = TEXT("Test passenger");
+	TestEqual(TEXT("Display name when set"), Profile->GetDisplayName(), FString(TEXT("Test passenger")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushStepsFinished, "CrowdCrush.Waypoints.StepsFinished", CC_TEST_FLAGS)
+bool FCrowdCrushStepsFinished::RunTest(const FString& Parameters) {
+	FControllerEntry Walk;
+	Walk.Fragment.InitializeAs<FControllerFloorFragment>();
+	FControllerEntry End;
+	End.Fragment.InitializeAs<FControllerEndFragment>();
+
+	// What a spawner makes: walk, walk, End. An agent at the End step despawns (before this, no state matched it and it stood forever)
+	const TArray<FControllerEntry> Steps{ Walk, Walk, End };
+	TestFalse(TEXT("First walk"), IsControllerSequenceFinished(Steps, 0));
+	TestFalse(TEXT("Second walk"), IsControllerSequenceFinished(Steps, 1));
+	TestTrue(TEXT("At End"), IsControllerSequenceFinished(Steps, 2));
+	TestTrue(TEXT("Past the last step"), IsControllerSequenceFinished(Steps, 3));
+	TestTrue(TEXT("List without End, past its last step"), IsControllerSequenceFinished(TArray<FControllerEntry>{ Walk }, 1));
+	TestTrue(TEXT("Empty list"), IsControllerSequenceFinished(TArray<FControllerEntry>{}, 0));
 	return true;
 }
 

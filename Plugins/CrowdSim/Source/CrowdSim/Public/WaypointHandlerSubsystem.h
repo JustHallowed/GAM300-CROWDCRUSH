@@ -10,19 +10,26 @@
 #include "WaypointHandlerSubsystem.generated.h"
 
 class ABaseWaypoint;
+class ANavigationData;
 struct FControllerEntry;
 struct FMassEntityManager;
 
 /**
- * 
+ * Waypoints by name, the agents heading to each one, and what makes walking agents follow changes:
+ * moved waypoints (MovedWaypoint) and navmesh rebuilds (GetNavVersion), both picked up by FWalkToDestinationTask.
+ * Ticks on the game thread between the PostPhysics and PostUpdateWork tick groups, outside Mass processing, so it can
+ * write agents' fragments. Doesn't tick while paused: changes made then apply on Play.
  */
 UCLASS()
-class CROWDSIM_API UWaypointHandlerSubsystem : public UWorldSubsystem
+class CROWDSIM_API UWaypointHandlerSubsystem : public UTickableWorldSubsystem
 {
 	GENERATED_BODY()
 public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
 
 	static FString GetTypeKey(const UClass* waypointClass) {
 		return waypointClass ? waypointClass->GetPathName() : FString();	// A step with no class set finds nothing
@@ -84,15 +91,27 @@ public:
 	}
 
 	// Called by a waypoint that was moved and has stopped (ABaseWaypoint::GetSettledLocation). Only queues it: its agents
-	// are changed in UpdateAgentsOfMovedWaypoints, as changing them now could clash with Mass running on other threads
+	// are changed in Tick, as changing them now could clash with Mass running on other threads
 	void MovedWaypoint(ABaseWaypoint* waypoint);
 
-	// Sends the agents heading to each queued waypoint to its new position; they stop and ask for a new path.
-	// Call only from a game-thread Mass processor (UControllerFloorProcessor)
+	// Where agents walking to the waypoint aim for: its settled location moved onto the navmesh near it, or the settled
+	// location itself if there's no navmesh near it (the path request then fails and the agent tries again later)
+	FVector GetWalkDestination(const ABaseWaypoint& waypoint) const;
+
+	// Goes up by one after the navmesh has been rebuilt (a wall placed, moved or removed), at most every NavChangeInterval.
+	// A walking agent whose path is from an older version asks for a new one (FWalkToDestinationTask)
+	int32 GetNavVersion() const { return navVersion; }
+
+	// Sets the Destination of each queued waypoint's agents to its new position and wakes their StateTrees, whose
+	// FWalkToDestinationTask then finds a path there. Tick calls it; public for the tests. Game thread, outside Mass processing only
 	void UpdateAgentsOfMovedWaypoints(FMassEntityManager& entityManager);
 
 	void AddAgentToWaypoint(AActor* waypoint, FMassEntityHandle agent);
 	void RemoveAgentFromWaypoint(AActor* waypoint, FMassEntityHandle agent);
+
+	// How many agents are listed as heading to the waypoint (dead ones included until the next refresh drops them)
+	int32 GetNumAgentsOf(const AActor* waypoint) const;
+
 	AActor* ChooseRandomWaypoint(const FControllerEntry& controllerEntry) const;
 
 private:
@@ -106,8 +125,30 @@ private:
 	//   set name        pointer
 	TMap<FString, TArray<AActor*>> setStore;
 
+	// Wakes the StateTrees of these agents so their running tasks look at what changed: all now, or each at a random time
+	// within spreadSeconds
+	void SignalAgents(const TArray<FMassEntityHandle>& agents, float spreadSeconds = 0.f) const;
+
+	// Sets the Destination of the waypoint's living agents to where it is now (on the navmesh), drops the handles of
+	// destroyed ones from agents, and adds the living ones to outAlive
+	void RefreshAgentsOf(const ABaseWaypoint& waypoint, TArray<FMassEntityHandle>& agents, FMassEntityManager& entityManager,
+		TArray<FMassEntityHandle>& outAlive) const;
+
+	UFUNCTION()
+	void OnNavigationGenerationFinished(ANavigationData* navData);
+
 	TMap<AActor*, TArray<FMassEntityHandle>> agentStore;
 
 	// Waypoints moved since the last UpdateAgentsOfMovedWaypoints
 	TArray<TWeakObjectPtr<ABaseWaypoint>> movedWaypoints;
+
+	int32 navVersion{};
+
+	// The navmesh was rebuilt since navVersion last went up
+	bool bNavChanged{ false };
+
+	// Seconds until navVersion may go up again. Dragging a wall rebuilds the navmesh many times a second, and each
+	// version makes every walking agent find a new path
+	float navChangeCooldown{};
+	static constexpr float NavChangeInterval{ 0.5f };
 };

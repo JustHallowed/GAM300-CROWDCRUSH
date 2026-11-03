@@ -12,6 +12,7 @@
 #include "SpawnerWaypoint.generated.h"
 
 class UStaticMeshComponent;
+class UCrowdPersonalityProfile;
 
 UENUM()
 enum class EControllerNameMode : uint8
@@ -81,6 +82,9 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "EntityConfig")
 	TObjectPtr<UMassEntityConfigAsset> entityConfig;
+
+	UPROPERTY(EditAnywhere, Category = "EntityConfig")
+	TObjectPtr<UCrowdPersonalityProfile> personality;
 
 	/** The steps every agent goes through in order. Copied into each batch when it spawns: edits apply to agents spawned after them. */
 	UPROPERTY(EditAnywhere, Category = "EntityConfig")

@@ -32,8 +32,21 @@ public:
 	//When it settles somewhere new, Tick calls UWaypointHandlerSubsystem::MovedWaypoint so agents heading here follow
 	const FVector& GetSettledLocation() const { return settledLocation; }
 
+	// Get a random location within it's despawn radius
+	FVector GetRandomDespawnLocation() const {
+		float halfWid = despawnWidth * 50.f; 
+		float halfLen = despathLength * 50.f;
+		return settledLocation + FVector{FMath::RandRange(-halfLen,halfLen), FMath::RandRange(-halfWid, halfWid), 0};
+	}
+
 	//Seconds it must stand still after a move before agents are sent to the new position
 	static constexpr float SettleTime{ 0.2f };
+
+	// The despawn area in which agents will use as their target. Unit in meters
+	UPROPERTY(EditAnywhere, Category = "Waypoint")
+	float despawnWidth{ 1.f };
+	UPROPERTY(EditAnywhere, Category = "Waypoint")
+	float despathLength{ 1.f };
 
 protected:
 	virtual void OnConstruction(const FTransform& Transform) override;

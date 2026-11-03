@@ -543,6 +543,17 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 			ImGui::Separator();
 			ImGui::MenuItem("ImGui demo", nullptr, &bShowDemoWindow);
 			ImGui::MenuItem("Crowd audio reverb", nullptr, &bShowCrowdAudioWindow);
+			// The agent debug view is a console variable of CrowdSim's UCrowdAgentDebugProcessor (no header needed)
+			if (IConsoleVariable* AgentDebug{ IConsoleManager::Get().FindConsoleVariable(TEXT("crowd.debug.agents")) }) {
+				if (ImGui::BeginMenu("Agent debug")) {
+					const int32 Mode{ AgentDebug->GetInt() };
+					if (ImGui::MenuItem("Off", nullptr, Mode == 0)) AgentDebug->Set(0, ECVF_SetByConsole);
+					if (ImGui::MenuItem("Personality rings", nullptr, Mode == 1)) AgentDebug->Set(1, ECVF_SetByConsole);
+					if (ImGui::MenuItem("Rings + labels", nullptr, Mode == 2)) AgentDebug->Set(2, ECVF_SetByConsole);
+					ImGui::SetItemTooltip("Labels show personality, current state (Walk, Linger, Retry, ...) and speed for agents near the camera");
+					ImGui::EndMenu();
+				}
+			}
 #endif
 			ImGui::Separator();
 			if (ImGui::MenuItem("Reset Layout")) {

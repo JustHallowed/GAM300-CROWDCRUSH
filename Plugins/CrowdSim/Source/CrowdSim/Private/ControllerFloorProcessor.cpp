@@ -28,6 +28,9 @@ void UControllerFloorProcessor::ConfigureQueries(const TSharedRef<FMassEntityMan
 }
 
 void UControllerFloorProcessor::Execute(FMassEntityManager& entityManager, FMassExecutionContext& context) {
+	// Replaced by ST_Crowd (Claim Waypoint, Walk To Destination, ...). Moved waypoints and navmesh rebuilds are handled by
+	// UWaypointHandlerSubsystem::Tick: don't re-enable this without removing that, or both drive the same agents
+	return; /*
 	UWorld* world{ context.GetWorld() };
 	UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(world) };
 	if (!world || !navSys) return;
@@ -39,7 +42,7 @@ void UControllerFloorProcessor::Execute(FMassEntityManager& entityManager, FMass
 
 	RegisterStationaryAgents(entityManager, context, world, navSys);
 	UpdateAllAgents(entityManager, context, world, navSys);
-	DeregisterFinishedAgents(entityManager, context, world, navSys);
+	DeregisterFinishedAgents(entityManager, context, world, navSys); */
 }
 
 void UControllerFloorProcessor::RegisterStationaryAgents(FMassEntityManager& entityManager, FMassExecutionContext& context, UWorld* world, UNavigationSystemV1* navSys) {
@@ -68,7 +71,7 @@ void UControllerFloorProcessor::RegisterStationaryAgents(FMassEntityManager& ent
 					// Where it settled, not where it is mid-drag: MovedWaypoint updates the agents once it's let go
 					// (Only ABaseWaypoints register, so every target is one)
 					const ABaseWaypoint* targetWaypoint{ CastChecked<ABaseWaypoint>(destination) };
-					crowdFragments[i].Destination = targetWaypoint->GetSettledLocation();	//Target location, use for path and arrival check
+					crowdFragments[i].Destination = targetWaypoint->GetRandomDespawnLocation();	//Target location, use for path and arrival check
 				} 
 			}
 		}

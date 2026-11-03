@@ -21,22 +21,34 @@ void UCrowdCollisionProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 }
 
 void UCrowdCollisionProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) {
-	EntityQuery.ForEachEntityChunk(ExecutionContext, [this, &EntityManager](FMassExecutionContext& ChunkContext) {
+	// Neighbours are searched with last frame's largest radius; this frame's is measured as agents are visited
+	const float SearchRadius{ LargestBodyRadius };
+	LargestBodyRadius = 0.f;
+
+	EntityQuery.ForEachEntityChunk(ExecutionContext, [this, &EntityManager, SearchRadius](FMassExecutionContext& ChunkContext) {
 			const FNavigationObstacleHashGrid2D& Grid{ ChunkContext.GetSubsystemChecked<UMassNavigationSubsystem>().GetObstacleGrid() };
 
-			// Live PersonalSpace setting, m to cm. Every agent has the same body size.
+			// Live PersonalSpace setting, m to cm: the body radius of agents whose personality doesn't set one
 			const UCrowdSettingsSubsystem* SettingsSubsystem{ ChunkContext.GetSubsystem<UCrowdSettingsSubsystem>() };
-			const float BodyRadius{ (SettingsSubsystem ? SettingsSubsystem->GetSettings() : FCrowdSettings()).PersonalSpace * 100.f };
+			const float DefaultBodyRadius{ (SettingsSubsystem ? SettingsSubsystem->GetSettings() : FCrowdSettings()).PersonalSpace * 100.f };
+			const auto RadiusOf = [DefaultBodyRadius](const FCrowdAgentFragment& Crowd) {
+				return Crowd.Personality.GetPersonalSpace(DefaultBodyRadius);
+			};
+			// Largest radius a neighbour can have, so the grid query finds every agent that can touch this one
+			const float MaxBodyRadius{ FMath::Max(DefaultBodyRadius, SearchRadius) };
 			const auto Transforms{ ChunkContext.GetMutableFragmentView<FTransformFragment>() };
+			const auto Crowds{ ChunkContext.GetFragmentView<FCrowdAgentFragment>() };
 
 			TArray<FMassNavigationObstacleItem, TInlineAllocator<32>> Neighbours;
 
 			for (int32 i{}; i < ChunkContext.GetNumEntities(); ++i) {
 				const FMassEntityHandle Entity{ ChunkContext.GetEntity(i) };
 				FTransform& Transform{ Transforms[i].GetMutableTransform() };
-				// Two agents touch at two body radii apart
+				const float BodyRadius{ RadiusOf(Crowds[i]) };
+				LargestBodyRadius = FMath::Max(LargestBodyRadius, BodyRadius);
+				// Two agents touch at the sum of their body radii
 				const FVector Location{ Transform.GetLocation() };
-				const FVector QueryExtent{ 2.f * BodyRadius, 2.f * BodyRadius, 0.f };
+				const FVector QueryExtent{ BodyRadius + MaxBodyRadius, BodyRadius + MaxBodyRadius, 0.f };
 				Neighbours.Reset();
 				Grid.Query(FBox(Location - QueryExtent, Location + QueryExtent), Neighbours);
 
@@ -46,6 +58,8 @@ void UCrowdCollisionProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 
 					FTransformFragment* OtherTransform{ EntityManager.GetFragmentDataPtr<FTransformFragment>(Item.Entity) };
 					if (!OtherTransform) continue;
+					const FCrowdAgentFragment* OtherCrowd{ EntityManager.GetFragmentDataPtr<FCrowdAgentFragment>(Item.Entity) };
+					const float OtherRadius{ OtherCrowd ? RadiusOf(*OtherCrowd) : DefaultBodyRadius };
 
 					const FVector MyLocation{ Transform.GetLocation() };
 					const FVector OtherLocation{ OtherTransform->GetTransform().GetLocation() };
@@ -53,7 +67,7 @@ void UCrowdCollisionProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 
 					FVector Apart{ MyLocation - OtherLocation };
 					Apart.Z = 0.;
-					const double MinDistance{ 2.0 * BodyRadius };
+					const double MinDistance{ double(BodyRadius) + OtherRadius };
 					const double DistanceSquared{ Apart.SizeSquared() };
 					if (DistanceSquared >= FMath::Square(MinDistance)) continue;
 

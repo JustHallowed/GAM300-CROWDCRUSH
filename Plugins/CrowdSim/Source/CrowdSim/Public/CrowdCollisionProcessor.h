@@ -14,7 +14,8 @@
  * pass through each other. This step guarantees they don't, the same way position-based crowd simulations do.
  *
  * Neighbours come from the obstacle grid the avoidance processors already maintain (UMassNavigationSubsystem).
- * Body size is the live PersonalSpace setting (UCrowdSettingsSubsystem).
+ * Body size is the agent's rolled personal space (FCrowdPersonality::PersonalSpace, from its personality profile), or
+ * the live PersonalSpace setting (UCrowdSettingsSubsystem) for agents without one; two agents stay the sum of theirs apart.
  */
 UCLASS()
 class CROWDSIM_API UCrowdCollisionProcessor : public UMassProcessor {
@@ -36,5 +37,10 @@ protected:
 	float MaxHeightDifference = 100.f;
 
 private:
+	// Largest body radius (cm) any agent had last frame: how far to look for neighbours that can touch an agent. One frame
+	// stale, so on the frame an agent bigger than any before appears, its overlaps may be found a frame late.
+	// The real largest, not the most a profile allows (1 m), which would make every query several times bigger
+	float LargestBodyRadius{ 0.f };
+
 	FMassEntityQuery EntityQuery;
 };
