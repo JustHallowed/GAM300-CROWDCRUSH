@@ -150,9 +150,6 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// End of the path. Pushed off the spot by the crowd but close: arrived. Somewhere else (a partial path towards an
 	// unreachable spot): fail so the state tree waits before trying again
 	if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
-
-	if(TargetWaypoint->IsWithin(Location, Crowd.Destination)) return ArriveInCrowd(Context);
-
-	//if (Crowd.IsWithin(Location, FCrowdAgentFragment::CrowdArrivalRadius)) return ArriveInCrowd(Context);
+	if(TargetWaypoint->IsWithin(Location, Crowd.Destination, 100.f)) return ArriveInCrowd(Context);
 	return EStateTreeRunStatus::Failed;
 }
