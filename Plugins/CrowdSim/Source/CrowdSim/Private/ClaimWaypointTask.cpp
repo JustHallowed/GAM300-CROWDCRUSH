@@ -7,7 +7,6 @@
 #include "MassStateTreeExecutionContext.h"
 #include "StateTreeLinker.h"
 #include "WaypointHandlerSubsystem.h"
-#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 bool FClaimWaypointTask::Link(FStateTreeLinker& Linker) {
 	Linker.LinkExternalData(CrowdHandle);
@@ -18,7 +17,6 @@ bool FClaimWaypointTask::Link(FStateTreeLinker& Linker) {
 }
 
 EStateTreeRunStatus FClaimWaypointTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
-	TRACE_CPUPROFILER_EVENT_SCOPE(Crowd_Claim_Enter);
 	// Running, not Succeeded, while the agent has a waypoint: this task sits on the Step state, and finishing it would
 	// complete Step (and its child states) before the agent has walked anywhere
 	FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };

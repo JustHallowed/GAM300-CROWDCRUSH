@@ -35,8 +35,20 @@ public:
 	// Get a random location within it's despawn radius
 	FVector GetRandomDespawnLocation() const {
 		float halfWid = despawnWidth * 50.f; 
-		float halfLen = despathLength * 50.f;
+		float halfLen = despawnLength * 50.f;
 		return settledLocation + FVector{FMath::RandRange(-halfLen,halfLen), FMath::RandRange(-halfWid, halfWid), 0};
+	}
+
+	inline bool IsWithin(const FVector& Location, const FVector& Destination, float multiplier = 1.f) const { 
+		return FVector::Dist2D(Location, Destination) <= (arrivalTolerance * 100.f * multiplier)
+			&& FMath::Abs(Location.Z - Destination.Z) <= (sameFloorHeight * 100.f);
+	}
+
+	// Close enough that an agent the crowd won't let any closer has arrived (Walk To Destination's stuck check): within
+	// crowdArrivalRadius of its destination, on the same floor
+	inline bool IsWithinCrowdArrival(const FVector& Location, const FVector& Destination) const {
+		return FVector::Dist2D(Location, Destination) <= crowdArrivalRadius * 100.f
+			&& FMath::Abs(Location.Z - Destination.Z) <= sameFloorHeight * 100.f;
 	}
 
 	//Seconds it must stand still after a move before agents are sent to the new position
@@ -46,7 +58,20 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Waypoint")
 	float despawnWidth{ 1.f };
 	UPROPERTY(EditAnywhere, Category = "Waypoint")
-	float despathLength{ 1.f };
+	float despawnLength{ 1.f };
+
+	UPROPERTY(EditAnywhere, Category = "Waypoint")
+	float arrivalTolerance{ 0.2f };	// in meters
+
+	UPROPERTY(EditAnywhere, Category = "Waypoint")
+	float sameFloorHeight{ 1.f };	// in meters
+
+	// An agent that stops making progress this close (m) to its destination (the crowd there in the way) has arrived.
+	// Keep it small: an agent stuck further out (an oncoming flow in the way) would count as arrived and go on to its
+	// next step, which for the last one is despawning on the spot
+	UPROPERTY(EditAnywhere, Category = "Waypoint", meta = (ClampMin = "0.2"))
+	float crowdArrivalRadius{ 2.f };
+
 
 protected:
 	virtual void OnConstruction(const FTransform& Transform) override;

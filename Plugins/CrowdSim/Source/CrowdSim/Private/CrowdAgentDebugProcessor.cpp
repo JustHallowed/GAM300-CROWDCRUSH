@@ -1,6 +1,7 @@
 #include "CrowdAgentDebugProcessor.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdCollisionProcessor.h"
+#include "CrowdGroundProcessor.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdPersonalityProfile.h"
 #include "MassCommonFragments.h"
@@ -43,8 +44,9 @@ UCrowdAgentDebugProcessor::UCrowdAgentDebugProcessor() : EntityQuery(*this) {
 	// After the agents have moved and their trees have run this frame
 	ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::Movement);
 	ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::Behavior);
-	// Final positions, after the non-overlap push
+	// Final positions, after the non-overlap push and the wall pull-back
 	ExecutionOrder.ExecuteAfter.Add(UCrowdCollisionProcessor::StaticClass()->GetFName());
+	ExecutionOrder.ExecuteAfter.Add(UCrowdGroundProcessor::StaticClass()->GetFName());
 }
 
 void UCrowdAgentDebugProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) {
