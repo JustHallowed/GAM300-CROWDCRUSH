@@ -24,6 +24,8 @@ ASpawnerWaypoint::ASpawnerWaypoint()
 {
  	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
 	PrimaryActorTick.bCanEverTick = true;
+	// After Mass's processing phases: creating entities while Mass processes asserts (crashed the .exe). Same as ADensityHeatmap.
+	PrimaryActorTick.TickGroup = TG_PostUpdateWork;
 
 	// Movable so the gizmo can move the spawner while playing
 	USceneComponent* root{ CreateDefaultSubobject<USceneComponent>(TEXT("Root")) };
@@ -82,8 +84,11 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (internalTimer <= currentSpawnDelay) {
-		// do nothing
+	const UMassEntitySubsystem* entitySubsystem{ GetWorld()->GetSubsystem<UMassEntitySubsystem>() };
+	const bool bMassProcessing{ entitySubsystem && entitySubsystem->GetEntityManager().IsProcessing() };
+
+	if (internalTimer <= currentSpawnDelay || bMassProcessing) {
+		// not yet, or Mass is mid-phase (spawning now would assert): the timer keeps running, so it spawns on a later frame
 	}
 	else {
 
