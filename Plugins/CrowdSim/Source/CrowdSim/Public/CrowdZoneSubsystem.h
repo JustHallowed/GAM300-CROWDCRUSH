@@ -1,0 +1,263 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "ZoneGraphTypes.h"
+#include "AI/Navigation/NavigationTypes.h"
+#include "Mass/EntityHandle.h"
+#include "CrowdLaneClaims.h"
+#include "CrowdLaneRouting.h"
+#include "CrowdZoneFlow.h"
+#include "CrowdZoneSubsystem.generated.h"
+
+class AZoneGraphData;
+class ANavigationData;
+class UZoneShapeComponent;
+struct FNavCorridor;
+struct FNavCorridorParams;
+struct FNavigationPath;
+
+// A corridor zone made at runtime: the line and width it was made from, its lane shape, the data its lanes are built into
+USTRUCT()
+struct FCrowdZone {
+	GENERATED_BODY()
+
+	// Centre line (cm, world), width (cm, wall to wall) and settings for the next build
+	TArray<FVector> CentreLine;
+	float Width{};
+	FCrowdZoneSettings Settings;
+
+	// What its lanes were last built from, which routes and belts read: they change together with the lanes
+	TArray<FVector> BuiltCentreLine;
+	float BuiltWidth{};
+	FCrowdZoneSettings BuiltSettings;
+	// The way a one-way or alternating zone's lanes go: +1 along its line, -1 against
+	int32 BuiltDirection{ 1 };
+
+	// An alternating zone's way now and its switching, and how many agents stood in it last frame (CountAgents; claims
+	// alone end by time, so a slow agent would be missed). Under UCrowdZoneSubsystem::FlowLock
+	FCrowdAlternatingState Alternating;
+	int32 AgentsInside{};
+
+	// Removed: its actors go at the next build, with its lanes
+	bool bRemoved{ false };
+
+	UPROPERTY()
+	TObjectPtr<AActor> ShapeActor;
+
+	UPROPERTY()
+	TObjectPtr<UZoneShapeComponent> Shape;
+
+	UPROPERTY()
+	TObjectPtr<AZoneGraphData> Data;
+};
+
+// Who a route is for: what its navmesh queries need, how fast it walks, how it picks lanes. Phase 4 (personality-driven
+// queueing) adds to it, not to the route functions
+struct FCrowdRouteAgent {
+	FNavAgentProperties Properties;
+	// cm/s: how long its lane claims last
+	float Speed{};
+	FCrowdLanePreference LanePreference;
+	// Its lane claims are kept under this, replaced by its next route, released when its walk ends. Invalid: claims nobody
+	// can replace, which only end by time
+	FMassEntityHandle Entity;
+};
+
+// What UCrowdZoneSubsystem::BuildRoute made of a navmesh path
+enum class ECrowdRouteResult : uint8 {
+	// A route (along lanes where it runs along zones)
+	Planned,
+	// No corridor came of the path: use the plain navmesh path
+	NoRoute,
+	// Its way goes through a zone closed to it (one-way the other way, or an alternating zone going the other way) with no
+	// way round: no route for now (the agent waits and tries again)
+	Blocked,
+};
+
+// Where a path first runs along a zone: the zone, the run, and its lanes going the run's way (none in a one-way zone the
+// other way)
+struct FCrowdZoneHit {
+	int32 ZoneId{ INDEX_NONE };
+	FCrowdZoneRun Run;
+	TArray<FCrowdLaneCrossing> Lanes;
+};
+
+/**
+ * Hybrid navigation: ZoneGraph lanes in corridors, gantries and escalators, made and rebuilt while the game runs, and routes
+ * that walk the navmesh in open areas and the lanes through zones (Docs/MassCrowd.md, "Hybrid navigation").
+ *
+ * Lanes at runtime: the engine only builds ZoneGraph data in the editor (UZoneGraphSubsystem::RebuildGraph and the
+ * builder's shape registration are WITH_EDITOR). FZoneGraphBuilder::Build itself isn't: a small builder of our own hands it
+ * one zone's shape and builds it into that zone's own AZoneGraphData, so a change rebuilds only that zone's lanes. The data
+ * leaves UZoneGraphSubsystem while its lanes change and is registered again after, so queries and Mass see the new lanes.
+ *
+ * Changes wait: AddCorridor, UpdateCorridor and RemoveZone take effect in this subsystem's tick (also while paused, when
+ * the layout is edited), outside Mass's processing, which reads lanes on worker threads, or at once with ApplyChanges where
+ * nothing is processing (tests). Applied changes re-route walking agents (as a navmesh rebuild does), except an alternating
+ * zone turning (it's empty then). Game thread only.
+ *
+ * A corridor is a centre line and a width (wall to wall): lanes LaneWidth apart along it, kept WallClearance off each side,
+ * half each way (at least one each way) in a two-way zone, all one way in a one-way or alternating one (FCrowdZoneSettings).
+ * The line can slope (an escalator). Lane profiles are made to measure at runtime and put in the ZoneGraph settings, where
+ * lanes look them up by ID; they're taken out again when the world ends.
+ *
+ * Flow (CrowdZoneFlow): an agent whose way through a zone is closed (a one-way zone the other way; an alternating zone
+ * going the other way, emptying or switching) gets a route round that zone if there is one, or none for now (Blocked: it
+ * waits and tries again). An agent already in a zone is always let out. An alternating zone switches way once empty (no
+ * claims on it and nobody standing in it): its lanes are rebuilt the other way. A zone with a belt speed carries the agents
+ * in it along (GetBeltVelocity); both through UCrowdZoneAgentProcessor.
+ *
+ * Routes: BuildRoute takes a navmesh path and, where it runs along a zone, joins the navmesh up to a lane going its way,
+ * the lane, and the navmesh on from where it leaves the lane: one FNavCorridor, which the navmesh path follower follows
+ * as it follows a plain navmesh path (same steering, avoidance, collision). Agents spread over the lanes going their way
+ * by how many others are heading into each (FCrowdLaneClaims), weighed by their FCrowdLanePreference. The geometry is in
+ * CrowdLaneRouting.
+ */
+UCLASS()
+class CROWDSIM_API UCrowdZoneSubsystem : public UTickableWorldSubsystem {
+	GENERATED_BODY()
+
+public:
+	// Lane width (cm): about one person and the space around them
+	static constexpr float LaneWidth{ 75.f };
+
+	// Lanes keep this far (cm) off each side of a corridor: the navmesh's agent radius, so lanes (and their portals) stay
+	// on the navmesh, which ends that far from walls (a lane off it is never taken)
+	static constexpr float WallClearance{ 40.f };
+
+	virtual void Deinitialize() override;
+	virtual void Tick(float DeltaTime) override;
+	// The layout is edited while paused: zones changed then are built at once
+	virtual bool IsTickableWhenPaused() const override { return true; }
+	virtual TStatId GetStatId() const override;
+
+	// Builds every zone changed since the last build now. Not while Mass is processing
+	void ApplyChanges();
+
+	// Makes a corridor zone (its lanes are built at the next tick or ApplyChanges). Returns its ID, INDEX_NONE if the centre
+	// line has fewer than 2 distinct points. A one-way zone's lanes go from the line's first point to its last
+	int32 AddCorridor(TConstArrayView<FVector> CentreLine, float Width, const FCrowdZoneSettings& Settings = FCrowdZoneSettings());
+
+	// Moves, reshapes or reconfigures a corridor; only its lanes are rebuilt. False if there's no such zone or the line is
+	// too short
+	bool UpdateCorridor(int32 ZoneId, TConstArrayView<FVector> CentreLine, float Width, const FCrowdZoneSettings& Settings = FCrowdZoneSettings());
+
+	// Removes a zone and its lanes (nothing if there's no such zone)
+	void RemoveZone(int32 ZoneId);
+
+	// The zone's built lanes, null if there's no such zone
+	const FZoneGraphStorage* GetStorage(int32 ZoneId) const;
+
+	// How many zones there are, built or being built (routes only look for lanes when there are some)
+	int32 GetNumZones() const { return Zones.Num() + NewZones.Num(); }
+
+	// Lanes each way for a corridor of Width (cm, wall to wall): as many as fit inside WallClearance. Two-way: half each way,
+	// at least one each way (a corridor too narrow for two then has lanes off the navmesh, so it's walked on the navmesh).
+	// One-way or alternating: all forward, at least one
+	static void LaneCounts(float Width, int32& OutForward, int32& OutBackward, ECrowdLaneFlow Flow = ECrowdLaneFlow::TwoWay);
+
+	// Where Path (points, cm) first runs along a zone (skipping SkipZones) and its lanes going that way there, best first
+	// (the ZoneId is set on them). False if it runs along none
+	bool FindZoneHit(TConstArrayView<FVector> Path, TConstArrayView<int32> SkipZones, FCrowdZoneHit& OutHit) const;
+
+	// FindZoneHit's lanes (tests): false if the path runs along no zone, or its first zone has no lane its way
+	bool FindLaneCrossings(TConstArrayView<FVector> Path, TConstArrayView<int32> SkipZones, TArray<FCrowdLaneCrossing>& OutBestFirst) const;
+
+	// Whether Agent may go through a built zone going Direction (+1 along its line, -1 against) now: CrowdZoneFlow's
+	// DecideAccess with who's in it (claims, and agents standing in it). bRouteEndsInZone: its route starts or ends in the
+	// zone (it counts as in it, as it does if its last route goes through it). May ask an alternating zone to switch.
+	// Allowed if there's no such zone
+	ECrowdZoneAccess CheckAccess(int32 ZoneId, int32 Direction, FMassEntityHandle Agent, bool bRouteEndsInZone, double Now);
+
+	// Whether UCrowdZoneAgentProcessor should hand CountAgents the agents' locations (there are alternating zones)
+	bool WantsAgentLocations() const { return NumAlternatingZones > 0; }
+
+	// Counts the agents standing in each alternating zone (this frame's agent locations)
+	void CountAgents(TConstArrayView<FVector> Locations);
+
+	/**
+	 * Plans Agent's route and claims its lanes: the route along NavPath (a navmesh path to End) with the stretches through
+	 * zones on their lanes, as a path corridor, and the lanes it takes claimed for Agent (replacing its earlier claims)
+	 * until it should be through them at its speed. Of the lanes going its way, the cheapest for its preference
+	 * (CrowdLaneRouting::LaneCost: its detour and how many other agents are heading into it). A lane is only taken if its
+	 * stretch is walkable on the navmesh (an obstacle placed in a zone blocks the lanes it crosses), and joined and left by
+	 * navmesh paths; otherwise the next one, or the navmesh there.
+	 * A zone closed to its way (CheckAccess) is gone round: the path is found again without it (and any others closed to
+	 * it), OutNavPath then being the new navmesh path; Blocked if there's no way round, or the way found still runs along a
+	 * closed zone (the navmesh is left out by polygon centres, which a large polygon can get past). Nothing is claimed
+	 * unless Planned
+	 */
+	ECrowdRouteResult BuildRoute(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,
+		const FNavCorridorParams& Params, FNavCorridor& OutCorridor, FNavPathSharedPtr& OutNavPath);
+
+	// Whether any built zone has a belt (escalator, travelator)
+	bool HasBelts() const { return NumBeltZones > 0; }
+
+	// The belt carrying an agent at Location heading Heading (cm/s velocity): along a one-way or alternating zone's lanes,
+	// or a two-way zone's way the agent heads. False if it's on no belt
+	bool GetBeltVelocity(const FVector& Location, const FVector& Heading, FVector& OutVelocity) const;
+
+	// How many agents other than Except are heading into or along a lane (planning load: their routes claimed it)
+	int32 GetLaneLoad(int32 ZoneId, int32 LaneIndex, FMassEntityHandle Except = FMassEntityHandle()) const;
+
+	// Drops Agent's lane claims (its walk ended)
+	void ReleaseLanes(FMassEntityHandle Agent) { LaneClaims.Release(Agent); }
+
+private:
+	// A lane profile with these lanes, made once and added to the ZoneGraph settings. Invalid if the settings can't take it
+	FZoneLaneProfileRef GetLaneProfile(int32 Forward, int32 Backward);
+
+	// Puts the corridor's line and lanes on its shape, and builds its lanes into its data
+	void Build(FCrowdZone& Zone);
+
+	// The centre line without points too close to the one before (a zero-length leg has no direction)
+	static TArray<FVector> CleanLine(TConstArrayView<FVector> CentreLine);
+
+	// The zone, made already or since the last ApplyChanges; null if there's none
+	FCrowdZone* FindZone(int32 ZoneId);
+
+	// What a route along one navmesh path makes: the corridor and the lanes to claim, or the first zone closed to it
+	struct FRouteAttempt {
+		bool bPlanned{ false };
+		int32 ClosedZone{ INDEX_NONE };
+		TArray<FCrowdLaneClaim> Taken;
+	};
+	FRouteAttempt PlanAlong(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,
+		const FNavCorridorParams& Params, const FSharedConstNavQueryFilter& Filter, TConstArrayView<int32> Closed, double Now, FNavCorridor& OutCorridor);
+
+	// Alternating zones that asked to switch way are turned round (their lanes rebuilt at the next ApplyChanges)
+	void SwitchAlternatingZones();
+
+	// Guards the alternating zones' state, which routes change. Routes are planned during Mass's processing, by StateTree
+	// tasks that their declared dependencies keep on the game thread today; the lock keeps that from mattering
+	mutable FCriticalSection FlowLock;
+
+	// How many built zones have a belt, how many are alternating
+	int32 NumBeltZones{};
+	int32 NumAlternatingZones{};
+
+	// A change routes have to be planned again for (a zone made, moved, changed or removed). An alternating zone turning
+	// isn't one: it only turns when empty, and those waiting for it retry anyway
+	bool bRoutesChanged{ false };
+
+	// The zones routes see. Changed only in ApplyChanges, outside Mass's processing (when routes are planned)
+	UPROPERTY()
+	TMap<int32, FCrowdZone> Zones;
+
+	// Zones made since the last ApplyChanges, moved into Zones there (adding to Zones could reallocate it under a route)
+	UPROPERTY()
+	TMap<int32, FCrowdZone> NewZones;
+
+	// The lane profiles this world added to the ZoneGraph settings, taken out again in Deinitialize
+	TArray<FGuid> AddedProfiles;
+
+	int32 NextZoneId{};
+
+	// Zones whose lanes need building (made or changed since the last build)
+	TSet<int32> ChangedZones;
+
+	// Which agents' routes take which lanes. A zone's go when its lanes are rebuilt (lane indices may then be other lanes)
+	// or removed
+	FCrowdLaneClaims LaneClaims;
+};

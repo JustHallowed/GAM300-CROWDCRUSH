@@ -64,6 +64,8 @@ struct CROWDSIM_API FWalkToDestinationTask : public FMassStateTreeTaskBase {
 	virtual void GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const override;
 	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
 	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override;
+	// Its route's corridor lanes stop counting it (hybrid navigation's lane claims, UCrowdZoneSubsystem)
+	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
 
 	TStateTreeExternalDataHandle<FCrowdAgentFragment> CrowdHandle;
 	TStateTreeExternalDataHandle<FTransformFragment> TransformHandle;

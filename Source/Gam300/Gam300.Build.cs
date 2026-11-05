@@ -17,9 +17,9 @@ public class Gam300 : ModuleRules
 
 		// What the tests use directly: Mass queries over the agents (MassEntity, MassCore, MassCommon, MassNavigation), layout
 		// JSON (Json, JsonUtilities), the station map's meshes (ProceduralMeshComponent), an ImGui context for the theme's
-		// fonts (ImGui)
+		// fonts (ImGui), lane routes and the path follower's short path (MassNavMeshNavigation, NavCorridor, ZoneGraph)
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MassEntity", "MassCore", "MassCommon", "MassNavigation", "Json", "JsonUtilities", "ProceduralMeshComponent", "ImGui"
+			"MassEntity", "MassCore", "MassCommon", "MassNavigation", "MassNavMeshNavigation", "NavCorridor", "ZoneGraph", "Json", "JsonUtilities", "ProceduralMeshComponent", "ImGui"
 		});
 	}
 }

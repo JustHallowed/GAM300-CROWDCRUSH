@@ -7,6 +7,7 @@
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
+#include "CrowdLaneZone.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
 #include "Engine/GameViewportClient.h"
@@ -1028,6 +1029,8 @@ void UImGuiSystem::DrawSelectedBlockSection(const ULayoutEditorSystem& Layout) {
 			DrawBlockSizeEditor(*MeshBlock);
 		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Block)) {
 			DrawSelectedGateSettings(*Gate);
+		} else if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Block)) {
+			DrawSelectedLaneZoneSettings(*Zone);
 		}
 	}
 	ImGui::PopID();
@@ -1358,6 +1361,48 @@ void UImGuiSystem::DrawSelectedGateSettings(AThroughputTrigger& Gate) {
 	ImGui::SameLine();
 	ImGui::TextDisabled("(?)");
 	ImGui::SetItemTooltip("Counts agents walking through it along the arrow only.\nTo count both directions, place a second gate with the arrow the other way.");
+	ImGui::Separator();
+}
+
+void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
+	ImGuiTheme::SeparatorHeading("Lane zone");
+
+	int32 Flow = int32(Zone.Flow);
+	float BeltSpeed = Zone.BeltSpeed;
+	float MaxHold = Zone.MaxHoldSeconds;
+	bool bChanged = false;
+
+	// In ECrowdLaneFlow's order (the index is the value)
+	static const char* const FlowNames[] = { "Two-way", "One-way", "Alternating" };
+	static_assert(UE_ARRAY_COUNT(FlowNames) == int32(ECrowdLaneFlow::Alternating) + 1, "A name for each ECrowdLaneFlow, in its order");
+	bChanged |= ImGui::Combo("Flow", &Flow, FlowNames, UE_ARRAY_COUNT(FlowNames));
+	ImGui::SetItemTooltip(
+		"Two-way: lanes both ways, keeping left.\n"
+		"One-way: every lane along the arrow; agents going the other way find another route, or wait.\n"
+		"Alternating: one way at a time, like a gantry. It switches once it has emptied.");
+	if (Flow == int32(ECrowdLaneFlow::Alternating)) {
+		bChanged |= ImGui::DragFloat("Hold before switching", &MaxHold, 0.5f, ACrowdLaneZone::MinHoldLimit, ACrowdLaneZone::MaxHoldLimit, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("Once agents wait for the other way, it lets new agents in its current way for this long, then empties and switches.");
+	}
+
+	bChanged |= ImGui::DragFloat("Belt speed", &BeltSpeed, 0.05f, 0.f, ACrowdLaneZone::MaxBeltSpeedLimit, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip(
+		"Escalator or travelator: agents in the zone are carried along at this speed on top of their walking.\n"
+		"0 for an ordinary corridor. For an escalator, tilt the zone to lie on the ramp (rotate mode, R).");
+	if (bChanged) {
+		Zone.SetSettings(ECrowdLaneFlow(Flow), BeltSpeed, MaxHold);
+	}
+
+	if (Flow != int32(ECrowdLaneFlow::TwoWay)) {
+		if (ImGui::Button("Flip direction")) {
+			// The lanes go along the arrow: turning the zone round turns them. About its own up axis, so a zone tilted onto
+			// an escalator stays on the ramp (a world turn would mirror the slope)
+			Zone.AddActorLocalRotation(FRotator(0.0, 180.0, 0.0));
+			MoveGizmoTo(&Zone);
+		}
+		ImGui::SameLine();
+		ImGui::TextDisabled(Flow == int32(ECrowdLaneFlow::OneWay) ? "(along the arrow)" : "(starts along the arrow)");
+	}
 	ImGui::Separator();
 }
 
@@ -1858,7 +1903,7 @@ void UImGuiSystem::UpdateSelectionOutline() {
 	OutlinedActors = SelectedActors;
 }
 
-bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool bIgnoreGates) const {
+bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool bIgnoreOverlays) const {
 	OutActor = nullptr;
 
 	const APlayerController* PlayerController = GetWorld()->GetFirstPlayerController();
@@ -1868,18 +1913,33 @@ bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool
 		return false;
 	}
 
-	// Gates block Visibility traces so they can be clicked
+	// Gates and lane zones block Visibility traces while editing so they can be clicked
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(ImGuiTraceUnderMouse));
-	if (bIgnoreGates) {
+	if (bIgnoreOverlays) {
 		TArray<AThroughputTrigger*> Gates;
 		AThroughputTrigger::GetTriggers(GetWorld(), Gates);
 		for (const AThroughputTrigger* Gate : Gates) {
 			QueryParams.AddIgnoredActor(Gate);
 		}
+		for (TActorIterator<ACrowdLaneZone> Zone(GetWorld()); Zone; ++Zone) {
+			QueryParams.AddIgnoredActor(*Zone);
+		}
 	}
 
+	const FVector RayEnd = RayOrigin + RayDirection * TraceDistance;
 	FHitResult Hit;
-	if (GetWorld()->LineTraceSingleByChannel(Hit, RayOrigin, RayOrigin + RayDirection * TraceDistance, ECC_Visibility, QueryParams)) {
+	if (GetWorld()->LineTraceSingleByChannel(Hit, RayOrigin, RayEnd, ECC_Visibility, QueryParams)) {
+		// A lane zone's box covers what stands in the corridor: an object hit inside the box (above its floor) wins
+		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Hit.GetActor())) {
+			FCollisionQueryParams BehindParams = QueryParams;
+			BehindParams.AddIgnoredActor(Zone);
+			FHitResult Behind;
+			const double ZoneFloor = Zone->GetActorLocation().Z - Zone->GetHalfHeight();
+			if (GetWorld()->LineTraceSingleByChannel(Behind, RayOrigin, RayEnd, ECC_Visibility, BehindParams) && Behind.GetActor()
+				&& Behind.ImpactPoint.Z > ZoneFloor + 1. && Zone->GetComponentsBoundingBox(true).ExpandBy(1.).IsInside(Behind.ImpactPoint)) {
+				Hit = Behind;
+			}
+		}
 		OutLocation = Hit.ImpactPoint;
 		OutActor = Hit.GetActor();
 		return true;

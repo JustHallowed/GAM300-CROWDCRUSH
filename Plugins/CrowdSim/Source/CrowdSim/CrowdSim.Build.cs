@@ -13,11 +13,14 @@ public class CrowdSim : ModuleRules
 			"Core", "CoreUObject", "Engine",
 			"MassEntity", "MassCore", "MassCommon", "MassSpawner", "MassNavigation", "MassNavMeshNavigation", "MassAIBehavior",
 			"StateTreeModule", "NavCorridor", "NavigationSystem",
+			// Lanes for corridors and gantries, built at runtime (UCrowdZoneSubsystem)
+			"ZoneGraph",
 		});
 
-		// Only the .cpp files: movement and representation fragments, actor and signal subsystems
+		// Only the .cpp files: movement and representation fragments, actor and signal subsystems, Detour (the navmesh query
+		// filter that keeps routes out of zones closed to them)
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MassMovement", "MassRepresentation", "MassActors", "MassSignals"
+			"MassMovement", "MassRepresentation", "MassActors", "MassSignals", "Navmesh"
 		});
 	}
 }

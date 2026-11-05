@@ -2,6 +2,7 @@
 #include "BaseControllerProcessor.h"
 #include "BaseWaypoint.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
@@ -37,6 +38,11 @@ void FWalkToDestinationTask::GetDependencies(UE::MassBehavior::FStateTreeDepende
 	Builder.AddReadWrite<FMassNavMeshCachedPathFragment>();
 	Builder.AddReadWrite<FMassNavMeshShortPathFragment>();
 	Builder.AddReadWrite<UMassSignalSubsystem>();
+	// Read for re-plans (GetNavVersion); route planning reads zones and writes lane claims (RequestPath). Both are
+	// game-thread subsystems, so declaring them keeps ST_Crowd's processor on the game thread. Declarations are compiled
+	// into the StateTree asset: recompile and save ST_Crowd after changing them
+	Builder.AddReadOnly<UWaypointHandlerSubsystem>();
+	Builder.AddReadWrite<UCrowdZoneSubsystem>();
 }
 
 bool FWalkToDestinationTask::IsAtDestination(FStateTreeExecutionContext& Context) const {
@@ -64,10 +70,20 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
 	const float Speed{ MoveTarget.DesiredSpeed.Get() > 0.f ? MoveTarget.DesiredSpeed.Get() : Movement.DefaultDesiredSpeed };
 
+	// How it picks a corridor lane: the same for everyone for now (phase 4 of hybrid navigation sets it from Crowd.Personality)
+	const FCrowdLanePreference LanePreference;
+	const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+
 	return UBaseControllerProcessor::RequestPath(*World, *NavSys,
 		Context.GetExternalData(TransformHandle).GetTransform().GetLocation(), Crowd.Destination,
 		Context.GetExternalData(AgentRadiusHandle).Radius, Context.GetExternalData(AgentHeightHandle).Height, Speed,
-		Context.GetExternalData(CachedPathHandle), Context.GetExternalData(ShortPathHandle), MoveTarget);
+		Context.GetExternalData(CachedPathHandle), Context.GetExternalData(ShortPathHandle), MoveTarget, LanePreference, Entity);
+}
+
+void FWalkToDestinationTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const {
+	if (UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) }) {
+		Zones->ReleaseLanes(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity());
+	}
 }
 
 EWalkProgress FWalkToDestinationTask::DecideProgress(float MovedSinceLastCheck, bool bWithinCrowdArrivalRadius, int32& InOutStuckChecks) {

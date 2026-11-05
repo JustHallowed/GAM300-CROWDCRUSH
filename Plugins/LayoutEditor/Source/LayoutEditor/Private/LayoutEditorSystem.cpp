@@ -3,6 +3,7 @@
 #include "LayoutEditorSystem.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "CrowdLaneZone.h"
 #include "SpawnerWaypoint.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
@@ -24,16 +25,19 @@ namespace {
 	/**
 	 * Gets an actor class ready to be edited in the game. A throughput gate's plane is hidden and ignores clicks by default:
 	 * show its outline and arrow and let it be clicked. This overrides bShowPlaneInGame on gates placed in the level too.
+	 * A lane zone is always drawn but ignores clicks by default too: let it be clicked (Visibility traces only).
 	 */
 	void PrepareForEditing(AActor& Actor) {
 		if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
 			Gate->SetShowPlaneInGame(true);
 			Gate->SetClickable(true);
 		}
+		if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) Zone->SetClickable(true);
 	}
 
 	/** How far above Location an actor class's pivot goes so it stands on the floor. Waypoints have their pivot at their feet. */
 	double GetPivotHeight(TSubclassOf<AActor> ActorClass) {
+		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(ActorClass->GetDefaultObject())) return Zone->GetHalfHeight();
 		const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(ActorClass->GetDefaultObject());
 		return Gate ? Gate->GetPlaneHalfHeight() : 0.0;
 	}
@@ -75,6 +79,8 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	WaypointTypeIndex = AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
 	GateTypeIndex = AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass());
 	SpawnerTypeIndex = AddObjectType(TEXT("Spawner"), SpawnerClass.Class ? TSubclassOf<AActor>(SpawnerClass.Class) : TSubclassOf<AActor>(ASpawnerWaypoint::StaticClass()));
+	// A corridor agents walk in lanes (hybrid navigation); its scale X and Y are its length and width in metres
+	AddObjectType(TEXT("Lane Zone"), ACrowdLaneZone::StaticClass());
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();

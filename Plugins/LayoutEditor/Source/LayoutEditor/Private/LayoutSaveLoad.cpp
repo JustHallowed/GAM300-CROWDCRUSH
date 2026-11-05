@@ -1,6 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "LayoutSaveLoad.h"
+#include "CrowdLaneZone.h"
 
 #include "Engine/World.h"
 #include "FolderUtils.h"
@@ -189,6 +190,11 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		}
 		if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Object.Actor)) {
 			SaveObject.PlaneSize = Gate->PlaneSize;
+		}
+		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Object.Actor)) {
+			SaveObject.LaneFlow = StaticEnum<ECrowdLaneFlow>()->GetNameStringByValue(int64(Zone->Flow));
+			SaveObject.BeltSpeed = Zone->BeltSpeed;
+			SaveObject.MaxHoldSeconds = Zone->MaxHoldSeconds;
 		}
 		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
 			SaveObject.WaypointName = Waypoint->GetWaypointName();
@@ -435,6 +441,13 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject](AActor& NewActor) {
 			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
 				Waypoint->WaypointName = SaveObject.WaypointName;
+			}
+			// Before BeginPlay, so its lanes are first built with them
+			if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&NewActor)) {
+				const int64 Flow = SaveObject.LaneFlow.IsEmpty() ? INDEX_NONE : StaticEnum<ECrowdLaneFlow>()->GetValueByNameString(SaveObject.LaneFlow);
+				Zone->SetSettings(Flow == INDEX_NONE ? Zone->Flow : ECrowdLaneFlow(Flow),
+					SaveObject.BeltSpeed >= 0.f ? SaveObject.BeltSpeed : Zone->BeltSpeed,
+					SaveObject.MaxHoldSeconds >= 0.f ? SaveObject.MaxHoldSeconds : Zone->MaxHoldSeconds);
 			}
 			if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&NewActor)) {
 				if (SaveObject.BatchCount >= 0) {

@@ -29,6 +29,10 @@
 		{
 			"Name": "NavCorridor",
 			"Enabled": true
+		},
+		{
+			"Name": "ZoneGraph",
+			"Enabled": true
 		}
 	]
 }

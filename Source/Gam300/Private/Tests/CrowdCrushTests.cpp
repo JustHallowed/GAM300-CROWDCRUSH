@@ -16,7 +16,12 @@
 #include "CrowdGroundFragment.h"
 #include "CrowdCollisionProcessor.h"
 #include "CrowdGroundProcessor.h"
+#include "CrowdLaneZone.h"
 #include "CrowdPersonalityProfile.h"
+#include "CrowdZoneSubsystem.h"
+#include "MassNavMeshNavigationFragments.h"
+#include "NavCorridor.h"
+#include "ZoneGraphSubsystem.h"
 #include "WalkToDestinationTask.h"
 #include "CrowdAudioSettings.h"
 #include "CrowdAudioSpace.h"
@@ -236,7 +241,7 @@ bool FCrowdCrushLayoutTypes::RunTest(const FString& Parameters) {
 	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
 	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
 
-	for (const TCHAR* Name : { TEXT("Wall"), TEXT("Pillar"), TEXT("Barrier"), TEXT("Box"), TEXT("Floor"), TEXT("Waypoint"), TEXT("Throughput Gate"), TEXT("Spawner") }) {
+	for (const TCHAR* Name : { TEXT("Wall"), TEXT("Pillar"), TEXT("Barrier"), TEXT("Box"), TEXT("Floor"), TEXT("Waypoint"), TEXT("Throughput Gate"), TEXT("Spawner"), TEXT("Lane Zone") }) {
 		TestNotEqual(FString::Printf(TEXT("Type %s registered"), Name), Layout->FindObjectType(Name), (int32)INDEX_NONE);
 	}
 	TestEqual(TEXT("Unknown type"), Layout->FindObjectType(TEXT("Spaceship")), (int32)INDEX_NONE);
@@ -396,6 +401,54 @@ bool FCrowdCrushLayoutSpawnDelete::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutLaneZones, "CrowdCrush.Layout.LaneZones", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutLaneZones::RunTest(const FString& Parameters) {
+	// A Lane Zone placed from the layout editor stands on the floor (its lanes are at its bottom), makes its corridor and
+	// can be clicked
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	UCrowdZoneSubsystem* Zones = TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Zone subsystem"), Zones)) return false;
+
+	ACrowdLaneZone* Placed = Cast<ACrowdLaneZone>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Lane Zone")), FVector(500, 0, 0), 0.f));
+	if (!TestNotNull(TEXT("Lane zone placed"), Placed)) return false;
+	// The box's bounds (the actor's would include its direction arrow)
+	const FBoxSphereBounds Bounds{ Placed->GetRootComponent()->Bounds };
+	TestEqual(TEXT("Box bottom on the floor"), Bounds.Origin.Z - Bounds.BoxExtent.Z, 0.0, 1.0);
+	TestEqual(TEXT("Pivot height as placed (asked of the class default)"), GetDefault<ACrowdLaneZone>()->GetHalfHeight(), Placed->GetHalfHeight(), 0.1);
+
+	TArray<FVector> Line;
+	float Width = 0.f;
+	Placed->GetCorridor(Line, Width);
+	TestEqual(TEXT("10 m by 3 m"), FVector::Dist(Line[0], Line[1]), 1000.0, 1.0);
+	TestEqual(TEXT("3 m wide"), double(Width), 300.0, 1.0);
+	TestEqual(TEXT("Its line at the floor"), Line[0].Z, 0.0, 1.0);
+	TestEqual(TEXT("Made a zone"), Zones->GetNumZones(), 1);
+
+	// Clicks hit it while editing
+	FHitResult Hit;
+	TestTrue(TEXT("Click trace hits the zone"), TestWorld.World->LineTraceSingleByChannel(Hit, FVector(500, 0, 1000), FVector(500, 0, -100), ECC_Visibility)
+		&& Hit.GetActor() == Placed);
+
+	// Its settings: the zone subsystem takes the belt in cm/s
+	Placed->SetSettings(ECrowdLaneFlow::Alternating, 0.75f, 15.f);
+	const FCrowdZoneSettings Settings = Placed->GetSettings();
+	TestTrue(TEXT("Alternating, 75 cm/s belt, 15 s hold"), Settings.Flow == ECrowdLaneFlow::Alternating && FMath::IsNearlyEqual(Settings.BeltCmPerSecond, 75.f)
+		&& FMath::IsNearlyEqual(Settings.MaxHoldSeconds, 15.f));
+
+	// Tilted onto an escalator's ramp: its line slopes with it, rising along its arrow
+	Placed->SetActorRotation(FRotator(30., 0., 0.));
+	Placed->GetCorridor(Line, Width);
+	TestTrue(TEXT("Tilted 30 degrees: its line rises 5 m over 10 m"), FMath::IsNearlyEqual(Line[1].Z - Line[0].Z, 1000. * FMath::Sin(UE_PI / 6.), 1.));
+
+	// Flipped as the layout editor does (about its own up axis): the same ramp, the other way
+	const TArray<FVector> Before = Line;
+	Placed->AddActorLocalRotation(FRotator(0., 180., 0.));
+	Placed->GetCorridor(Line, Width);
+	TestTrue(TEXT("Flipped on its ramp: its line reversed"), Line[0].Equals(Before[1], 1.) && Line[1].Equals(Before[0], 1.));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutGates, "CrowdCrush.Layout.ThroughputGates", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutGates::RunTest(const FString& Parameters) {
 	// A gate already in the level is adopted at BeginPlay, like the level's waypoints
@@ -465,7 +518,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 8);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 9);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -1930,6 +1983,339 @@ bool FCrowdCrushCollisionCost::RunTest(const FString& Parameters) {
 	TestTrue(FString::Printf(TEXT("Crush: nobody inside anyone, every frame (worst %.3f cm)"), Worst), Worst <= 0.001);
 	AddInfo(FString::Printf(TEXT("Solve of %d agents forming a crush: %.2f ms a frame on average, %.2f ms the worst frame (no navmesh queries)"),
 		Crowd.Num(), TotalMs / Frames, WorstFrameMs));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesRuntimeCorridor, "CrowdCrush.Zones.RuntimeCorridor", CC_TEST_FLAGS)
+bool FCrowdCrushZonesRuntimeCorridor::RunTest(const FString& Parameters) {
+	// Hybrid navigation: ZoneGraph lanes built, rebuilt and removed while the game runs, and a lane followed the way a
+	// navmesh path is (UCrowdZoneSubsystem). Note: runs in the editor binary, so it can't show the .exe builds lanes too
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdZoneSubsystem* Zones = TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>();
+	UZoneGraphSubsystem* ZoneGraph = TestWorld.World->GetSubsystem<UZoneGraphSubsystem>();
+	if (!TestNotNull(TEXT("Zone subsystem"), Zones) || !TestNotNull(TEXT("ZoneGraph subsystem"), ZoneGraph)) return false;
+
+	// A 3.8 m corridor (3 m of lanes inside the wall clearance), 10 m long with a bend: lanes about 75 cm wide, half each way
+	const TArray<FVector> Line{ FVector(0., 0., 0.), FVector(1000., 0., 0.), FVector(1000., 1000., 0.) };
+	const int32 Corridor = Zones->AddCorridor(Line, 380.f);
+	TestTrue(TEXT("Corridor made"), Corridor != INDEX_NONE);
+	TestTrue(TEXT("Too short a line: no corridor"), Zones->AddCorridor({ FVector::ZeroVector, FVector(0.5, 0., 0.) }, 300.f) == INDEX_NONE);
+	Zones->ApplyChanges();
+	const FZoneGraphStorage* Storage = Zones->GetStorage(Corridor);
+	if (!TestNotNull(TEXT("Corridor has lanes"), Storage)) return false;
+
+	int32 Forward = 0, Backward = 0;
+	UCrowdZoneSubsystem::LaneCounts(380.f, Forward, Backward);
+	TestEqual(TEXT("3.8 m: 2 lanes forward"), Forward, 2);
+	TestEqual(TEXT("3.8 m: 2 lanes backward"), Backward, 2);
+	UCrowdZoneSubsystem::LaneCounts(300.f, Forward, Backward);
+	TestEqual(TEXT("3 m: lanes keep off the walls, so one each way"), Forward + Backward, 2);
+	UCrowdZoneSubsystem::LaneCounts(380.f, Forward, Backward);
+	TestEqual(TEXT("Built at runtime: one lane per lane of the profile"), Storage->Lanes.Num(), Forward + Backward);
+	TestTrue(TEXT("Registered with ZoneGraph (queries and Mass see it)"), ZoneGraph->GetZoneGraphStorage(Storage->DataHandle) != nullptr);
+	TestTrue(TEXT("The bend gives lanes more than their ends"), Storage->Lanes[0].GetNumPoints() >= 3);
+
+	// Lanes run along the corridor, inside its width less the wall clearance; the first profile lane goes backward, on the
+	// right of the line
+	bool bAlongCorridor = Storage->LanePoints.Num() > 0;
+	for (const FVector& Point : Storage->LanePoints) {
+		bAlongCorridor &= FMath::Min(FMath::Abs(Point.Y), FMath::Abs(Point.X - 1000.)) <= 150. + 1.;
+	}
+	TestTrue(TEXT("Lane points within the corridor"), bAlongCorridor);
+	const FZoneLaneData& FirstLane = Storage->Lanes[0];
+	TestTrue(TEXT("Backward lane runs against the line (starts on the second leg)"), Storage->LanePoints[FirstLane.PointsBegin].Y > 500.);
+
+	// A lane is followed like a navmesh path: as a corridor, cut into the short path the navmesh path follower steers along
+	TSharedPtr<FNavCorridor> LaneCorridor = MakeShared<FNavCorridor>();
+	TestTrue(TEXT("Lane as a path corridor"), CrowdLaneRouting::MakeLaneCorridor(*Storage, 0, *LaneCorridor));
+	TestEqual(TEXT("Corridor has a portal per lane point"), LaneCorridor->Portals.Num(), FirstLane.GetNumPoints());
+	const FNavCorridorPortal& Portal = LaneCorridor->Portals[0];
+	TestTrue(TEXT("Portal sides 75 cm apart"), FMath::IsNearlyEqual(FVector::Dist(Portal.Left, Portal.Right), double(UCrowdZoneSubsystem::LaneWidth), 1.));
+	FMassNavMeshShortPathFragment ShortPath;
+	TestTrue(TEXT("The path follower's short path takes it"), ShortPath.RequestShortPath(LaneCorridor, 0, 0, 10.f) && ShortPath.NumPoints >= 2);
+
+	// Moved 5 m sideways: rebuilt there, only this corridor (a rebuild re-registers its data, which changes its handle)
+	const int32 Other = Zones->AddCorridor({ FVector(0., 5000., 0.), FVector(1000., 5000., 0.) }, 150.f);
+	Zones->ApplyChanges();
+	if (!TestNotNull(TEXT("Other corridor has lanes"), Zones->GetStorage(Other))) return false;
+	const FZoneGraphDataHandle OtherHandle = Zones->GetStorage(Other)->DataHandle;
+	const FZoneGraphDataHandle CorridorHandle = Storage->DataHandle;
+	TArray<FVector> Moved = Line;
+	for (FVector& Point : Moved) Point.Y += 500.;
+	TestTrue(TEXT("Corridor moved"), Zones->UpdateCorridor(Corridor, Moved, 380.f));
+	Zones->ApplyChanges();
+	Storage = Zones->GetStorage(Corridor);
+	if (!TestNotNull(TEXT("Moved corridor has lanes"), Storage)) return false;
+	TestTrue(TEXT("Rebuilt (re-registered)"), Storage->DataHandle != CorridorHandle);
+	TestTrue(TEXT("Still registered after the rebuild"), ZoneGraph->GetZoneGraphStorage(Storage->DataHandle) != nullptr);
+	bool bMovedAlong = Storage->LanePoints.Num() > 0;
+	for (const FVector& Point : Storage->LanePoints) bMovedAlong &= Point.Y >= 500. - 151.;
+	TestTrue(TEXT("Lanes rebuilt where it moved to"), bMovedAlong);
+	TestTrue(TEXT("The other corridor wasn't rebuilt"), Zones->GetStorage(Other)->DataHandle == OtherHandle);
+
+	// Narrower: fewer lanes
+	Zones->UpdateCorridor(Corridor, Moved, 150.f);
+	Zones->ApplyChanges();
+	if (!TestNotNull(TEXT("Narrowed corridor has lanes"), Zones->GetStorage(Corridor))) return false;
+	TestEqual(TEXT("1.5 m corridor: one lane each way"), Zones->GetStorage(Corridor)->Lanes.Num(), 2);
+
+	// Removed: gone from ZoneGraph once applied
+	const FZoneGraphDataHandle Handle = Zones->GetStorage(Corridor)->DataHandle;
+	Zones->RemoveZone(Corridor);
+	TestNull(TEXT("Removed: no lanes"), Zones->GetStorage(Corridor));
+	Zones->ApplyChanges();
+	TestNull(TEXT("Removed: unregistered from ZoneGraph"), ZoneGraph->GetZoneGraphStorage(Handle));
+	TestEqual(TEXT("The other corridor stays"), Zones->GetNumZones(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesLaneCrossing, "CrowdCrush.Zones.LaneCrossing", CC_TEST_FLAGS)
+bool FCrowdCrushZonesLaneCrossing::RunTest(const FString& Parameters) {
+	// Hybrid routes: where a navmesh path runs along a corridor, it takes a lane going its way there (FindLaneCrossings,
+	// CrowdLaneRouting::FindCrossingsInZone), joined and left at the points nearest the path, and the route's corridor goes
+	// along that stretch of lane. BuildRoute (the navmesh around it) needs a navmesh: checked in PIE only
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdZoneSubsystem* Zones = TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>();
+	if (!TestNotNull(TEXT("Zone subsystem"), Zones)) return false;
+	// A straight 3.8 m corridor (two lanes each way) from X = 0 to X = 1000
+	const TArray<FVector> Line{ FVector(0., 0., 0.), FVector(1000., 0., 0.) };
+	const int32 Corridor = Zones->AddCorridor(Line, 380.f);
+	Zones->ApplyChanges();
+	const FZoneGraphStorage* StoragePtr = Zones->GetStorage(Corridor);
+	if (!TestNotNull(TEXT("Corridor has lanes"), StoragePtr)) return false;
+	const FZoneGraphStorage& Storage = *StoragePtr;
+
+	// Walking through it along +X (from before it to beyond it)
+	TArray<FCrowdLaneCrossing> Crossings;
+	if (!TestTrue(TEXT("Along the corridor: takes a lane"), Zones->FindLaneCrossings({ FVector(-500., 20., 0.), FVector(1500., 20., 0.) }, {}, Crossings))) return false;
+	const FCrowdLaneCrossing Crossing = Crossings[0];
+	TestEqual(TEXT("In that corridor"), Crossing.ZoneId, Corridor);
+	TestEqual(TEXT("Both lanes going its way are candidates"), Crossings.Num(), 2);
+	const FZoneLaneData& Lane = Storage.Lanes[Crossing.LaneIndex];
+	const FVector LaneWay = Storage.LanePoints[Lane.PointsEnd - 1] - Storage.LanePoints[Lane.PointsBegin];
+	TestTrue(TEXT("A lane going its way"), LaneWay.X > 0.);
+	// Right of +X is +Y (left-handed, Z up): walkers keep left, so +X lanes are at Y < 0, the nearest of them first
+	TestTrue(TEXT("Keeps left"), Storage.LanePoints[Lane.PointsBegin].Y < 0.);
+	TestTrue(TEXT("Nearest lane first"), FMath::Abs(Storage.LanePoints[Lane.PointsBegin].Y) < FMath::Abs(Storage.LanePoints[Storage.Lanes[Crossings[1].LaneIndex].PointsBegin].Y));
+	TestTrue(TEXT("Joined where the path comes in, left where it goes out"), Crossing.Entry.X < 50. && Crossing.Exit.X > 950.);
+
+	// The pure geometry gives the same, from the sampled path and the zone's line
+	TArray<FCrowdLaneCrossing> Direct;
+	const TArray<FVector> Samples = CrowdLaneRouting::SamplePath({ FVector(-500., 20., 0.), FVector(1500., 20., 0.) });
+	TestTrue(TEXT("FindCrossingsInZone finds the same lane"),
+		CrowdLaneRouting::FindCrossingsInZone(Samples, Line, 380.f, Storage, Direct) && Direct[0].LaneIndex == Crossing.LaneIndex);
+
+	// The route along it: the lane's stretch, in order, inside the corridor
+	FNavCorridor Route;
+	CrowdLaneRouting::AppendLaneStretch(Storage, Crossing, Route);
+	bool bInOrder = Route.Portals.Num() >= 2;
+	for (int32 i = 1; i < Route.Portals.Num(); ++i) bInOrder &= Route.Portals[i].Location.X > Route.Portals[i - 1].Location.X;
+	TestTrue(TEXT("Route along the lane, in order"), bInOrder);
+	TestTrue(TEXT("Route starts and ends where it joins and leaves the lane"),
+		Route.Portals[0].Location.Equals(Crossing.Entry, 1.) && Route.Portals.Last().Location.Equals(Crossing.Exit, 1.));
+
+	// The other way: a lane going the other way
+	TArray<FCrowdLaneCrossing> Backs;
+	if (!TestTrue(TEXT("Along it the other way: takes a lane"), Zones->FindLaneCrossings({ FVector(1500., 0., 0.), FVector(-500., 0., 0.) }, {}, Backs))) return false;
+	const FZoneLaneData& BackLane = Storage.Lanes[Backs[0].LaneIndex];
+	TestTrue(TEXT("A lane going the other way"), (Storage.LanePoints[BackLane.PointsEnd - 1] - Storage.LanePoints[BackLane.PointsBegin]).X < 0.);
+	TestTrue(TEXT("Going -X keeps left too (Y > 0)"), Storage.LanePoints[BackLane.PointsBegin].Y > 0.);
+	TestTrue(TEXT("Each way has its own lane"), Backs[0].LaneIndex != Crossing.LaneIndex);
+
+	// Only crossing it (across, not along), or skipped: stays on the navmesh
+	TestFalse(TEXT("Across the corridor: no lane"), Zones->FindLaneCrossings({ FVector(500., -500., 0.), FVector(500., 500., 0.) }, {}, Crossings));
+	TestFalse(TEXT("On another floor: no lane"), Zones->FindLaneCrossings({ FVector(-500., 0., 400.), FVector(1500., 0., 400.) }, {}, Crossings));
+	TestFalse(TEXT("A zone already used on this route: no lane"), Zones->FindLaneCrossings({ FVector(-500., 0., 0.), FVector(1500., 0., 0.) }, { Corridor }, Crossings));
+
+	// Moved, routes keep the old line until the lanes are rebuilt with it (line and lanes change together)
+	Zones->UpdateCorridor(Corridor, { FVector(0., 2000., 0.), FVector(1000., 2000., 0.) }, 380.f);
+	TestTrue(TEXT("Before the rebuild: the old line and lanes"), Zones->FindLaneCrossings({ FVector(-500., 20., 0.), FVector(1500., 20., 0.) }, {}, Crossings));
+	Zones->ApplyChanges();
+	TestFalse(TEXT("After it: not there any more"), Zones->FindLaneCrossings({ FVector(-500., 20., 0.), FVector(1500., 20., 0.) }, {}, Crossings));
+	TestTrue(TEXT("After it: at the new line"), Zones->FindLaneCrossings({ FVector(-500., 2000., 0.), FVector(1500., 2000., 0.) }, {}, Crossings));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesLaneSpreading, "CrowdCrush.Zones.LaneSpreading", CC_TEST_FLAGS)
+bool FCrowdCrushZonesLaneSpreading::RunTest(const FString& Parameters) {
+	// Agents spread over the lanes going their way: a lane further from the path is taken once enough other agents are
+	// heading into the nearer one (CrowdLaneRouting::LaneCost, weighed by the agent's FCrowdLanePreference)
+	const FCrowdLanePreference Default;
+	const double LaneStep = 2. * Default.DetourPerAgent;	// the next lane out: a lane width further at each end, for the default
+	FCrowdLaneCrossing Inner, Outer;
+	Inner.LaneIndex = 1;
+	Inner.PathDistance = 75.;
+	Outer.LaneIndex = 0;
+	Outer.PathDistance = Inner.PathDistance + LaneStep;
+	TMap<int32, int32> Loads;
+	const auto LoadOf = [&Loads](const FCrowdLaneCrossing& Crossing) { return Loads.FindRef(Crossing.LaneIndex); };
+	const auto First = [&](const FCrowdLanePreference& Preference) {
+		TArray<FCrowdLaneCrossing> Crossings{ Inner, Outer };
+		CrowdLaneRouting::SortByCost(Crossings, LoadOf, Preference);
+		return Crossings[0].LaneIndex;
+	};
+	TestEqual(TEXT("Empty lanes: the nearest"), First(Default), Inner.LaneIndex);
+	Loads.Add(Inner.LaneIndex, 2);
+	TestEqual(TEXT("Two more in the nearest: a tie, the nearest kept"), First(Default), Inner.LaneIndex);
+	Loads.Add(Inner.LaneIndex, 3);
+	TestEqual(TEXT("Three more: the next lane out"), First(Default), Outer.LaneIndex);
+	FCrowdLanePreference KeepsToItsLane;
+	KeepsToItsLane.DetourPerAgent = 0.f;
+	TestEqual(TEXT("An agent that doesn't mind crowds keeps to the nearest"), First(KeepsToItsLane), Inner.LaneIndex);
+
+	// Lane claims (planning load): one route's claims per agent, replaced by its next route, released when its walk ends,
+	// ended by time, dropped with their zone
+	FCrowdLaneClaims Claims;
+	const FCrowdLaneKey LaneA{ 0, 1 }, LaneB{ 0, 2 }, OtherZone{ 1, 0 };
+	const FMassEntityHandle Agent1(1, 1), Agent2(2, 1), Agent3(3, 1);
+	const double Now = 100.;
+	Claims.Claim(Agent1, { { LaneA, Now + 10. } }, Now);
+	Claims.Claim(Agent2, { { LaneA, Now + 10. }, { OtherZone, Now + 20. } }, Now);
+	Claims.Claim(Agent3, { { LaneA, Now } }, Now);
+	TestEqual(TEXT("Two claims on the lane (one already ended)"), Claims.Load(LaneA, Now), 2);
+	TestEqual(TEXT("An agent doesn't count itself"), Claims.Load(LaneA, Now, Agent1), 1);
+	Claims.Claim(Agent1, { { LaneB, Now + 10. } }, Now);
+	TestEqual(TEXT("Its next route replaces its claims: off the old lane"), Claims.Load(LaneA, Now), 1);
+	TestEqual(TEXT("... and on the new one"), Claims.Load(LaneB, Now), 1);
+	Claims.Claim(Agent1, { { LaneB, Now + 10. } }, Now);
+	TestEqual(TEXT("Planned again: still counted once"), Claims.Load(LaneB, Now), 1);
+	Claims.Release(Agent1);
+	TestEqual(TEXT("Released: no longer counted"), Claims.Load(LaneB, Now), 0);
+	TestEqual(TEXT("Ended by time"), Claims.Load(LaneA, Now + 10.), 0);
+	Claims.Claim(FMassEntityHandle(), { { LaneB, Now + 5. } }, Now);
+	Claims.Claim(FMassEntityHandle(), { { LaneB, Now + 5. } }, Now);
+	TestEqual(TEXT("No agent: claims that nothing replaces"), Claims.Load(LaneB, Now), 2);
+	Claims.DropZone(0);
+	TestEqual(TEXT("Zone rebuilt: its claims dropped"), Claims.Load(LaneA, Now) + Claims.Load(LaneB, Now), 0);
+	TestEqual(TEXT("... other zones' kept"), Claims.Load(OtherZone, Now), 1);
+
+	// A claim lasts until the agent should be through the lane, counting the route before it (a second zone's lane is
+	// reached after the first one), and at least as slow as MinClaimSpeed
+	TestEqual(TEXT("First zone: to the lane and along it"), CrowdLaneRouting::ClaimSeconds(0., 1000., 3000., 100.f), 40., 1e-6);
+	TestEqual(TEXT("Second zone: after the first"), CrowdLaneRouting::ClaimSeconds(4000., 500., 2000., 100.f), 65., 1e-6);
+	TestEqual(TEXT("A standing agent's claim still ends"), CrowdLaneRouting::ClaimSeconds(0., 0., 1000., 0.f),
+		1000. / CrowdLaneRouting::MinClaimSpeed, 1e-6);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesFlowAndBelts, "CrowdCrush.Zones.FlowAndBelts", CC_TEST_FLAGS)
+bool FCrowdCrushZonesFlowAndBelts::RunTest(const FString& Parameters) {
+	// Lane zones' flow (two-way, one-way, alternating like a gantry) and belts (escalators, travelators)
+	int32 Forward = 0, Backward = 0;
+	UCrowdZoneSubsystem::LaneCounts(380.f, Forward, Backward, ECrowdLaneFlow::OneWay);
+	TestTrue(TEXT("One-way 3.8 m: four lanes, all along it"), Forward == 4 && Backward == 0);
+	UCrowdZoneSubsystem::LaneCounts(150.f, Forward, Backward, ECrowdLaneFlow::Alternating);
+	TestTrue(TEXT("Alternating 1.5 m: one lane"), Forward == 1 && Backward == 0);
+
+	// Who a zone lets through
+	FCrowdZoneSettings TwoWay, OneWay, Alternating;
+	OneWay.Flow = ECrowdLaneFlow::OneWay;
+	Alternating.Flow = ECrowdLaneFlow::Alternating;
+	Alternating.MaxHoldSeconds = 10.f;
+	FCrowdAlternatingState State;
+	TestTrue(TEXT("Two-way: either way"), CrowdZoneFlow::DecideAccess(TwoWay, 1, State, -1, false, 5, 0.) == ECrowdZoneAccess::Allowed);
+	TestTrue(TEXT("One-way: along it"), CrowdZoneFlow::DecideAccess(OneWay, 1, State, 1, false, 5, 0.) == ECrowdZoneAccess::Allowed);
+	TestTrue(TEXT("One-way: never against it"), CrowdZoneFlow::DecideAccess(OneWay, 1, State, -1, false, 0, 0.) == ECrowdZoneAccess::WrongWay);
+	TestTrue(TEXT("Alternating: its way now"), CrowdZoneFlow::DecideAccess(Alternating, 1, State, 1, false, 3, 0.) == ECrowdZoneAccess::Allowed);
+	TestTrue(TEXT("Alternating: the other way waits while it's in use"), CrowdZoneFlow::DecideAccess(Alternating, 1, State, -1, false, 3, 100.) == ECrowdZoneAccess::Wait);
+	TestEqual(TEXT("... and the hold starts"), State.OppositeWaitingSince, 100.);
+	TestTrue(TEXT("Within the hold, more come its way"), CrowdZoneFlow::DecideAccess(Alternating, 1, State, 1, false, 3, 105.) == ECrowdZoneAccess::Allowed);
+	TestTrue(TEXT("The waiter retries: still waiting"), CrowdZoneFlow::DecideAccess(Alternating, 1, State, -1, false, 3, 108.) == ECrowdZoneAccess::Wait);
+	TestTrue(TEXT("After the hold, no more its way"),CrowdZoneFlow::DecideAccess(Alternating, 1, State, 1, false, 3, 111.) == ECrowdZoneAccess::Wait);
+	TestTrue(TEXT("... but those already in it carry on"), CrowdZoneFlow::DecideAccess(Alternating, 1, State, 1, true, 3, 111.) == ECrowdZoneAccess::Allowed);
+	TestFalse(TEXT("Not switched while in use"), State.bSwitchRequested);
+	TestTrue(TEXT("Empty: the other way asks it to switch (and waits for its lanes)"),
+		CrowdZoneFlow::DecideAccess(Alternating, 1, State, -1, false, 0, 120.) == ECrowdZoneAccess::Wait && State.bSwitchRequested);
+	TestTrue(TEXT("Switching: nobody new its old way"), CrowdZoneFlow::DecideAccess(Alternating, 1, State, 1, false, 0, 120.) == ECrowdZoneAccess::Wait);
+
+	// Turned: its new way is kept a while (those who waited for it get in), then the old way can turn it back once empty
+	CrowdZoneFlow::OnBuilt(State, -1, 1, 130.);
+	TestTrue(TEXT("Turned: its new way"), State.Direction == -1 && !State.bSwitchRequested);
+	TestTrue(TEXT("Its new way is let in"), CrowdZoneFlow::DecideAccess(Alternating, -1, State, -1, false, 0, 131.) == ECrowdZoneAccess::Allowed);
+	TestTrue(TEXT("Just turned: the old way waits, empty or not"), CrowdZoneFlow::DecideAccess(Alternating, -1, State, 1, false, 0, 132.) == ECrowdZoneAccess::Wait
+		&& !State.bSwitchRequested);
+	TestTrue(TEXT("After a while: the old way turns it back"), CrowdZoneFlow::DecideAccess(Alternating, -1, State, 1, false, 0, 136.) == ECrowdZoneAccess::Wait
+		&& State.bSwitchRequested);
+
+	// Waiters who went another way stop holding the zone up
+	FCrowdAlternatingState Lapsed;
+	CrowdZoneFlow::DecideAccess(Alternating, 1, Lapsed, -1, false, 3, 0.);
+	TestTrue(TEXT("Nobody asked again: the hold lapses and its way is let in"),
+		CrowdZoneFlow::DecideAccess(Alternating, 1, Lapsed, 1, false, 3, 11.) == ECrowdZoneAccess::Allowed && Lapsed.OppositeWaitingSince < 0.);
+
+	// Already in a zone (its route starts or ends there): let out whichever way
+	TestTrue(TEXT("In a one-way zone: let out against it"), CrowdZoneFlow::DecideAccess(OneWay, 1, State, -1, true, 0, 0.) == ECrowdZoneAccess::Allowed);
+
+	// One-way lanes all go along the line; a path the other way runs along the zone but has no lane its way
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdZoneSubsystem* Zones = TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>();
+	if (!TestNotNull(TEXT("Zone subsystem"), Zones)) return false;
+	const TArray<FVector> Line{ FVector(0., 0., 0.), FVector(1000., 0., 0.) };
+	FCrowdZoneSettings Travelator = OneWay;
+	Travelator.BeltCmPerSecond = 60.f;
+	const int32 Corridor = Zones->AddCorridor(Line, 380.f, Travelator);
+	Zones->ApplyChanges();
+	const FZoneGraphStorage* Storage = Zones->GetStorage(Corridor);
+	if (!TestNotNull(TEXT("One-way zone has lanes"), Storage)) return false;
+	TestEqual(TEXT("Four lanes"), Storage->Lanes.Num(), 4);
+	bool bAllAlong = true;
+	for (const FZoneLaneData& Lane : Storage->Lanes) bAllAlong &= (Storage->LanePoints[Lane.PointsEnd - 1] - Storage->LanePoints[Lane.PointsBegin]).X > 0.;
+	TestTrue(TEXT("All along the line"), bAllAlong);
+	FCrowdZoneHit Hit;
+	TestTrue(TEXT("Along it: four lanes"), Zones->FindZoneHit({ FVector(-500., 0., 0.), FVector(1500., 0., 0.) }, {}, Hit) && Hit.Lanes.Num() == 4 && Hit.Run.Direction == 1);
+	TestTrue(TEXT("Against it: runs along it, no lane"), Zones->FindZoneHit({ FVector(1500., 0., 0.), FVector(-500., 0., 0.) }, {}, Hit) && Hit.Lanes.IsEmpty() && Hit.Run.Direction == -1);
+
+	// Belts carry agents along a one-way zone's lanes (whichever way they face), along a two-way zone the way they head
+	FVector Belt;
+	TestTrue(TEXT("On the travelator: carried along it"), Zones->HasBelts() && Zones->GetBeltVelocity(FVector(500., 50., 0.), FVector(-100., 0., 0.), Belt)
+		&& Belt.Equals(FVector(60., 0., 0.), 0.1));
+	TestFalse(TEXT("Off its end: not carried"), Zones->GetBeltVelocity(FVector(1100., 0., 0.), FVector(100., 0., 0.), Belt));
+	FCrowdZoneSettings TwoWayBelt = TwoWay;
+	TwoWayBelt.BeltCmPerSecond = 60.f;
+	Zones->UpdateCorridor(Corridor, Line, 380.f, TwoWayBelt);
+	Zones->ApplyChanges();
+	TestTrue(TEXT("Two-way: the belt its way"), Zones->GetBeltVelocity(FVector(500., 0., 0.), FVector(-100., 0., 0.), Belt) && Belt.Equals(FVector(-60., 0., 0.), 0.1));
+	TestFalse(TEXT("Two-way: heading across, on neither belt"), Zones->GetBeltVelocity(FVector(500., 0., 0.), FVector(0., 100., 0.), Belt));
+	Zones->UpdateCorridor(Corridor, Line, 380.f, TwoWay);
+	Zones->ApplyChanges();
+	TestFalse(TEXT("No belt speed: no belts"), Zones->HasBelts());
+
+	// An escalator: a sloping zone, in it along the slope only, up to its top end
+	const TArray<FVector> Ramp{ FVector(0., 0., 0.), FVector(1000., 0., 500.) };
+	FVector Tangent;
+	TestTrue(TEXT("Halfway up the escalator: in it, its way going up"), CrowdLaneRouting::IsInZone(Ramp, 200.f, FVector(500., 0., 250.), &Tangent) && Tangent.Z > 0.4);
+	TestFalse(TEXT("On the floor under it: not in it"), CrowdLaneRouting::IsInZone(Ramp, 200.f, FVector(500., 0., 0.)));
+	TestTrue(TEXT("Near its top: in it"), CrowdLaneRouting::IsInZone(Ramp, 200.f, FVector(950., 0., 475.)));
+	TestFalse(TEXT("On the landing past its top: not in it"), CrowdLaneRouting::IsInZone(Ramp, 200.f, FVector(1100., 0., 500.)));
+	TestEqual(TEXT("Depth in from the end it's entered by: along"), CrowdLaneRouting::DepthInZone(Line, FVector(100., 50., 0.), 1), 100., 0.1);
+	TestEqual(TEXT("... against"), CrowdLaneRouting::DepthInZone(Line, FVector(100., 50., 0.), -1), 900., 0.1);
+
+	// An alternating zone switches once nobody is in it: not while an agent stands in it, then its lanes are rebuilt the
+	// other way, and the old way can't turn it straight back
+	FCrowdZoneSettings Gantry = Alternating;
+	Zones->UpdateCorridor(Corridor, Line, 380.f, Gantry);
+	Zones->ApplyChanges();
+	TestTrue(TEXT("Counts agents in alternating zones"), Zones->WantsAgentLocations());
+	const FMassEntityHandle Agent(1, 1);
+	const auto LanesGo = [&]() {
+		const FZoneGraphStorage* Built = Zones->GetStorage(Corridor);
+		double Way = 0.;
+		for (const FZoneLaneData& Lane : Built->Lanes) Way += (Built->LanePoints[Lane.PointsEnd - 1] - Built->LanePoints[Lane.PointsBegin]).X;
+		return FMath::Sign(Way);
+	};
+	TestEqual(TEXT("Alternating: starts along its line"), LanesGo(), 1.);
+	Zones->CountAgents({ FVector(500., 0., 0.) });
+	TestTrue(TEXT("Someone standing in it: the other way waits"), Zones->CheckAccess(Corridor, -1, Agent, false, 100.) == ECrowdZoneAccess::Wait);
+	Zones->Tick(0.f);
+	TestEqual(TEXT("... and it doesn't switch"), LanesGo(), 1.);
+	Zones->CountAgents({ FVector(100., 0., 0.), FVector(900., 0., 0.) });
+	TestTrue(TEXT("Agents only at its entrances (waiting there): it counts as empty, the other way waits for its lanes"), Zones->CheckAccess(Corridor, -1, Agent, false, 100.) == ECrowdZoneAccess::Wait);
+	Zones->Tick(0.f);
+	TestEqual(TEXT("... which are rebuilt its way"), LanesGo(), -1.);
+	TestTrue(TEXT("Now it's let in"), Zones->CheckAccess(Corridor, -1, Agent, false, TestWorld.World->GetTimeSeconds()) == ECrowdZoneAccess::Allowed);
+	Zones->CheckAccess(Corridor, 1, FMassEntityHandle(2, 1), false, TestWorld.World->GetTimeSeconds());
+	Zones->Tick(0.f);
+	TestEqual(TEXT("Just turned: the old way can't turn it straight back"), LanesGo(), -1.);
 	return true;
 }
 

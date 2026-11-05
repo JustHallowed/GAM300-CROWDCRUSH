@@ -98,13 +98,17 @@ public:
 	// location itself if there's no navmesh near it (the path request then fails and the agent tries again later)
 	FVector GetWalkDestination(const ABaseWaypoint& waypoint) const;
 
-	// Goes up by one after the navmesh has been rebuilt (a wall placed, moved or removed), at most every NavChangeInterval.
-	// A walking agent whose path is from an older version asks for a new one (FWalkToDestinationTask)
+	// Goes up by one after the navmesh has been rebuilt (a wall placed, moved or removed) or routes changed otherwise
+	// (NotifyRoutesChanged), at most every NavChangeInterval. A walking agent whose path is from an older version asks for a new one (FWalkToDestinationTask)
 	int32 GetNavVersion() const { return navVersion; }
 
 	// Goes up by one every time the navmesh has been rebuilt, unthrottled: UCrowdCollisionProcessor's cached wall edges
 	// (FCrowdGroundFragment::Walls) are only good on the navmesh they were fetched from
 	int32 GetNavGeneration() const { return navGeneration; }
+
+	// Routes changed without a navmesh rebuild (UCrowdZoneSubsystem rebuilt lanes): walking agents re-plan as after one,
+	// through the same throttled GetNavVersion bump
+	void NotifyRoutesChanged() { bNavChanged = true; }
 
 	// Sets the Destination of each queued waypoint's agents to its new position and wakes their StateTrees, whose
 	// FWalkToDestinationTask then finds a path there. Tick calls it; public for the tests. Game thread, outside Mass processing only
@@ -150,7 +154,7 @@ private:
 
 	int32 navGeneration{};
 
-	// The navmesh was rebuilt since navVersion last went up
+	// The navmesh was rebuilt, or routes changed (NotifyRoutesChanged), since navVersion last went up
 	bool bNavChanged{ false };
 
 	// Seconds until navVersion may go up again. Dragging a wall rebuilds the navmesh many times a second, and each

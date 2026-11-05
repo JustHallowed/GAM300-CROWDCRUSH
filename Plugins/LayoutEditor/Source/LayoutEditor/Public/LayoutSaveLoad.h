@@ -66,6 +66,15 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	TArray<FLayoutSaveStep> Steps;	//Spawners only: the steps its agents go through
+
+	UPROPERTY()
+	FString LaneFlow;	//Lane zones only: "TwoWay", "OneWay" or "Alternating" (ECrowdLaneFlow). Empty keeps the default (two-way)
+
+	UPROPERTY()
+	float BeltSpeed = -1.f;	//Lane zones only: escalator / travelator speed in m/s, 0 for none. Negative keeps the default
+
+	UPROPERTY()
+	float MaxHoldSeconds = -1.f;	//Lane zones only: an alternating zone's hold before it switches, in s. Negative keeps the default
 };
 
 /**
@@ -95,7 +104,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 8;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps
+	int32 Version = 9;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;
