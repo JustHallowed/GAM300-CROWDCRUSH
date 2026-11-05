@@ -1228,9 +1228,20 @@ AActor* UImGuiSystem::DrawCrowdPointList(const ULayoutEditorSystem& Layout) {
 				ImGui::AlignTextToFramePadding();
 				ImGui::TextUnformatted(ICON_FA_LOCATION_DOT);
 				ImGui::SameLine();
-				const float NameWidth = ImGui::GetContentRegionAvail().x - 2.f * (RowHeight + Spacing);
+				// Start points have a third button: pause / continue spawning
+				ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Actor);
+				const int32 ButtonCount = Spawner ? 3 : 2;
+				const float NameWidth = ImGui::GetContentRegionAvail().x - ButtonCount * (RowHeight + Spacing);
 				if (ImGui::Selectable(TCHAR_TO_UTF8(*Layout.GetObjectName(Object)), IsSelected(Actor), ImGuiSelectableFlags_None, ImVec2(NameWidth, RowHeight))) {
 					SelectFromList(Actor);
+				}
+
+				if (Spawner) {
+					ImGui::SameLine();
+					if (ImGuiTheme::SmallIconButton(Spawner->bSpawningPaused ? ICON_FA_PLAY : ICON_FA_PAUSE)) {
+						Spawner->bSpawningPaused = !Spawner->bSpawningPaused;
+					}
+					ImGui::SetItemTooltip(Spawner->bSpawningPaused ? "Paused: click to continue spawning" : "Pause spawning");
 				}
 
 				ImGui::SameLine();
@@ -1459,6 +1470,16 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 
 	ImGui::Text("%s: %d agents", TCHAR_TO_UTF8(*Spawner.GetWaypointName()), Spawner.GetAgentCount());
 	ImGui::SetItemTooltip("Steps of other spawners can send their agents here, by this name.");
+
+	// Only this spawner: the others keep spawning. Agents already out keep walking
+	if (ImGui::Button(Spawner.bSpawningPaused ? ICON_FA_PLAY "  Continue spawning" : ICON_FA_PAUSE "  Pause spawning")) {
+		Spawner.bSpawningPaused = !Spawner.bSpawningPaused;
+	}
+	ImGui::SetItemTooltip("Only this spawner: the others keep spawning, and agents already out keep walking.\nRun / Pause under the 3D view pauses everything.");
+	if (Spawner.bSpawningPaused) {
+		ImGui::SameLine();
+		ImGui::TextColored(ImGuiTheme::WarningColor, "Paused");
+	}
 
 	ImGui::DragInt("Agents per batch", &Spawner.batchCount, 0.2f, 1, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, 0.5f, 120.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);

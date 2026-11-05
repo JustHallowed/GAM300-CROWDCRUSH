@@ -74,6 +74,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
 	float spawnDelayVariance = 0.f;
 
+	// Paused: no new batches (agents already out keep walking). Its timer stops too, so it carries on where it was
+	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
+	bool bSpawningPaused = false;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "SpawnerConfig")
 	float spawnWidth = 1.f;
 

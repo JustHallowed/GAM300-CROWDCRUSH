@@ -2426,6 +2426,51 @@ bool FCrowdCrushSpawnerAgents::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSpawnerPause, "CrowdCrush.Spawner.PauseSpawning", CC_TEST_FLAGS)
+bool FCrowdCrushSpawnerPause::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	const int32 SpawnerType = Layout->FindObjectType(TEXT("Spawner"));
+	ASpawnerWaypoint* Paused = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector::ZeroVector));
+	ASpawnerWaypoint* Running = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector(0, 500, 0)));
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 0, 0)));
+	if (!TestNotNull(TEXT("Spawners placed"), Paused) || !TestNotNull(TEXT("Spawners placed"), Running)
+		|| !TestNotNull(TEXT("Target placed"), Target)) return false;
+
+	// Both: walk to the target, then despawn
+	for (ASpawnerWaypoint* Spawner : { Paused, Running }) {
+		Spawner->AddWalkStep();
+		Spawner->controllers.Last().ActorClass = Target->GetRegisteredClass();
+		Spawner->controllers.Last().Name = Target->GetWaypointName();
+		Spawner->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+	}
+
+	// One tick each: both timers are now just past spawnDelay, so the next tick would spawn a batch
+	// (the timer is checked before it counts the tick)
+	Paused->Tick(Paused->spawnDelay + 0.1f);
+	Running->Tick(Running->spawnDelay + 0.1f);
+
+	// Each spawner has its own pause: the paused one spawns nothing, the other spawns as usual
+	Paused->bSpawningPaused = true;
+	Paused->Tick(Paused->spawnDelay + 0.1f);
+	Running->Tick(Running->spawnDelay + 0.1f);
+	Paused->Tick(Paused->spawnDelay + 0.1f);
+	TestEqual(TEXT("Paused spawner spawns nothing"), Paused->GetAgentCount(), 0);
+	TestEqual(TEXT("The other one still spawns"), Running->GetAgentCount(), Running->batchCount);
+
+	// Continue: its timer stopped while paused, so it carries on where it was: the batch it was about to spawn
+	// comes on the very next tick (a timer started again from 0 would need two)
+	Paused->bSpawningPaused = false;
+	Paused->Tick(0.1f);
+	TestEqual(TEXT("Carries on where it was"), Paused->GetAgentCount(), Paused->batchCount);
+
+	// And the pause didn't count as waiting: a timer that kept running while paused would spawn another batch now
+	Paused->Tick(0.1f);
+	TestEqual(TEXT("Then waits a full delay"), Paused->GetAgentCount(), Paused->batchCount);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutSpawnerRoundTrip, "CrowdCrush.Layout.SaveLoad.SpawnerRoundTrip", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	CrowdCrushTests::FTestWorld TestWorld;

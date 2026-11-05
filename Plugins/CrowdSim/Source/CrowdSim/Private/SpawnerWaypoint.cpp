@@ -84,6 +84,9 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
+	// Paused by the user: no spawning, and the timer waits too
+	if (bSpawningPaused)  return; 
+
 	const UMassEntitySubsystem* entitySubsystem{ GetWorld()->GetSubsystem<UMassEntitySubsystem>() };
 	const bool bMassProcessing{ entitySubsystem && entitySubsystem->GetEntityManager().IsProcessing() };
 
