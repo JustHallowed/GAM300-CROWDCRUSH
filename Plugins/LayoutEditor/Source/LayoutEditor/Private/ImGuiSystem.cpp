@@ -811,6 +811,22 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		DeleteSelectedWithGizmo(Layout);
 	}
 
+	// Key 3 places the last placed type again at its last size
+	if (!IO.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_3, false) && Layout.IsPlaceableType(LastPlacedTypeIndex) && PlacingTypeIndex != LastPlacedTypeIndex) {
+		StartPlacing(Layout, LastPlacedTypeIndex);
+		if (Layout.IsMeshType(LastPlacedTypeIndex)) {
+			PlacementSize = LastPlacedSize;
+		}
+	}
+
+	if (!IO.WantTextInput && ImGui::IsKeyPressed(/*ImGuiKey_Escape*/ ImGuiKey_GraveAccent, false)) {
+		if (PlacingTypeIndex != INDEX_NONE) {
+			StartPlacing(Layout, INDEX_NONE);
+		} else {
+			SelectWithGizmo(nullptr);
+		}
+	}
+	
 	if (bSyncGizmoToSelection) {
 		bSyncGizmoToSelection = false;
 		const APawn* Pawn = GetEditorPawn(GetWorld());
@@ -838,6 +854,9 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		if (bHit && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 			// Put the gizmo straight onto the new object so it can be moved right away
 			SelectWithGizmo(Layout.SpawnObject(PlacingTypeIndex, Location, 0.f, GetPlacementSizeMultiplier(Layout)));
+			LastPlacedTypeIndex = PlacingTypeIndex; // Remember it for the 3 key, before StartPlacing clears it
+			LastPlacedSize = PlacementSize;
+			StartPlacing(Layout, INDEX_NONE); // Stop placing after one click
 		}
 	} else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 		// Clicking the gizmo starts a drag and keeps the selection, so a whole multi-selection can be moved without Ctrl.
@@ -983,7 +1002,7 @@ void UImGuiSystem::DrawBlockPalette(ULayoutEditorSystem& Layout) {
 			StartPlacing(Layout, INDEX_NONE);
 		}
 	} else {
-		ImGui::TextDisabled("Pick a block, then left-click in the world");
+		ImGui::TextDisabled("Pick a block, then left-click in the world (3: place the last one again)");
 	}
 
 	// Imported models become new tiles above (and placing starts, see HandleModelImported).
@@ -2009,6 +2028,10 @@ void UImGuiSystem::HandleModelImported(int32 TypeIndex) {
 void UImGuiSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 	if (PlacingTypeIndex == TypeIndex) {
 		PlacingTypeIndex = INDEX_NONE;
+	}
+	// The next imported model can reuse this slot, so the shortcut must not point at it
+	if (LastPlacedTypeIndex == TypeIndex) {
+		LastPlacedTypeIndex = INDEX_NONE;
 	}
 	if (Thumbnails) {
 		Thumbnails->Remove(TypeIndex);

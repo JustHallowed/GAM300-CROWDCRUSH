@@ -257,6 +257,12 @@ private:
 	/** Type placed by left-clicking in the world, or INDEX_NONE when not placing. */
 	int32 PlacingTypeIndex = INDEX_NONE;
 
+	/** Type of the last object placed, placed again by the 3 key. INDEX_NONE until something is placed or after that type is removed. */
+	int32 LastPlacedTypeIndex = INDEX_NONE;
+
+	/** PlacementSize the last object was placed at, given back by the 3 key. */
+	FVector LastPlacedSize = FVector::OneVector;
+
 	/** Imported model the "Remove model?" popup is asking about, or INDEX_NONE. */
 	int32 RemovingTypeIndex = INDEX_NONE;
 
