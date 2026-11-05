@@ -10,6 +10,7 @@
 #include "HAL/PlatformProcess.h"
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
+#include "LayoutUndoRedoSystem.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ModelImportSubsystem.h"
@@ -461,6 +462,11 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor); Gate && !SaveObject.PlaneSize.IsZero()) {
 			Gate->SetPlaneSize(SaveObject.PlaneSize);
 		}
+	}
+
+	// Clear undo after loading a layout, so undo will not bring back old changes from previous layout
+	if (ULayoutUndoRedoSystem* Undo = UWorld::GetSubsystem<ULayoutUndoRedoSystem>(Layout.GetWorld())) {
+		Undo->ClearHistory();
 	}
 
 	OutMessage = FString::Printf(TEXT("Loaded %d objects from %s"), SaveFile.Objects.Num() - SkippedCount - MissingLevelObjectCount, *FileName);

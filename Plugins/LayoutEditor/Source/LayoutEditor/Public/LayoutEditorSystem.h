@@ -153,6 +153,9 @@ public:
 	/** Number of objects placed by the user, i.e. not counting level objects. */
 	int32 GetPlacedObjectCount() const;
 
+	/** The objects placed by the user (not level objects): what DeleteAllObjects deletes. */
+	TArray<AActor*> GetPlacedActors() const;
+
 	/** Index into GetObjectTypes() for TypeName (e.g. "Wall"), or INDEX_NONE if there is no such type. */
 	int32 FindObjectType(const FString& TypeName) const;
 

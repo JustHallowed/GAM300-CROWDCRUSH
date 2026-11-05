@@ -36,6 +36,7 @@
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "LayoutUndoRedoSystem.h"
 #include "Mass/EntityFragments.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
@@ -1220,6 +1221,343 @@ bool FCrowdCrushLayoutWaypointRoundTrip::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Waypoint A restored at its position"), bFoundA);
 	TestTrue(TEXT("Waypoint B restored at its position"), bFoundB);
 	TestFalse(TEXT("Stray waypoint removed"), bFoundStray);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Undo / redo (ULayoutUndoRedoSystem)
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace CrowdCrushTests {
+	using FSelection = TArray<TWeakObjectPtr<AActor>>;
+
+	/** Frames with nothing being edited, as many as it takes the undo system to record a finished change. */
+	void SettleUndo(ULayoutUndoRedoSystem& UndoRedoSystem, const FSelection& Selection = FSelection()) {
+		for (int32 Frame = 0; Frame <= ULayoutUndoRedoSystem::SettleFrames; ++Frame) {
+			UndoRedoSystem.Update(Selection, false);
+		}
+	}
+
+	/** The only object of TypeIndex in the layout, or null if there are none or several. */
+	AActor* FindOnlyObjectOfType(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
+		AActor* Found = nullptr;
+		for (const FLayoutObject& Object : Layout.GetObjects()) {
+			if (Object.TypeIndex == TypeIndex) {
+				if (Found) return nullptr;
+				Found = Object.Actor;
+			}
+		}
+		return Found;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoPlaceAndDrag, "CrowdCrush.Layout.Undo.PlaceAndDrag", CC_TEST_FLAGS)
+bool FCrowdCrushUndoPlaceAndDrag::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	const int32 Wall = Layout->FindObjectType(TEXT("Wall"));
+
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestFalse(TEXT("Nothing to undo at the start"), UndoRedoSystem->CanUndo());
+	TestFalse(TEXT("Undo with nothing to undo"), UndoRedoSystem->Undo().bApplied);
+
+	AActor* Placed = Layout->SpawnObject(Wall, FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Wall placed"), Placed)) return false;
+	UndoRedoSystem->RecordPlaced(Placed);
+	const FVector PlacedAt = Placed->GetActorLocation();
+	const FSelection PlacedSelected = { Placed };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, PlacedSelected);
+	TestEqual(TEXT("Placing is a step"), UndoRedoSystem->GetUndoStepCount(), 1);
+
+	// A drag of the selected wall: nothing is recorded while it lasts, then the whole drag is one step
+	for (int32 Frame = 1; Frame <= 10; ++Frame) {
+		Placed->SetActorLocation(PlacedAt + FVector(50.0 * Frame, 0.0, 0.0));
+		UndoRedoSystem->Update(PlacedSelected, true);
+	}
+	TestEqual(TEXT("Not recorded mid-drag"), UndoRedoSystem->GetUndoStepCount(), 1);
+	const FVector MovedTo = Placed->GetActorLocation();
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, PlacedSelected);
+	TestEqual(TEXT("The drag is a step"), UndoRedoSystem->GetUndoStepCount(), 2);
+
+	// Undo the move, then the placing
+	const FLayoutUndoResult UndoneMove = UndoRedoSystem->Undo();
+	TestTrue(TEXT("Undo move"), UndoneMove.bApplied);
+	TestTrue(TEXT("Back where it was placed"), Placed->GetActorLocation().Equals(PlacedAt, 0.1));
+	TestTrue(TEXT("Reports the moved wall"), UndoneMove.Changed.Num() == 1 && UndoneMove.Changed[0] == Placed);
+	TestTrue(TEXT("Undo place"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("Wall gone"), Layout->GetPlacedObjectCount(), 0);
+	TestFalse(TEXT("Nothing left to undo"), UndoRedoSystem->CanUndo());
+
+	// Redo both: the wall comes back as a new actor, and the move finds it
+	TestTrue(TEXT("Redo place"), UndoRedoSystem->Redo().bApplied);
+	AActor* Again = CrowdCrushTests::FindOnlyObjectOfType(*Layout, Wall);
+	if (!TestNotNull(TEXT("Wall back"), Again)) return false;
+	TestTrue(TEXT("At the place it was placed"), Again->GetActorLocation().Equals(PlacedAt, 0.1));
+	TestTrue(TEXT("Redo move"), UndoRedoSystem->Redo().bApplied);
+	TestTrue(TEXT("Moved again"), Again->GetActorLocation().Equals(MovedTo, 0.1));
+	TestFalse(TEXT("Nothing left to redo"), UndoRedoSystem->CanRedo());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoDelete, "CrowdCrush.Layout.Undo.DeleteAndDeleteAll", CC_TEST_FLAGS)
+bool FCrowdCrushUndoDelete::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	const int32 Wall = Layout->FindObjectType(TEXT("Wall"));
+
+	// A resized wall, deleted: undo brings it back where it was, with its size
+	AStaticMeshActor* Placed = Cast<AStaticMeshActor>(Layout->SpawnObject(Wall, FVector(0, 500, 0)));
+	if (!TestNotNull(TEXT("Wall placed"), Placed)) return false;
+	UndoRedoSystem->RecordPlaced(Placed);
+	const FSelection PlacedSelected = { Placed };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, PlacedSelected);
+	ULayoutEditorSystem::SetBlockSize(*Placed, FVector(6.0, 0.3, 2.0));
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, PlacedSelected);
+	TestEqual(TEXT("Resizing is a step"), UndoRedoSystem->GetUndoStepCount(), 2);
+	const FVector DeletedAt = Placed->GetActorLocation();
+	UndoRedoSystem->RecordDeleting(TArray<AActor*>{ Placed });
+	Layout->DeleteObject(Placed);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Deleting is a step"), UndoRedoSystem->GetUndoStepCount(), 3);
+	TestTrue(TEXT("Undo delete"), UndoRedoSystem->Undo().bApplied);
+	AStaticMeshActor* Restored = Cast<AStaticMeshActor>(CrowdCrushTests::FindOnlyObjectOfType(*Layout, Wall));
+	if (!TestNotNull(TEXT("Deleted wall back"), Restored)) return false;
+	TestTrue(TEXT("At its last place"), Restored->GetActorLocation().Equals(DeletedAt, 0.1));
+	TestTrue(TEXT("With its size"), ULayoutEditorSystem::GetBlockSize(*Restored).Equals(FVector(6.0, 0.3, 2.0), 0.001));
+
+	// Delete all (what the Delete all button records) is one step, and undo brings every object back
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Wall, FVector(0, 2000, 0)));
+	const int32 StepsBeforeDeleteAll = UndoRedoSystem->GetUndoStepCount();
+	UndoRedoSystem->RecordDeleting(Layout->GetPlacedActors());
+	Layout->DeleteAllObjects();
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Delete all is one step"), UndoRedoSystem->GetUndoStepCount(), StepsBeforeDeleteAll + 1);
+	const FLayoutUndoResult UndoneDeleteAll = UndoRedoSystem->Undo();
+	TestTrue(TEXT("Undo delete all"), UndoneDeleteAll.bApplied);
+	TestEqual(TEXT("Both back"), Layout->GetPlacedObjectCount(), 2);
+	TestEqual(TEXT("Both reported"), UndoneDeleteAll.Changed.Num(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoUnsettledChange, "CrowdCrush.Layout.Undo.UnsettledChange", CC_TEST_FLAGS)
+bool FCrowdCrushUndoUnsettledChange::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+
+	AActor* Wall = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+	const FVector PlacedAt = Wall->GetActorLocation();
+	const FSelection Selected = { Wall };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	Wall->SetActorLocation(PlacedAt + FVector(300, 0, 0));
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	TestTrue(TEXT("Undo the move"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("Something to redo"), UndoRedoSystem->CanRedo());
+
+	// Moved again, but not settled yet: it's what Undo takes back, and it replaces what could be redone
+	const FVector UnsettledAt = PlacedAt + FVector(0, 900, 0);
+	Wall->SetActorLocation(UnsettledAt);
+	UndoRedoSystem->Update(Selected, false);
+	TestFalse(TEXT("A change about to be recorded replaces what could be redone"), UndoRedoSystem->CanRedo());
+	TestTrue(TEXT("Undo the unsettled change"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("Moved back"), Wall->GetActorLocation().Equals(PlacedAt, 0.1));
+	TestEqual(TEXT("Only that move can be redone now"), UndoRedoSystem->GetRedoStepCount(), 1);
+	TestTrue(TEXT("Redo it"), UndoRedoSystem->Redo().bApplied);
+	TestTrue(TEXT("Moved again"), Wall->GetActorLocation().Equals(UnsettledAt, 0.1));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoWatchesSelection, "CrowdCrush.Layout.Undo.WatchesOnlySelection", CC_TEST_FLAGS)
+bool FCrowdCrushUndoWatchesSelection::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	const int32 Wall = Layout->FindObjectType(TEXT("Wall"));
+	AActor* A = Layout->SpawnObject(Wall, FVector::ZeroVector);
+	AActor* B = Layout->SpawnObject(Wall, FVector(0, 1000, 0));
+	if (!TestNotNull(TEXT("Walls placed"), A) || !TestNotNull(TEXT("Walls placed"), B)) return false;
+	const FVector AAt = A->GetActorLocation();
+	const FSelection ASelected = { A };
+	const FSelection BSelected = { B };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, ASelected);
+	TestEqual(TEXT("Placing without RecordPlaced isn't a step"), UndoRedoSystem->GetUndoStepCount(), 0);
+
+	// Only the selection is compared: the user can't move anything else
+	B->SetActorLocation(B->GetActorLocation() + FVector(300, 0, 0));
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, ASelected);
+	TestEqual(TEXT("An unselected object isn't watched"), UndoRedoSystem->GetUndoStepCount(), 0);
+
+	// Selecting something else records what the old selection changed, even before it has settled
+	A->SetActorLocation(AAt + FVector(300, 0, 0));
+	UndoRedoSystem->Update(ASelected, false);
+	UndoRedoSystem->Update(BSelected, true);	// The click that selects B
+	TestEqual(TEXT("Recorded when the selection changes"), UndoRedoSystem->GetUndoStepCount(), 1);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, BSelected);
+	TestEqual(TEXT("Newly selected object isn't a change"), UndoRedoSystem->GetUndoStepCount(), 1);
+	TestTrue(TEXT("Undo"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("A back"), A->GetActorLocation().Equals(AAt, 0.1));
+
+	// Moved and moved back before it settled: nothing to record
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, ASelected);
+	A->SetActorLocation(AAt + FVector(0, 500, 0));
+	UndoRedoSystem->Update(ASelected, false);
+	A->SetActorLocation(AAt);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, ASelected);
+	TestEqual(TEXT("Moved back isn't a step"), UndoRedoSystem->GetUndoStepCount(), 0);
+	TestTrue(TEXT("Redo kept"), UndoRedoSystem->CanRedo());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoLevelObjects, "CrowdCrush.Layout.Undo.LevelObjects", CC_TEST_FLAGS)
+bool FCrowdCrushUndoLevelObjects::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!TestNotNull(TEXT("Cube mesh"), Cube)) return false;
+	// A floor the "level" already contains when play begins: adopted as a Level object
+	CrowdCrushTests::FTestWorld TestWorld([Cube](UWorld& World) {
+		AStaticMeshActor* Floor = World.SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+		Floor->SetMobility(EComponentMobility::Movable);
+		Floor->GetStaticMeshComponent()->SetStaticMesh(Cube);
+	});
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	AActor* Floor = Layout->GetObjects().IsEmpty() ? nullptr : Layout->GetObjects()[0].Actor.Get();
+	if (!TestTrue(TEXT("Floor adopted as a Level object"), Floor && Layout->IsLevelObject(Floor))) return false;
+
+	// Moving a level object can be undone
+	const FVector FloorAt = Floor->GetActorLocation();
+	const FSelection Selected = { Floor };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	Floor->SetActorLocation(FloorAt + FVector(200, 0, 0));
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	TestEqual(TEXT("The move is a step"), UndoRedoSystem->GetUndoStepCount(), 1);
+
+	// Deleting it isn't a step (it can't be made again), and the move step can't be undone any more: Ctrl+Z drops it
+	// rather than doing nothing
+	UndoRedoSystem->RecordDeleting(TArray<AActor*>{ Floor });
+	Layout->DeleteObject(Floor);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Deleting a level object isn't a step"), UndoRedoSystem->GetUndoStepCount(), 1);
+	TestFalse(TEXT("Nothing that can be undone"), UndoRedoSystem->Undo().bApplied);
+	TestFalse(TEXT("The step was dropped"), UndoRedoSystem->CanUndo());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoSpawnerAndWaypoint, "CrowdCrush.Layout.Undo.SpawnerAndWaypoint", CC_TEST_FLAGS)
+bool FCrowdCrushUndoSpawnerAndWaypoint::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	UWaypointHandlerSubsystem* Waypoints = TestWorld.World->GetSubsystem<UWaypointHandlerSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	const int32 Waypoint = Layout->FindObjectType(TEXT("Waypoint"));
+	const int32 Spawner = Layout->FindObjectType(TEXT("Spawner"));
+
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Waypoint, FVector(1000, 0, 0)));
+	ASpawnerWaypoint* Source = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Spawner, FVector(-1000, 0, 0)));
+	if (!TestNotNull(TEXT("Waypoint placed"), Target) || !TestNotNull(TEXT("Spawner placed"), Source)) return false;
+	UndoRedoSystem->RecordPlaced(Target);
+	UndoRedoSystem->RecordPlaced(Source);
+	const FString TargetName = Target->GetWaypointName();
+	const FString SourceName = Source->GetWaypointName();
+	const FSelection SourceSelected = { Source };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, SourceSelected);
+	const int32 StepsBeforeEdit = UndoRedoSystem->GetUndoStepCount();
+
+	// Panel edits of the selected spawner: settings and steps
+	Source->batchCount = 7;
+	Source->spawnLength = 4.f;
+	Source->AddWalkStep();
+	Source->controllers.Last().ActorClass = Target->GetRegisteredClass();
+	Source->controllers.Last().Name = TargetName;
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, SourceSelected);
+	TestEqual(TEXT("A settings change is a step"), UndoRedoSystem->GetUndoStepCount(), StepsBeforeEdit + 1);
+	const TArray<FControllerEntry> Steps = Source->controllers;
+
+	Source->batchCount = 2;
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, SourceSelected);
+	TestTrue(TEXT("Undo batch change"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("Batch back"), Source->batchCount, 7);
+
+	// Deleted spawner and waypoint come back with their names, settings and steps, so the step finds its target again
+	UndoRedoSystem->RecordDeleting(TArray<AActor*>{ Source, Target });
+	Layout->DeleteObject(Source);
+	Layout->DeleteObject(Target);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestTrue(TEXT("Undo delete"), UndoRedoSystem->Undo().bApplied);
+	ASpawnerWaypoint* NewSource = Cast<ASpawnerWaypoint>(CrowdCrushTests::FindOnlyObjectOfType(*Layout, Spawner));
+	ABaseWaypoint* NewTarget = Cast<ABaseWaypoint>(CrowdCrushTests::FindOnlyObjectOfType(*Layout, Waypoint));
+	if (!TestNotNull(TEXT("Spawner back"), NewSource) || !TestNotNull(TEXT("Waypoint back"), NewTarget)) return false;
+	TestEqual(TEXT("Spawner keeps its name"), NewSource->GetWaypointName(), SourceName);
+	TestEqual(TEXT("Waypoint keeps its name"), NewTarget->GetWaypointName(), TargetName);
+	TestEqual(TEXT("Batch"), NewSource->batchCount, 7);
+	TestEqual(TEXT("Spawn area"), NewSource->spawnLength, 4.f);
+	if (TestEqual(TEXT("Steps"), NewSource->controllers.Num(), Steps.Num())) {
+		TestEqual(TEXT("Walk target"), NewSource->controllers.Last().Name, TargetName);
+	}
+	if (Waypoints) {
+		TestTrue(TEXT("The step finds its target"), Waypoints->ChooseRandomWaypoint(NewSource->controllers.Last()) == NewTarget);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoClearedByLoad, "CrowdCrush.Layout.Undo.ClearedByLoad", CC_TEST_FLAGS)
+bool FCrowdCrushUndoClearedByLoad::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Undo"));
+	const int32 Box = Layout->FindObjectType(TEXT("Box"));
+	FString Message;
+
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Box, FVector::ZeroVector));
+	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Box, FVector(500, 0, 0)));
+	TestTrue(TEXT("Placing can be undone"), UndoRedoSystem->CanUndo());
+
+	// Loading replaces the layout: what came before isn't undone into it, and the load itself isn't a step
+	if (!TestTrue(TEXT("Load"), FLayoutSaveLoad::Load(*Layout, Name, Message))) return false;
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestFalse(TEXT("Nothing to undo after loading"), UndoRedoSystem->CanUndo());
+	TestEqual(TEXT("The loaded box"), Layout->GetPlacedObjectCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoClearedByTypeRemoval, "CrowdCrush.Layout.Undo.ClearedByTypeRemoval", CC_TEST_FLAGS)
+bool FCrowdCrushUndoClearedByTypeRemoval::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Cube mesh"), Cube)) return false;
+
+	// Like an imported model: its objects are destroyed with it, and its slot can be reused by the next one
+	const int32 Model = Layout->AddObjectType(TEXT("CrowdCrushTest_Model"), Cube, FVector::OneVector, false);
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Model, FVector::ZeroVector));
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Layout->FindObjectType(TEXT("Box")), FVector(500, 0, 0)));
+	TestTrue(TEXT("Placing can be undone"), UndoRedoSystem->CanUndo());
+
+	Layout->RemoveObjectType(Model);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestFalse(TEXT("Nothing to undo after removing a type"), UndoRedoSystem->CanUndo());
+	TestFalse(TEXT("The removal isn't a step either"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("The box stays"), Layout->GetPlacedObjectCount(), 1);
 	return true;
 }
 

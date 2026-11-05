@@ -388,6 +388,17 @@ int32 ULayoutEditorSystem::GetPlacedObjectCount() const {
 	return Count;
 }
 
+//All objects in layout except level own ones like floor
+TArray<AActor*> ULayoutEditorSystem::GetPlacedActors() const {
+	TArray<AActor*> Actors;
+	for (const FLayoutObject& Object : Objects) {
+		if (!ObjectTypes[Object.TypeIndex].bLevelObject) {
+			Actors.Add(Object.Actor);
+		}
+	}
+	return Actors;
+}
+
 int32 ULayoutEditorSystem::FindObjectType(const FString& TypeName) const {
 	return ObjectTypes.IndexOfByPredicate([&TypeName](const FLayoutObjectType& Type) { return !Type.bRemoved && Type.Name == TypeName; });
 }

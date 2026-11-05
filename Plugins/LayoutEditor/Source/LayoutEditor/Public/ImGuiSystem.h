@@ -12,6 +12,7 @@ class ASpawnerWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
 class ULayoutEditorSystem;
+class ULayoutUndoRedoSystem;
 class UMaterialInterface;
 class UModelImportSubsystem;
 class UProjectSystem;
@@ -68,17 +69,35 @@ private:
 	/** "Throughput" section of the Objects panel: count and flow rate of every throughput gate in the layout, and a button to reset them. */
 	void DrawThroughputSection(const ULayoutEditorSystem& Layout);
 
-	/** Bar along the top: logo, File / Create menus, Save, Load, View menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
+	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
 	void DrawTopBar(ULayoutEditorSystem& Layout);
 
 	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Revert to team layout, Back to Menu, Exit. */
 	void DrawFileMenu(ULayoutEditorSystem& Layout);
 
+	/** Edit menu's items: Undo and Redo. */
+	void DrawEditMenu();
+
 	/** Create menu's items: every type that can be placed, and Stop placing. */
 	void DrawCreateMenu(ULayoutEditorSystem& Layout);
 
+	/** True while the left mouse button is down (a gizmo drag, a placing click) or a box or slider in a panel is in use. */
+	bool IsUserEditing() const;
+
+	/**
+	 * Undoes (or redoes) the last layout change (ULayoutUndoRedoSystem) and selects the objects it changed, unless there
+	 * are more than MaxSelectedAfterUndo.
+	 */
+	void UndoOrRedo(bool bUndo);
+
+	/** Above this many changed objects (e.g. undoing Delete all), undo selects nothing: a huge selection is slow every frame. */
+	static constexpr int32 MaxSelectedAfterUndo = 50;
+
 	/** The game instance's project list (start menu projects), or null. */
 	UProjectSystem* GetProjectSystem() const;
+
+	/** This world's undo / redo, or null. */
+	ULayoutUndoRedoSystem* GetUndoRedoSystem() const;
 
 	/** Shows the Save / Load dialog in front. */
 	void OpenSaveLoadWindow();
@@ -196,8 +215,11 @@ private:
 
 	bool IsSelected(const AActor* Actor) const;
 
-	/** Deletes Actor, first hiding the gizmo if it is attached to it. */
+	/** Deletes Actor (one undo step), first hiding the gizmo if it is attached to it. */
 	void DeleteWithGizmo(ULayoutEditorSystem& Layout, AActor* Actor);
+
+	/** Deletes Actors as one undo step, hiding the gizmo first if it is on one of them. */
+	void DeleteObjectsWithGizmo(ULayoutEditorSystem& Layout, TConstArrayView<AActor*> Actors);
 
 	/** Deletes every selected object (Delete selected button and the Delete key). */
 	void DeleteSelectedWithGizmo(ULayoutEditorSystem& Layout);
@@ -275,8 +297,8 @@ private:
 	/** Selected objects in the order they were selected (Ctrl+click selects several). The last one has the gizmo. */
 	TArray<TWeakObjectPtr<AActor>> SelectedActors;
 
-	/** A Ctrl+click in the world changed the selection: put the gizmo back on the last selected object next frame,
-	 *  after BP_CCPawn has moved it to whatever was clicked. */
+	/** A click in the world changed the selection: put the gizmo on the last selected object next frame, after
+	 *  BP_CCPawn has moved it to whatever was clicked. */
 	bool bSyncGizmoToSelection = false;
 
 	/** Object the gizmo is on, and the frame (GFrameCounter) it last changed. A click on the gizmo leaves it unchanged,

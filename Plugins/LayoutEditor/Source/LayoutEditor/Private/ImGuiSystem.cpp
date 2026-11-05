@@ -25,6 +25,7 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "LayoutUndoRedoSystem.h"
 #include "MainMenuGameMode.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/ScopeExit.h"
@@ -56,6 +57,7 @@ namespace {
 	const char* const SimulationWindowName = "Simulation";
 	const char* const ExitPopupName = "Exit?";
 	const char* const FilePopupName = "FileMenu";
+	const char* const EditPopupName = "EditMenu";
 	const char* const CreatePopupName = "CreateMenu";
 	const char* const ViewPopupName = "ViewMenu";
 	const char* const NewProjectPopupName = "New Project";
@@ -118,9 +120,9 @@ namespace {
 		return ImGuiTheme::TextButton(Label);
 	}
 
-	/** True if File, Create or View is open. Call inside the top bar, where they are opened. */
+	/** True if File, Edit, Create or View is open. Call inside the top bar, where they are opened. */
 	bool IsTopBarMenuOpen() {
-		return ImGui::IsPopupOpen(FilePopupName) || ImGui::IsPopupOpen(CreatePopupName) || ImGui::IsPopupOpen(ViewPopupName);
+		return ImGui::IsPopupOpen(FilePopupName) || ImGui::IsPopupOpen(EditPopupName) || ImGui::IsPopupOpen(CreatePopupName) || ImGui::IsPopupOpen(ViewPopupName);
 	}
 
 	/**
@@ -493,6 +495,11 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	// then changes the selection
 	HandleWorldInput(*Layout);
 	DrawSelectionHighlight(*Layout);
+
+	// After everything this frame that can change the layout: records finished moves and edits of the selection for Ctrl+Z
+	if (ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem()) {
+		UndoRedoSystem->Update(SelectedActors, IsUserEditing());
+	}
 }
 
 void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
@@ -509,6 +516,10 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 
 		if (BeginTopBarMenu("File", FilePopupName, ButtonY, LogoGap)) {
 			DrawFileMenu(Layout);
+			ImGui::EndPopup();
+		}
+		if (BeginTopBarMenu("Edit", EditPopupName, ButtonY)) {
+			DrawEditMenu();
 			ImGui::EndPopup();
 		}
 		if (BeginTopBarMenu("Create", CreatePopupName, ButtonY)) {
@@ -709,9 +720,56 @@ void UImGuiSystem::DrawCreateMenu(ULayoutEditorSystem& Layout) {
 	}
 }
 
+void UImGuiSystem::DrawEditMenu() {
+	const ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem();
+	if (ImGui::MenuItem(ICON_FA_ARROW_ROTATE_LEFT "  Undo", "Ctrl+Z", false, UndoRedoSystem && UndoRedoSystem->CanUndo())) {
+		UndoOrRedo(true);
+	}
+	if (ImGui::MenuItem(ICON_FA_ARROW_ROTATE_RIGHT "  Redo", "Ctrl+Y", false, UndoRedoSystem && UndoRedoSystem->CanRedo())) {
+		UndoOrRedo(false);
+	}
+}
+
+bool UImGuiSystem::IsUserEditing() const {
+	// A gizmo drag, a click placing an object, or a box or slider in a panel being used
+	return ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left);
+}
+
+void UImGuiSystem::UndoOrRedo(bool bUndo) {
+	ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem();
+	if (!UndoRedoSystem || !(bUndo ? UndoRedoSystem->CanUndo() : UndoRedoSystem->CanRedo())) {
+		return;
+	}
+
+	// Objects may be destroyed or made again: take the gizmo and the selection off them first
+	const TArray<TWeakObjectPtr<AActor>> PreviousSelection = SelectedActors;
+	SelectWithGizmo(nullptr);
+	const FLayoutUndoResult Result = bUndo ? UndoRedoSystem->Undo() : UndoRedoSystem->Redo();
+	if (!Result.bApplied) {
+		// Nothing was undone after all (e.g. a change that put things back as they were): keep the selection
+		SelectedActors = PreviousSelection;
+		MoveGizmoTo(GetPrimarySelection());
+		return;
+	}
+
+	// Select what changed, so the user sees it. The gizmo's object moved without the gizmo: forget where it was, or the
+	// next frame would move the rest of the selection by the same amount (MoveSelectionWithGizmoObject)
+	if (Result.Changed.Num() <= MaxSelectedAfterUndo) {
+		for (AActor* Actor : Result.Changed) {
+			SelectedActors.Add(Actor);
+		}
+	}
+	MoveGizmoTo(GetPrimarySelection());
+	GroupPivotActor = nullptr;
+}
+
 UProjectSystem* UImGuiSystem::GetProjectSystem() const {
 	const UGameInstance* GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
 	return GameInstance ? GameInstance->GetSubsystem<UProjectSystem>() : nullptr;
+}
+
+ULayoutUndoRedoSystem* UImGuiSystem::GetUndoRedoSystem() const {
+	return GetWorld() ? GetWorld()->GetSubsystem<ULayoutUndoRedoSystem>() : nullptr;
 }
 
 void UImGuiSystem::OpenSaveLoadWindow() {
@@ -811,6 +869,15 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		DeleteSelectedWithGizmo(Layout);
 	}
 
+	// Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes. Not while typing (a text box has its own undo) or in the middle of a drag.
+	if (!IO.WantTextInput && IO.KeyCtrl && !IsUserEditing()) {
+		const bool bUndo = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !IO.KeyShift;
+		const bool bRedo = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && IO.KeyShift);
+		if (bUndo || bRedo) {
+			UndoOrRedo(bUndo);
+		}
+	}
+
 	// Key 3 places the last placed type again at its last size
 	if (!IO.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_3, false) && Layout.IsPlaceableType(LastPlacedTypeIndex) && PlacingTypeIndex != LastPlacedTypeIndex) {
 		StartPlacing(Layout, LastPlacedTypeIndex);
@@ -852,8 +919,12 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		}
 
 		if (bHit && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+			AActor* Placed = Layout.SpawnObject(PlacingTypeIndex, Location, 0.f, GetPlacementSizeMultiplier(Layout));
+			if (ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem()) {
+				UndoRedoSystem->RecordPlaced(Placed);
+			}
 			// Put the gizmo straight onto the new object so it can be moved right away
-			SelectWithGizmo(Layout.SpawnObject(PlacingTypeIndex, Location, 0.f, GetPlacementSizeMultiplier(Layout)));
+			SelectWithGizmo(Placed);
 			LastPlacedTypeIndex = PlacingTypeIndex; // Remember it for the 3 key, before StartPlacing clears it
 			LastPlacedSize = PlacementSize;
 			StartPlacing(Layout, INDEX_NONE); // Stop placing after one click
@@ -878,6 +949,9 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 			SelectedActors.Reset();
 			if (ClickedObject) {
 				SelectedActors.Add(ClickedObject);
+				// Usually BP_CCPawn has already put the gizmo on it, but not when this click also ended typing in a panel box
+				// (the panel put the gizmo back on the edited object). The gizmo must be on the selection: undo only watches that
+				bSyncGizmoToSelection = true;
 			}
 		}
 	}
@@ -1950,13 +2024,23 @@ bool UImGuiSystem::IsSelected(const AActor* Actor) const {
 }
 
 void UImGuiSystem::DeleteWithGizmo(ULayoutEditorSystem& Layout, AActor* Actor) {
-	if (Layout.FindObject(Actor) == INDEX_NONE) {
-		return;
+	DeleteObjectsWithGizmo(Layout, MakeArrayView(&Actor, 1));
+}
+
+void UImGuiSystem::DeleteObjectsWithGizmo(ULayoutEditorSystem& Layout, TConstArrayView<AActor*> Actors) {
+	// Before they are gone: undo needs how they were. All of them are one step
+	if (ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem()) {
+		UndoRedoSystem->RecordDeleting(Actors);
 	}
 
-	// Hide the gizmo first so it isn't left holding a destroyed actor
-	HideGizmoIf([Actor](const AActor* GizmoTarget) { return GizmoTarget == Actor; });
-	Layout.DeleteObject(Actor);
+	for (AActor* Actor : Actors) {
+		if (Layout.FindObject(Actor) == INDEX_NONE) {
+			continue;
+		}
+		// Hide the gizmo first so it isn't left holding a destroyed actor
+		HideGizmoIf([Actor](const AActor* GizmoTarget) { return GizmoTarget == Actor; });
+		Layout.DeleteObject(Actor);
+	}
 }
 
 void UImGuiSystem::MoveSelectionWithGizmoObject() {
@@ -1992,14 +2076,20 @@ void UImGuiSystem::MoveSelectionWithGizmoObject() {
 
 void UImGuiSystem::DeleteSelectedWithGizmo(ULayoutEditorSystem& Layout) {
 	// Copied first: deleting clears the weak pointers in the selection
-	const TArray<TWeakObjectPtr<AActor>> ToDelete = SelectedActors;
-	SelectedActors.Reset();
-	for (const TWeakObjectPtr<AActor>& Actor : ToDelete) {
-		DeleteWithGizmo(Layout, Actor.Get());
+	TArray<AActor*> ToDelete;
+	for (const TWeakObjectPtr<AActor>& Actor : SelectedActors) {
+		if (AActor* Selected = Actor.Get()) {
+			ToDelete.Add(Selected);
+		}
 	}
+	SelectedActors.Reset();
+	DeleteObjectsWithGizmo(Layout, ToDelete);
 }
 
 void UImGuiSystem::DeleteAllWithGizmo(ULayoutEditorSystem& Layout) {
+	if (ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem()) {
+		UndoRedoSystem->RecordDeleting(Layout.GetPlacedActors());
+	}
 	HideGizmoIfOnPlacedObject(Layout);
 	Layout.DeleteAllObjects();
 }
