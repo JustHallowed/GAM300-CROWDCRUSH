@@ -15,6 +15,8 @@ UThroughputAgentProxyProcessor::UThroughputAgentProxyProcessor()
 
 	// Agents have moved by then, so the spheres follow this frame's positions
 	ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::Movement);
+	// After agents are kept out of walls (CrowdSim's UCrowdGroundProcessor, by name: this plugin includes nothing of CrowdSim)
+	ExecutionOrder.ExecuteAfter.Add(TEXT("CrowdGroundProcessor"));
 }
 
 void UThroughputAgentProxyProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)

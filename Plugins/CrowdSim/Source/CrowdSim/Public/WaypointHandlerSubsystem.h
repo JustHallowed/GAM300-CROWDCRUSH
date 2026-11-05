@@ -76,11 +76,16 @@ public:
 
 	void CreateWaypointSet(const UClass* waypointClass, const FString& setName, const TArray<FString>& nameList) {
 		TArray<AActor*>& set{ setStore.FindOrAdd(GetSetKey(waypointClass, setName)) };
+
+		for (AActor* old : set) {
+			if (TArray<FString>* oldList{ waypointSetTracker.Find(old) }) oldList->Remove(setName);
+		}
 		set.Empty(nameList.Num());
 
 		for (const FString& name : nameList) {
 			if (AActor* waypoint{ GetWaypointByName(waypointClass, name) }) {
 				set.Add(waypoint);
+				waypointSetTracker.FindOrAdd(waypoint).Add(setName);
 			}
 		}
 	}
@@ -88,6 +93,55 @@ public:
 	template <typename WaypointType>
 	void CreateWaypointSet(const FString& setName, const TArray<FString>& nameList) {
 		CreateWaypointSet(WaypointType::StaticClass(), setName, nameList);
+	}
+
+	// Adds the waypoint registered under name to the set, creating the set if it doesn't exist.
+	void AddWaypointToSet(const UClass* waypointClass, const FString& setName, const FString& name) {
+		AActor* waypoint{ GetWaypointByName(waypointClass, name) };
+		if (!waypoint) return;
+
+		setStore.FindOrAdd(GetSetKey(waypointClass, setName)).AddUnique(waypoint);
+		waypointSetTracker.FindOrAdd(waypoint).AddUnique(setName);
+	}
+
+	template <typename WaypointType>
+	void AddWaypointToSet(const FString& setName, const FString& name) {
+		AddWaypointToSet(WaypointType::StaticClass(), setName, name);
+	}
+
+	// Removes the waypoint registered under name from the set.
+	void RemoveWaypointFromSet(const UClass* waypointClass, const FString& setName, const FString& name) {
+		TArray<AActor*>* set{ setStore.Find(GetSetKey(waypointClass, setName)) };
+		AActor* waypoint{ GetWaypointByName(waypointClass, name) };
+
+		if (!set) return;
+		set->Remove(waypoint);
+		
+		TArray<FString>* setList{ waypointSetTracker.Find(waypoint) };
+		if (setList) setList->Remove(setName);
+	}
+
+	template <typename WaypointType>
+	void RemoveWaypointFromSet(const FString& setName, const FString& name) {
+		RemoveWaypointFromSet(WaypointType::StaticClass(), setName, name);
+	}
+
+	// Deletes the whole set. Does not remove the waypoints.
+	void RemoveSet(const UClass* waypointClass, const FString& setName) {
+		TArray<AActor*>* set{ setStore.Find(GetSetKey(waypointClass, setName)) };
+		if (!set) return;
+
+		for (AActor* waypoint : *set) {
+			TArray<FString>* setList{ waypointSetTracker.Find(waypoint) };
+			if (setList) setList->Remove(setName);
+		}
+
+		setStore.Remove(GetSetKey(waypointClass, setName));
+	}
+
+	template <typename WaypointType>
+	void RemoveSet(const FString& setName) {
+		RemoveSet(WaypointType::StaticClass(), setName);
 	}
 
 	// Called by a waypoint that was moved and has stopped (ABaseWaypoint::GetSettledLocation). Only queues it: its agents
@@ -101,6 +155,10 @@ public:
 	// Goes up by one after the navmesh has been rebuilt (a wall placed, moved or removed), at most every NavChangeInterval.
 	// A walking agent whose path is from an older version asks for a new one (FWalkToDestinationTask)
 	int32 GetNavVersion() const { return navVersion; }
+
+	// Goes up by one every time the navmesh has been rebuilt, unthrottled: UCrowdCollisionProcessor's cached wall edges
+	// (FCrowdGroundFragment::Walls) are only good on the navmesh they were fetched from
+	int32 GetNavGeneration() const { return navGeneration; }
 
 	// Sets the Destination of each queued waypoint's agents to its new position and wakes their StateTrees, whose
 	// FWalkToDestinationTask then finds a path there. Tick calls it; public for the tests. Game thread, outside Mass processing only
@@ -125,6 +183,9 @@ private:
 	//   set name        pointer
 	TMap<FString, TArray<AActor*>> setStore;
 
+	//   pointer         set list
+	TMap<AActor*, TArray<FString>> waypointSetTracker;
+
 	// Wakes the StateTrees of these agents so their running tasks look at what changed: all now, or each at a random time
 	// within spreadSeconds
 	void SignalAgents(const TArray<FMassEntityHandle>& agents, float spreadSeconds = 0.f) const;
@@ -143,6 +204,8 @@ private:
 	TArray<TWeakObjectPtr<ABaseWaypoint>> movedWaypoints;
 
 	int32 navVersion{};
+
+	int32 navGeneration{};
 
 	// The navmesh was rebuilt since navVersion last went up
 	bool bNavChanged{ false };

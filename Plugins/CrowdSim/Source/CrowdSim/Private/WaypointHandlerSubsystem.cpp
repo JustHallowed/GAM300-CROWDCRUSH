@@ -82,6 +82,7 @@ void UWaypointHandlerSubsystem::Tick(float DeltaTime) {
 
 void UWaypointHandlerSubsystem::OnNavigationGenerationFinished(ANavigationData*) {
 	bNavChanged = true;
+	++navGeneration;
 }
 
 void UWaypointHandlerSubsystem::RefreshAgentsOf(const ABaseWaypoint& waypoint, TArray<FMassEntityHandle>& agents,
@@ -118,7 +119,7 @@ void UWaypointHandlerSubsystem::SignalAgents(const TArray<FMassEntityHandle>& ag
 }
 
 FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypoint) const {
-	const FVector location{ waypoint.GetSettledLocation() };
+	const FVector location{ waypoint.GetRandomDespawnLocation() };
 	const UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) };
 
 	FNavLocation onNavmesh;
@@ -150,6 +151,20 @@ FString UWaypointHandlerSubsystem::RegisterWaypoint(const UClass* waypointClass,
 }
 
 void UWaypointHandlerSubsystem::DeregisterWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& name) {
+
+	TArray<FString>* setList{waypointSetTracker.Find(waypoint)};
+	if (setList){
+		for (const FString& setName : *setList) {
+			// Cannot call removewaypointfromset here as it will invalidate the setList
+			TArray<AActor*>* waypointList{ setStore.Find(GetSetKey(waypointClass, setName)) };
+			if (!waypointList) continue;
+
+			waypointList->Remove(waypoint);
+		}
+		waypointSetTracker.Remove(waypoint);
+	}
+
+
 	TMap<FString, AActor*>* map{ waypointStore.Find(GetTypeKey(waypointClass)) };
 	AActor** registered{ map ? map->Find(name) : nullptr };
 	if (registered && *registered == waypoint) {
