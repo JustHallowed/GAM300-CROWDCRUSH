@@ -28,7 +28,7 @@ struct FLayoutSaveStep {
 
 /**
  * One placed object as stored in a layout file: its type and transform, plus a few per-type settings (a gate's Plane
- * Size, a waypoint's name, a spawner's batch and steps). Other settings of actor classes come back with their class defaults.
+ * Size, a waypoint's name, a spawner's batch, personality and steps). Other settings of actor classes come back with their class defaults.
  */
 USTRUCT()
 struct FLayoutSaveObject {
@@ -63,6 +63,9 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	FVector2D SpawnArea = FVector2D(-1.f, -1.f);	//Spawners only: length and width of the area agents start in, in m. Negative keeps the default
+
+	UPROPERTY()
+	FString Personality;	//Spawners only: its personality profile's asset path, e.g. "/Game/Mass/Config/Personalities/PP_Tourist.PP_Tourist". Empty: none
 
 	UPROPERTY()
 	TArray<FLayoutSaveStep> Steps;	//Spawners only: the steps its agents go through

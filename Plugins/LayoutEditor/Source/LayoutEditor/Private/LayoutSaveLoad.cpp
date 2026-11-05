@@ -2,6 +2,7 @@
 
 #include "LayoutSaveLoad.h"
 
+#include "CrowdPersonalityProfile.h"
 #include "Engine/World.h"
 #include "FolderUtils.h"
 #include "GameFramework/Actor.h"
@@ -72,6 +73,18 @@ namespace {
 		OutEntry.Mode = Mode == INDEX_NONE ? EControllerNameMode::NAME : EControllerNameMode(Mode);
 		OutEntry.Name = Step.Target;
 		return true;
+	}
+
+	/** A spawner's personality profile from its saved path; none if the path is empty or isn't a profile (e.g. renamed since) */
+	UCrowdPersonalityProfile* LoadPersonality(const FString& Path) {
+		if (Path.IsEmpty()) {
+			return nullptr;
+		}
+		UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(FSoftObjectPath(Path).TryLoad());
+		if (!Profile) {
+			UE_LOG(LogLayoutSaveLoad, Warning, TEXT("Spawner personality %s not found or not a personality profile, the spawner has none"), *Path);
+		}
+		return Profile;
 	}
 }
 
@@ -198,6 +211,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			SaveObject.BatchCount = Spawner->batchCount;
 			SaveObject.SpawnDelay = Spawner->spawnDelay;
 			SaveObject.SpawnArea = FVector2D(Spawner->spawnLength, Spawner->spawnWidth);
+			SaveObject.Personality = FSoftObjectPath(Spawner->personality.Get()).ToString();
 			for (const FControllerEntry& Entry : Spawner->controllers) {
 				SaveObject.Steps.Add(ToSaveStep(Entry));
 			}
@@ -448,6 +462,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 					Spawner->spawnLength = SaveObject.SpawnArea.X;
 					Spawner->spawnWidth = SaveObject.SpawnArea.Y;
 				}
+				Spawner->personality = LoadPersonality(SaveObject.Personality);
 				Spawner->controllers.Reset();
 				for (const FLayoutSaveStep& Step : SaveObject.Steps) {
 					FControllerEntry Entry;

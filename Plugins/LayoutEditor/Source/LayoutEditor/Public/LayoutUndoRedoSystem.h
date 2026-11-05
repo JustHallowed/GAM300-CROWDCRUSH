@@ -77,6 +77,7 @@ private:
 		float SpawnDelay = 0.f;
 		float SpawnLength = 0.f;
 		float SpawnWidth = 0.f;
+		FSoftObjectPath Personality;	//By path: the profile may be unloaded while no spawner uses it
 		TArray<FControllerEntry> Steps;
 
 		// Read the object into this photo. Returns true if anything changed

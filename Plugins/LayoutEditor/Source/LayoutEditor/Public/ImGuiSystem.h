@@ -11,6 +11,7 @@
 class ASpawnerWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
+class UCrowdPersonalityProfile;
 class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
 class UMaterialInterface;
@@ -320,6 +321,12 @@ private:
 	FConfigStore ConfigStore;
 	int32 SelectedConfigIndex{ INDEX_NONE };
 	bool bConfigsLoaded{};
+
+	/** Profiles in a spawner's Personality list, found the first time it opens. Held here so a profile no spawner uses
+	 *  any more stays loaded: its agents still walking only point to it weakly (debug view). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UCrowdPersonalityProfile>> PersonalityProfiles;
+	bool bPersonalityProfilesFound = false;
 
 	/** Actors currently drawn into Custom Depth, i.e. currently outlined */
 	TArray<TWeakObjectPtr<AActor>> OutlinedActors;

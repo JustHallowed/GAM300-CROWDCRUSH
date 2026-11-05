@@ -1,12 +1,15 @@
 #include "ImGuiSystem.h"
 #include "ImGuiTheme.h"
 #include "Algo/Count.h"
+#include "Algo/Sort.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
+#include "CrowdPersonalityProfile.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
 #include "Engine/GameViewportClient.h"
@@ -276,6 +279,31 @@ namespace {
 
 		OutTarget = Cast<AActor>(TargetProperty->GetObjectPropertyValue_InContainer(Pawn));
 		return true;
+	}
+
+	// All personalities profiles, sorted by name
+	TArray<TObjectPtr<UCrowdPersonalityProfile>> FindPersonalityProfiles() {
+		TArray<FAssetData> Assets;
+		IAssetRegistry::GetChecked().GetAssetsByClass(UCrowdPersonalityProfile::StaticClass()->GetClassPathName(), Assets, true);
+		TArray<TObjectPtr<UCrowdPersonalityProfile>> Profiles;
+		for (const FAssetData& Asset : Assets) {
+			if (UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(Asset.GetAsset())) {
+				Profiles.Add(Profile);
+			}
+		}
+		Algo::SortBy(Profiles, [](const TObjectPtr<UCrowdPersonalityProfile>& Profile) { return Profile->GetDisplayName(); });
+		return Profiles;
+	}
+
+	/** Tooltip of a personality in the spawner's list: what it changes about the agents */
+	void SetPersonalityTooltip(const UCrowdPersonalityProfile* Profile) {
+		if (!Profile) {
+			ImGui::SetItemTooltip("Neutral traits (0.5 each), the agent config's walking speed and the Personal space setting (Crowd & Ambient Settings).");
+			return;
+		}
+		ImGui::SetItemTooltip("Walks %.2f-%.2f m/s, personal space %.2f-%.2f m.\nCuriosity %.1f-%.1f (stops and looks around), patience %.1f-%.1f (how long it lingers).",
+			Profile->WalkSpeed.Min, Profile->WalkSpeed.Max, Profile->PersonalSpace.Min, Profile->PersonalSpace.Max,
+			Profile->Curiosity.Min, Profile->Curiosity.Max, Profile->Patience.Min, Profile->Patience.Max);
 	}
 
 	/** What the buttons of a spawner step's row asked for. Applied after the list is drawn, so it isn't changed while drawing it. */
@@ -1484,6 +1512,32 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 	ImGui::DragInt("Agents per batch", &Spawner.batchCount, 0.2f, 1, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, 0.5f, 120.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip("Seconds between batches.");
+
+	// Each agent rolls its own traits and speed from the profile when it spawns (ASpawnerWaypoint::SpawnAgent)
+	const UCrowdPersonalityProfile* Current = Spawner.personality;
+	if (ImGui::BeginCombo("Personality", Current ? TCHAR_TO_UTF8(*Current->GetDisplayName()) : "None")) {
+		if (ImGui::Selectable("None", !Current)) {
+			Spawner.personality = nullptr;
+		}
+		SetPersonalityTooltip(nullptr);
+		if (!bPersonalityProfilesFound) {
+			PersonalityProfiles = FindPersonalityProfiles();	// The game's content doesn't change while it runs
+			bPersonalityProfilesFound = true;
+		}
+		for (UCrowdPersonalityProfile* Profile : PersonalityProfiles) {
+			if (!Profile) {
+				continue;	// Its asset was deleted in the editor during PIE
+			}
+			ImGui::PushID(Profile);	// Two profiles may have the same name
+			if (ImGui::Selectable(TCHAR_TO_UTF8(*Profile->GetDisplayName()), Profile == Current)) {
+				Spawner.personality = Profile;
+			}
+			SetPersonalityTooltip(Profile);
+			ImGui::PopID();
+		}
+		ImGui::EndCombo();
+	}
+	ImGui::SetItemTooltip("What kind of passengers it spawns: their walking speed, personal space and habits.\nApplies to agents spawned after the change.");
 
 	// The Blueprint draws the area on the floor; while paused it only redraws when asked
 	bool bAreaChanged = ImGui::DragFloat("Area length", &Spawner.spawnLength, 0.05f, 0.f, 50.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);

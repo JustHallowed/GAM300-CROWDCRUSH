@@ -1,6 +1,7 @@
 #include "LayoutUndoRedoSystem.h"
 
 #include "BaseWaypoint.h"
+#include "CrowdPersonalityProfile.h"
 #include "Engine/World.h"
 #include "LayoutEditorSystem.h"
 #include "ThroughputTrigger.h"
@@ -69,6 +70,7 @@ bool ULayoutUndoRedoSystem::FObjectState::Refresh(const AActor& Actor) {
 		bChanged |= SetIfDifferent(SpawnDelay, Spawner->spawnDelay);
 		bChanged |= SetIfDifferent(SpawnLength, Spawner->spawnLength);
 		bChanged |= SetIfDifferent(SpawnWidth, Spawner->spawnWidth);
+		bChanged |= SetIfDifferent(Personality, FSoftObjectPath(Spawner->personality.Get()));
 		if (!AreSameSteps(Steps, Spawner->controllers)) {
 			Steps = Spawner->controllers;
 			bChanged = true;
@@ -104,6 +106,7 @@ void ULayoutUndoRedoSystem::FObjectState::ApplySpawnerSettings(ASpawnerWaypoint&
 	Spawner.spawnDelay = SpawnDelay;
 	Spawner.spawnLength = SpawnLength;
 	Spawner.spawnWidth = SpawnWidth;
+	Spawner.personality = Cast<UCrowdPersonalityProfile>(Personality.TryLoad());
 	Spawner.controllers = Steps;
 }
 
@@ -111,7 +114,8 @@ bool ULayoutUndoRedoSystem::FObjectState::operator==(const FObjectState& Other) 
 	// The same fields as Refresh
 	return AreSameTransforms(Transform, Other.Transform) && WaypointName == Other.WaypointName
 		&& PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
-		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && AreSameSteps(Steps, Other.Steps);
+		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
+		&& AreSameSteps(Steps, Other.Steps);
 }
 
 bool ULayoutUndoRedoSystem::DoesSupportWorldType(const EWorldType::Type WorldType) const {

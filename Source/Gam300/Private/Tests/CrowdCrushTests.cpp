@@ -6,6 +6,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Components/ArrowComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "ControllerEndFragment.h"
@@ -1492,6 +1493,15 @@ bool FCrowdCrushUndoSpawnerAndWaypoint::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Undo batch change"), UndoRedoSystem->Undo().bApplied);
 	TestEqual(TEXT("Batch back"), Source->batchCount, 7);
 
+	// Picking a personality in the panel is a step too
+	UCrowdPersonalityProfile* TestProfile = NewObject<UCrowdPersonalityProfile>(GetTransientPackage(), TEXT("PP_UndoTester"));
+	Source->personality = TestProfile;
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, SourceSelected);
+	TestTrue(TEXT("Undo personality"), UndoRedoSystem->Undo().bApplied);
+	TestNull(TEXT("No personality again"), Source->personality.Get());
+	TestTrue(TEXT("Redo personality"), UndoRedoSystem->Redo().bApplied);
+	TestTrue(TEXT("Personality back"), Source->personality == TestProfile);
+
 	// Deleted spawner and waypoint come back with their names, settings and steps, so the step finds its target again
 	UndoRedoSystem->RecordDeleting(TArray<AActor*>{ Source, Target });
 	Layout->DeleteObject(Source);
@@ -1505,6 +1515,7 @@ bool FCrowdCrushUndoSpawnerAndWaypoint::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Waypoint keeps its name"), NewTarget->GetWaypointName(), TargetName);
 	TestEqual(TEXT("Batch"), NewSource->batchCount, 7);
 	TestEqual(TEXT("Spawn area"), NewSource->spawnLength, 4.f);
+	TestTrue(TEXT("Personality"), NewSource->personality == TestProfile);
 	if (TestEqual(TEXT("Steps"), NewSource->controllers.Num(), Steps.Num())) {
 		TestEqual(TEXT("Walk target"), NewSource->controllers.Last().Name, TargetName);
 	}
@@ -2493,6 +2504,8 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	Source->spawnDelay = 2.5f;
 	Source->spawnLength = 4.f;
 	Source->spawnWidth = 3.f;
+	UCrowdPersonalityProfile* TestProfile = NewObject<UCrowdPersonalityProfile>(GetTransientPackage(), TEXT("PP_SaveLoadTester"));
+	Source->personality = TestProfile;
 	FControllerEntry& Walk = Source->controllers.AddDefaulted_GetRef();
 	Walk.Fragment.InitializeAs<FControllerFloorFragment>();
 	Walk.ActorClass = AWaypoint::StaticClass();
@@ -2519,6 +2532,7 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Delay"), Loaded->spawnDelay, 2.5f);
 	TestEqual(TEXT("Spawn area length"), Loaded->spawnLength, 4.f);
 	TestEqual(TEXT("Spawn area width"), Loaded->spawnWidth, 3.f);
+	TestTrue(TEXT("Personality"), Loaded->personality == TestProfile);
 	if (!TestEqual(TEXT("Both steps"), Loaded->controllers.Num(), 2)) return false;
 	TestTrue(TEXT("Walk step"), Loaded->controllers[0].Fragment.GetScriptStruct() == FControllerFloorFragment::StaticStruct());
 	TestTrue(TEXT("Walk target class"), Loaded->controllers[0].ActorClass == AWaypoint::StaticClass());
@@ -2538,6 +2552,48 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	// No SpawnArea in the file (made before it was saved): the default area
 	TestEqual(TEXT("Default spawn area length"), BadStep->spawnLength, 1.f);
 	TestEqual(TEXT("Default spawn area width"), BadStep->spawnWidth, 1.f);
+	TestNull(TEXT("No Personality in the file: none"), BadStep->personality.Get());
+
+	// A personality that isn't a profile (renamed since, or a hand-edited file): the spawner loads without one
+	Files.Write(TEXT("CrowdCrushTest_BadPersonality"), TEXT("{\"Version\":8,\"Objects\":[{\"Type\":\"Spawner\",\"Personality\":\"/Game/NoSuchFolder/PP_Nobody.PP_Nobody\"}]}"));
+	if (!TestTrue(TEXT("Load bad personality"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_BadPersonality"), Message))) return false;
+	if (!TestEqual(TEXT("One spawner"), Layout->GetObjects().Num(), 1)) return false;
+	const ASpawnerWaypoint* BadPersonality = Cast<ASpawnerWaypoint>(Layout->GetObjects()[0].Actor);
+	if (TestNotNull(TEXT("Spawner loaded"), BadPersonality)) {
+		TestNull(TEXT("No personality"), BadPersonality->personality.Get());
+	}
+	return true;
+}
+
+// What the .exe relies on: the real profiles are found by class in the asset registry (the layout editor's Personality
+// list) and a layout brings one back from its real /Game path
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutSpawnerPersonality, "CrowdCrush.Layout.SaveLoad.SpawnerPersonality", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutSpawnerPersonality::RunTest(const FString& Parameters) {
+	TArray<FAssetData> Assets;
+	IAssetRegistry::GetChecked().WaitForCompletion();	// The editor scans assets in the background at startup
+	IAssetRegistry::GetChecked().GetAssetsByClass(UCrowdPersonalityProfile::StaticClass()->GetClassPathName(), Assets, true);
+	if (!TestTrue(TEXT("Personality profiles in the asset registry"), Assets.Num() > 0)) return false;
+	UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(Assets[0].GetAsset());
+	if (!TestNotNull(TEXT("Profile loads"), Profile)) return false;
+
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Personality"));
+	ASpawnerWaypoint* Source = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Spawner")), FVector::ZeroVector));
+	if (!TestNotNull(TEXT("Spawner placed"), Source)) return false;
+	Source->personality = Profile;
+
+	FString Message;
+	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	Layout->DeleteAllObjects();
+	if (!TestTrue(TEXT("Load"), FLayoutSaveLoad::Load(*Layout, Name, Message))) return false;
+	if (!TestEqual(TEXT("One spawner"), Layout->GetObjects().Num(), 1)) return false;
+	const ASpawnerWaypoint* Loaded = Cast<ASpawnerWaypoint>(Layout->GetObjects()[0].Actor);
+	if (TestNotNull(TEXT("Spawner loaded"), Loaded)) {
+		TestTrue(TEXT("Same profile"), Loaded->personality == Profile);
+	}
 	return true;
 }
 
