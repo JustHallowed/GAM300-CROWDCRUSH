@@ -24,6 +24,9 @@ namespace
 
 	// Gap between the top of the highlight and the label, in cm
 	constexpr double MarkerLabelGap = 1000.0;
+
+	// Corners of the round pad shown for a station with no footprint
+	constexpr int32 PadSides = 24;
 }
 
 AStationMarker::AStationMarker()
@@ -61,10 +64,10 @@ void AStationMarker::BeginPlay()
 	const FString Hint = HasSimulation() ? TEXT("Click to open simulation") : TEXT("No simulation yet");
 	Label->SetText(FText::FromString(FString::Printf(TEXT("%s\n%s"), *StationName, *Hint)));
 	Label->SetWorldSize(LabelSizeCm);
+	UpdateLabelVisibility();
 }
 
-// The station's OSM footprint, extruded to HighlightHeightCm. The marker is moved to the footprint's centre.
-void AStationMarker::BuildHighlight()
+TArray<FVector> AStationMarker::FindFootprint()
 {
 	if (!Map)
 	{
@@ -76,9 +79,40 @@ void AStationMarker::BuildHighlight()
 	}
 
 	TArray<FVector> Footprint;
-	if (!Map || !Map->GetBuildingFootprint(OsmBuildingId, Footprint))
+	if (Map && OsmBuildingId != 0)
 	{
-		UE_LOG(LogStationMarker, Warning, TEXT("StationMarker %s: footprint of OSM building %lld not found"), *StationName, OsmBuildingId);
+		if (Map->GetBuildingFootprint(OsmBuildingId, Footprint)) return Footprint;
+		UE_LOG(LogStationMarker, Warning, TEXT("StationMarker %s: OSM building %lld isn't in the map's database"), *StationName, OsmBuildingId);
+	}
+	if (StationId == 0)
+	{
+		// Only from the station list, so the marker isn't at a real station point: nothing to show
+		return {};
+	}
+	if (Map && Map->GetStationOutline(StationId, Footprint))
+	{
+		return Footprint;
+	}
+
+	// A station that is only a point (UStationBrowserSubsystem spawned the marker there): a round pad, at street level
+	const FVector Centre = GetActorLocation();
+	Footprint.Reset();
+	for (int32 Side = 0; Side < PadSides; ++Side)
+	{
+		const double Angle = 2.0 * UE_DOUBLE_PI * Side / PadSides;
+		Footprint.Add(Centre + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0) * PadRadiusCm);
+	}
+	return Footprint;
+}
+
+// The station's footprint, extruded to HighlightHeightCm. The marker is moved to the footprint's centre.
+void AStationMarker::BuildHighlight()
+{
+	TArray<FVector> Footprint = FindFootprint();
+	bHasFootprint = Footprint.Num() >= 3;
+	if (!bHasFootprint)
+	{
+		UE_LOG(LogStationMarker, Warning, TEXT("StationMarker %s: nothing to show on the map, so it's hidden"), *StationName);
 		return;
 	}
 
@@ -121,12 +155,32 @@ void AStationMarker::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
+	UpdateLabelVisibility();
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
-	if (PC && PC->PlayerCameraManager)
+	if (Label->IsVisible() && PC && PC->PlayerCameraManager)
 	{
 		const FVector ToCamera = PC->PlayerCameraManager->GetCameraLocation() - Label->GetComponentLocation();
 		Label->SetWorldRotation(ToCamera.Rotation());
 	}
+}
+
+void AStationMarker::UpdateLabelVisibility()
+{
+	if (!bHasFootprint)
+	{
+		Label->SetVisibility(false);
+		return;
+	}
+	bool bShow = HasSimulation() || bHovered;
+	if (!bShow)
+	{
+		const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+		const double CameraHeightM = PC && PC->PlayerCameraManager
+			? (PC->PlayerCameraManager->GetCameraLocation().Z - GetActorLocation().Z) / 100.0
+			: 0.0;
+		bShow = CameraHeightM <= LabelMaxAltitudeM;
+	}
+	Label->SetVisibility(bShow);
 }
 
 void AStationMarker::SetHovered(bool bInHovered)

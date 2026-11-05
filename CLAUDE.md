@@ -49,7 +49,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 77 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 78 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
@@ -98,9 +98,11 @@ Details: [Docs/CrowdAudio.md](Docs/CrowdAudio.md). Nothing is placed in levels: 
 ## Station map (OSM)
 
 Details: [Docs/StationMap.md](Docs/StationMap.md).
-- Start menu → **Station Map** → `/Game/OSM/StationMap`, a map of the real Punggol streets (`AOsmMapActor`, a port of Prof Parminder's map viewer, reading `Content/OsmData/map_extended.db` with `SQLiteCore`). Clicking a highlighted station opens its station (Punggol MRT → `MRTStation`). The stations are a list in Project Settings → Game → **Station Map** (`UStationMapSettings`): adding a row adds a station, with no map editing.
+- Start menu → **Station Map** → `/Game/OSM/StationMap`, a map of the real streets of all of Singapore (`AOsmMapActor`, a port of Prof Parminder's map viewer, reading `Content/OsmData/map_extended.db` (index) and its eight region files `map_extended_region1..8.db` with `SQLiteCore`). Every station in the database (238) gets a marker, grey until a row in Project Settings → Game → **Station Map** (`UStationMapSettings`) gives it a layout by name (case and a trailing MRT/LRT/Station ignored); then clicking it opens that station (Punggol MRT → `MRTStation`). No map editing. Only Punggol MRT has a layout so far.
+- The map loads in tiles on worker threads (1 km detail tiles below 3 km up, 4 km main-road tiles above; zoom 150 m–15 km towards the cursor; [details](Docs/StationMap.md#tiles)). Every query of the map database holds one lock: SQLite's Unreal file layer opens the file exclusively.
+- The `.db` files are prebuilt (about 210 MB; each region under GitHub's 50 MB warning size); the tool that builds them from an `.osm` file isn't in the project.
 - Back: File → **Back to Map** (asks first) or **M**, only in the station opened from the map (`UStationBrowserSubsystem`). The map has a **Back to menu** button.
-- Hooks in shared code: `UMainMenuWidget::AddStationMapButton` (the button is made in C++, so `WBP_MainMenu` is unchanged), in `UImGuiSystem` the map skip plus Back to Map, and in `UProjectSystem` the binding of `UStationBrowserSubsystem::OpenStationHandler` (how a click on the map opens a station) and `NotifyStationReopening` in Revert to team layout. The `.db` is staged as a loose file (`DirectoriesToAlwaysStageAsNonUFS`).
+- Hooks in shared code: `UMainMenuWidget::AddStationMapButton` (the button is made in C++, so `WBP_MainMenu` is unchanged), in `UImGuiSystem` the map skip plus Back to Map, and in `UProjectSystem` the binding of `UStationBrowserSubsystem::OpenStationHandler` (how a click on the map opens a station) and `NotifyStationReopening` in Revert to team layout. The `.db` files (`Content/OsmData`) are staged as loose files (`DirectoriesToAlwaysStageAsNonUFS`).
 
 ## Level geometry and navmesh
 
@@ -127,6 +129,7 @@ Open items for the `.exe`:
 2. Check the Mytaverse gizmo pack's licence allows shipping.
 3. `BP_CCPawn` and `UImGuiSystem` both handle left-click — check gizmo drags don't also change the selection.
 4. Assets loaded only by string path at runtime (`M_DensityHeatmap` fallback, `M_SelectionOutline`) aren't guaranteed to be cooked — keep hard references or add the folder to `DirectoriesToAlwaysCook`.
+5. SQLite's file layer can't open the map database read-only, so an install the user can't write to copies it (about 210 MB) to `Saved/OsmData` on first start. In Shipping that is under `%LOCALAPPDATA%`; a Development `.exe` in a read-only folder (e.g. Program Files) has `Saved` next to it, so the copy, and the map, may fail there. To check.
 
 ## Known problems
 
@@ -149,4 +152,4 @@ Open items for the `.exe`:
 | Crowd audio | Ambience, footstep voices, space reverb; heard in PIE, not checked in the `.exe` |
 | Layout editor | Place/move/scale/save objects, level objects editable, model import, start menu with projects |
 | Standalone `.exe` | Last packaged before the merges; needs a new build and hands-on test |
-| Station map (OSM) | Menu tab → Punggol street map (no World Partition) → click a station → `MRTStation`, and back. Untested on this level; `.exe` untested |
+| Station map (OSM) | Menu tab → street map of all of Singapore (no World Partition, loaded in tiles from eight region files, zoom to 15 km) with its 238 stations → click a station with a layout (Punggol → `MRTStation`), and back. OSM credit shown. Clicking into a station from the map and the `.exe` untested |

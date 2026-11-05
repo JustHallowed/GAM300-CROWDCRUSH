@@ -49,7 +49,7 @@ LayoutEditor depends on all four others: it places throughput gates (`LayoutEdit
 | **CrowdAnalytics** | `DensityHeatmap`, `ThroughputTrigger`, `ThroughputAgentProxy`, `ThroughputAgentProxyProcessor` | — |
 | **CrowdAudio** | `CrowdAudioProcessor`, `CrowdAudioSettings`, `CrowdAudioSubsystem` (+ `CrowdAudioSubsystemDebug.cpp`), `CrowdAudioSpace`, `CrowdAudioVoices` | — |
 | **LayoutEditor** | `LayoutEditorSystem`, `LayoutSaveLoad`, `ImGuiSystem`, `ImGuiTheme` (+ `ThirdParty/IconsFontAwesome6.h` and its licence, `Content/UI/Fonts`), `ConfigStore`, `ProjectFiles`, `ProjectSystem`, `FileDialogs`, `FolderUtils`, `ModelImportSubsystem`, `LayoutThumbnails`, `MainMenuWidget`, `ProjectCardWidget`, `MenuWidgets` (private header), `MainMenuGameMode`, `RuntimeHeatmapSubsystem`, `RuntimeNavigationSubsystem` | CrowdSim, CrowdAnalytics, CrowdAudio, StationMap |
-| **StationMap** | `OsmMapActor`, `StationMarker`, `StationBrowserGameMode`, `StationBrowserSubsystem`, `StationMapSettings` | — |
+| **StationMap** | `OsmMapActor`, `OsmTiles`, `StationMarker`, `StationBrowserGameMode`, `StationBrowserSubsystem`, `StationMapSettings`, `StationNames`; private helpers `OsmDatabase`, `OsmProjection`, `OsmMapLog` | — |
 | stays in **Gam300** | `Private/Tests/CrowdCrushTests.cpp` | all five |
 
 Notes:

@@ -7,6 +7,20 @@
 #include "StationBrowserSubsystem.generated.h"
 
 class UGameInstance;
+class UStationMapSettings;
+struct FOsmStation;
+
+/** One station marker the map shows: what UStationBrowserSubsystem gives an AStationMarker */
+struct STATIONMAP_API FStationMarkerSpec
+{
+	FString StationName;
+	// 0 = a station the database doesn't have (only a settings row)
+	int64 StationId = 0;
+	int64 OsmBuildingId = 0;
+	FString TargetStation;
+	// Where a new marker is spawned (world space); it moves onto its footprint
+	FVector Location = FVector::ZeroVector;
+};
 
 /**
  * Opens a station by the name of its layout in WorldContext's game instance; gives the level it opens (package name),
@@ -16,8 +30,9 @@ DECLARE_DELEGATE_RetVal_FourParams(bool, FOpenStationHandler, const UObject* /*W
 
 /**
  * Moves between the station map and the stations.
- * - On the map (game mode AStationBrowserGameMode): draws a short how-to hint and a Back to menu button, and
- *   applies the station list (UStationMapSettings): updates the marker placed on each listed building, or spawns one.
+ * - On the map (game mode AStationBrowserGameMode): draws a short how-to hint and a Back to menu button, and puts a
+ *   marker on the map's stations (MakeStationMarkerSpecs): updates a marker placed on the station's building, or
+ *   spawns one.
  * - OpenStation: opens a station's simulation (through OpenStationHandler) and remembers the map.
  * - ReturnToMap: opens the remembered map. Only in the station opened from the map: any level opened after it (the
  *   start menu, a project) forgets it, except the station opened again (NotifyStationReopening).
@@ -62,6 +77,18 @@ public:
 	// Shows the confirmation popup; its Back to map button calls ReturnToMap
 	UFUNCTION(BlueprintCallable, Category = "Station Browser")
 	void RequestReturnToMap();
+
+	/**
+	 * The markers for the map's stations: one per station in the database (all of them with bShowAllStations, else
+	 * only the listed ones), with the name, layout and optional building of the settings row whose StationName
+	 * matches (UStationMapSettings::StationNamesMatch; the first matching row, a later one is ignored with a warning);
+	 * then one per row the database has no station for, if it gives a building. A building shows one station: the
+	 * stations with a layout get theirs first, and one that loses its building is shown at its own outline or point.
+	 */
+	static TArray<FStationMarkerSpec> MakeStationMarkerSpecs(const TArray<FOsmStation>& DatabaseStations, const UStationMapSettings& Settings);
+
+	/** Gives each spec a marker: a marker placed in the level on its building (each claimed once), or a new one */
+	static void PlaceStationMarkers(UWorld& World, const TArray<FStationMarkerSpec>& Specs);
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;

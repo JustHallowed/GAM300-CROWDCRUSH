@@ -9,6 +9,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameMapsSettings.h"
 #include "Kismet/GameplayStatics.h"
+#include "OsmMapActor.h"
 #include "StationBrowserGameMode.h"
 #include "StationMapSettings.h"
 #include "StationMarker.h"
@@ -64,38 +65,149 @@ void UStationBrowserSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	bStationOpening = false;
 }
 
-void UStationBrowserSubsystem::ApplyStationList(UWorld& InWorld)
+TArray<FStationMarkerSpec> UStationBrowserSubsystem::MakeStationMarkerSpecs(const TArray<FOsmStation>& DatabaseStations,
+	const UStationMapSettings& Settings)
 {
-	for (const FStationMapEntry& Entry : GetDefault<UStationMapSettings>()->Stations)
-	{
-		// A marker already placed on this building takes the list's name and station
-		AStationMarker* Marker = nullptr;
-		for (TActorIterator<AStationMarker> It(&InWorld); It; ++It)
-		{
-			if (It->OsmBuildingId == Entry.OsmBuildingId)
-			{
-				Marker = *It;
-				break;
-			}
-		}
+	TArray<FStationMarkerSpec> Specs;
+	TArray<bool> RowUsed;
+	RowUsed.SetNumZeroed(Settings.Stations.Num());
 
-		if (Marker)
+	for (const FOsmStation& Station : DatabaseStations)
+	{
+		const int32 RowIndex = Settings.Stations.IndexOfByPredicate([&Station](const FStationMapEntry& Entry) {
+			return UStationMapSettings::StationNamesMatch(Entry.StationName, Station.Name);
+		});
+		if (RowIndex == INDEX_NONE && !Settings.bShowAllStations) continue;
+
+		FStationMarkerSpec& Spec = Specs.AddDefaulted_GetRef();
+		Spec.StationName = Station.Name;
+		Spec.StationId = Station.Id;
+		Spec.OsmBuildingId = Station.BuildingId;
+		Spec.Location = Station.Location;
+		if (RowIndex != INDEX_NONE)
 		{
-			Marker->StationName = Entry.StationName;
-			Marker->TargetStation = Entry.TargetStation;
+			const FStationMapEntry& Entry = Settings.Stations[RowIndex];
+			RowUsed[RowIndex] = true;
+			Spec.StationName = Entry.StationName;
+			Spec.TargetStation = Entry.TargetStation;
+			if (Entry.OsmBuildingId != 0) Spec.OsmBuildingId = Entry.OsmBuildingId;
+		}
+	}
+
+	// Rows the database has no station for (e.g. the prof's database, which has none) need their building
+	for (int32 RowIndex = 0; RowIndex < Settings.Stations.Num(); ++RowIndex)
+	{
+		const FStationMapEntry& Entry = Settings.Stations[RowIndex];
+		if (RowUsed[RowIndex]) continue;
+
+		const bool bDuplicate = DatabaseStations.ContainsByPredicate([&Entry](const FOsmStation& Station) {
+			return UStationMapSettings::StationNamesMatch(Entry.StationName, Station.Name);
+		});
+		if (bDuplicate)
+		{
+			UE_LOG(LogStationBrowser, Warning, TEXT("Station map: the row %s is for a station an earlier row already has; it's ignored"),
+				*Entry.StationName);
+			continue;
+		}
+		if (Entry.OsmBuildingId == 0)
+		{
+			UE_LOG(LogStationBrowser, Warning, TEXT("Station map: %s isn't a station in the map's database and has no Osm Building Id, so it isn't shown"),
+				*Entry.StationName);
+			continue;
+		}
+		FStationMarkerSpec& Spec = Specs.AddDefaulted_GetRef();
+		Spec.StationName = Entry.StationName;
+		Spec.OsmBuildingId = Entry.OsmBuildingId;
+		Spec.TargetStation = Entry.TargetStation;
+	}
+
+	// One building, one marker. Stations near one station building (within 150 m, decided when the database was built), or a row's building
+	// override, can share it: the stations with a layout claim buildings first, and a station that loses its building
+	// shows its own outline or point instead (a row-only station has nothing else, so it isn't shown).
+	TSet<int64> ClaimedBuildings;
+	TArray<int32> ClaimOrder;
+	for (int32 Index = 0; Index < Specs.Num(); ++Index)
+	{
+		if (!Specs[Index].TargetStation.IsEmpty()) ClaimOrder.Add(Index);
+	}
+	for (int32 Index = 0; Index < Specs.Num(); ++Index)
+	{
+		if (Specs[Index].TargetStation.IsEmpty()) ClaimOrder.Add(Index);
+	}
+	TArray<int32> Unshown;
+	for (const int32 Index : ClaimOrder)
+	{
+		FStationMarkerSpec& Spec = Specs[Index];
+		if (Spec.OsmBuildingId == 0) continue;
+		if (!ClaimedBuildings.Contains(Spec.OsmBuildingId))
+		{
+			ClaimedBuildings.Add(Spec.OsmBuildingId);
+			continue;
+		}
+		UE_LOG(LogStationBrowser, Log, TEXT("Station map: %s's building %lld also shows another station; %s"),
+			*Spec.StationName, Spec.OsmBuildingId, Spec.StationId != 0 ? TEXT("it's shown at its own point") : TEXT("it isn't shown"));
+		Spec.OsmBuildingId = 0;
+		if (Spec.StationId == 0) Unshown.Add(Index);
+	}
+	Unshown.Sort();
+	for (int32 Index = Unshown.Num() - 1; Index >= 0; --Index)
+	{
+		Specs.RemoveAt(Unshown[Index]);
+	}
+	return Specs;
+}
+
+void UStationBrowserSubsystem::PlaceStationMarkers(UWorld& World, const TArray<FStationMarkerSpec>& Specs)
+{
+	// Markers placed in the level, by building. Each takes over the station on its building, once; the markers spawned
+	// below aren't in it, so a station never takes over another station's marker.
+	TMap<int64, AStationMarker*> Placed;
+	for (TActorIterator<AStationMarker> It(&World); It; ++It)
+	{
+		if (It->OsmBuildingId == 0) continue;
+		if (Placed.Contains(It->OsmBuildingId))
+		{
+			UE_LOG(LogStationBrowser, Warning, TEXT("Station map: two markers are placed on building %lld; only %s is used"),
+				It->OsmBuildingId, *Placed[It->OsmBuildingId]->GetName());
+			continue;
+		}
+		Placed.Add(It->OsmBuildingId, *It);
+	}
+
+	for (const FStationMarkerSpec& Spec : Specs)
+	{
+		AStationMarker* Marker = nullptr;
+		if (Spec.OsmBuildingId != 0 && Placed.RemoveAndCopyValue(Spec.OsmBuildingId, Marker))
+		{
+			Marker->StationName = Spec.StationName;
+			Marker->StationId = Spec.StationId;
+			Marker->TargetStation = Spec.TargetStation;
 			continue;
 		}
 
-		// Otherwise a new one. Its BeginPlay moves it onto the building's footprint.
-		Marker = InWorld.SpawnActorDeferred<AStationMarker>(AStationMarker::StaticClass(), FTransform::Identity);
+		// Otherwise a new one at the station's point. Its BeginPlay moves it onto the footprint.
+		const FTransform At(Spec.Location);
+		Marker = World.SpawnActorDeferred<AStationMarker>(AStationMarker::StaticClass(), At);
 		if (Marker)
 		{
-			Marker->StationName = Entry.StationName;
-			Marker->OsmBuildingId = Entry.OsmBuildingId;
-			Marker->TargetStation = Entry.TargetStation;
-			Marker->FinishSpawning(FTransform::Identity);
+			Marker->StationName = Spec.StationName;
+			Marker->StationId = Spec.StationId;
+			Marker->OsmBuildingId = Spec.OsmBuildingId;
+			Marker->TargetStation = Spec.TargetStation;
+			Marker->FinishSpawning(At);
 		}
 	}
+}
+
+void UStationBrowserSubsystem::ApplyStationList(UWorld& InWorld)
+{
+	TArray<FOsmStation> DatabaseStations;
+	for (TActorIterator<AOsmMapActor> It(&InWorld); It; ++It)
+	{
+		It->GetStations(DatabaseStations);
+		break;
+	}
+	PlaceStationMarkers(InWorld, MakeStationMarkerSpecs(DatabaseStations, *GetDefault<UStationMapSettings>()));
 }
 
 TStatId UStationBrowserSubsystem::GetStatId() const
@@ -211,6 +323,9 @@ void UStationBrowserSubsystem::DrawMapHint()
 	{
 		UGameplayStatics::OpenLevel(this, FName(*UGameMapsSettings::GetGameDefaultMap()));
 	}
+	// The map data is OpenStreetMap's, under the ODbL, which requires this credit wherever the map is shown
+	ImGui::SameLine();
+	ImGui::TextDisabled("Map data (c) OpenStreetMap contributors");
 	ImGui::End();
 }
 

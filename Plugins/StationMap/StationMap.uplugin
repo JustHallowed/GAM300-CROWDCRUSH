@@ -3,7 +3,7 @@
 	"Version": 1,
 	"VersionName": "1.0",
 	"FriendlyName": "Station Map",
-	"Description": "OSM street map of the station area (read from Content/OsmData with SQLite); clicking a highlighted station opens it.",
+	"Description": "OSM street map of Singapore and its stations (read from Content/OsmData with SQLite); clicking a highlighted station opens it.",
 	"Category": "CrowdCrush",
 	"CanContainContent": false,
 	"Modules": [

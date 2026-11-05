@@ -3272,7 +3272,7 @@ bool FCrowdCrushStationMapGround::RunTest(const FString& Parameters) {
 
 	FBox Data;
 	if (!TestTrue(TEXT("The database's area is known once it's open"), Map->GetDataBounds(Data))) return false;
-	// The shipped Punggol sample reaches about 2.3 km north and 3.7 km east of the station
+	// The shipped map covers all of Singapore, well past 1.5 km from Punggol MRT in every direction
 	TestTrue(TEXT("The data reaches past 1.5 km from the station"), Data.Max.X > 150000.0 && Data.Max.Y > 150000.0);
 
 	// The actor sits at the origin, so the ground's world bounds are in actor space
@@ -3293,8 +3293,20 @@ bool FCrowdCrushStationMapSettings::RunTest(const FString& Parameters) {
 
 	TestTrue(TEXT("The map level exists"), LevelExists(Settings->MapLevel));
 	TestTrue(TEXT("At least one station is listed"), Settings->Stations.Num() > 0);
+
+	// Each row must be on the map: a station of the shipped database by name, or a building in it
+	CrowdCrushTests::FTestWorld TestWorld;
+	const AOsmMapActor* Map = TestWorld.World->SpawnActor<AOsmMapActor>();
+	if (!TestNotNull(TEXT("Map spawned"), Map)) return false;
+	TArray<FOsmStation> Stations;
+	Map->GetStations(Stations);
 	for (const FStationMapEntry& Entry : Settings->Stations) {
-		TestTrue(FString::Printf(TEXT("%s has an OSM building id"), *Entry.StationName), Entry.OsmBuildingId != 0);
+		const bool bStation = Stations.ContainsByPredicate([&Entry](const FOsmStation& Station) {
+			return UStationMapSettings::StationNamesMatch(Entry.StationName, Station.Name);
+		});
+		TArray<FVector> Footprint;
+		const bool bBuilding = Entry.OsmBuildingId != 0 && Map->GetBuildingFootprint(Entry.OsmBuildingId, Footprint);
+		TestTrue(FString::Printf(TEXT("%s is a station in the map's database, or its OSM building is"), *Entry.StationName), bStation || bBuilding);
 		// No station is allowed (shown grey); a set one must be a team layout, which the start menu lists too
 		if (!Entry.TargetStation.IsEmpty()) {
 			TestFalse(FString::Printf(TEXT("%s's station %s is a team layout"), *Entry.StationName, *Entry.TargetStation),

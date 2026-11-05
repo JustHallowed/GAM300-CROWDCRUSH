@@ -42,9 +42,15 @@ void AStationBrowserPawn::Pan(double NorthM, double EastM)
 	UpdateCamera();
 }
 
-void AStationBrowserPawn::Zoom(float Factor)
+// The camera keeps its angle, so its view of the ground scales about the camera with the altitude: moving the focus
+// by the same scale about GroundPoint keeps GroundPoint under the same screen point
+void AStationBrowserPawn::ZoomAt(float Factor, const FVector& GroundPoint)
 {
+	const float OldAltitudeM = AltitudeM;
 	AltitudeM = FMath::Clamp(AltitudeM * Factor, MinAltitudeM, MaxAltitudeM);
+	const double Scale = AltitudeM / FMath::Max(OldAltitudeM, 1.f);
+	const FVector Point(GroundPoint.X, GroundPoint.Y, 0.0);
+	Focus = Point + (Focus - Point) * Scale;
 	UpdateCamera();
 }
 
@@ -67,9 +73,9 @@ AStationBrowserController::AStationBrowserController()
 	// Hover is traced in UpdateHoveredStation instead (see the class comment)
 	bEnableMouseOverEvents = false;
 	DefaultMouseCursor = EMouseCursor::Default;
-	// The map camera is up to 3 km up and looks out at a slant, so the mouse trace (hover and click on stations)
+	// The map camera is up to 15 km up and looks out at a slant, so the mouse trace (hover and click on stations)
 	// must reach well past the 1 km default
-	HitResultTraceDistance = 1000000.f; // 10 km
+	HitResultTraceDistance = 10000000.f; // 100 km
 }
 
 void AStationBrowserController::BeginPlay()
@@ -82,18 +88,23 @@ void AStationBrowserController::BeginPlay()
 	SetInputMode(InputMode);
 }
 
-// Start looking at the first station on the map. Done on the first tick, not on possess: the pawn is possessed
-// before the world's BeginPlay, when the station list's markers aren't spawned yet and placed markers haven't moved
-// onto their footprints.
-void AStationBrowserController::FocusOnFirstStation(AStationBrowserPawn& BrowserPawn)
+// Start looking at the first station with a simulation (or else the first station) that is shown on the map. Done on
+// the first tick, not on possess: the pawn is possessed before the world's BeginPlay, when the stations' markers aren't
+// spawned yet and placed markers haven't moved onto their footprints.
+void AStationBrowserController::FocusOnStartStation(AStationBrowserPawn& BrowserPawn)
 {
-	FVector Start = FVector::ZeroVector;
+	const AStationMarker* Start = nullptr;
 	for (TActorIterator<AStationMarker> It(GetWorld()); It; ++It)
 	{
-		Start = It->GetActorLocation();
-		break;
+		// A hidden marker (nothing to show) stands at the world origin, not at its station
+		if (!It->HasFootprint()) continue;
+		if (!Start || (It->HasSimulation() && !Start->HasSimulation()))
+		{
+			Start = *It;
+		}
 	}
-	BrowserPawn.FocusOn(FVector(Start.X, Start.Y, 0.0));
+	const FVector Location = Start ? Start->GetActorLocation() : FVector::ZeroVector;
+	BrowserPawn.FocusOn(FVector(Location.X, Location.Y, 0.0));
 }
 
 void AStationBrowserController::PlayerTick(float DeltaTime)
@@ -107,7 +118,7 @@ void AStationBrowserController::PlayerTick(float DeltaTime)
 	}
 	if (!bFocusedOnStation)
 	{
-		FocusOnFirstStation(*BrowserPawn);
+		FocusOnStartStation(*BrowserPawn);
 		bFocusedOnStation = true;
 	}
 
@@ -149,13 +160,23 @@ void AStationBrowserController::PlayerTick(float DeltaTime)
 
 	UpdateHoveredStation();
 
-	if (WasInputKeyJustPressed(EKeys::MouseScrollUp))
+	const bool bZoomIn = WasInputKeyJustPressed(EKeys::MouseScrollUp);
+	const bool bZoomOut = WasInputKeyJustPressed(EKeys::MouseScrollDown);
+	if (bZoomIn || bZoomOut)
 	{
-		BrowserPawn->Zoom(ZoomStep);
-	}
-	if (WasInputKeyJustPressed(EKeys::MouseScrollDown))
-	{
-		BrowserPawn->Zoom(1.f / ZoomStep);
+		// Towards the ground point under the cursor, or the middle of the view if the cursor isn't over the ground
+		// nearby (a ray just under the horizon would meet it hundreds of km away)
+		FVector GroundPoint = BrowserPawn->GetFocus();
+		FVector RayOrigin, RayDirection;
+		if (DeprojectMousePositionToWorld(RayOrigin, RayDirection) && RayDirection.Z < -UE_KINDA_SMALL_NUMBER)
+		{
+			const double Distance = -RayOrigin.Z / RayDirection.Z;
+			if (Distance <= HitResultTraceDistance)
+			{
+				GroundPoint = RayOrigin + RayDirection * Distance;
+			}
+		}
+		BrowserPawn->ZoomAt(bZoomIn ? ZoomStep : 1.f / ZoomStep, GroundPoint);
 	}
 }
 
