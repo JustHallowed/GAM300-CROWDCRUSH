@@ -126,6 +126,7 @@ public:
 	// on the navmesh, which ends that far from walls (a lane off it is never taken)
 	static constexpr float WallClearance{ 40.f };
 
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 	virtual void Tick(float DeltaTime) override;
 	// The layout is edited while paused: zones changed then are built at once

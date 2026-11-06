@@ -48,6 +48,7 @@
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassNavigationFragments.h"
+#include "MassTypeManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
@@ -2195,6 +2196,26 @@ bool FCrowdCrushZonesLaneSpreading::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Second zone: after the first"), CrowdLaneRouting::ClaimSeconds(4000., 500., 2000., 100.f), 65., 1e-6);
 	TestEqual(TEXT("A standing agent's claim still ends"), CrowdLaneRouting::ClaimSeconds(0., 0., 1000., 0.f),
 		1000. / CrowdLaneRouting::MinClaimSpeed, 1e-6);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesMassDependencies, "CrowdCrush.Zones.MassDependencies", CC_TEST_FLAGS)
+bool FCrowdCrushZonesMassDependencies::RunTest(const FString& Parameters) {
+	// Subsystems that Mass processors or StateTree tasks declare as dependencies (FWalkToDestinationTask::GetDependencies)
+	// must be registered with Mass's type manager, as game-thread-only, or ST_Crowd fails to set up (seen in PIE)
+	CrowdCrushTests::FTestWorld TestWorld;
+	UMassEntitySubsystem* Entities = TestWorld.World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Mass entity subsystem"), Entities)
+		|| !TestNotNull(TEXT("Waypoint subsystem"), TestWorld.World->GetSubsystem<UWaypointHandlerSubsystem>())
+		|| !TestNotNull(TEXT("Zone subsystem"), TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>())) {
+		return false;
+	}
+	const UE::Mass::FTypeManager& Types = Entities->GetEntityManager().GetTypeManager();
+	for (const UClass* Subsystem : { UWaypointHandlerSubsystem::StaticClass(), UCrowdZoneSubsystem::StaticClass() }) {
+		const UE::Mass::FTypeInfo* Info = Types.GetTypeInfo(TObjectKey<const UStruct>(Subsystem));
+		const UE::Mass::FSubsystemTypeTraits* Traits = Info ? Info->GetAsSystemTraits() : nullptr;
+		TestTrue(FString::Printf(TEXT("%s registered with Mass, game thread only"), *Subsystem->GetName()), Traits && Traits->bGameThreadOnly);
+	}
 	return true;
 }
 

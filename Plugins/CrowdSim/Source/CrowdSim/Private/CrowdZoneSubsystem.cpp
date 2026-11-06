@@ -1,6 +1,7 @@
 #include "CrowdZoneSubsystem.h"
 #include "CrowdZoneQueryFilter.h"
 #include "MassEntitySubsystem.h"
+#include "MassSubsystemBase.h"
 #include "NavCorridor.h"
 #include "NavigationData.h"
 #include "NavigationSystem.h"
@@ -66,6 +67,13 @@ namespace CrowdZones {
 		const FArrayProperty* Property{ FindFProperty<FArrayProperty>(UZoneGraphSettings::StaticClass(), TEXT("LaneProfiles")) };
 		return Property ? Property->ContainerPtrToValuePtr<TArray<FZoneLaneProfile>>(GetMutableDefault<UZoneGraphSettings>()) : nullptr;
 	}
+}
+
+void UCrowdZoneSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
+	Super::Initialize(Collection);
+	// Mass processors and StateTree tasks that declare it as a dependency (FWalkToDestinationTask::GetDependencies) need
+	// its type registered with Mass, or ST_Crowd fails to set up. Game thread only (the default traits)
+	UE::Mass::Subsystems::RegisterSubsystemType(Collection, GetClass(), UE::Mass::FSubsystemTypeTraits::Make<UCrowdZoneSubsystem>());
 }
 
 void UCrowdZoneSubsystem::Deinitialize() {
