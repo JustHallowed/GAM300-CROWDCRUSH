@@ -1729,11 +1729,25 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 	}
 	ImGui::SetItemTooltip("What kind of passengers it spawns: their walking speed, personal space and habits.\nApplies to agents spawned after the change.");
 
+	// Spawn area side by side like Position: X is along the spawner's arrow (spawnLength), Y across it (spawnWidth)
+	ImGui::TextUnformatted("Spawn area (m)");
+	ImGui::SetItemTooltip("Agents of a batch start at random spots in this area.\nX: along the spawner's arrow. Y: across it. Both before the spawner's scale.");
+	bool bAreaChanged = false;
+	if (ImGui::BeginTable("##SpawnArea", 2, ImGuiTableFlags_SizingStretchSame)) {
+		float* const AreaSizes[2] = { &Spawner.spawnLength, &Spawner.spawnWidth };
+		for (int32 Index = 0; Index < 2; ++Index) {
+			ImGui::TableNextColumn();
+			ImGui::PushID(Index);
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted(AxisLabels[Index]);
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(-FLT_MIN);
+			bAreaChanged |= ImGui::DragFloat("##Size", AreaSizes[Index], 0.05f, 0.f, 50.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
 	// The Blueprint draws the area on the floor; while paused it only redraws when asked
-	bool bAreaChanged = ImGui::DragFloat("Area length", &Spawner.spawnLength, 0.05f, 0.f, 50.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SetItemTooltip("Along the spawner's arrow, before the spawner's scale. Agents of a batch start at random spots in the area.");
-	bAreaChanged |= ImGui::DragFloat("Area width", &Spawner.spawnWidth, 0.05f, 0.f, 50.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SetItemTooltip("Across the spawner's arrow, before the spawner's scale. Agents of a batch start at random spots in the area.");
 	if (bAreaChanged) {
 		Spawner.UpdateSpawnAreaDisplay();
 	}
