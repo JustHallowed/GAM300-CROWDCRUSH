@@ -178,15 +178,28 @@ namespace {
 	// The transform gizmo is driven by the camera pawn (BP_CCPawn): its TargetActor variable is the object being edited,
 	// and the gizmo (BP_TransformGizmo, spawned by the pawn) reports every drag to the pawn's OnGizmoMoved event, which
 	// moves TargetActor. Both are Blueprints, so they are driven through reflection using these names.
+	// The gizmo's World / Local and Move / Rotate / Scale settings are Blueprint enums, found by their names (World, Local, Scale)
 	const FName PawnTargetVariable(TEXT("TargetActor"));
 	const FName PawnGizmoVariable(TEXT("Gizmo"));
 	const FName PawnGizmoMovedEvent(TEXT("OnGizmoMoved"));
 	const FName PawnDeselectFunction(TEXT("Deselect"));
 	const FName GizmoActivateFunction(TEXT("ActivateGizmo"));
+	const FName GizmoAlignSpaceVariable(TEXT("AlignSpace"));
+	const FName GizmoTransformModeVariable(TEXT("ActiveTransformMode"));
+	const FName GizmoSetAlignSpaceFunction(TEXT("SetAlignSpace"));
+	const TCHAR* const GizmoWorldSpace = TEXT("World");
+	const TCHAR* const GizmoLocalSpace = TEXT("Local");
+	const TCHAR* const GizmoScaleMode = TEXT("Scale");
 
 	APawn* GetEditorPawn(const UWorld* World) {
 		const APlayerController* PlayerController = World ? World->GetFirstPlayerController() : nullptr;
 		return PlayerController ? PlayerController->GetPawn() : nullptr;
+	}
+
+	/** The gizmo the pawn spawned (BP_CCPawn's Gizmo variable), or null. */
+	UObject* GetGizmo(const APawn* Pawn) {
+		const FObjectProperty* GizmoProperty = Pawn ? FindFProperty<FObjectProperty>(Pawn->GetClass(), PawnGizmoVariable) : nullptr;
+		return GizmoProperty ? GizmoProperty->GetObjectPropertyValue_InContainer(Pawn) : nullptr;
 	}
 
 	/** Puts the gizmo on Target the same way BP_CCPawn does when an object is clicked in the world. */
@@ -196,8 +209,7 @@ namespace {
 		}
 
 		FObjectProperty* TargetProperty = FindFProperty<FObjectProperty>(Pawn->GetClass(), PawnTargetVariable);
-		const FObjectProperty* GizmoProperty = FindFProperty<FObjectProperty>(Pawn->GetClass(), PawnGizmoVariable);
-		UObject* Gizmo = GizmoProperty ? GizmoProperty->GetObjectPropertyValue_InContainer(Pawn) : nullptr;
+		UObject* Gizmo = GetGizmo(Pawn);
 		UFunction* Function = Gizmo ? Gizmo->FindFunction(GizmoActivateFunction) : nullptr;
 		if (!TargetProperty || !Function || !Pawn->FindFunction(PawnGizmoMovedEvent) || !Target->IsA(TargetProperty->PropertyClass)) {
 			UE_LOG(LogImGuiSystem, Warning, TEXT("%s or its gizmo changed, the gizmo can't be put on objects selected in the list"), *Pawn->GetClass()->GetName());
@@ -251,8 +263,7 @@ namespace {
 	 * not the Visibility channel, so the ray is tested against each visible handle directly.
 	 */
 	bool IsMouseOverGizmo(const APawn* Pawn) {
-		const FObjectProperty* GizmoProperty = Pawn ? FindFProperty<FObjectProperty>(Pawn->GetClass(), PawnGizmoVariable) : nullptr;
-		const AActor* Gizmo = GizmoProperty ? Cast<AActor>(GizmoProperty->GetObjectPropertyValue_InContainer(Pawn)) : nullptr;
+		const AActor* Gizmo = Cast<AActor>(GetGizmo(Pawn));
 		const APlayerController* PlayerController = Cast<APlayerController>(Pawn ? Pawn->GetController() : nullptr);
 		FVector RayOrigin;
 		FVector RayDirection;
@@ -280,6 +291,56 @@ namespace {
 		}
 
 		OutTarget = Cast<AActor>(TargetProperty->GetObjectPropertyValue_InContainer(Pawn));
+		return true;
+	}
+
+	/** The current value of a Blueprint enum variable as text, e.g. "Local" for the gizmo's AlignSpace. Empty if it can't be read. */
+	FString GetEnumValueName(const UObject& Object, FName Variable) {
+		const FByteProperty* Property = FindFProperty<FByteProperty>(Object.GetClass(), Variable);
+		if (!Property || !Property->Enum) {
+			return FString();
+		}
+		const uint8 Value = Property->GetPropertyValue_InContainer(&Object);
+		return Property->Enum->GetAuthoredNameStringByValue(Value);
+	}
+
+	/** The value of Enum's entry called Name (as GetEnumValueName gives it), or INDEX_NONE if there is none. */
+	int64 FindEnumValueByName(const UEnum& Enum, const TCHAR* Name) {
+		// The last entry is the hidden _MAX
+		for (int32 Index = 0; Index < Enum.NumEnums() - 1; ++Index) {
+			if (Enum.GetAuthoredNameStringByIndex(Index) == Name) {
+				return Enum.GetValueByIndex(Index);
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	/** Calls the gizmo's SetAlignSpace with the entry called SpaceName (GizmoWorldSpace or GizmoLocalSpace). False if it can't. */
+	bool SetGizmoAlignSpace(UObject& Gizmo, const TCHAR* SpaceName) {
+		UFunction* Function = Gizmo.FindFunction(GizmoSetAlignSpaceFunction);
+		if (!Function || Function->NumParms != 1) {
+			return false;
+		}
+		FByteProperty* Param = nullptr;
+		for (TFieldIterator<FByteProperty> It(Function); It; ++It) {
+			if (It->HasAnyPropertyFlags(CPF_Parm)) {
+				Param = *It;
+				break;
+			}
+		}
+		const UEnum* Enum = Param ? Param->Enum.Get() : nullptr;
+		if (!Enum) {
+			return false;
+		}
+		const int64 Value = FindEnumValueByName(*Enum, SpaceName);
+		if (Value == INDEX_NONE) {
+			return false;
+		}
+
+		uint8* Params = static_cast<uint8*>(FMemory_Alloca(Function->ParmsSize));
+		FMemory::Memzero(Params, Function->ParmsSize);
+		Param->SetPropertyValue_InContainer(Params, static_cast<uint8>(Value));
+		Gizmo.ProcessEvent(Function, Params);
 		return true;
 	}
 
@@ -540,6 +601,10 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	// then changes the selection
 	HandleWorldInput(*Layout);
 	DrawSelectionHighlight(*Layout);
+	// Not mid-drag: changing the gizmo's axes under the mouse would break the drag
+	if (!IsUserEditing()) {
+		ApplyGizmoSpace();
+	}
 
 	// After everything this frame that can change the layout: records finished moves and edits of the selection for Ctrl+Z
 	if (ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem()) {
@@ -617,6 +682,20 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 				bResetDockLayout = true;
 			}
 			ImGui::EndPopup();
+		}
+
+		// World / Local for the gizmo's move and rotate handles, like Unreal's toolbar button. Greyed out while scaling,
+		// which always uses the object's own axes. "###" keeps the button's ID when its label changes
+		ImGui::BeginDisabled(bGizmoScaling);
+		if (TopBarButton(bLocalGizmoSpace ? ICON_FA_CUBE "  Local###GizmoSpace" : ICON_FA_GLOBE "  World###GizmoSpace", ButtonY, LogoGap)) {
+			bLocalGizmoSpace = !bLocalGizmoSpace;
+		}
+		ImGui::EndDisabled();
+		if (bGizmoScaling) {
+			ImGui::SetItemTooltip("Scale always uses the object's own axes");
+		} else {
+			ImGui::SetItemTooltip(bLocalGizmoSpace ? "Gizmo moves and rotates along the object's own axes (1)"
+				: "Gizmo moves and rotates along the world's axes (1)");
 		}
 
 		// Result of the last save or load, for a few seconds
@@ -827,6 +906,35 @@ void UImGuiSystem::AddToSelectionWithGizmo(TConstArrayView<AActor*> Actors) {
 	GroupPivotActor = nullptr;
 }
 
+void UImGuiSystem::ApplyGizmoSpace() {
+	UObject* Gizmo = GetGizmo(GetEditorPawn(GetWorld()));
+	if (!Gizmo) {
+		return;
+	}
+	const FString Mode = GetEnumValueName(*Gizmo, GizmoTransformModeVariable);
+	const FString Space = GetEnumValueName(*Gizmo, GizmoAlignSpaceVariable);
+	if (Mode.IsEmpty() || Space.IsEmpty()) {
+		if (!bWarnedGizmoSpace) {
+			UE_LOG(LogImGuiSystem, Warning, TEXT("%s has no AlignSpace / ActiveTransformMode enum variables any more: World / Local doesn't work"), *Gizmo->GetClass()->GetName());
+			bWarnedGizmoSpace = true;
+		}
+		return;
+	}
+
+	// Like Unreal, scale always uses the object's own axes, whatever the World / Local choice: scaling stretches an
+	// object along its own axes, so world-aligned scale handles would point another way. Move and rotate follow the
+	// choice. Set again whenever it differs, e.g. if the pawn resets it
+	bGizmoScaling = Mode == GizmoScaleMode;
+	const TCHAR* Wanted = (bGizmoScaling || bLocalGizmoSpace) ? GizmoLocalSpace : GizmoWorldSpace;
+	if (Space == Wanted) {
+		return;
+	}
+	if (!SetGizmoAlignSpace(*Gizmo, Wanted) && !bWarnedGizmoSpace) {
+		UE_LOG(LogImGuiSystem, Warning, TEXT("%s::SetAlignSpace can't be called with \"%s\": World / Local doesn't work"), *Gizmo->GetClass()->GetName(), Wanted);
+		bWarnedGizmoSpace = true;
+	}
+}
+
 ULayoutClipboard* UImGuiSystem::GetClipboard() const {
 	return GetWorld() ? GetWorld()->GetSubsystem<ULayoutClipboard>() : nullptr;
 }
@@ -978,6 +1086,11 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		if (ImGui::IsKeyPressed(ImGuiKey_V, false)) {
 			PasteCopied();
 		}
+	}
+
+	// Key 1 switches the gizmo between World and Local (not while scaling: scale is always Local)
+	if (!IO.WantTextInput && !IO.KeyCtrl && !IsUserEditing() && !bGizmoScaling && ImGui::IsKeyPressed(ImGuiKey_1, false)) {
+		bLocalGizmoSpace = !bLocalGizmoSpace;
 	}
 	if (FPlatformTime::Seconds() - NothingCopiedTime < NothingCopiedSeconds) {
 		ImGui::SetTooltip("Level objects can't be copied");

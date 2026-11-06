@@ -225,6 +225,9 @@ private:
 	/** Adds Actors to the selection and puts the gizmo on the last selected object, for objects just made or changed in code (paste, undo). */
 	void AddToSelectionWithGizmo(TConstArrayView<AActor*> Actors);
 
+	/** Keeps the gizmo's move and rotate in World or Local space (bLocalGizmoSpace), and scale always Local. */
+	void ApplyGizmoSpace();
+
 	/** Puts the transform gizmo on Actor (or hides it when Actor is null) without changing the selection. */
 	void MoveGizmoTo(AActor* Actor);
 
@@ -328,6 +331,15 @@ private:
 	TWeakObjectPtr<AActor> GroupPivotActor;
 	FVector GroupPivotLocation = FVector::ZeroVector;
 	FQuat GroupPivotRotation = FQuat::Identity;
+
+	/** Gizmo moves and rotates along the object's own axes (Local) instead of the world's. Key 1 or the top bar button. */
+	bool bLocalGizmoSpace = false;
+
+	/** The gizmo shows its scale handles, which are always Local, so the World / Local button is greyed out. */
+	bool bGizmoScaling = false;
+
+	/** True once the "World / Local doesn't work" warning has been logged, so it's only logged once, not every frame. */
+	bool bWarnedGizmoSpace = false;
 
 	/** Post-process material that outlines whatever is drawn into Custom Depth */
 	UPROPERTY()
