@@ -138,6 +138,9 @@ public:
 	/** Index into GetObjects() for Actor, or INDEX_NONE if it is not a placed object. */
 	int32 FindObject(const AActor* Actor) const;
 
+	/** Every layout object's type index, in one pass (FindObject for each of many actors would be slow in a big layout). */
+	TMap<const AActor*, int32> MapActorsToTypes() const;
+
 	/** True if Actor is one of the level's own objects (see FLayoutObjectType::bLevelObject). */
 	bool IsLevelObject(const AActor* Actor) const;
 

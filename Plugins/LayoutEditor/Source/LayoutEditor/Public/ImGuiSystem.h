@@ -12,6 +12,7 @@ class ASpawnerWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
 class UCrowdPersonalityProfile;
+class ULayoutClipboard;
 class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
 class UMaterialInterface;
@@ -76,7 +77,7 @@ private:
 	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Revert to team layout, Back to Menu, Exit. */
 	void DrawFileMenu(ULayoutEditorSystem& Layout);
 
-	/** Edit menu's items: Undo and Redo. */
+	/** Edit menu's items: Undo, Redo, Copy and Paste. */
 	void DrawEditMenu();
 
 	/** Create menu's items: every type that can be placed, and Stop placing. */
@@ -94,11 +95,24 @@ private:
 	/** Above this many changed objects (e.g. undoing Delete all), undo selects nothing: a huge selection is slow every frame. */
 	static constexpr int32 MaxSelectedAfterUndo = 50;
 
+	/** Copies the selected objects (ULayoutClipboard). */
+	void CopySelection();
+
+	/** Pastes the copied objects and selects the copies, with the gizmo on the last one. */
+	void PasteCopied();
+
+	/** When Ctrl+C last copied nothing (only level objects selected), and how long the tooltip saying so stays. */
+	double NothingCopiedTime = -1000.0;
+	static constexpr double NothingCopiedSeconds = 2.0;
+
 	/** The game instance's project list (start menu projects), or null. */
 	UProjectSystem* GetProjectSystem() const;
 
 	/** This world's undo / redo, or null. */
 	ULayoutUndoRedoSystem* GetUndoRedoSystem() const;
+
+	/** This world's clipboard, or null. */
+	ULayoutClipboard* GetClipboard() const;
 
 	/** Shows the Save / Load dialog in front. */
 	void OpenSaveLoadWindow();
@@ -207,6 +221,9 @@ private:
 
 	/** Ctrl+click: adds Actor to the selection, or removes it if it is already selected. The gizmo goes to the last selected object. */
 	void ToggleSelectWithGizmo(AActor* Actor);
+
+	/** Adds Actors to the selection and puts the gizmo on the last selected object, for objects just made or changed in code (paste, undo). */
+	void AddToSelectionWithGizmo(TConstArrayView<AActor*> Actors);
 
 	/** Puts the transform gizmo on Actor (or hides it when Actor is null) without changing the selection. */
 	void MoveGizmoTo(AActor* Actor);

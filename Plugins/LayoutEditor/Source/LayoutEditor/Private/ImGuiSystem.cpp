@@ -27,6 +27,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Engine/GameInstance.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "LayoutClipboard.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
 #include "LayoutUndoRedoSystem.h"
@@ -772,6 +773,62 @@ void UImGuiSystem::DrawEditMenu() {
 	if (ImGui::MenuItem(ICON_FA_ARROW_ROTATE_RIGHT "  Redo", "Ctrl+Y", false, UndoRedoSystem && UndoRedoSystem->CanRedo())) {
 		UndoOrRedo(false);
 	}
+	ImGui::Separator();
+	const ULayoutClipboard* Clipboard = GetClipboard();
+	if (ImGui::MenuItem(ICON_FA_COPY "  Copy", "Ctrl+C", false, !SelectedActors.IsEmpty())) {
+		CopySelection();
+	}
+	if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", "Ctrl+V", false, Clipboard && Clipboard->HasCopy())) {
+		PasteCopied();
+	}
+}
+
+void UImGuiSystem::CopySelection() {
+	ULayoutClipboard* Clipboard = GetClipboard();
+	if (!Clipboard) {
+		return;
+	}
+	TArray<AActor*> ToCopy;
+	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
+		AActor* Actor = Selected.Get();
+		if (Actor) {
+			ToCopy.Add(Actor);
+		}
+	}
+	// Only level objects selected: nothing is copied and the last copy stays, so say why Ctrl+V won't paste these
+	const int32 NumCopied = Clipboard->Copy(ToCopy);
+	if (NumCopied == 0 && !ToCopy.IsEmpty()) {
+		NothingCopiedTime = FPlatformTime::Seconds();
+	}
+}
+
+void UImGuiSystem::PasteCopied() {
+	ULayoutClipboard* Clipboard = GetClipboard();
+	if (!Clipboard) {
+		return;
+	}
+	const TArray<AActor*> Pasted = Clipboard->Paste();
+	if (Pasted.IsEmpty()) {
+		return;
+	}
+
+	// Select the copies so they can be moved straight away, like a placed object
+	SelectWithGizmo(nullptr);
+	AddToSelectionWithGizmo(Pasted);
+}
+
+void UImGuiSystem::AddToSelectionWithGizmo(TConstArrayView<AActor*> Actors) {
+	for (AActor* Actor : Actors) {
+		SelectedActors.Add(Actor);
+	}
+	// The gizmo's object moved without the gizmo: forget where it was, or the next frame would move the rest of the
+	// selection by the same amount (MoveSelectionWithGizmoObject)
+	MoveGizmoTo(GetPrimarySelection());
+	GroupPivotActor = nullptr;
+}
+
+ULayoutClipboard* UImGuiSystem::GetClipboard() const {
+	return GetWorld() ? GetWorld()->GetSubsystem<ULayoutClipboard>() : nullptr;
 }
 
 bool UImGuiSystem::IsUserEditing() const {
@@ -796,15 +853,9 @@ void UImGuiSystem::UndoOrRedo(bool bUndo) {
 		return;
 	}
 
-	// Select what changed, so the user sees it. The gizmo's object moved without the gizmo: forget where it was, or the
-	// next frame would move the rest of the selection by the same amount (MoveSelectionWithGizmoObject)
-	if (Result.Changed.Num() <= MaxSelectedAfterUndo) {
-		for (AActor* Actor : Result.Changed) {
-			SelectedActors.Add(Actor);
-		}
-	}
-	MoveGizmoTo(GetPrimarySelection());
-	GroupPivotActor = nullptr;
+	// Select what changed, so the user sees it
+	const bool bSelectChanged = Result.Changed.Num() <= MaxSelectedAfterUndo;
+	AddToSelectionWithGizmo(bSelectChanged ? TConstArrayView<AActor*>(Result.Changed) : TConstArrayView<AActor*>());
 }
 
 UProjectSystem* UImGuiSystem::GetProjectSystem() const {
@@ -920,6 +971,16 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		if (bUndo || bRedo) {
 			UndoOrRedo(bUndo);
 		}
+		// Ctrl+C copies the selected objects, Ctrl+V pastes them (a text box has its own copy and paste)
+		if (ImGui::IsKeyPressed(ImGuiKey_C, false)) {
+			CopySelection();
+		}
+		if (ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+			PasteCopied();
+		}
+	}
+	if (FPlatformTime::Seconds() - NothingCopiedTime < NothingCopiedSeconds) {
+		ImGui::SetTooltip("Level objects can't be copied");
 	}
 
 	// Key 3 places the last placed type again at its last size

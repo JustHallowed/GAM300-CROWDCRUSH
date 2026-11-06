@@ -1,122 +1,7 @@
 #include "LayoutUndoRedoSystem.h"
 
-#include "BaseWaypoint.h"
-#include "CrowdPersonalityProfile.h"
 #include "Engine/World.h"
 #include "LayoutEditorSystem.h"
-#include "ThroughputTrigger.h"
-
-namespace {
-	//Small changes may not be a change, can be due to decimals numbers changes by 0.000001. so need this tolerance to check is it a actual change or not
-	constexpr double LocationTolerance = 1e-3;	//about 0.001 cm
-	constexpr double RotationTolerance = 1e-5;	//about 0.001 degree
-	constexpr double ScaleTolerance = 1e-4;		//about 0.01% size difference
-
-	bool AreSameTransforms(const FTransform& A, const FTransform& B) {
-		return A.GetLocation().Equals(B.GetLocation(), LocationTolerance) && A.GetRotation().Equals(B.GetRotation(), RotationTolerance)
-			&& A.GetScale3D().Equals(B.GetScale3D(), ScaleTolerance);
-	}
-
-	//Compared by reflection, so a field added to the step struct (all are UPROPERTYs) is compared too
-	bool AreSameSteps(const TArray<FControllerEntry>& A, const TArray<FControllerEntry>& B) {
-		if (A.Num() != B.Num()) {
-			return false;
-		}
-		const UScriptStruct* StepStruct = StaticStruct<FControllerEntry>();
-		for (int32 Index = 0; Index < A.Num(); ++Index) {
-			if (!StepStruct->CompareScriptStruct(&A[Index], &B[Index], PPF_None)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	// Field = Value if they differ; returns true if they did. Compared first so nothing is allocated when they're equal.
-	template <typename T>
-	bool SetIfDifferent(T& Field, const T& Value) {
-		if (Field == Value) {
-			return false;
-		}
-		Field = Value;
-		return true;
-	}
-
-	// Every layout object's type, in one pass (FindObject for each of many actors would be slow in a big layout)
-	TMap<const AActor*, int32> MapActorsToTypes(const ULayoutEditorSystem& Layout) {
-		TMap<const AActor*, int32> TypeOfActor;
-		TypeOfActor.Reserve(Layout.GetObjects().Num());
-		for (const FLayoutObject& Object : Layout.GetObjects()) {
-			TypeOfActor.Add(Object.Actor, Object.TypeIndex);
-		}
-		return TypeOfActor;
-	}
-}
-
-bool ULayoutUndoRedoSystem::FObjectState::Refresh(const AActor& Actor) {
-	bool bChanged = false;
-	const FTransform& ActorTransform = Actor.GetActorTransform();
-	if (!AreSameTransforms(Transform, ActorTransform)) {
-		Transform = ActorTransform;
-		bChanged = true;
-	}
-	if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor)) {
-		bChanged |= SetIfDifferent(WaypointName, Waypoint->GetWaypointName());
-	}
-	if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
-		bChanged |= SetIfDifferent(PlaneSize, Gate->PlaneSize);
-	}
-	if (const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&Actor)) {
-		bChanged |= SetIfDifferent(BatchCount, Spawner->batchCount);
-		bChanged |= SetIfDifferent(SpawnDelay, Spawner->spawnDelay);
-		bChanged |= SetIfDifferent(SpawnLength, Spawner->spawnLength);
-		bChanged |= SetIfDifferent(SpawnWidth, Spawner->spawnWidth);
-		bChanged |= SetIfDifferent(Personality, FSoftObjectPath(Spawner->personality.Get()));
-		if (!AreSameSteps(Steps, Spawner->controllers)) {
-			Steps = Spawner->controllers;
-			bChanged = true;
-		}
-	}
-	return bChanged;
-}
-
-void ULayoutUndoRedoSystem::FObjectState::ApplyTo(AActor& Actor) const {
-	Actor.SetActorTransform(Transform);
-	if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor); Gate && Gate->PlaneSize != PlaneSize) {
-		Gate->SetPlaneSize(PlaneSize);
-	}
-	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&Actor)) {
-		ApplySpawnerSettings(*Spawner);
-		// Its Tick redraws the area, but doesn't run while paused
-		Spawner->UpdateSpawnAreaDisplay();
-	}
-}
-
-void ULayoutUndoRedoSystem::FObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
-	// Steps of other spawners find it again by this name (if nothing has taken it since)
-	if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor)) {
-		Waypoint->WaypointName = WaypointName;
-	}
-	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&Actor)) {
-		ApplySpawnerSettings(*Spawner);
-	}
-}
-
-void ULayoutUndoRedoSystem::FObjectState::ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const {
-	Spawner.batchCount = BatchCount;
-	Spawner.spawnDelay = SpawnDelay;
-	Spawner.spawnLength = SpawnLength;
-	Spawner.spawnWidth = SpawnWidth;
-	Spawner.personality = Cast<UCrowdPersonalityProfile>(Personality.TryLoad());
-	Spawner.controllers = Steps;
-}
-
-bool ULayoutUndoRedoSystem::FObjectState::operator==(const FObjectState& Other) const {
-	// The same fields as Refresh
-	return AreSameTransforms(Transform, Other.Transform) && WaypointName == Other.WaypointName
-		&& PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
-		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
-		&& AreSameSteps(Steps, Other.Steps);
-}
 
 bool ULayoutUndoRedoSystem::DoesSupportWorldType(const EWorldType::Type WorldType) const {
 	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
@@ -190,19 +75,32 @@ void ULayoutUndoRedoSystem::Update(const TArray<TWeakObjectPtr<AActor>>& Selecti
 }
 
 void ULayoutUndoRedoSystem::RecordPlaced(AActor* Actor) {
+	RecordPlaced(MakeArrayView(&Actor, 1));
+}
+
+void ULayoutUndoRedoSystem::RecordPlaced(TConstArrayView<AActor*> Actors) {
 	const ULayoutEditorSystem* Layout = GetLayout();
-	const int32 ObjectIndex = Layout ? Layout->FindObject(Actor) : INDEX_NONE;
-	if (ObjectIndex == INDEX_NONE) {
+	if (!Layout) {
 		return;
 	}
 
 	// An edit not recorded yet is a step of its own, before this one
 	RecordChangesMade();
-	FObjectState State;
-	State.Refresh(*Actor);
+
+	const TMap<const AActor*, int32> TypeOfActor = Layout->MapActorsToTypes();
 	TArray<FObjectChange> Changes;
-	Changes.Add({ GetOrAssignId(*Actor), Layout->GetObjects()[ObjectIndex].TypeIndex, {}, MoveTemp(State) });
-	PushStep(MoveTemp(Changes));
+	for (AActor* Actor : Actors) {
+		const int32* TypeIndex = Actor ? TypeOfActor.Find(Actor) : nullptr;
+		if (!TypeIndex) {
+			continue;	// Not a layout object
+		}
+		FLayoutObjectState State;
+		State.Refresh(*Actor);
+		Changes.Add({ GetOrAssignId(*Actor), *TypeIndex, {}, MoveTemp(State) });
+	}
+	if (!Changes.IsEmpty()) {
+		PushStep(MoveTemp(Changes));
+	}
 }
 
 void ULayoutUndoRedoSystem::RecordDeleting(TConstArrayView<AActor*> Actors) {
@@ -214,7 +112,7 @@ void ULayoutUndoRedoSystem::RecordDeleting(TConstArrayView<AActor*> Actors) {
 	// A move just before deleting is undone on its own, after the delete
 	RecordChangesMade();
 
-	const TMap<const AActor*, int32> TypeOfActor = MapActorsToTypes(*Layout);
+	const TMap<const AActor*, int32> TypeOfActor = Layout->MapActorsToTypes();
 	TArray<FObjectChange> Changes;
 	for (AActor* Actor : Actors) {
 		const int32* TypeIndex = Actor ? TypeOfActor.Find(Actor) : nullptr;
@@ -222,7 +120,7 @@ void ULayoutUndoRedoSystem::RecordDeleting(TConstArrayView<AActor*> Actors) {
 		if (!TypeIndex || !Layout->IsPlaceableType(*TypeIndex)) {
 			continue;
 		}
-		FObjectState State;
+		FLayoutObjectState State;
 		State.Refresh(*Actor);
 		Changes.Add({ GetOrAssignId(*Actor), *TypeIndex, MoveTemp(State), {} });
 	}
@@ -249,7 +147,7 @@ void ULayoutUndoRedoSystem::StartWatching(const TArray<TWeakObjectPtr<AActor>>& 
 
 	const ULayoutEditorSystem* Layout = GetLayout();
 	if (Layout && !Selection.IsEmpty()) {
-		const TMap<const AActor*, int32> TypeOfActor = MapActorsToTypes(*Layout);
+		const TMap<const AActor*, int32> TypeOfActor = Layout->MapActorsToTypes();
 		for (const TWeakObjectPtr<AActor>& Selected : Selection) {
 			AActor* Actor = Selected.Get();
 			if (const int32* TypeIndex = Actor ? TypeOfActor.Find(Actor) : nullptr) {
@@ -343,7 +241,7 @@ FLayoutUndoResult ULayoutUndoRedoSystem::ApplyStep(bool bUndo) {
 }
 
 AActor* ULayoutUndoRedoSystem::ApplyChange(ULayoutEditorSystem& Layout, const FObjectChange& Change, bool bUndo, bool& bApplied) {
-	const TOptional<FObjectState>& Target = bUndo ? Change.Before : Change.After;
+	const TOptional<FLayoutObjectState>& Target = bUndo ? Change.Before : Change.After;
 	const TWeakObjectPtr<AActor>* Found = ActorOfId.Find(Change.Id);
 	AActor* Actor = Found ? Found->Get() : nullptr;
 

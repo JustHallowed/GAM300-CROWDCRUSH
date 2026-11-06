@@ -1,6 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
-#include "SpawnerWaypoint.h"
+#include "LayoutObjectState.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "UObject/ObjectKey.h"
 #include "LayoutUndoRedoSystem.generated.h"
@@ -32,6 +32,9 @@ public:
 
 	// Call after placing an object: undo will delete it
 	void RecordPlaced(AActor* Actor);
+
+	// Call after placing several objects at once (e.g. a paste): one undo deletes them all
+	void RecordPlaced(TConstArrayView<AActor*> Actors);
 
 	// Call before deleting objects: undo will bring them back, all in one step. Level objects are skipped
 	void RecordDeleting(TConstArrayView<AActor*> Actors);
@@ -65,50 +68,20 @@ protected:
 	virtual void Deinitialize() override;
 
 private:
-	// A "photo" of one object: its transform and the settings the editor can change.
-	// A new setting the panel can edit must be added here (and to save/load), or it can't be undone.
-	struct FObjectState {
-		FTransform Transform;
-		FString WaypointName;	//Waypoints and spawners: the name steps find them by
-		FVector2D PlaneSize = FVector2D::ZeroVector;	//Throughput gates
-
-		// Spawners
-		int32 BatchCount = 0;
-		float SpawnDelay = 0.f;
-		float SpawnLength = 0.f;
-		float SpawnWidth = 0.f;
-		FSoftObjectPath Personality;	//By path: the profile may be unloaded while no spawner uses it
-		TArray<FControllerEntry> Steps;
-
-		// Read the object into this photo. Returns true if anything changed
-		bool Refresh(const AActor& Actor);
-
-		// Put this photo back onto the object (not the name: only a new object can take it)
-		void ApplyTo(AActor& Actor) const;
-
-		// For an object undo makes again, before it starts: its name and spawner settings
-		void ApplyBeforeBeginPlay(AActor& Actor) const;
-
-		void ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const;
-
-		// Same photo (tiny rounding differences ignored)
-		bool operator==(const FObjectState& Other) const;
-	};
-
 	// A selected object being watched
 	struct FWatchedObject {
 		TWeakObjectPtr<AActor> Actor;
 		int32 TypeIndex = INDEX_NONE;
-		FObjectState AtLastStep;	//The "before" photo: how it was at its last step, or when it was selected
-		FObjectState LastSeen;	//How it was last frame, to tell if it is still moving
+		FLayoutObjectState AtLastStep;	//The "before" photo: how it was at its last step, or when it was selected
+		FLayoutObjectState LastSeen;	//How it was last frame, to tell if it is still moving
 	};
 
 	// One object's before and after. No Before: it was placed. No After: it was deleted
 	struct FObjectChange {
 		int32 Id = INDEX_NONE;	//Which object (see GetOrAssignId)
 		int32 TypeIndex = INDEX_NONE;	//What to make if it has to be made again
-		TOptional<FObjectState> Before;
-		TOptional<FObjectState> After;
+		TOptional<FLayoutObjectState> Before;
+		TOptional<FLayoutObjectState> After;
 	};
 
 	// What one Ctrl+Z undoes: one change for a drag, many for Delete all

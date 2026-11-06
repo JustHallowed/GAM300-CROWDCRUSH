@@ -36,6 +36,7 @@
 #include "HAL/FileManager.h"
 #include "ImGuiTheme.h"
 #include "JsonObjectConverter.h"
+#include "LayoutClipboard.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
 #include "LayoutUndoRedoSystem.h"
@@ -2543,6 +2544,109 @@ bool FCrowdCrushSimulationRestart::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Nothing before spawnDelay"), Spawner->GetAgentCount(), 0);
 	Spawner->Tick(0.1f);
 	TestEqual(TEXT("First batch spawnDelay after the restart"), Spawner->GetAgentCount(), 2);
+	return true;
+}
+
+// Copy / paste (ULayoutClipboard)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCopyPaste, "CrowdCrush.Layout.CopyPaste", CC_TEST_FLAGS)
+bool FCrowdCrushCopyPaste::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutClipboard* Clipboard = TestWorld.World->GetSubsystem<ULayoutClipboard>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Clipboard exists"), Clipboard)
+		|| !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+
+	// A resized, turned wall
+	AStaticMeshActor* Wall = Cast<AStaticMeshActor>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector(0, 0, 0), 30.f));
+	if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+	ULayoutEditorSystem::SetBlockSize(*Wall, FVector(3.0, 0.5, 2.5));
+	TestEqual(TEXT("Nothing to paste before a copy"), Clipboard->Paste().Num(), 0);
+
+	// One object: same type, size and rotation, PasteOffset away; the next paste goes as far again
+	TestEqual(TEXT("Copies the wall"), Clipboard->Copy({ Wall }), 1);
+	const TArray<AActor*> FirstPaste = Clipboard->Paste();
+	if (!TestEqual(TEXT("One copy"), FirstPaste.Num(), 1)) return false;
+	const AActor* WallCopy = FirstPaste[0];
+	TestEqual(TEXT("Same type"), Layout->GetObjects()[Layout->FindObject(WallCopy)].TypeIndex, Layout->FindObjectType(TEXT("Wall")));
+	TestTrue(TEXT("Moved by the offset"), WallCopy->GetActorLocation().Equals(Wall->GetActorLocation() + ULayoutClipboard::PasteOffset));
+	TestTrue(TEXT("Same rotation"), WallCopy->GetActorQuat().Equals(Wall->GetActorQuat()));
+	TestTrue(TEXT("Same size"), WallCopy->GetActorScale3D().Equals(Wall->GetActorScale3D()));
+	const TArray<AActor*> SecondPaste = Clipboard->Paste();
+	TestTrue(TEXT("Next paste goes further"), SecondPaste.Num() == 1
+		&& SecondPaste[0]->GetActorLocation().Equals(Wall->GetActorLocation() + 2.0 * ULayoutClipboard::PasteOffset));
+
+	// A group: a spawner walking to a waypoint, another waypoint it also walks to (not copied), and a gate
+	ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Spawner")), FVector(0, 1000, 0)));
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 1000, 0)));
+	ABaseWaypoint* Other = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(2000, 1000, 0)));
+	AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Throughput Gate")), FVector(500, 1000, 0)));
+	if (!TestNotNull(TEXT("Spawner placed"), Spawner) || !TestNotNull(TEXT("Target placed"), Target)
+		|| !TestNotNull(TEXT("Other placed"), Other) || !TestNotNull(TEXT("Gate placed"), Gate)) return false;
+	for (ABaseWaypoint* Walk : { Target, Other }) {
+		Spawner->AddWalkStep();
+		Spawner->controllers.Last().ActorClass = Walk->GetRegisteredClass();
+		Spawner->controllers.Last().Name = Walk->GetWaypointName();
+	}
+	Spawner->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+	Spawner->batchCount = 4;
+	Spawner->spawnDelay = 3.f;
+	Spawner->spawnLength = 2.f;
+	Spawner->spawnWidth = 1.5f;
+	UCrowdPersonalityProfile* Profile = NewObject<UCrowdPersonalityProfile>(GetTransientPackage(), TEXT("PP_CopyTester"));
+	Spawner->personality = Profile;
+	Gate->SetPlaneSize(FVector2D(600, 300));
+
+	const int32 ObjectsBefore = Layout->GetObjects().Num();
+	TestEqual(TEXT("Copies three objects"), Clipboard->Copy({ Spawner, Target, Gate }), 3);
+	const TArray<AActor*> GroupPaste = Clipboard->Paste();
+	if (!TestEqual(TEXT("Three copies"), GroupPaste.Num(), 3)) return false;
+	const ASpawnerWaypoint* SpawnerCopy = Cast<ASpawnerWaypoint>(GroupPaste[0]);
+	const ABaseWaypoint* TargetCopy = Cast<ABaseWaypoint>(GroupPaste[1]);
+	const AThroughputTrigger* GateCopy = Cast<AThroughputTrigger>(GroupPaste[2]);
+	if (!TestNotNull(TEXT("Spawner copied"), SpawnerCopy) || !TestNotNull(TEXT("Waypoint copied"), TargetCopy)
+		|| !TestNotNull(TEXT("Gate copied"), GateCopy)) return false;
+
+	TestEqual(TEXT("Spawner: batch count"), SpawnerCopy->batchCount, 4);
+	TestEqual(TEXT("Spawner: delay"), SpawnerCopy->spawnDelay, 3.f);
+	TestEqual(TEXT("Spawner: area length"), SpawnerCopy->spawnLength, 2.f);
+	TestEqual(TEXT("Spawner: area width"), SpawnerCopy->spawnWidth, 1.5f);
+	TestTrue(TEXT("Spawner: personality"), SpawnerCopy->personality.Get() == Profile);
+	TestTrue(TEXT("Gate: plane size"), GateCopy->PlaneSize.Equals(FVector2D(600, 300)));
+	TestNotEqual(TEXT("Waypoint copy has its own name"), TargetCopy->GetWaypointName(), Target->GetWaypointName());
+	TestNotEqual(TEXT("Spawner copy has its own name"), SpawnerCopy->GetWaypointName(), Spawner->GetWaypointName());
+	if (!TestEqual(TEXT("Spawner: steps"), SpawnerCopy->controllers.Num(), 3)) return false;
+	TestEqual(TEXT("Walks to the copied waypoint's copy"), SpawnerCopy->controllers[0].Name, TargetCopy->GetWaypointName());
+	TestTrue(TEXT("Same step class"), SpawnerCopy->controllers[0].ActorClass == Target->GetRegisteredClass());
+	TestEqual(TEXT("Still walks to the waypoint that wasn't copied"), SpawnerCopy->controllers[1].Name, Other->GetWaypointName());
+	TestEqual(TEXT("The original's steps are unchanged"), Spawner->controllers[0].Name, Target->GetWaypointName());
+
+	// One undo takes the whole paste away; redo brings back the same names, and the step still walks to the copy
+	// (the undo step is recorded after the steps are switched to the copies)
+	const FString TargetCopyName = TargetCopy->GetWaypointName();
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestTrue(TEXT("Undo the paste"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("All three copies gone"), Layout->GetObjects().Num(), ObjectsBefore);
+	const FLayoutUndoResult Redone = UndoRedoSystem->Redo();
+	TestTrue(TEXT("Redo the paste"), Redone.bApplied);
+	TestEqual(TEXT("All three copies back"), Layout->GetObjects().Num(), ObjectsBefore + 3);
+	const ABaseWaypoint* RedoneTarget = nullptr;
+	const ASpawnerWaypoint* RedoneSpawner = nullptr;
+	for (AActor* Actor : Redone.Changed) {
+		if (Cast<ASpawnerWaypoint>(Actor)) {
+			RedoneSpawner = Cast<ASpawnerWaypoint>(Actor);
+		} else if (Cast<ABaseWaypoint>(Actor)) {
+			RedoneTarget = Cast<ABaseWaypoint>(Actor);
+		}
+	}
+	if (!TestNotNull(TEXT("Waypoint copy back"), RedoneTarget) || !TestNotNull(TEXT("Spawner copy back"), RedoneSpawner)) return false;
+	TestEqual(TEXT("Waypoint copy keeps its name"), RedoneTarget->GetWaypointName(), TargetCopyName);
+	TestTrue(TEXT("Spawner copy still walks to it"), !RedoneSpawner->controllers.IsEmpty() && RedoneSpawner->controllers[0].Name == TargetCopyName);
+
+	// Something that isn't a layout object can't be copied: the last copy stays
+	AStaticMeshActor* NotLayout = TestWorld.World->SpawnActor<AStaticMeshActor>();
+	TestEqual(TEXT("Nothing copied"), Clipboard->Copy({ NotLayout }), 0);
+	TestEqual(TEXT("Still pastes the last copy"), Clipboard->Paste().Num(), 3);
 	return true;
 }
 
