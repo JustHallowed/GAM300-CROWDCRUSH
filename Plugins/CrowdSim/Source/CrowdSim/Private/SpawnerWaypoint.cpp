@@ -125,6 +125,16 @@ int32 ASpawnerWaypoint::GetAgentCount() const
 	return count;
 }
 
+void ASpawnerWaypoint::RestartSpawning()
+{
+	DestroyAgents();
+
+	// As for a newly placed spawner: wait for spawndelay before spawning new agents
+	internalTimer = 0.f;
+	currentSpawnDelay = FMath::Max(spawnDelay, MinSpawnDelay);	//Wait spawnDelay before next spawn, but never below MinSpawnDelay
+	oldSpawnDelay = spawnDelay;
+}
+
 void ASpawnerWaypoint::UpdateSpawnAreaDisplay()
 {
 	// Found by name: the bare C++ class has no such function and draws no area

@@ -5,7 +5,7 @@
 #include "CrowdSimulationSubsystem.generated.h"
 
 /**
- * Play / pause for the whole simulation.
+ * Play / pause / restart for the whole simulation.
  *
  * Pausing is the engine's game pause: world time stops and nothing that ticks with the game runs, so the Mass
  * crowd, physics, heatmap, throughput counters and anything added later (cars, events) all freeze together.
@@ -25,6 +25,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Simulation")
 	bool IsPaused() const;
+
+	//Removes all spawned agents and restarts the spawners; the layout and the pause state stay as they are. 
+	void Restart();
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;

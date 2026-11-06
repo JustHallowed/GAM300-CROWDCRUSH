@@ -23,6 +23,7 @@
 #include "CrowdAudioSpace.h"
 #include "CrowdAudioVoices.h"
 #include "CrowdSettingsSubsystem.h"
+#include "CrowdSimulationSubsystem.h"
 #include "DensityHeatmap.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -2479,6 +2480,69 @@ bool FCrowdCrushSpawnerPause::RunTest(const FString& Parameters) {
 	// And the pause didn't count as waiting: a timer that kept running while paused would spawn another batch now
 	Paused->Tick(0.1f);
 	TestEqual(TEXT("Then waits a full delay"), Paused->GetAgentCount(), Paused->batchCount);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSimulationRestart, "CrowdCrush.Spawner.RestartSimulation", CC_TEST_FLAGS)
+bool FCrowdCrushSimulationRestart::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+	UCrowdSimulationSubsystem* Simulation = World->GetSubsystem<UCrowdSimulationSubsystem>();
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	UMassEntitySubsystem* MassSubsystem = World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Simulation subsystem exists"), Simulation)
+		|| !TestNotNull(TEXT("Waypoint handler exists"), Waypoints) || !TestNotNull(TEXT("Mass entity subsystem exists"), MassSubsystem)) return false;
+
+	const int32 SpawnerType = Layout->FindObjectType(TEXT("Spawner"));
+	ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector::ZeroVector));
+	ASpawnerWaypoint* Paused = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector(0, 500, 0)));
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 0, 0)));
+	if (!TestNotNull(TEXT("Spawners placed"), Spawner) || !TestNotNull(TEXT("Spawners placed"), Paused)
+		|| !TestNotNull(TEXT("Target placed"), Target)) return false;
+	for (ASpawnerWaypoint* Each : { Spawner, Paused }) {
+		Each->AddWalkStep();
+		Each->controllers.Last().ActorClass = Target->GetRegisteredClass();
+		Each->controllers.Last().Name = Target->GetWaypointName();
+		Each->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+	}
+	Paused->bSpawningPaused = true;
+
+	// A batch (the timer is checked before it counts the tick, so the second tick spawns it)
+	Spawner->batchCount = 2;
+	Spawner->Tick(Spawner->spawnDelay + 0.1f);
+	Spawner->Tick(Spawner->spawnDelay + 0.1f);
+	if (!TestEqual(TEXT("One batch before the restart"), Spawner->GetAgentCount(), 2)) return false;
+
+	// One agent listed as heading to the target, as Claim Waypoint does
+	FMassEntityQuery Agents;
+	Agents.Initialize(MassSubsystem->GetMutableEntityManager().AsShared());
+	Agents.AddRequirement<FControllerIndexFragment>(EMassFragmentAccess::ReadOnly);
+	TArray<FMassEntityHandle> Handles;
+	FMassExecutionContext Context = MassSubsystem->GetMutableEntityManager().CreateExecutionContext(0.f);
+	Agents.ForEachEntityChunk(Context, [&Handles](FMassExecutionContext& Chunk) { Handles.Append(Chunk.GetEntities()); });
+	if (!TestEqual(TEXT("Agents found"), Handles.Num(), 2)) return false;
+	Waypoints->AddAgentToWaypoint(Target, Handles[0]);
+
+	const FVector TargetLocation = Target->GetActorLocation();
+	const int32 NumSteps = Spawner->controllers.Num();
+	Simulation->Restart();
+
+	// The crowd is gone; the layout and the spawners' settings are as they were
+	TestEqual(TEXT("Agents removed"), Spawner->GetAgentCount(), 0);
+	TestEqual(TEXT("No agent entities left"), Agents.GetNumMatchingEntities(), 0);
+	TestEqual(TEXT("Waypoint lists no removed agents"), Waypoints->GetNumAgentsOf(Target), 0);
+	TestEqual(TEXT("Steps kept"), Spawner->controllers.Num(), NumSteps);
+	TestTrue(TEXT("Spawner pause kept"), Paused->bSpawningPaused);
+	TestTrue(TEXT("Waypoint still placed where it was"), IsValid(Target) && Target->GetActorLocation().Equals(TargetLocation));
+	TestFalse(TEXT("A running simulation keeps running"), Simulation->IsPaused());
+
+	// Its timer starts again from 0: nothing until spawnDelay has passed (the old timer, past spawnDelay, would spawn at once)
+	Spawner->Tick(Spawner->spawnDelay - 0.5f);
+	Spawner->Tick(1.f);
+	TestEqual(TEXT("Nothing before spawnDelay"), Spawner->GetAgentCount(), 0);
+	Spawner->Tick(0.1f);
+	TestEqual(TEXT("First batch spawnDelay after the restart"), Spawner->GetAgentCount(), 2);
 	return true;
 }
 

@@ -170,6 +170,9 @@ public:
 	// How many agents are listed as heading to the waypoint (dead ones included until the next refresh drops them)
 	int32 GetNumAgentsOf(const AActor* waypoint) const;
 
+	// Drops destroyed agents from every waypoint's list now, e.g. after a restart removed the whole crowd
+	void ForgetDestroyedAgents();
+
 	AActor* ChooseRandomWaypoint(const FControllerEntry& controllerEntry) const;
 
 private:

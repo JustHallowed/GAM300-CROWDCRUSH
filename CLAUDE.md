@@ -49,7 +49,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 88 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 89 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
@@ -72,6 +72,7 @@ Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
 - **Don't use `UMassSimulationSubsystem::PauseSimulation`**: it stops the representation processors and the whole crowd disappears.
 - The layout editor keeps working while paused: `UImGuiSystem::IsTickableWhenPaused`; `KeepPlayerToolsRunning()` makes the pawn, the actors it owns (gizmo) and their components tick, marks the pawn's Blueprint input bindings `bExecuteWhenPaused`, and sets the player controller's `bShouldPerformFullTickWhenPaused` (protected, set by reflection) — without it the camera doesn't update.
 - The navmesh still rebuilds while paused.
+- **Restart Simulation** (`UCrowdSimulationSubsystem::Restart`, plus the heatmap/throughput resets in `UImGuiSystem`, as CrowdSim can't see CrowdAnalytics): removes `ASpawnerWaypoint` agents and restarts spawn timers, leaving the layout (unsaved changes too) alone. Mass removes agents' instanced meshes only while it ticks, so a restart while paused runs one frame and pauses again (`SetTimerForNextTick`), or the removed agents would stay drawn.
 
 ## Density heatmap
 

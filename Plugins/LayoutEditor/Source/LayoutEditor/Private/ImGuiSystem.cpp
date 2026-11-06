@@ -12,6 +12,7 @@
 #include "CrowdPersonalityProfile.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
+#include "DensityHeatmap.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/StaticMesh.h"
@@ -387,6 +388,21 @@ namespace {
 		}
 		ImGui::PopID();
 		return Action;
+	}
+
+	/** Restart Simulation: a new crowd on the layout as it is now, and analytics from zero (CrowdSim can't reach CrowdAnalytics, so they're reset here). */
+	void RestartSimulation(UCrowdSimulationSubsystem& Simulation) {
+		Simulation.Restart();
+
+		UWorld* World = Simulation.GetWorld();
+		for (TActorIterator<ADensityHeatmap> It(World); It; ++It) {
+			It->ResetDensity();
+		}
+		TArray<AThroughputTrigger*> Gates;
+		AThroughputTrigger::GetTriggers(World, Gates);
+		for (AThroughputTrigger* Gate : Gates) {
+			Gate->ResetCounts();
+		}
 	}
 }
 
@@ -1725,6 +1741,10 @@ void UImGuiSystem::DrawSimulationBar() {
 			const bool bPaused = Simulation->IsPaused();
 			if (ImGuiTheme::AccentButton(bPaused ? ICON_FA_PLAY "  Run Simulation" : ICON_FA_PAUSE "  Pause Simulation")) {
 				Simulation->SetPaused(!bPaused);
+			}
+			ImGui::SameLine();
+			if (ImGui::Button(ICON_FA_ROTATE_RIGHT "  Restart Simulation")) {
+				RestartSimulation(*Simulation);
 			}
 		}
 		ImGui::EndChild();

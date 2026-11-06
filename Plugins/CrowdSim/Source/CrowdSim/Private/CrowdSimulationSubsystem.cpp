@@ -5,6 +5,9 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "SpawnerWaypoint.h"
+#include "TimerManager.h"
+#include "WaypointHandlerSubsystem.h"
 
 namespace {
 	void SetTickableWhenPaused(AActor& Actor) {
@@ -65,4 +68,23 @@ void UCrowdSimulationSubsystem::KeepPlayerToolsRunning() const {
 
 bool UCrowdSimulationSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const {
 	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+void UCrowdSimulationSubsystem::Restart() {
+	//Restart all spwaners in the level
+	for (TActorIterator<ASpawnerWaypoint> It(GetWorld()); It; ++It) {
+		It->RestartSpawning();
+	}
+	//Deleted agents yet to reached their waypoint destinations, so have to remove them 
+	//If dont call need to wait rill the next time navmesh rebuilds to remove them, which is not ideal 
+	UWaypointHandlerSubsystem* Waypoints = GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>() ;
+	if (Waypoints) {
+		Waypoints->ForgetDestroyedAgents();
+	}
+	//If current simulation is pause, run one frame to make the old agents to be removed, then pause the simulation again
+	if (IsPaused()) {
+		SetPaused(false);	//Run one frame to remove the old agents
+		//Set a timer to pause the simulation again, so the simulation is paused after this function is called which is next frame
+		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateUObject(this, &UCrowdSimulationSubsystem::SetPaused, true));
+	}
 }
