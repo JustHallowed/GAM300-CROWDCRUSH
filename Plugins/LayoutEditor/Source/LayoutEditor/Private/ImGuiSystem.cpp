@@ -400,10 +400,10 @@ namespace {
 		return Sets;
 	}
 
-	/** How a set shows in a step's target list, e.g. "Gantry (any of 4)" */
+	/** How a set shows in a step's target list: its name and how many points are in it, e.g. "Gantry (4)" */
 	FString GetStepSetLabel(const FStepTargetSet& Set) {
 		const bool bStartPoints = Set.Class && Set.Class->IsChildOf(ASpawnerWaypoint::StaticClass());
-		return FString::Printf(TEXT("%s (any of %d%s)"), *Set.Name, Set.Count, bStartPoints ? TEXT(" start points") : TEXT(""));
+		return FString::Printf(TEXT("%s [%d%s points]"), *Set.Name, Set.Count, bStartPoints ? TEXT(" start") : TEXT(""));
 	}
 
 	/** Whether agents find somewhere to walk at this step now: the named point, or any point of the set. Asks the subsystem,
@@ -466,7 +466,7 @@ namespace {
 			const float ButtonsWidth = 2.f * ImGui::GetFrameHeight() + 2.f * Style.ItemSpacing.x;
 			ImGui::SetNextItemWidth(FMath::Max(ImGui::GetContentRegionAvail().x - ButtonsWidth, 4.f * ImGui::GetFrameHeight()));
 			if (ImGui::BeginCombo("##Target", TCHAR_TO_UTF8(*Preview))) {
-				ImGui::SeparatorText("Sets: a random point of");
+				ImGui::SeparatorText("Sets / Groups");
 				for (int32 SetIndex = 0; SetIndex < Sets.Num(); ++SetIndex) {
 					const FStepTargetSet& Set = Sets[SetIndex];
 					ImGui::PushID(SetIndex);	// A waypoint set and a spawner set can have the same name
@@ -1903,12 +1903,13 @@ void UImGuiSystem::DrawSelectedPointSets(const ABaseWaypoint& Point) {
 	// Applied below when the typing ends (Enter or a click elsewhere), so half-typed names don't make sets. The selection is
 	// still the one typed for: world clicks are handled after the panels, and the point list selects on mouse release.
 	// The per-point ID, like DrawTransformEditor's, is only a backstop: if the selection changed anyway the edit is dropped
+	ImGui::TextUnformatted("Sets");	// Label above, box below at full width
 	ImGui::PushID(&Point);
-	ImGui::InputTextWithHint("Sets", bSomeHaveOtherSets ? "(no set in common: a name typed is added to all)" : "e.g. Gantry", PointSetsBuffer, UE_ARRAY_COUNT(PointSetsBuffer));
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	ImGui::InputTextWithHint("##Sets", bSomeHaveOtherSets ? "(no set in common: a name typed is added to all)" : "e.g. Gantry", PointSetsBuffer, UE_ARRAY_COUNT(PointSetsBuffer));
 	ImGui::PopID();
 	bTypingPointSets = ImGui::IsItemActive();
-	ImGui::SetItemTooltip("Sets it's in, separated by commas. A spawner step can walk to a set:\neach agent then picks one of its points at random (e.g. one of the gantries).%s",
-		Points.Num() > 1 ? "\nSeveral points selected: shows the sets they're all in. A name added is added to all,\na name removed is removed from all, and their other sets are kept." : "");
+	ImGui::SetItemTooltip("Group names, separated by commas.");
 
 	if (ImGui::IsItemDeactivatedAfterEdit()) {
 		TArray<FString> Typed;
