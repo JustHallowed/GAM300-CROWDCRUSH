@@ -56,6 +56,9 @@ struct FLayoutSaveObject {
 	FString WaypointName;	//Waypoints and spawners only: the name spawner steps target it by. Empty gives a new <Class>_<n>
 
 	UPROPERTY()
+	TArray<FString> WaypointSets;	//Waypoints and spawners only: the sets it's in, which SET steps pick a random member of
+
+	UPROPERTY()
 	int32 BatchCount = -1;	//Spawners only: agents per batch. -1 keeps the default
 
 	UPROPERTY()
@@ -98,7 +101,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 8;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps
+	int32 Version = 8;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;

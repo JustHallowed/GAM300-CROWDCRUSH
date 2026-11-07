@@ -48,6 +48,7 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 	}
 	if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor)) {
 		bChanged |= SetIfDifferent(WaypointName, Waypoint->GetWaypointName());
+		bChanged |= SetIfDifferent(WaypointSets, Waypoint->WaypointSets);
 	}
 	if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
 		bChanged |= SetIfDifferent(PlaneSize, Gate->PlaneSize);
@@ -68,6 +69,10 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 
 void FLayoutObjectState::ApplyTo(AActor& Actor) const {
 	Actor.SetActorTransform(Transform);
+	ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor);
+	if (Waypoint && Waypoint->WaypointSets != WaypointSets) {
+		Waypoint->SetWaypointSets(WaypointSets);	// It has started: leaves its sets and joins these
+	}
 	if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor); Gate && Gate->PlaneSize != PlaneSize) {
 		Gate->SetPlaneSize(PlaneSize);
 	}
@@ -82,6 +87,7 @@ void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
 	// Steps of other spawners find it again by this name (if nothing has taken it since)
 	if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor)) {
 		Waypoint->WaypointName = WaypointName;
+		Waypoint->SetWaypointSets(WaypointSets);	// Joined in BeginPlay, so a copy is in the same sets as the original
 	}
 	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&Actor)) {
 		ApplySpawnerSettings(*Spawner);
@@ -100,7 +106,7 @@ void FLayoutObjectState::ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const {
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 	// The same fields as Refresh
 	return AreSameTransforms(Transform, Other.Transform) && WaypointName == Other.WaypointName
-		&& PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
+		&& WaypointSets == Other.WaypointSets && PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
 		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
 		&& AreSameSteps(Steps, Other.Steps);
 }

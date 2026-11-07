@@ -206,6 +206,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		}
 		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
 			SaveObject.WaypointName = Waypoint->GetWaypointName();
+			SaveObject.WaypointSets = Waypoint->WaypointSets;
 		}
 		if (const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor)) {
 			SaveObject.BatchCount = Spawner->batchCount;
@@ -446,10 +447,11 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 
 		const int32* ModelTypeIndex = ModelTypes.Find(SaveObject.Type);
 		const int32 TypeIndex = ModelTypeIndex ? *ModelTypeIndex : Layout.FindObjectType(SaveObject.Type);
-		// A waypoint registers its name in BeginPlay, so the name is set before that
+		// A waypoint registers its name and joins its sets in BeginPlay, so they're set before that
 		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject](AActor& NewActor) {
 			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
 				Waypoint->WaypointName = SaveObject.WaypointName;
+				Waypoint->SetWaypointSets(SaveObject.WaypointSets);
 			}
 			if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&NewActor)) {
 				if (SaveObject.BatchCount >= 0) {

@@ -8,6 +8,7 @@
 #include "Avoidance/MassAvoidanceFragments.h"
 #include "ImGuiSystem.generated.h"
 
+class ABaseWaypoint;
 class ASpawnerWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
@@ -216,6 +217,10 @@ private:
 	/** Batch size, spawn delay and the list of steps its agents go through, for the selected spawner in the Place / Edit panel. */
 	void DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner);
 
+	/** "Sets" box of the selected point (waypoint or spawner): the sets it's in, comma-separated, which SET steps pick a random member of.
+	 *  With several points selected it shows and edits the sets they all share, keeping each one's other sets. */
+	void DrawSelectedPointSets(const ABaseWaypoint& Point);
+
 	/** Selects only Actor and moves the transform gizmo onto it (or clears the selection and hides the gizmo when Actor is null). */
 	void SelectWithGizmo(AActor* Actor);
 
@@ -359,6 +364,12 @@ private:
 
 	/** Actors currently drawn into Custom Depth, i.e. currently outlined */
 	TArray<TWeakObjectPtr<AActor>> OutlinedActors;
+
+	/** Text of the selected point's Sets box (UTF-8). Filled from the point while it isn't being typed in, so a new selection or an undo shows */
+	char PointSetsBuffer[1024] = "";
+
+	/** The Sets box has keyboard focus: PointSetsBuffer keeps the typed text instead of being refilled from the point */
+	bool bTypingPointSets = false;
 
 	/** Layout name typed in the Save / Load box (UTF-8, as ImGui uses) */
 	char LayoutNameBuffer[64] = "layout";

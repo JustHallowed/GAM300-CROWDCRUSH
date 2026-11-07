@@ -9,6 +9,7 @@
 struct LAYOUTEDITOR_API FLayoutObjectState {
 	FTransform Transform;
 	FString WaypointName;	//Waypoints and spawners: the name steps find them by
+	TArray<FString> WaypointSets;	//Waypoints and spawners: the sets SET steps pick from
 	FVector2D PlaneSize = FVector2D::ZeroVector;	//Throughput gates
 
 	// Spawners
@@ -25,7 +26,7 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	// Put this photo back onto the object (not the name: only a new object can take it)
 	void ApplyTo(AActor& Actor) const;
 
-	// Before a new object starts (undoing a delete, or a paste): give it the saved name and spawner settings
+	// Before a new object starts (undoing a delete, or a paste): give it the saved name, sets and spawner settings
 	void ApplyBeforeBeginPlay(AActor& Actor) const;
 
 	void ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const;

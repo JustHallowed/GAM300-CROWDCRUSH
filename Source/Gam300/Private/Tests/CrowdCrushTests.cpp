@@ -1504,7 +1504,25 @@ bool FCrowdCrushUndoSpawnerAndWaypoint::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Redo personality"), UndoRedoSystem->Redo().bApplied);
 	TestTrue(TEXT("Personality back"), Source->personality == TestProfile);
 
-	// Deleted spawner and waypoint come back with their names, settings and steps, so the step finds its target again
+	// Typing the selected waypoint's sets is a step; undo and redo also leave and rejoin the set
+	FControllerEntry SetStep = Source->controllers.Last();
+	SetStep.Mode = EControllerNameMode::SET;
+	SetStep.Name = TEXT("Gantry");
+	const FSelection TargetSelected = { Target };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, TargetSelected);
+	Target->SetWaypointSets({ TEXT("Gantry") });
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, TargetSelected);
+	TestTrue(TEXT("Undo sets"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("No sets again"), Target->WaypointSets.IsEmpty());
+	if (Waypoints) {
+		TestNull(TEXT("Left the set"), Waypoints->ChooseRandomWaypoint(SetStep));
+	}
+	TestTrue(TEXT("Redo sets"), UndoRedoSystem->Redo().bApplied);
+	if (Waypoints) {
+		TestTrue(TEXT("In the set again"), Waypoints->ChooseRandomWaypoint(SetStep) == Target);
+	}
+
+	// Deleted spawner and waypoint come back with their names, settings, steps and sets, so the steps find their target again
 	UndoRedoSystem->RecordDeleting(TArray<AActor*>{ Source, Target });
 	Layout->DeleteObject(Source);
 	Layout->DeleteObject(Target);
@@ -1523,6 +1541,7 @@ bool FCrowdCrushUndoSpawnerAndWaypoint::RunTest(const FString& Parameters) {
 	}
 	if (Waypoints) {
 		TestTrue(TEXT("The step finds its target"), Waypoints->ChooseRandomWaypoint(NewSource->controllers.Last()) == NewTarget);
+		TestTrue(TEXT("The SET step finds it too"), Waypoints->ChooseRandomWaypoint(SetStep) == NewTarget);
 	}
 	return true;
 }
@@ -1622,6 +1641,93 @@ bool FCrowdCrushWaypointNames::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Spawner name"), Spawner->GetWaypointName(), FString(TEXT("SpawnerWaypoint_0")));
 	B->Destroy();
 	TestNull(TEXT("Destroyed waypoint deregistered"), Waypoints->GetWaypointByName(AWaypoint::StaticClass(), TEXT("Waypoint_1")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWaypointSets, "CrowdCrush.Waypoints.Sets", CC_TEST_FLAGS)
+bool FCrowdCrushWaypointSets::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	if (!TestNotNull(TEXT("Waypoint subsystem exists"), Waypoints)) return false;
+
+	// Four gantries in the set "Gantry" (given before BeginPlay, as a layout load does; names cleaned), one waypoint not in it
+	TArray<AWaypoint*> Gantries;
+	for (int32 Index = 0; Index < 4; ++Index) {
+		AWaypoint* Gantry = World->SpawnActorDeferred<AWaypoint>(AWaypoint::StaticClass(), FTransform::Identity);
+		Gantry->WaypointSets = { TEXT(" Gantry "), TEXT(""), TEXT("Gantry") };
+		Gantry->FinishSpawning(FTransform::Identity);
+		Gantries.Add(Gantry);
+	}
+	AWaypoint* Exit = World->SpawnActor<AWaypoint>();
+	TestEqual(TEXT("Set names trimmed, empty and repeated ones dropped"), Gantries[0]->WaypointSets, TArray<FString>{ TEXT("Gantry") });
+	// A spawner in a set of the same name: sets are per class, like names, so a waypoint step never picks it
+	ASpawnerWaypoint* Spawner = World->SpawnActorDeferred<ASpawnerWaypoint>(ASpawnerWaypoint::StaticClass(), FTransform::Identity);
+	Spawner->WaypointSets = { TEXT("Gantry") };
+	Spawner->FinishSpawning(FTransform::Identity);
+
+	FControllerEntry Step;
+	Step.Fragment.InitializeAs<FControllerFloorFragment>();
+	Step.ActorClass = AWaypoint::StaticClass();
+	Step.Mode = EControllerNameMode::SET;
+	Step.Name = TEXT("Gantry");
+
+	// Each pick is one of the gantries, and over many picks every gantry is picked
+	auto PickMany = [&]() {
+		TSet<AActor*> Picked;
+		for (int32 Pick = 0; Pick < 400; ++Pick) {
+			Picked.Add(Waypoints->ChooseRandomWaypoint(Step));
+		}
+		return Picked;
+	};
+	TSet<AActor*> Picked = PickMany();
+	TestEqual(TEXT("Every gantry picked, nothing else"), Picked.Num(), 4);
+	TestFalse(TEXT("The exit isn't in the set"), Picked.Contains(Exit));
+	TestFalse(TEXT("The spawner's set is another set"), Picked.Contains(Spawner));
+
+	// Leaving the set, joining it at runtime, and being destroyed all change what's picked
+	Gantries[0]->SetWaypointSets({});
+	Exit->SetWaypointSets({ TEXT("Gantry") });
+	Gantries[1]->Destroy();
+	Picked = PickMany();
+	TestFalse(TEXT("A waypoint that left the set isn't picked"), Picked.Contains(Gantries[0]));
+	TestFalse(TEXT("A destroyed waypoint isn't picked"), Picked.Contains(Gantries[1]));
+	TestTrue(TEXT("A waypoint that joined at runtime is picked"), Picked.Contains(Exit));
+	TestEqual(TEXT("The others are still picked"), Picked.Num(), 3);
+
+	// An empty set finds nothing (the agent waits) instead of asserting
+	Gantries[2]->SetWaypointSets({});
+	Gantries[3]->SetWaypointSets({});
+	Exit->SetWaypointSets({});
+	TestNull(TEXT("Empty set"), Waypoints->ChooseRandomWaypoint(Step));
+
+	// The layout editor's Sets box with several points selected (ABaseWaypoint::SetSharedSets): grouping points already in other sets
+	// keeps those. 1 and 2 in grp1, 2 and 3 in grp2, then all three in grp3
+	AWaypoint* One = Gantries[2];
+	AWaypoint* Two = Gantries[3];
+	AWaypoint* Three = Exit;
+	const TArray<ABaseWaypoint*> OneTwo{ One, Two };
+	const TArray<ABaseWaypoint*> TwoThree{ Two, Three };
+	const TArray<ABaseWaypoint*> All{ One, Two, Three };
+	ABaseWaypoint::SetSharedSets(OneTwo, { TEXT("grp1") });
+	TestEqual(TEXT("2 and 3 share nothing yet"), ABaseWaypoint::FindSharedSets(TwoThree), TArray<FString>{});
+	ABaseWaypoint::SetSharedSets(TwoThree, { TEXT("grp2") });
+	TestEqual(TEXT("1, 2 and 3 share nothing yet"), ABaseWaypoint::FindSharedSets(All), TArray<FString>{});
+	ABaseWaypoint::SetSharedSets(All, { TEXT(" grp3") });
+	TestEqual(TEXT("1 keeps grp1"), One->WaypointSets, TArray<FString>{ TEXT("grp1"), TEXT("grp3") });
+	TestEqual(TEXT("2 keeps grp1 and grp2"), Two->WaypointSets, TArray<FString>{ TEXT("grp1"), TEXT("grp2"), TEXT("grp3") });
+	TestEqual(TEXT("3 keeps grp2"), Three->WaypointSets, TArray<FString>{ TEXT("grp2"), TEXT("grp3") });
+	Step.Name = TEXT("grp1");
+	const TSet<AActor*> PickedGrp1 = PickMany();
+	TestTrue(TEXT("grp1 still picks exactly 1 and 2"), PickedGrp1.Num() == 2 && PickedGrp1.Contains(One) && PickedGrp1.Contains(Two));
+
+	// Deleting a shared name from the box takes it off all of them and nothing else; a name typed twice is listed once
+	TestEqual(TEXT("All three share grp3"), ABaseWaypoint::FindSharedSets(All), TArray<FString>{ TEXT("grp3") });
+	ABaseWaypoint::SetSharedSets(All, {});
+	TestEqual(TEXT("1 left grp3 only"), One->WaypointSets, TArray<FString>{ TEXT("grp1") });
+	TestEqual(TEXT("2 left grp3 only"), Two->WaypointSets, TArray<FString>{ TEXT("grp1"), TEXT("grp2") });
+	ABaseWaypoint::SetSharedSets(OneTwo, { TEXT("grp1"), TEXT("grp1") });
+	TestEqual(TEXT("grp1 not doubled"), One->WaypointSets, TArray<FString>{ TEXT("grp1") });
 	return true;
 }
 
@@ -2681,6 +2787,7 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	Walk.Name = Target->GetWaypointName();
 	Source->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
 	const FString SourceName = Source->GetWaypointName();
+	Target->SetWaypointSets({ TEXT("Gantry"), TEXT("Entrance") });
 
 	FString Message;
 	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
@@ -2709,6 +2816,13 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("End step"), Loaded->controllers[1].Fragment.GetScriptStruct() == FControllerEndFragment::StaticStruct());
 	UWaypointHandlerSubsystem* Waypoints = TestWorld.World->GetSubsystem<UWaypointHandlerSubsystem>();
 	TestTrue(TEXT("The step finds its target"), Waypoints->ChooseRandomWaypoint(Loaded->controllers[0]) == LoadedTarget);
+
+	// The waypoint is back in its sets, so a SET step finds it
+	TestEqual(TEXT("Waypoint keeps its sets"), LoadedTarget->WaypointSets, TArray<FString>{ TEXT("Gantry"), TEXT("Entrance") });
+	FControllerEntry SetStep = Loaded->controllers[0];
+	SetStep.Mode = EControllerNameMode::SET;
+	SetStep.Name = TEXT("Entrance");
+	TestTrue(TEXT("A SET step finds it"), Waypoints->ChooseRandomWaypoint(SetStep) == LoadedTarget);
 
 	// A step type that doesn't exist (renamed, or a hand-edited file) is left out instead of breaking the spawner
 	Files.Write(TEXT("CrowdCrushTest_BadStep"), TEXT("{\"Version\":7,\"Objects\":[{\"Type\":\"Spawner\",\"Steps\":[{\"StepType\":\"/Script/Gam300.NoSuchFragment\"},{\"StepType\":\"/Script/Gam300.ControllerEndFragment\"}]}]}"));

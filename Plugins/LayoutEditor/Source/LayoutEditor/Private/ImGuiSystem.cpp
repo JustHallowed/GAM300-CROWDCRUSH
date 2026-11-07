@@ -372,11 +372,57 @@ namespace {
 	/** What the buttons of a spawner step's row asked for. Applied after the list is drawn, so it isn't changed while drawing it. */
 	enum class ESpawnerStepAction { None, MoveUp, Remove };
 
+	/** A set of points in the layout (ABaseWaypoint::WaypointSets): a SET step sends each agent to a random one of its Count points. Sets are per class, like names. */
+	struct FStepTargetSet {
+		UClass* Class = nullptr;
+		FString Name;
+		int32 Count = 0;
+	};
+
+	/** Every set the layout's points are in, sorted by name */
+	TArray<FStepTargetSet> FindStepTargetSets(const ULayoutEditorSystem& Layout) {
+		TArray<FStepTargetSet> Sets;
+		for (const FLayoutObject& Object : Layout.GetObjects()) {
+			const ABaseWaypoint* Point = Cast<ABaseWaypoint>(Object.Actor);
+			if (!IsValid(Point)) {
+				continue;
+			}
+			UClass* Class = Point->GetRegisteredClass();
+			for (const FString& SetName : Point->WaypointSets) {
+				FStepTargetSet* Set = Sets.FindByPredicate([Class, &SetName](const FStepTargetSet& Each) { return Each.Class == Class && Each.Name == SetName; });
+				if (!Set) {
+					Set = &Sets.Add_GetRef({ Class, SetName, 0 });
+				}
+				++Set->Count;
+			}
+		}
+		Algo::SortBy(Sets, &FStepTargetSet::Name);
+		return Sets;
+	}
+
+	/** How a set shows in a step's target list, e.g. "Gantry (any of 4)" */
+	FString GetStepSetLabel(const FStepTargetSet& Set) {
+		const bool bStartPoints = Set.Class && Set.Class->IsChildOf(ASpawnerWaypoint::StaticClass());
+		return FString::Printf(TEXT("%s (any of %d%s)"), *Set.Name, Set.Count, bStartPoints ? TEXT(" start points") : TEXT(""));
+	}
+
+	/** Whether agents find somewhere to walk at this step now: the named point, or any point of the set. Asks the subsystem,
+	 *  where Claim Waypoint looks, without picking a random point every frame */
+	bool StepFindsTarget(const FControllerEntry& Step, const UWaypointHandlerSubsystem& Waypoints) {
+		if (Step.Mode == EControllerNameMode::NAME) {
+			return Waypoints.GetWaypointByName(Step.ActorClass, Step.Name) != nullptr;
+		}
+		const TArray<AActor*>* Members = Waypoints.GetWaypointsOfSet(Step.ActorClass, Step.Name);
+		return Members && !Members->IsEmpty();
+	}
+
 	/**
 	 * One row of the selected spawner's step list: number, kind (Walk to / Despawn), target, up and remove buttons, and a
-	 * warning under it if a walk has no target. Targets are the waypoints and spawners a walk can be sent to.
+	 * warning under it if a walk has no target. Targets are the waypoints and spawners a walk can be sent to, Sets the sets
+	 * of points it can be sent to a random member of.
 	 */
-	ESpawnerStepAction DrawSpawnerStep(int32 StepIndex, FControllerEntry& Step, TConstArrayView<const ABaseWaypoint*> Targets, const UWaypointHandlerSubsystem* Waypoints) {
+	ESpawnerStepAction DrawSpawnerStep(int32 StepIndex, FControllerEntry& Step, TConstArrayView<const ABaseWaypoint*> Targets,
+		TConstArrayView<FStepTargetSet> Sets, const UWaypointHandlerSubsystem* Waypoints) {
 		ESpawnerStepAction Action = ESpawnerStepAction::None;
 		const bool bWalk = Step.IsStep<FControllerFloorFragment>();
 		const bool bDespawn = Step.IsStep<FControllerEndFragment>();
@@ -404,20 +450,39 @@ namespace {
 		const char* Warning = nullptr;
 		if (bWalk) {
 			ImGui::SameLine();
-			// A SET step (a random waypoint of a set) can't be made here; it is shown by its set's name
+			// NAME: walk to that point. SET: each agent walks to a random point of the set
 			const bool bNamed = Step.Mode == EControllerNameMode::NAME;
 			if (!Step.HasTarget()) {
 				Warning = "Pick where to walk to (nothing spawns until then)";
-			} else if (!bNamed) {
-				Warning = "Waypoint sets aren't supported yet: pick a waypoint";
-			} else if (!Waypoints || !Waypoints->ChooseRandomWaypoint(Step)) {
-				Warning = "Not in the layout: agents wait at this step";
+			} else if (!Waypoints || !StepFindsTarget(Step, *Waypoints)) {
+				Warning = bNamed ? "Not in the layout: agents wait at this step" : "No point is in this set: agents wait at this step";
 			}
 
-			const FString Preview = Step.Name.IsEmpty() ? FString(TEXT("(pick a waypoint)")) : bNamed ? Step.Name : TEXT("set ") + Step.Name;
+			const FStepTargetSet* StepSet = bNamed ? nullptr : Sets.FindByPredicate([&Step](const FStepTargetSet& Set) {
+				return Set.Class == Step.ActorClass && Set.Name == Step.Name;
+			});
+			const FString Preview = Step.Name.IsEmpty() ? FString(TEXT("(pick a point or set)"))
+				: bNamed ? Step.Name : GetStepSetLabel(StepSet ? *StepSet : FStepTargetSet{ Step.ActorClass, Step.Name, 0 });
 			const float ButtonsWidth = 2.f * ImGui::GetFrameHeight() + 2.f * Style.ItemSpacing.x;
 			ImGui::SetNextItemWidth(FMath::Max(ImGui::GetContentRegionAvail().x - ButtonsWidth, 4.f * ImGui::GetFrameHeight()));
 			if (ImGui::BeginCombo("##Target", TCHAR_TO_UTF8(*Preview))) {
+				ImGui::SeparatorText("Sets: a random point of");
+				for (int32 SetIndex = 0; SetIndex < Sets.Num(); ++SetIndex) {
+					const FStepTargetSet& Set = Sets[SetIndex];
+					ImGui::PushID(SetIndex);	// A waypoint set and a spawner set can have the same name
+					const bool bSelected = !bNamed && Step.ActorClass == Set.Class && Step.Name == Set.Name;
+					if (ImGui::Selectable(TCHAR_TO_UTF8(*GetStepSetLabel(Set)), bSelected)) {
+						Step.ActorClass = Set.Class;
+						Step.Mode = EControllerNameMode::SET;
+						Step.Name = Set.Name;
+					}
+					ImGui::SetItemTooltip("Each agent walks to one of these %d points, picked at random.", Set.Count);
+					ImGui::PopID();
+				}
+				if (Sets.IsEmpty()) {
+					ImGui::TextDisabled("No sets: type a set name in a point's Sets box");
+				}
+				ImGui::SeparatorText("Points");
 				for (const ABaseWaypoint* Target : Targets) {
 					const bool bSelected = bNamed && Step.ActorClass == Target->GetRegisteredClass() && Step.Name == Target->GetWaypointName();
 					if (ImGui::Selectable(TCHAR_TO_UTF8(*Target->GetWaypointName()), bSelected)) {
@@ -1380,6 +1445,12 @@ AActor* UImGuiSystem::DrawCrowdPointsSection(ULayoutEditorSystem& Layout) {
 	DrawSelectionName(Layout, Point, "Click a point in the list or the world to edit it");
 	ImGui::PushID("Point");
 	DrawTransformEditor(Point);
+	const ABaseWaypoint* SelectedPoint = Cast<ABaseWaypoint>(Point);
+	if (SelectedPoint) {
+		DrawSelectedPointSets(*SelectedPoint);
+	} else {
+		bTypingPointSets = false;	// No point selected: the next one selected shows its own sets, not leftover typing
+	}
 	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Point); Spawner && SelectedActors.Num() == 1) {
 		DrawSelectedSpawnerSettings(Layout, *Spawner);
 	}
@@ -1452,6 +1523,10 @@ AActor* UImGuiSystem::DrawCrowdPointList(const ULayoutEditorSystem& Layout) {
 				const float NameWidth = ImGui::GetContentRegionAvail().x - ButtonCount * (RowHeight + Spacing);
 				if (ImGui::Selectable(TCHAR_TO_UTF8(*Layout.GetObjectName(Object)), IsSelected(Actor), ImGuiSelectableFlags_None, ImVec2(NameWidth, RowHeight))) {
 					SelectFromList(Actor);
+				}
+				const ABaseWaypoint* Point = Cast<ABaseWaypoint>(Actor);
+				if (Point && !Point->WaypointSets.IsEmpty()) {
+					ImGui::SetItemTooltip("Sets: %s", TCHAR_TO_UTF8(*FString::Join(Point->WaypointSets, TEXT(", "))));
 				}
 
 				if (Spawner) {
@@ -1761,6 +1836,8 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 			Targets.Add(Target);
 		}
 	}
+	// This spawner's own sets count: at runtime its agents can pick it too
+	const TArray<FStepTargetSet> Sets = FindStepTargetSets(Layout);
 	const UWaypointHandlerSubsystem* Waypoints = GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>();
 
 	ImGui::TextUnformatted("Steps");
@@ -1772,7 +1849,7 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 	int32 StepToRemove = INDEX_NONE;
 	int32 StepToMoveUp = INDEX_NONE;
 	for (int32 StepIndex = 0; StepIndex < Steps.Num(); ++StepIndex) {
-		switch (DrawSpawnerStep(StepIndex, Steps[StepIndex], Targets, Waypoints)) {
+		switch (DrawSpawnerStep(StepIndex, Steps[StepIndex], Targets, Sets, Waypoints)) {
 		case ESpawnerStepAction::MoveUp: StepToMoveUp = StepIndex; break;
 		case ESpawnerStepAction::Remove: StepToRemove = StepIndex; break;
 		default: break;
@@ -1795,6 +1872,49 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 		ImGui::TextDisabled("Agents despawn after the last step");
 	}
 	ImGui::Separator();
+}
+
+void UImGuiSystem::DrawSelectedPointSets(const ABaseWaypoint& Point) {
+	// The box shows and edits only the sets every selected point is in (ABaseWaypoint::SetSharedSets), so each keeps its other sets
+	TArray<ABaseWaypoint*> Points;
+	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
+		ABaseWaypoint* SelectedPoint = Cast<ABaseWaypoint>(Selected.Get());
+		if (SelectedPoint) {
+			Points.Add(SelectedPoint);
+		}
+	}
+	const TArray<FString> Shared = ABaseWaypoint::FindSharedSets(Points);
+	const bool bSomeHaveOtherSets = Points.ContainsByPredicate([&Shared](const ABaseWaypoint* SelectedPoint) {
+		return SelectedPoint->WaypointSets.Num() > Shared.Num();
+	});
+
+	// A list the box can't hold whole isn't editable here: the names cut off would count as removed
+	const FTCHARToUTF8 SharedText(*FString::Join(Shared, TEXT(", ")));
+	if (SharedText.Length() >= UE_ARRAY_COUNT(PointSetsBuffer)) {
+		ImGui::TextColored(ImGuiTheme::WarningColor, "Sets: too many to edit here (%d)", Shared.Num());
+		bTypingPointSets = false;
+		return;
+	}
+
+	// Shows the sets unless they're being typed in, so a new selection or an undo shows up
+	if (!bTypingPointSets) {
+		FCStringAnsi::Strncpy(PointSetsBuffer, SharedText.Get(), UE_ARRAY_COUNT(PointSetsBuffer));
+	}
+	// Applied below when the typing ends (Enter or a click elsewhere), so half-typed names don't make sets. The selection is
+	// still the one typed for: world clicks are handled after the panels, and the point list selects on mouse release.
+	// The per-point ID, like DrawTransformEditor's, is only a backstop: if the selection changed anyway the edit is dropped
+	ImGui::PushID(&Point);
+	ImGui::InputTextWithHint("Sets", bSomeHaveOtherSets ? "(no set in common: a name typed is added to all)" : "e.g. Gantry", PointSetsBuffer, UE_ARRAY_COUNT(PointSetsBuffer));
+	ImGui::PopID();
+	bTypingPointSets = ImGui::IsItemActive();
+	ImGui::SetItemTooltip("Sets it's in, separated by commas. A spawner step can walk to a set:\neach agent then picks one of its points at random (e.g. one of the gantries).%s",
+		Points.Num() > 1 ? "\nSeveral points selected: shows the sets they're all in. A name added is added to all,\na name removed is removed from all, and their other sets are kept." : "");
+
+	if (ImGui::IsItemDeactivatedAfterEdit()) {
+		TArray<FString> Typed;
+		FString(UTF8_TO_TCHAR(PointSetsBuffer)).ParseIntoArray(Typed, TEXT(","));
+		ABaseWaypoint::SetSharedSets(Points, Typed);
+	}
 }
 
 void UImGuiSystem::DrawPerformanceWindow() {
