@@ -6,6 +6,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Components/ArrowComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "ControllerEndFragment.h"
@@ -22,6 +23,7 @@
 #include "CrowdAudioSpace.h"
 #include "CrowdAudioVoices.h"
 #include "CrowdSettingsSubsystem.h"
+#include "CrowdSimulationSubsystem.h"
 #include "DensityHeatmap.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -34,8 +36,10 @@
 #include "HAL/FileManager.h"
 #include "ImGuiTheme.h"
 #include "JsonObjectConverter.h"
+#include "LayoutClipboard.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "LayoutUndoRedoSystem.h"
 #include "Mass/EntityFragments.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
@@ -1224,6 +1228,372 @@ bool FCrowdCrushLayoutWaypointRoundTrip::RunTest(const FString& Parameters) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Undo / redo (ULayoutUndoRedoSystem)
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace CrowdCrushTests {
+	using FSelection = TArray<TWeakObjectPtr<AActor>>;
+
+	/** Frames with nothing being edited, as many as it takes the undo system to record a finished change. */
+	void SettleUndo(ULayoutUndoRedoSystem& UndoRedoSystem, const FSelection& Selection = FSelection()) {
+		for (int32 Frame = 0; Frame <= ULayoutUndoRedoSystem::SettleFrames; ++Frame) {
+			UndoRedoSystem.Update(Selection, false);
+		}
+	}
+
+	/** The only object of TypeIndex in the layout, or null if there are none or several. */
+	AActor* FindOnlyObjectOfType(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
+		AActor* Found = nullptr;
+		for (const FLayoutObject& Object : Layout.GetObjects()) {
+			if (Object.TypeIndex == TypeIndex) {
+				if (Found) return nullptr;
+				Found = Object.Actor;
+			}
+		}
+		return Found;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoPlaceAndDrag, "CrowdCrush.Layout.Undo.PlaceAndDrag", CC_TEST_FLAGS)
+bool FCrowdCrushUndoPlaceAndDrag::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	const int32 Wall = Layout->FindObjectType(TEXT("Wall"));
+
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestFalse(TEXT("Nothing to undo at the start"), UndoRedoSystem->CanUndo());
+	TestFalse(TEXT("Undo with nothing to undo"), UndoRedoSystem->Undo().bApplied);
+
+	AActor* Placed = Layout->SpawnObject(Wall, FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Wall placed"), Placed)) return false;
+	UndoRedoSystem->RecordPlaced(Placed);
+	const FVector PlacedAt = Placed->GetActorLocation();
+	const FSelection PlacedSelected = { Placed };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, PlacedSelected);
+	TestEqual(TEXT("Placing is a step"), UndoRedoSystem->GetUndoStepCount(), 1);
+
+	// A drag of the selected wall: nothing is recorded while it lasts, then the whole drag is one step
+	for (int32 Frame = 1; Frame <= 10; ++Frame) {
+		Placed->SetActorLocation(PlacedAt + FVector(50.0 * Frame, 0.0, 0.0));
+		UndoRedoSystem->Update(PlacedSelected, true);
+	}
+	TestEqual(TEXT("Not recorded mid-drag"), UndoRedoSystem->GetUndoStepCount(), 1);
+	const FVector MovedTo = Placed->GetActorLocation();
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, PlacedSelected);
+	TestEqual(TEXT("The drag is a step"), UndoRedoSystem->GetUndoStepCount(), 2);
+
+	// Undo the move, then the placing
+	const FLayoutUndoResult UndoneMove = UndoRedoSystem->Undo();
+	TestTrue(TEXT("Undo move"), UndoneMove.bApplied);
+	TestTrue(TEXT("Back where it was placed"), Placed->GetActorLocation().Equals(PlacedAt, 0.1));
+	TestTrue(TEXT("Reports the moved wall"), UndoneMove.Changed.Num() == 1 && UndoneMove.Changed[0] == Placed);
+	TestTrue(TEXT("Undo place"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("Wall gone"), Layout->GetPlacedObjectCount(), 0);
+	TestFalse(TEXT("Nothing left to undo"), UndoRedoSystem->CanUndo());
+
+	// Redo both: the wall comes back as a new actor, and the move finds it
+	TestTrue(TEXT("Redo place"), UndoRedoSystem->Redo().bApplied);
+	AActor* Again = CrowdCrushTests::FindOnlyObjectOfType(*Layout, Wall);
+	if (!TestNotNull(TEXT("Wall back"), Again)) return false;
+	TestTrue(TEXT("At the place it was placed"), Again->GetActorLocation().Equals(PlacedAt, 0.1));
+	TestTrue(TEXT("Redo move"), UndoRedoSystem->Redo().bApplied);
+	TestTrue(TEXT("Moved again"), Again->GetActorLocation().Equals(MovedTo, 0.1));
+	TestFalse(TEXT("Nothing left to redo"), UndoRedoSystem->CanRedo());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoDelete, "CrowdCrush.Layout.Undo.DeleteAndDeleteAll", CC_TEST_FLAGS)
+bool FCrowdCrushUndoDelete::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	const int32 Wall = Layout->FindObjectType(TEXT("Wall"));
+
+	// A resized wall, deleted: undo brings it back where it was, with its size
+	AStaticMeshActor* Placed = Cast<AStaticMeshActor>(Layout->SpawnObject(Wall, FVector(0, 500, 0)));
+	if (!TestNotNull(TEXT("Wall placed"), Placed)) return false;
+	UndoRedoSystem->RecordPlaced(Placed);
+	const FSelection PlacedSelected = { Placed };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, PlacedSelected);
+	ULayoutEditorSystem::SetBlockSize(*Placed, FVector(6.0, 0.3, 2.0));
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, PlacedSelected);
+	TestEqual(TEXT("Resizing is a step"), UndoRedoSystem->GetUndoStepCount(), 2);
+	const FVector DeletedAt = Placed->GetActorLocation();
+	UndoRedoSystem->RecordDeleting(TArray<AActor*>{ Placed });
+	Layout->DeleteObject(Placed);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Deleting is a step"), UndoRedoSystem->GetUndoStepCount(), 3);
+	TestTrue(TEXT("Undo delete"), UndoRedoSystem->Undo().bApplied);
+	AStaticMeshActor* Restored = Cast<AStaticMeshActor>(CrowdCrushTests::FindOnlyObjectOfType(*Layout, Wall));
+	if (!TestNotNull(TEXT("Deleted wall back"), Restored)) return false;
+	TestTrue(TEXT("At its last place"), Restored->GetActorLocation().Equals(DeletedAt, 0.1));
+	TestTrue(TEXT("With its size"), ULayoutEditorSystem::GetBlockSize(*Restored).Equals(FVector(6.0, 0.3, 2.0), 0.001));
+
+	// Delete all (what the Delete all button records) is one step, and undo brings every object back
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Wall, FVector(0, 2000, 0)));
+	const int32 StepsBeforeDeleteAll = UndoRedoSystem->GetUndoStepCount();
+	UndoRedoSystem->RecordDeleting(Layout->GetPlacedActors());
+	Layout->DeleteAllObjects();
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Delete all is one step"), UndoRedoSystem->GetUndoStepCount(), StepsBeforeDeleteAll + 1);
+	const FLayoutUndoResult UndoneDeleteAll = UndoRedoSystem->Undo();
+	TestTrue(TEXT("Undo delete all"), UndoneDeleteAll.bApplied);
+	TestEqual(TEXT("Both back"), Layout->GetPlacedObjectCount(), 2);
+	TestEqual(TEXT("Both reported"), UndoneDeleteAll.Changed.Num(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoUnsettledChange, "CrowdCrush.Layout.Undo.UnsettledChange", CC_TEST_FLAGS)
+bool FCrowdCrushUndoUnsettledChange::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+
+	AActor* Wall = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+	const FVector PlacedAt = Wall->GetActorLocation();
+	const FSelection Selected = { Wall };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	Wall->SetActorLocation(PlacedAt + FVector(300, 0, 0));
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	TestTrue(TEXT("Undo the move"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("Something to redo"), UndoRedoSystem->CanRedo());
+
+	// Moved again, but not settled yet: it's what Undo takes back, and it replaces what could be redone
+	const FVector UnsettledAt = PlacedAt + FVector(0, 900, 0);
+	Wall->SetActorLocation(UnsettledAt);
+	UndoRedoSystem->Update(Selected, false);
+	TestFalse(TEXT("A change about to be recorded replaces what could be redone"), UndoRedoSystem->CanRedo());
+	TestTrue(TEXT("Undo the unsettled change"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("Moved back"), Wall->GetActorLocation().Equals(PlacedAt, 0.1));
+	TestEqual(TEXT("Only that move can be redone now"), UndoRedoSystem->GetRedoStepCount(), 1);
+	TestTrue(TEXT("Redo it"), UndoRedoSystem->Redo().bApplied);
+	TestTrue(TEXT("Moved again"), Wall->GetActorLocation().Equals(UnsettledAt, 0.1));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoWatchesSelection, "CrowdCrush.Layout.Undo.WatchesOnlySelection", CC_TEST_FLAGS)
+bool FCrowdCrushUndoWatchesSelection::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	const int32 Wall = Layout->FindObjectType(TEXT("Wall"));
+	AActor* A = Layout->SpawnObject(Wall, FVector::ZeroVector);
+	AActor* B = Layout->SpawnObject(Wall, FVector(0, 1000, 0));
+	if (!TestNotNull(TEXT("Walls placed"), A) || !TestNotNull(TEXT("Walls placed"), B)) return false;
+	const FVector AAt = A->GetActorLocation();
+	const FSelection ASelected = { A };
+	const FSelection BSelected = { B };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, ASelected);
+	TestEqual(TEXT("Placing without RecordPlaced isn't a step"), UndoRedoSystem->GetUndoStepCount(), 0);
+
+	// Only the selection is compared: the user can't move anything else
+	B->SetActorLocation(B->GetActorLocation() + FVector(300, 0, 0));
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, ASelected);
+	TestEqual(TEXT("An unselected object isn't watched"), UndoRedoSystem->GetUndoStepCount(), 0);
+
+	// Selecting something else records what the old selection changed, even before it has settled
+	A->SetActorLocation(AAt + FVector(300, 0, 0));
+	UndoRedoSystem->Update(ASelected, false);
+	UndoRedoSystem->Update(BSelected, true);	// The click that selects B
+	TestEqual(TEXT("Recorded when the selection changes"), UndoRedoSystem->GetUndoStepCount(), 1);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, BSelected);
+	TestEqual(TEXT("Newly selected object isn't a change"), UndoRedoSystem->GetUndoStepCount(), 1);
+	TestTrue(TEXT("Undo"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("A back"), A->GetActorLocation().Equals(AAt, 0.1));
+
+	// Moved and moved back before it settled: nothing to record
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, ASelected);
+	A->SetActorLocation(AAt + FVector(0, 500, 0));
+	UndoRedoSystem->Update(ASelected, false);
+	A->SetActorLocation(AAt);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, ASelected);
+	TestEqual(TEXT("Moved back isn't a step"), UndoRedoSystem->GetUndoStepCount(), 0);
+	TestTrue(TEXT("Redo kept"), UndoRedoSystem->CanRedo());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoLevelObjects, "CrowdCrush.Layout.Undo.LevelObjects", CC_TEST_FLAGS)
+bool FCrowdCrushUndoLevelObjects::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!TestNotNull(TEXT("Cube mesh"), Cube)) return false;
+	// A floor the "level" already contains when play begins: adopted as a Level object
+	CrowdCrushTests::FTestWorld TestWorld([Cube](UWorld& World) {
+		AStaticMeshActor* Floor = World.SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+		Floor->SetMobility(EComponentMobility::Movable);
+		Floor->GetStaticMeshComponent()->SetStaticMesh(Cube);
+	});
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	AActor* Floor = Layout->GetObjects().IsEmpty() ? nullptr : Layout->GetObjects()[0].Actor.Get();
+	if (!TestTrue(TEXT("Floor adopted as a Level object"), Floor && Layout->IsLevelObject(Floor))) return false;
+
+	// Moving a level object can be undone
+	const FVector FloorAt = Floor->GetActorLocation();
+	const FSelection Selected = { Floor };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	Floor->SetActorLocation(FloorAt + FVector(200, 0, 0));
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	TestEqual(TEXT("The move is a step"), UndoRedoSystem->GetUndoStepCount(), 1);
+
+	// Deleting it isn't a step (it can't be made again), and the move step can't be undone any more: Ctrl+Z drops it
+	// rather than doing nothing
+	UndoRedoSystem->RecordDeleting(TArray<AActor*>{ Floor });
+	Layout->DeleteObject(Floor);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Deleting a level object isn't a step"), UndoRedoSystem->GetUndoStepCount(), 1);
+	TestFalse(TEXT("Nothing that can be undone"), UndoRedoSystem->Undo().bApplied);
+	TestFalse(TEXT("The step was dropped"), UndoRedoSystem->CanUndo());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoSpawnerAndWaypoint, "CrowdCrush.Layout.Undo.SpawnerAndWaypoint", CC_TEST_FLAGS)
+bool FCrowdCrushUndoSpawnerAndWaypoint::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	UWaypointHandlerSubsystem* Waypoints = TestWorld.World->GetSubsystem<UWaypointHandlerSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	const int32 Waypoint = Layout->FindObjectType(TEXT("Waypoint"));
+	const int32 Spawner = Layout->FindObjectType(TEXT("Spawner"));
+
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Waypoint, FVector(1000, 0, 0)));
+	ASpawnerWaypoint* Source = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Spawner, FVector(-1000, 0, 0)));
+	if (!TestNotNull(TEXT("Waypoint placed"), Target) || !TestNotNull(TEXT("Spawner placed"), Source)) return false;
+	UndoRedoSystem->RecordPlaced(Target);
+	UndoRedoSystem->RecordPlaced(Source);
+	const FString TargetName = Target->GetWaypointName();
+	const FString SourceName = Source->GetWaypointName();
+	const FSelection SourceSelected = { Source };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, SourceSelected);
+	const int32 StepsBeforeEdit = UndoRedoSystem->GetUndoStepCount();
+
+	// Panel edits of the selected spawner: settings and steps
+	Source->batchCount = 7;
+	Source->spawnLength = 4.f;
+	Source->AddWalkStep();
+	Source->controllers.Last().ActorClass = Target->GetRegisteredClass();
+	Source->controllers.Last().Name = TargetName;
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, SourceSelected);
+	TestEqual(TEXT("A settings change is a step"), UndoRedoSystem->GetUndoStepCount(), StepsBeforeEdit + 1);
+	const TArray<FControllerEntry> Steps = Source->controllers;
+
+	Source->batchCount = 2;
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, SourceSelected);
+	TestTrue(TEXT("Undo batch change"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("Batch back"), Source->batchCount, 7);
+
+	// Picking a personality in the panel is a step too
+	UCrowdPersonalityProfile* TestProfile = NewObject<UCrowdPersonalityProfile>(GetTransientPackage(), TEXT("PP_UndoTester"));
+	Source->personality = TestProfile;
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, SourceSelected);
+	TestTrue(TEXT("Undo personality"), UndoRedoSystem->Undo().bApplied);
+	TestNull(TEXT("No personality again"), Source->personality.Get());
+	TestTrue(TEXT("Redo personality"), UndoRedoSystem->Redo().bApplied);
+	TestTrue(TEXT("Personality back"), Source->personality == TestProfile);
+
+	// Typing the selected waypoint's sets is a step; undo and redo also leave and rejoin the set
+	FControllerEntry SetStep = Source->controllers.Last();
+	SetStep.Mode = EControllerNameMode::SET;
+	SetStep.Name = TEXT("Gantry");
+	const FSelection TargetSelected = { Target };
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, TargetSelected);
+	Target->SetWaypointSets({ TEXT("Gantry") });
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, TargetSelected);
+	TestTrue(TEXT("Undo sets"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("No sets again"), Target->WaypointSets.IsEmpty());
+	if (Waypoints) {
+		TestNull(TEXT("Left the set"), Waypoints->ChooseRandomWaypoint(SetStep));
+	}
+	TestTrue(TEXT("Redo sets"), UndoRedoSystem->Redo().bApplied);
+	if (Waypoints) {
+		TestTrue(TEXT("In the set again"), Waypoints->ChooseRandomWaypoint(SetStep) == Target);
+	}
+
+	// Deleted spawner and waypoint come back with their names, settings, steps and sets, so the steps find their target again
+	UndoRedoSystem->RecordDeleting(TArray<AActor*>{ Source, Target });
+	Layout->DeleteObject(Source);
+	Layout->DeleteObject(Target);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestTrue(TEXT("Undo delete"), UndoRedoSystem->Undo().bApplied);
+	ASpawnerWaypoint* NewSource = Cast<ASpawnerWaypoint>(CrowdCrushTests::FindOnlyObjectOfType(*Layout, Spawner));
+	ABaseWaypoint* NewTarget = Cast<ABaseWaypoint>(CrowdCrushTests::FindOnlyObjectOfType(*Layout, Waypoint));
+	if (!TestNotNull(TEXT("Spawner back"), NewSource) || !TestNotNull(TEXT("Waypoint back"), NewTarget)) return false;
+	TestEqual(TEXT("Spawner keeps its name"), NewSource->GetWaypointName(), SourceName);
+	TestEqual(TEXT("Waypoint keeps its name"), NewTarget->GetWaypointName(), TargetName);
+	TestEqual(TEXT("Batch"), NewSource->batchCount, 7);
+	TestEqual(TEXT("Spawn area"), NewSource->spawnLength, 4.f);
+	TestTrue(TEXT("Personality"), NewSource->personality == TestProfile);
+	if (TestEqual(TEXT("Steps"), NewSource->controllers.Num(), Steps.Num())) {
+		TestEqual(TEXT("Walk target"), NewSource->controllers.Last().Name, TargetName);
+	}
+	if (Waypoints) {
+		TestTrue(TEXT("The step finds its target"), Waypoints->ChooseRandomWaypoint(NewSource->controllers.Last()) == NewTarget);
+		TestTrue(TEXT("The SET step finds it too"), Waypoints->ChooseRandomWaypoint(SetStep) == NewTarget);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoClearedByLoad, "CrowdCrush.Layout.Undo.ClearedByLoad", CC_TEST_FLAGS)
+bool FCrowdCrushUndoClearedByLoad::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Undo"));
+	const int32 Box = Layout->FindObjectType(TEXT("Box"));
+	FString Message;
+
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Box, FVector::ZeroVector));
+	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Box, FVector(500, 0, 0)));
+	TestTrue(TEXT("Placing can be undone"), UndoRedoSystem->CanUndo());
+
+	// Loading replaces the layout: what came before isn't undone into it, and the load itself isn't a step
+	if (!TestTrue(TEXT("Load"), FLayoutSaveLoad::Load(*Layout, Name, Message))) return false;
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestFalse(TEXT("Nothing to undo after loading"), UndoRedoSystem->CanUndo());
+	TestEqual(TEXT("The loaded box"), Layout->GetPlacedObjectCount(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoClearedByTypeRemoval, "CrowdCrush.Layout.Undo.ClearedByTypeRemoval", CC_TEST_FLAGS)
+bool FCrowdCrushUndoClearedByTypeRemoval::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Cube mesh"), Cube)) return false;
+
+	// Like an imported model: its objects are destroyed with it, and its slot can be reused by the next one
+	const int32 Model = Layout->AddObjectType(TEXT("CrowdCrushTest_Model"), Cube, FVector::OneVector, false);
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Model, FVector::ZeroVector));
+	UndoRedoSystem->RecordPlaced(Layout->SpawnObject(Layout->FindObjectType(TEXT("Box")), FVector(500, 0, 0)));
+	TestTrue(TEXT("Placing can be undone"), UndoRedoSystem->CanUndo());
+
+	Layout->RemoveObjectType(Model);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestFalse(TEXT("Nothing to undo after removing a type"), UndoRedoSystem->CanUndo());
+	TestFalse(TEXT("The removal isn't a step either"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("The box stays"), Layout->GetPlacedObjectCount(), 1);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Waypoint names and spawners (ASpawnerWaypoint and its steps)
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -1271,6 +1641,93 @@ bool FCrowdCrushWaypointNames::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Spawner name"), Spawner->GetWaypointName(), FString(TEXT("SpawnerWaypoint_0")));
 	B->Destroy();
 	TestNull(TEXT("Destroyed waypoint deregistered"), Waypoints->GetWaypointByName(AWaypoint::StaticClass(), TEXT("Waypoint_1")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWaypointSets, "CrowdCrush.Waypoints.Sets", CC_TEST_FLAGS)
+bool FCrowdCrushWaypointSets::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	if (!TestNotNull(TEXT("Waypoint subsystem exists"), Waypoints)) return false;
+
+	// Four gantries in the set "Gantry" (given before BeginPlay, as a layout load does; names cleaned), one waypoint not in it
+	TArray<AWaypoint*> Gantries;
+	for (int32 Index = 0; Index < 4; ++Index) {
+		AWaypoint* Gantry = World->SpawnActorDeferred<AWaypoint>(AWaypoint::StaticClass(), FTransform::Identity);
+		Gantry->WaypointSets = { TEXT(" Gantry "), TEXT(""), TEXT("Gantry") };
+		Gantry->FinishSpawning(FTransform::Identity);
+		Gantries.Add(Gantry);
+	}
+	AWaypoint* Exit = World->SpawnActor<AWaypoint>();
+	TestEqual(TEXT("Set names trimmed, empty and repeated ones dropped"), Gantries[0]->WaypointSets, TArray<FString>{ TEXT("Gantry") });
+	// A spawner in a set of the same name: sets are per class, like names, so a waypoint step never picks it
+	ASpawnerWaypoint* Spawner = World->SpawnActorDeferred<ASpawnerWaypoint>(ASpawnerWaypoint::StaticClass(), FTransform::Identity);
+	Spawner->WaypointSets = { TEXT("Gantry") };
+	Spawner->FinishSpawning(FTransform::Identity);
+
+	FControllerEntry Step;
+	Step.Fragment.InitializeAs<FControllerFloorFragment>();
+	Step.ActorClass = AWaypoint::StaticClass();
+	Step.Mode = EControllerNameMode::SET;
+	Step.Name = TEXT("Gantry");
+
+	// Each pick is one of the gantries, and over many picks every gantry is picked
+	auto PickMany = [&]() {
+		TSet<AActor*> Picked;
+		for (int32 Pick = 0; Pick < 400; ++Pick) {
+			Picked.Add(Waypoints->ChooseRandomWaypoint(Step));
+		}
+		return Picked;
+	};
+	TSet<AActor*> Picked = PickMany();
+	TestEqual(TEXT("Every gantry picked, nothing else"), Picked.Num(), 4);
+	TestFalse(TEXT("The exit isn't in the set"), Picked.Contains(Exit));
+	TestFalse(TEXT("The spawner's set is another set"), Picked.Contains(Spawner));
+
+	// Leaving the set, joining it at runtime, and being destroyed all change what's picked
+	Gantries[0]->SetWaypointSets({});
+	Exit->SetWaypointSets({ TEXT("Gantry") });
+	Gantries[1]->Destroy();
+	Picked = PickMany();
+	TestFalse(TEXT("A waypoint that left the set isn't picked"), Picked.Contains(Gantries[0]));
+	TestFalse(TEXT("A destroyed waypoint isn't picked"), Picked.Contains(Gantries[1]));
+	TestTrue(TEXT("A waypoint that joined at runtime is picked"), Picked.Contains(Exit));
+	TestEqual(TEXT("The others are still picked"), Picked.Num(), 3);
+
+	// An empty set finds nothing (the agent waits) instead of asserting
+	Gantries[2]->SetWaypointSets({});
+	Gantries[3]->SetWaypointSets({});
+	Exit->SetWaypointSets({});
+	TestNull(TEXT("Empty set"), Waypoints->ChooseRandomWaypoint(Step));
+
+	// The layout editor's Sets box with several points selected (ABaseWaypoint::SetSharedSets): grouping points already in other sets
+	// keeps those. 1 and 2 in grp1, 2 and 3 in grp2, then all three in grp3
+	AWaypoint* One = Gantries[2];
+	AWaypoint* Two = Gantries[3];
+	AWaypoint* Three = Exit;
+	const TArray<ABaseWaypoint*> OneTwo{ One, Two };
+	const TArray<ABaseWaypoint*> TwoThree{ Two, Three };
+	const TArray<ABaseWaypoint*> All{ One, Two, Three };
+	ABaseWaypoint::SetSharedSets(OneTwo, { TEXT("grp1") });
+	TestEqual(TEXT("2 and 3 share nothing yet"), ABaseWaypoint::FindSharedSets(TwoThree), TArray<FString>{});
+	ABaseWaypoint::SetSharedSets(TwoThree, { TEXT("grp2") });
+	TestEqual(TEXT("1, 2 and 3 share nothing yet"), ABaseWaypoint::FindSharedSets(All), TArray<FString>{});
+	ABaseWaypoint::SetSharedSets(All, { TEXT(" grp3") });
+	TestEqual(TEXT("1 keeps grp1"), One->WaypointSets, TArray<FString>{ TEXT("grp1"), TEXT("grp3") });
+	TestEqual(TEXT("2 keeps grp1 and grp2"), Two->WaypointSets, TArray<FString>{ TEXT("grp1"), TEXT("grp2"), TEXT("grp3") });
+	TestEqual(TEXT("3 keeps grp2"), Three->WaypointSets, TArray<FString>{ TEXT("grp2"), TEXT("grp3") });
+	Step.Name = TEXT("grp1");
+	const TSet<AActor*> PickedGrp1 = PickMany();
+	TestTrue(TEXT("grp1 still picks exactly 1 and 2"), PickedGrp1.Num() == 2 && PickedGrp1.Contains(One) && PickedGrp1.Contains(Two));
+
+	// Deleting a shared name from the box takes it off all of them and nothing else; a name typed twice is listed once
+	TestEqual(TEXT("All three share grp3"), ABaseWaypoint::FindSharedSets(All), TArray<FString>{ TEXT("grp3") });
+	ABaseWaypoint::SetSharedSets(All, {});
+	TestEqual(TEXT("1 left grp3 only"), One->WaypointSets, TArray<FString>{ TEXT("grp1") });
+	TestEqual(TEXT("2 left grp3 only"), Two->WaypointSets, TArray<FString>{ TEXT("grp1"), TEXT("grp2") });
+	ABaseWaypoint::SetSharedSets(OneTwo, { TEXT("grp1"), TEXT("grp1") });
+	TestEqual(TEXT("grp1 not doubled"), One->WaypointSets, TArray<FString>{ TEXT("grp1") });
 	return true;
 }
 
@@ -2088,6 +2545,217 @@ bool FCrowdCrushSpawnerAgents::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSpawnerPause, "CrowdCrush.Spawner.PauseSpawning", CC_TEST_FLAGS)
+bool FCrowdCrushSpawnerPause::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	const int32 SpawnerType = Layout->FindObjectType(TEXT("Spawner"));
+	ASpawnerWaypoint* Paused = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector::ZeroVector));
+	ASpawnerWaypoint* Running = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector(0, 500, 0)));
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 0, 0)));
+	if (!TestNotNull(TEXT("Spawners placed"), Paused) || !TestNotNull(TEXT("Spawners placed"), Running)
+		|| !TestNotNull(TEXT("Target placed"), Target)) return false;
+
+	// Both: walk to the target, then despawn
+	for (ASpawnerWaypoint* Spawner : { Paused, Running }) {
+		Spawner->AddWalkStep();
+		Spawner->controllers.Last().ActorClass = Target->GetRegisteredClass();
+		Spawner->controllers.Last().Name = Target->GetWaypointName();
+		Spawner->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+	}
+
+	// One tick each: both timers are now just past spawnDelay, so the next tick would spawn a batch
+	// (the timer is checked before it counts the tick)
+	Paused->Tick(Paused->spawnDelay + 0.1f);
+	Running->Tick(Running->spawnDelay + 0.1f);
+
+	// Each spawner has its own pause: the paused one spawns nothing, the other spawns as usual
+	Paused->bSpawningPaused = true;
+	Paused->Tick(Paused->spawnDelay + 0.1f);
+	Running->Tick(Running->spawnDelay + 0.1f);
+	Paused->Tick(Paused->spawnDelay + 0.1f);
+	TestEqual(TEXT("Paused spawner spawns nothing"), Paused->GetAgentCount(), 0);
+	TestEqual(TEXT("The other one still spawns"), Running->GetAgentCount(), Running->batchCount);
+
+	// Continue: its timer stopped while paused, so it carries on where it was: the batch it was about to spawn
+	// comes on the very next tick (a timer started again from 0 would need two)
+	Paused->bSpawningPaused = false;
+	Paused->Tick(0.1f);
+	TestEqual(TEXT("Carries on where it was"), Paused->GetAgentCount(), Paused->batchCount);
+
+	// And the pause didn't count as waiting: a timer that kept running while paused would spawn another batch now
+	Paused->Tick(0.1f);
+	TestEqual(TEXT("Then waits a full delay"), Paused->GetAgentCount(), Paused->batchCount);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSimulationRestart, "CrowdCrush.Spawner.RestartSimulation", CC_TEST_FLAGS)
+bool FCrowdCrushSimulationRestart::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+	UCrowdSimulationSubsystem* Simulation = World->GetSubsystem<UCrowdSimulationSubsystem>();
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	UMassEntitySubsystem* MassSubsystem = World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Simulation subsystem exists"), Simulation)
+		|| !TestNotNull(TEXT("Waypoint handler exists"), Waypoints) || !TestNotNull(TEXT("Mass entity subsystem exists"), MassSubsystem)) return false;
+
+	const int32 SpawnerType = Layout->FindObjectType(TEXT("Spawner"));
+	ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector::ZeroVector));
+	ASpawnerWaypoint* Paused = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector(0, 500, 0)));
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 0, 0)));
+	if (!TestNotNull(TEXT("Spawners placed"), Spawner) || !TestNotNull(TEXT("Spawners placed"), Paused)
+		|| !TestNotNull(TEXT("Target placed"), Target)) return false;
+	for (ASpawnerWaypoint* Each : { Spawner, Paused }) {
+		Each->AddWalkStep();
+		Each->controllers.Last().ActorClass = Target->GetRegisteredClass();
+		Each->controllers.Last().Name = Target->GetWaypointName();
+		Each->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+	}
+	Paused->bSpawningPaused = true;
+
+	// A batch (the timer is checked before it counts the tick, so the second tick spawns it)
+	Spawner->batchCount = 2;
+	Spawner->Tick(Spawner->spawnDelay + 0.1f);
+	Spawner->Tick(Spawner->spawnDelay + 0.1f);
+	if (!TestEqual(TEXT("One batch before the restart"), Spawner->GetAgentCount(), 2)) return false;
+
+	// One agent listed as heading to the target, as Claim Waypoint does
+	FMassEntityQuery Agents;
+	Agents.Initialize(MassSubsystem->GetMutableEntityManager().AsShared());
+	Agents.AddRequirement<FControllerIndexFragment>(EMassFragmentAccess::ReadOnly);
+	TArray<FMassEntityHandle> Handles;
+	FMassExecutionContext Context = MassSubsystem->GetMutableEntityManager().CreateExecutionContext(0.f);
+	Agents.ForEachEntityChunk(Context, [&Handles](FMassExecutionContext& Chunk) { Handles.Append(Chunk.GetEntities()); });
+	if (!TestEqual(TEXT("Agents found"), Handles.Num(), 2)) return false;
+	Waypoints->AddAgentToWaypoint(Target, Handles[0]);
+
+	const FVector TargetLocation = Target->GetActorLocation();
+	const int32 NumSteps = Spawner->controllers.Num();
+	Simulation->Restart();
+
+	// The crowd is gone; the layout and the spawners' settings are as they were
+	TestEqual(TEXT("Agents removed"), Spawner->GetAgentCount(), 0);
+	TestEqual(TEXT("No agent entities left"), Agents.GetNumMatchingEntities(), 0);
+	TestEqual(TEXT("Waypoint lists no removed agents"), Waypoints->GetNumAgentsOf(Target), 0);
+	TestEqual(TEXT("Steps kept"), Spawner->controllers.Num(), NumSteps);
+	TestTrue(TEXT("Spawner pause kept"), Paused->bSpawningPaused);
+	TestTrue(TEXT("Waypoint still placed where it was"), IsValid(Target) && Target->GetActorLocation().Equals(TargetLocation));
+	TestFalse(TEXT("A running simulation keeps running"), Simulation->IsPaused());
+
+	// Its timer starts again from 0: nothing until spawnDelay has passed (the old timer, past spawnDelay, would spawn at once)
+	Spawner->Tick(Spawner->spawnDelay - 0.5f);
+	Spawner->Tick(1.f);
+	TestEqual(TEXT("Nothing before spawnDelay"), Spawner->GetAgentCount(), 0);
+	Spawner->Tick(0.1f);
+	TestEqual(TEXT("First batch spawnDelay after the restart"), Spawner->GetAgentCount(), 2);
+	return true;
+}
+
+// Copy / paste (ULayoutClipboard)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCopyPaste, "CrowdCrush.Layout.CopyPaste", CC_TEST_FLAGS)
+bool FCrowdCrushCopyPaste::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutClipboard* Clipboard = TestWorld.World->GetSubsystem<ULayoutClipboard>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Clipboard exists"), Clipboard)
+		|| !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)) return false;
+
+	// A resized, turned wall
+	AStaticMeshActor* Wall = Cast<AStaticMeshActor>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector(0, 0, 0), 30.f));
+	if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+	ULayoutEditorSystem::SetBlockSize(*Wall, FVector(3.0, 0.5, 2.5));
+	TestEqual(TEXT("Nothing to paste before a copy"), Clipboard->Paste().Num(), 0);
+
+	// One object: same type, size and rotation, PasteOffset away; the next paste goes as far again
+	TestEqual(TEXT("Copies the wall"), Clipboard->Copy({ Wall }), 1);
+	const TArray<AActor*> FirstPaste = Clipboard->Paste();
+	if (!TestEqual(TEXT("One copy"), FirstPaste.Num(), 1)) return false;
+	const AActor* WallCopy = FirstPaste[0];
+	TestEqual(TEXT("Same type"), Layout->GetObjects()[Layout->FindObject(WallCopy)].TypeIndex, Layout->FindObjectType(TEXT("Wall")));
+	TestTrue(TEXT("Moved by the offset"), WallCopy->GetActorLocation().Equals(Wall->GetActorLocation() + ULayoutClipboard::PasteOffset));
+	TestTrue(TEXT("Same rotation"), WallCopy->GetActorQuat().Equals(Wall->GetActorQuat()));
+	TestTrue(TEXT("Same size"), WallCopy->GetActorScale3D().Equals(Wall->GetActorScale3D()));
+	const TArray<AActor*> SecondPaste = Clipboard->Paste();
+	TestTrue(TEXT("Next paste goes further"), SecondPaste.Num() == 1
+		&& SecondPaste[0]->GetActorLocation().Equals(Wall->GetActorLocation() + 2.0 * ULayoutClipboard::PasteOffset));
+
+	// A group: a spawner walking to a waypoint, another waypoint it also walks to (not copied), and a gate
+	ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Spawner")), FVector(0, 1000, 0)));
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 1000, 0)));
+	ABaseWaypoint* Other = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(2000, 1000, 0)));
+	AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Throughput Gate")), FVector(500, 1000, 0)));
+	if (!TestNotNull(TEXT("Spawner placed"), Spawner) || !TestNotNull(TEXT("Target placed"), Target)
+		|| !TestNotNull(TEXT("Other placed"), Other) || !TestNotNull(TEXT("Gate placed"), Gate)) return false;
+	for (ABaseWaypoint* Walk : { Target, Other }) {
+		Spawner->AddWalkStep();
+		Spawner->controllers.Last().ActorClass = Walk->GetRegisteredClass();
+		Spawner->controllers.Last().Name = Walk->GetWaypointName();
+	}
+	Spawner->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+	Spawner->batchCount = 4;
+	Spawner->spawnDelay = 3.f;
+	Spawner->spawnLength = 2.f;
+	Spawner->spawnWidth = 1.5f;
+	UCrowdPersonalityProfile* Profile = NewObject<UCrowdPersonalityProfile>(GetTransientPackage(), TEXT("PP_CopyTester"));
+	Spawner->personality = Profile;
+	Gate->SetPlaneSize(FVector2D(600, 300));
+
+	const int32 ObjectsBefore = Layout->GetObjects().Num();
+	TestEqual(TEXT("Copies three objects"), Clipboard->Copy({ Spawner, Target, Gate }), 3);
+	const TArray<AActor*> GroupPaste = Clipboard->Paste();
+	if (!TestEqual(TEXT("Three copies"), GroupPaste.Num(), 3)) return false;
+	const ASpawnerWaypoint* SpawnerCopy = Cast<ASpawnerWaypoint>(GroupPaste[0]);
+	const ABaseWaypoint* TargetCopy = Cast<ABaseWaypoint>(GroupPaste[1]);
+	const AThroughputTrigger* GateCopy = Cast<AThroughputTrigger>(GroupPaste[2]);
+	if (!TestNotNull(TEXT("Spawner copied"), SpawnerCopy) || !TestNotNull(TEXT("Waypoint copied"), TargetCopy)
+		|| !TestNotNull(TEXT("Gate copied"), GateCopy)) return false;
+
+	TestEqual(TEXT("Spawner: batch count"), SpawnerCopy->batchCount, 4);
+	TestEqual(TEXT("Spawner: delay"), SpawnerCopy->spawnDelay, 3.f);
+	TestEqual(TEXT("Spawner: area length"), SpawnerCopy->spawnLength, 2.f);
+	TestEqual(TEXT("Spawner: area width"), SpawnerCopy->spawnWidth, 1.5f);
+	TestTrue(TEXT("Spawner: personality"), SpawnerCopy->personality.Get() == Profile);
+	TestTrue(TEXT("Gate: plane size"), GateCopy->PlaneSize.Equals(FVector2D(600, 300)));
+	TestNotEqual(TEXT("Waypoint copy has its own name"), TargetCopy->GetWaypointName(), Target->GetWaypointName());
+	TestNotEqual(TEXT("Spawner copy has its own name"), SpawnerCopy->GetWaypointName(), Spawner->GetWaypointName());
+	if (!TestEqual(TEXT("Spawner: steps"), SpawnerCopy->controllers.Num(), 3)) return false;
+	TestEqual(TEXT("Walks to the copied waypoint's copy"), SpawnerCopy->controllers[0].Name, TargetCopy->GetWaypointName());
+	TestTrue(TEXT("Same step class"), SpawnerCopy->controllers[0].ActorClass == Target->GetRegisteredClass());
+	TestEqual(TEXT("Still walks to the waypoint that wasn't copied"), SpawnerCopy->controllers[1].Name, Other->GetWaypointName());
+	TestEqual(TEXT("The original's steps are unchanged"), Spawner->controllers[0].Name, Target->GetWaypointName());
+
+	// One undo takes the whole paste away; redo brings back the same names, and the step still walks to the copy
+	// (the undo step is recorded after the steps are switched to the copies)
+	const FString TargetCopyName = TargetCopy->GetWaypointName();
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestTrue(TEXT("Undo the paste"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("All three copies gone"), Layout->GetObjects().Num(), ObjectsBefore);
+	const FLayoutUndoResult Redone = UndoRedoSystem->Redo();
+	TestTrue(TEXT("Redo the paste"), Redone.bApplied);
+	TestEqual(TEXT("All three copies back"), Layout->GetObjects().Num(), ObjectsBefore + 3);
+	const ABaseWaypoint* RedoneTarget = nullptr;
+	const ASpawnerWaypoint* RedoneSpawner = nullptr;
+	for (AActor* Actor : Redone.Changed) {
+		if (Cast<ASpawnerWaypoint>(Actor)) {
+			RedoneSpawner = Cast<ASpawnerWaypoint>(Actor);
+		} else if (Cast<ABaseWaypoint>(Actor)) {
+			RedoneTarget = Cast<ABaseWaypoint>(Actor);
+		}
+	}
+	if (!TestNotNull(TEXT("Waypoint copy back"), RedoneTarget) || !TestNotNull(TEXT("Spawner copy back"), RedoneSpawner)) return false;
+	TestEqual(TEXT("Waypoint copy keeps its name"), RedoneTarget->GetWaypointName(), TargetCopyName);
+	TestTrue(TEXT("Spawner copy still walks to it"), !RedoneSpawner->controllers.IsEmpty() && RedoneSpawner->controllers[0].Name == TargetCopyName);
+
+	// Something that isn't a layout object can't be copied: the last copy stays
+	AStaticMeshActor* NotLayout = TestWorld.World->SpawnActor<AStaticMeshActor>();
+	TestEqual(TEXT("Nothing copied"), Clipboard->Copy({ NotLayout }), 0);
+	TestEqual(TEXT("Still pastes the last copy"), Clipboard->Paste().Num(), 3);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutSpawnerRoundTrip, "CrowdCrush.Layout.SaveLoad.SpawnerRoundTrip", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	CrowdCrushTests::FTestWorld TestWorld;
@@ -2110,6 +2778,8 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	Source->spawnDelay = 2.5f;
 	Source->spawnLength = 4.f;
 	Source->spawnWidth = 3.f;
+	UCrowdPersonalityProfile* TestProfile = NewObject<UCrowdPersonalityProfile>(GetTransientPackage(), TEXT("PP_SaveLoadTester"));
+	Source->personality = TestProfile;
 	FControllerEntry& Walk = Source->controllers.AddDefaulted_GetRef();
 	Walk.Fragment.InitializeAs<FControllerFloorFragment>();
 	Walk.ActorClass = AWaypoint::StaticClass();
@@ -2117,6 +2787,7 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	Walk.Name = Target->GetWaypointName();
 	Source->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
 	const FString SourceName = Source->GetWaypointName();
+	Target->SetWaypointSets({ TEXT("Gantry"), TEXT("Entrance") });
 
 	FString Message;
 	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
@@ -2136,6 +2807,7 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Delay"), Loaded->spawnDelay, 2.5f);
 	TestEqual(TEXT("Spawn area length"), Loaded->spawnLength, 4.f);
 	TestEqual(TEXT("Spawn area width"), Loaded->spawnWidth, 3.f);
+	TestTrue(TEXT("Personality"), Loaded->personality == TestProfile);
 	if (!TestEqual(TEXT("Both steps"), Loaded->controllers.Num(), 2)) return false;
 	TestTrue(TEXT("Walk step"), Loaded->controllers[0].Fragment.GetScriptStruct() == FControllerFloorFragment::StaticStruct());
 	TestTrue(TEXT("Walk target class"), Loaded->controllers[0].ActorClass == AWaypoint::StaticClass());
@@ -2144,6 +2816,13 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("End step"), Loaded->controllers[1].Fragment.GetScriptStruct() == FControllerEndFragment::StaticStruct());
 	UWaypointHandlerSubsystem* Waypoints = TestWorld.World->GetSubsystem<UWaypointHandlerSubsystem>();
 	TestTrue(TEXT("The step finds its target"), Waypoints->ChooseRandomWaypoint(Loaded->controllers[0]) == LoadedTarget);
+
+	// The waypoint is back in its sets, so a SET step finds it
+	TestEqual(TEXT("Waypoint keeps its sets"), LoadedTarget->WaypointSets, TArray<FString>{ TEXT("Gantry"), TEXT("Entrance") });
+	FControllerEntry SetStep = Loaded->controllers[0];
+	SetStep.Mode = EControllerNameMode::SET;
+	SetStep.Name = TEXT("Entrance");
+	TestTrue(TEXT("A SET step finds it"), Waypoints->ChooseRandomWaypoint(SetStep) == LoadedTarget);
 
 	// A step type that doesn't exist (renamed, or a hand-edited file) is left out instead of breaking the spawner
 	Files.Write(TEXT("CrowdCrushTest_BadStep"), TEXT("{\"Version\":7,\"Objects\":[{\"Type\":\"Spawner\",\"Steps\":[{\"StepType\":\"/Script/Gam300.NoSuchFragment\"},{\"StepType\":\"/Script/Gam300.ControllerEndFragment\"}]}]}"));
@@ -2155,6 +2834,48 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	// No SpawnArea in the file (made before it was saved): the default area
 	TestEqual(TEXT("Default spawn area length"), BadStep->spawnLength, 1.f);
 	TestEqual(TEXT("Default spawn area width"), BadStep->spawnWidth, 1.f);
+	TestNull(TEXT("No Personality in the file: none"), BadStep->personality.Get());
+
+	// A personality that isn't a profile (renamed since, or a hand-edited file): the spawner loads without one
+	Files.Write(TEXT("CrowdCrushTest_BadPersonality"), TEXT("{\"Version\":8,\"Objects\":[{\"Type\":\"Spawner\",\"Personality\":\"/Game/NoSuchFolder/PP_Nobody.PP_Nobody\"}]}"));
+	if (!TestTrue(TEXT("Load bad personality"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_BadPersonality"), Message))) return false;
+	if (!TestEqual(TEXT("One spawner"), Layout->GetObjects().Num(), 1)) return false;
+	const ASpawnerWaypoint* BadPersonality = Cast<ASpawnerWaypoint>(Layout->GetObjects()[0].Actor);
+	if (TestNotNull(TEXT("Spawner loaded"), BadPersonality)) {
+		TestNull(TEXT("No personality"), BadPersonality->personality.Get());
+	}
+	return true;
+}
+
+// What the .exe relies on: the real profiles are found by class in the asset registry (the layout editor's Personality
+// list) and a layout brings one back from its real /Game path
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutSpawnerPersonality, "CrowdCrush.Layout.SaveLoad.SpawnerPersonality", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutSpawnerPersonality::RunTest(const FString& Parameters) {
+	TArray<FAssetData> Assets;
+	IAssetRegistry::GetChecked().WaitForCompletion();	// The editor scans assets in the background at startup
+	IAssetRegistry::GetChecked().GetAssetsByClass(UCrowdPersonalityProfile::StaticClass()->GetClassPathName(), Assets, true);
+	if (!TestTrue(TEXT("Personality profiles in the asset registry"), Assets.Num() > 0)) return false;
+	UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(Assets[0].GetAsset());
+	if (!TestNotNull(TEXT("Profile loads"), Profile)) return false;
+
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Personality"));
+	ASpawnerWaypoint* Source = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Spawner")), FVector::ZeroVector));
+	if (!TestNotNull(TEXT("Spawner placed"), Source)) return false;
+	Source->personality = Profile;
+
+	FString Message;
+	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	Layout->DeleteAllObjects();
+	if (!TestTrue(TEXT("Load"), FLayoutSaveLoad::Load(*Layout, Name, Message))) return false;
+	if (!TestEqual(TEXT("One spawner"), Layout->GetObjects().Num(), 1)) return false;
+	const ASpawnerWaypoint* Loaded = Cast<ASpawnerWaypoint>(Layout->GetObjects()[0].Actor);
+	if (TestNotNull(TEXT("Spawner loaded"), Loaded)) {
+		TestTrue(TEXT("Same profile"), Loaded->personality == Profile);
+	}
 	return true;
 }
 

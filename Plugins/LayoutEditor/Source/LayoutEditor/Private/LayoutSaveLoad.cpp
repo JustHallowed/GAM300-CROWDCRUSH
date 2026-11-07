@@ -2,6 +2,7 @@
 
 #include "LayoutSaveLoad.h"
 
+#include "CrowdPersonalityProfile.h"
 #include "Engine/World.h"
 #include "FolderUtils.h"
 #include "GameFramework/Actor.h"
@@ -10,6 +11,7 @@
 #include "HAL/PlatformProcess.h"
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
+#include "LayoutUndoRedoSystem.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ModelImportSubsystem.h"
@@ -71,6 +73,18 @@ namespace {
 		OutEntry.Mode = Mode == INDEX_NONE ? EControllerNameMode::NAME : EControllerNameMode(Mode);
 		OutEntry.Name = Step.Target;
 		return true;
+	}
+
+	/** A spawner's personality profile from its saved path; none if the path is empty or isn't a profile (e.g. renamed since) */
+	UCrowdPersonalityProfile* LoadPersonality(const FString& Path) {
+		if (Path.IsEmpty()) {
+			return nullptr;
+		}
+		UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(FSoftObjectPath(Path).TryLoad());
+		if (!Profile) {
+			UE_LOG(LogLayoutSaveLoad, Warning, TEXT("Spawner personality %s not found or not a personality profile, the spawner has none"), *Path);
+		}
+		return Profile;
 	}
 }
 
@@ -192,11 +206,13 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		}
 		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
 			SaveObject.WaypointName = Waypoint->GetWaypointName();
+			SaveObject.WaypointSets = Waypoint->WaypointSets;
 		}
 		if (const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor)) {
 			SaveObject.BatchCount = Spawner->batchCount;
 			SaveObject.SpawnDelay = Spawner->spawnDelay;
 			SaveObject.SpawnArea = FVector2D(Spawner->spawnLength, Spawner->spawnWidth);
+			SaveObject.Personality = FSoftObjectPath(Spawner->personality.Get()).ToString();
 			for (const FControllerEntry& Entry : Spawner->controllers) {
 				SaveObject.Steps.Add(ToSaveStep(Entry));
 			}
@@ -431,10 +447,11 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 
 		const int32* ModelTypeIndex = ModelTypes.Find(SaveObject.Type);
 		const int32 TypeIndex = ModelTypeIndex ? *ModelTypeIndex : Layout.FindObjectType(SaveObject.Type);
-		// A waypoint registers its name in BeginPlay, so the name is set before that
+		// A waypoint registers its name and joins its sets in BeginPlay, so they're set before that
 		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject](AActor& NewActor) {
 			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
 				Waypoint->WaypointName = SaveObject.WaypointName;
+				Waypoint->SetWaypointSets(SaveObject.WaypointSets);
 			}
 			if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&NewActor)) {
 				if (SaveObject.BatchCount >= 0) {
@@ -447,6 +464,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 					Spawner->spawnLength = SaveObject.SpawnArea.X;
 					Spawner->spawnWidth = SaveObject.SpawnArea.Y;
 				}
+				Spawner->personality = LoadPersonality(SaveObject.Personality);
 				Spawner->controllers.Reset();
 				for (const FLayoutSaveStep& Step : SaveObject.Steps) {
 					FControllerEntry Entry;
@@ -461,6 +479,11 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor); Gate && !SaveObject.PlaneSize.IsZero()) {
 			Gate->SetPlaneSize(SaveObject.PlaneSize);
 		}
+	}
+
+	// Clear undo after loading a layout, so undo will not bring back old changes from previous layout
+	if (ULayoutUndoRedoSystem* Undo = UWorld::GetSubsystem<ULayoutUndoRedoSystem>(Layout.GetWorld())) {
+		Undo->ClearHistory();
 	}
 
 	OutMessage = FString::Printf(TEXT("Loaded %d objects from %s"), SaveFile.Objects.Num() - SkippedCount - MissingLevelObjectCount, *FileName);

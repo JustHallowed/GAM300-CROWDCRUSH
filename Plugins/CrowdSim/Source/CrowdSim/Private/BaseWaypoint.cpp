@@ -39,6 +39,9 @@ void ABaseWaypoint::BeginPlay()
 	StopMeshesAffectingNavigation();
 	settledLocation = lastLocation = GetActorLocation();
 	registeredName = GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>()->RegisterWaypoint(GetRegisteredClass(), this, WaypointName);
+	// Sets typed in the Details panel of a level-placed waypoint haven't been cleaned yet
+	WaypointSets = CleanSetNames(WaypointSets);
+	JoinSets();
 }
 
 void ABaseWaypoint::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -71,5 +74,72 @@ void ABaseWaypoint::Tick(float DeltaTime)
 		if (UWaypointHandlerSubsystem* waypoints{ GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>() }) {
 			waypoints->MovedWaypoint(this);
 		}
+	}
+}
+
+void ABaseWaypoint::SetWaypointSets(const TArray<FString>& sets) {
+	LeaveSets();
+	WaypointSets = CleanSetNames(sets);
+	JoinSets();
+}
+
+void ABaseWaypoint::LeaveAndJoinSets(const TArray<FString>& toLeave, const TArray<FString>& toJoin) {
+	const TArray<FString> leave{ CleanSetNames(toLeave) };	// Clean group name e.g. " grp1 " leaves grp1
+	TArray<FString> sets{ WaypointSets };
+	sets.RemoveAll([&leave](const FString& set) { 	
+		return leave.Contains(set); 
+	});
+	sets.Append(toJoin);
+	SetWaypointSets(sets);	// Drops sets it was already in from toJoin, so none is in the list twice
+}
+
+TArray<FString> ABaseWaypoint::CleanSetNames(const TArray<FString>& sets) {
+	TArray<FString> cleaned;
+	for (const FString& set : sets) {
+		FString name{ set.TrimStartAndEnd() };
+		if (!name.IsEmpty()) {
+			cleaned.AddUnique(MoveTemp(name));
+		}
+	}
+	return cleaned;
+}
+
+TArray<FString> ABaseWaypoint::FindSharedSets(TConstArrayView<ABaseWaypoint*> waypoints)
+{
+	if (waypoints.IsEmpty()) return {};
+	TArray<FString> shared{ waypoints[0]->WaypointSets };
+	for (const ABaseWaypoint* waypoint : waypoints) {
+		shared.RemoveAll([waypoint](const FString& set) { return !waypoint->WaypointSets.Contains(set); });	// Keep only sets this one is in too
+	}
+	return shared;
+}
+
+void ABaseWaypoint::SetSharedSets(TConstArrayView<ABaseWaypoint*> waypoints, const TArray<FString>& sets)
+{
+	const TArray<FString> cleaned{ CleanSetNames(sets) };
+	// Shared sets no longer in the list: every waypoint leaves them
+	const TArray<FString> removed{ FindSharedSets(waypoints).FilterByPredicate([&cleaned](const FString& set) { return !cleaned.Contains(set); }) };
+	for (ABaseWaypoint* waypoint : waypoints) {
+		waypoint->LeaveAndJoinSets(removed, cleaned);
+	}
+}
+
+void ABaseWaypoint::JoinSets() {
+	if (!IsWaypointRegistered()) return;	// Not on the subsystem's list yet: BeginPlay joins them
+	UWaypointHandlerSubsystem* waypoints{ GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>() };	//Get the waypoint subsystem that holds all waypoints names and groups
+	if (!waypoints) return;	// No subsystem, return
+	for (const FString& set : WaypointSets) {	//loop through the list of group names
+		// Add this waypoint to each of its groups.
+		waypoints->AddWaypointToSet(GetRegisteredClass(), set, registeredName);	//GetRegisteredClass: Get type of this waypoint, set: name of the group, registeredName: name of this waypoint
+	}
+}
+
+void ABaseWaypoint::LeaveSets() {
+	if (!IsWaypointRegistered()) return;	// Not on the subsystem's list: it isn't in any set there
+	UWaypointHandlerSubsystem* waypoints{ GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>() };
+	if (!waypoints) return;	// No subsystem, return
+	for (const FString& set : WaypointSets) {
+		// Remove this waypoint from each of its groups
+		waypoints->RemoveWaypointFromSet(GetRegisteredClass(), set, registeredName);	//GetRegisteredClass: Get type of this waypoint, set: name of the group, registeredName: name of this waypoint
 	}
 }

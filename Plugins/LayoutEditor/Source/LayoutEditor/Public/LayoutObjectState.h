@@ -1,0 +1,36 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "SpawnerWaypoint.h"
+
+// A "photo" of one layout object: its transform and the settings the editor can change.
+// Used by undo / redo (ULayoutUndoRedoSystem) and copy / paste (ULayoutClipboard).
+// Every setting the panel can edit must be here (and in save/load), or undo and copy will miss it
+struct LAYOUTEDITOR_API FLayoutObjectState {
+	FTransform Transform;
+	FString WaypointName;	//Waypoints and spawners: the name steps find them by
+	TArray<FString> WaypointSets;	//Waypoints and spawners: the sets SET steps pick from
+	FVector2D PlaneSize = FVector2D::ZeroVector;	//Throughput gates
+
+	// Spawners
+	int32 BatchCount = 0;
+	float SpawnDelay = 0.f;
+	float SpawnLength = 0.f;
+	float SpawnWidth = 0.f;
+	FSoftObjectPath Personality;	//By path: the profile may be unloaded while no spawner uses it
+	TArray<FControllerEntry> Steps;
+
+	// Read the object into this photo. Returns true if anything changed
+	bool Refresh(const AActor& Actor);
+
+	// Put this photo back onto the object (not the name: only a new object can take it)
+	void ApplyTo(AActor& Actor) const;
+
+	// Before a new object starts (undoing a delete, or a paste): give it the saved name, sets and spawner settings
+	void ApplyBeforeBeginPlay(AActor& Actor) const;
+
+	void ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const;
+
+	// Same photo (tiny rounding differences ignored)
+	bool operator==(const FLayoutObjectState& Other) const;
+};

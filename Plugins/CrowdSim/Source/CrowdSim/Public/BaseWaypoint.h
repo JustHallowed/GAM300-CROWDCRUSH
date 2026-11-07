@@ -25,6 +25,28 @@ public:
 	//The name it is registered under, from BeginPlay on (empty before).
 	const FString& GetWaypointName() const { return registeredName; }
 
+	//True while it is on UWaypointHandlerSubsystem's list, from BeginPlay to EndPlay: only then can steps find it and sets hold it
+	bool IsWaypointRegistered() const { return !registeredName.IsEmpty(); }
+
+	//Sets it is in (e.g. "Gantry"): a spawner step in SET mode sends each agent to a random waypoint of the set.
+	UPROPERTY(EditAnywhere, Category = "Waypoint")
+	TArray<FString> WaypointSets;
+
+	//Leaves the sets it's in and joins these (names trimmed, empty and repeated ones dropped). Before BeginPlay it only sets WaypointSets
+	void SetWaypointSets(const TArray<FString>& sets);
+
+	//Leaves the sets in toLeave and joins the ones in toJoin, keeping all its other sets (editing the sets several points share)
+	void LeaveAndJoinSets(const TArray<FString>& toLeave, const TArray<FString>& toJoin);
+
+	//Trimmed, without empty or repeated names
+	static TArray<FString> CleanSetNames(const TArray<FString>& sets);
+
+	//The sets every one of the waypoints is in, in the first one's order (empty if there are no waypoints)
+	static TArray<FString> FindSharedSets(TConstArrayView<ABaseWaypoint*> waypoints);
+
+	//Change the groups these waypoints all share to this list. Each waypoint keeps its other groups
+	static void SetSharedSets(TConstArrayView<ABaseWaypoint*> waypoints, const TArray<FString>& sets);
+
 	//The class is register under UWaypointHandlerSubsystem. A Blueprint child (e.g. waypointbp) registers under its parent class, so it's found with the other waypoints
 	UClass* GetRegisteredClass() const;
 
@@ -89,6 +111,10 @@ private:
 	//Agents walk to it (and spawners start them on it): a Blueprint mesh on it (e.g. spawnerwaypointbp's Cube) must not cut a hole in the navmesh there.
 	//Called from OnConstruction and BeginPlay: a packaged game doesn't rerun construction for actors placed in a level
 	void StopMeshesAffectingNavigation();
+
+	//Joins / leaves every set in WaypointSets under its registered name
+	void JoinSets();
+	void LeaveSets();
 
 	//Kept apart from WaypointName so EndPlay deregisters the name it registered, even if WaypointName was edited since
 	FString registeredName;

@@ -327,3 +327,14 @@ void ADensityHeatmap::SetArea(const FVector& Center, const FVector& HalfSize) {
 		UploadTexture();
 	}
 }
+
+void ADensityHeatmap::ResetDensity() {
+	ResetCumulative();
+	for (float& Density : LiveDensity) {
+		Density = 0.f;
+	}
+	PeakDensity = 0.f;
+	//UploadTexture is called so the heatmap texture is is updated immeidiately to reflect the reset densities
+	//if not called the upload texture will take like a split second to update the heatmap texture on its own
+	UploadTexture();
+}

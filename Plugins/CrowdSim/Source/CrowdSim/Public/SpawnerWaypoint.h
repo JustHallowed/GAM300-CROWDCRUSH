@@ -74,6 +74,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
 	float spawnDelayVariance = 0.f;
 
+	// Paused: no new batches (agents already out keep walking). Its timer stops too, so it carries on where it was
+	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
+	bool bSpawningPaused = false;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "SpawnerConfig")
 	float spawnWidth = 1.f;
 
@@ -95,6 +99,9 @@ public:
 
 	/** Its agents still in the world (ones that reached an End step are gone). */
 	int32 GetAgentCount() const;
+
+	/** Removes its agents and starts its timer again, as for a newly placed spawner (UCrowdSimulationSubsystem::Restart). Its settings, steps and bSpawningPaused stay. */
+	void RestartSpawning();
 
 	/** Redraws the spawn area now (spawnerwaypointbp's UpdatePlaneScale, found by name). Call after changing spawnWidth/spawnLength: the Blueprint's Tick, which normally does it, doesn't run while paused. */
 	void UpdateSpawnAreaDisplay();

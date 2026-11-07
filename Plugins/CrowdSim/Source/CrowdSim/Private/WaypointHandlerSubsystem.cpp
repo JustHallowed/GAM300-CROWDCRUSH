@@ -211,6 +211,18 @@ int32 UWaypointHandlerSubsystem::GetNumAgentsOf(const AActor* waypoint) const {
 	return agents ? agents->Num() : 0;
 }
 
+//Renive deleted agents from eveery waypoint's agent list
+void UWaypointHandlerSubsystem::ForgetDestroyedAgents() {
+	//Mass know which agents still exist
+	const UMassEntitySubsystem* entitySubsystem{ GetWorld()->GetSubsystem<UMassEntitySubsystem>() };
+	if (!entitySubsystem) return;
+
+	const FMassEntityManager& entityManager{ entitySubsystem->GetEntityManager() };
+	for (TPair<AActor*, TArray<FMassEntityHandle>>& waypointAgents : agentStore) {	//For each waypoint, remove all agents that are no longer exist (destroyed)
+		waypointAgents.Value.RemoveAll([&entityManager](FMassEntityHandle handle) { return !entityManager.IsEntityValid(handle); });
+	}
+}
+
 AActor* UWaypointHandlerSubsystem::ChooseRandomWaypoint(const FControllerEntry& controllerEntry) const {
 	if (controllerEntry.Mode == EControllerNameMode::SET) {
 		const TArray<AActor*>* waypointSet{ GetWaypointsOfSet(controllerEntry.ActorClass, controllerEntry.Name) };

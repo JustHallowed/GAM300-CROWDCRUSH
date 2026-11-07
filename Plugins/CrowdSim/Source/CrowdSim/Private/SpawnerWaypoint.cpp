@@ -84,6 +84,9 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
+	// Paused by the user: no spawning, and the timer waits too
+	if (bSpawningPaused)  return; 
+
 	const UMassEntitySubsystem* entitySubsystem{ GetWorld()->GetSubsystem<UMassEntitySubsystem>() };
 	const bool bMassProcessing{ entitySubsystem && entitySubsystem->GetEntityManager().IsProcessing() };
 
@@ -120,6 +123,16 @@ int32 ASpawnerWaypoint::GetAgentCount() const
 		count += entityManager.IsEntityValid(handle);
 	}
 	return count;
+}
+
+void ASpawnerWaypoint::RestartSpawning()
+{
+	DestroyAgents();
+
+	// As for a newly placed spawner: wait for spawndelay before spawning new agents
+	internalTimer = 0.f;
+	currentSpawnDelay = FMath::Max(spawnDelay, MinSpawnDelay);	//Wait spawnDelay before next spawn, but never below MinSpawnDelay
+	oldSpawnDelay = spawnDelay;
 }
 
 void ASpawnerWaypoint::UpdateSpawnAreaDisplay()
