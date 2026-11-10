@@ -97,6 +97,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Heatmap")
 	void ResetCumulative();
 
+	// Clears the live and the cumulative map at once, e.g. when the simulation restarts with no agents
+	void ResetDensity();
+
 	virtual void OnConstruction(const FTransform& Transform) override;
 
 protected:

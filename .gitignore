@@ -79,3 +79,6 @@ actions-runner/*
 
 # Sample glTF models downloaded for testing runtime model import
 TestModels/
+
+# Packaged game builds (PackageProject.bat)
+Packaged/

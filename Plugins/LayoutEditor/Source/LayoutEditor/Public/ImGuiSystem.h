@@ -8,11 +8,15 @@
 #include "Avoidance/MassAvoidanceFragments.h"
 #include "ImGuiSystem.generated.h"
 
+class ABaseWaypoint;
 class ASpawnerWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
 class ACrowdLaneZone;
+class UCrowdPersonalityProfile;
+class ULayoutClipboard;
 class ULayoutEditorSystem;
+class ULayoutUndoRedoSystem;
 class UMaterialInterface;
 class UModelImportSubsystem;
 class UProjectSystem;
@@ -69,17 +73,48 @@ private:
 	/** "Throughput" section of the Objects panel: count and flow rate of every throughput gate in the layout, and a button to reset them. */
 	void DrawThroughputSection(const ULayoutEditorSystem& Layout);
 
-	/** Bar along the top: logo, File / Create menus, Save, Load, View menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
+	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
 	void DrawTopBar(ULayoutEditorSystem& Layout);
 
 	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Revert to team layout, Back to Menu, Exit. */
 	void DrawFileMenu(ULayoutEditorSystem& Layout);
 
+	/** Edit menu's items: Undo, Redo, Copy and Paste. */
+	void DrawEditMenu();
+
 	/** Create menu's items: every type that can be placed, and Stop placing. */
 	void DrawCreateMenu(ULayoutEditorSystem& Layout);
 
+	/** True while the left mouse button is down (a gizmo drag, a placing click) or a box or slider in a panel is in use. */
+	bool IsUserEditing() const;
+
+	/**
+	 * Undoes (or redoes) the last layout change (ULayoutUndoRedoSystem) and selects the objects it changed, unless there
+	 * are more than MaxSelectedAfterUndo.
+	 */
+	void UndoOrRedo(bool bUndo);
+
+	/** Above this many changed objects (e.g. undoing Delete all), undo selects nothing: a huge selection is slow every frame. */
+	static constexpr int32 MaxSelectedAfterUndo = 50;
+
+	/** Copies the selected objects (ULayoutClipboard). */
+	void CopySelection();
+
+	/** Pastes the copied objects and selects the copies, with the gizmo on the last one. */
+	void PasteCopied();
+
+	/** When Ctrl+C last copied nothing (only level objects selected), and how long the tooltip saying so stays. */
+	double NothingCopiedTime = -1000.0;
+	static constexpr double NothingCopiedSeconds = 2.0;
+
 	/** The game instance's project list (start menu projects), or null. */
 	UProjectSystem* GetProjectSystem() const;
+
+	/** This world's undo / redo, or null. */
+	ULayoutUndoRedoSystem* GetUndoRedoSystem() const;
+
+	/** This world's clipboard, or null. */
+	ULayoutClipboard* GetClipboard() const;
 
 	/** Shows the Save / Load dialog in front. */
 	void OpenSaveLoadWindow();
@@ -187,11 +222,21 @@ private:
 	/** Batch size, spawn delay and the list of steps its agents go through, for the selected spawner in the Place / Edit panel. */
 	void DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner);
 
+	/** "Sets" box of the selected point (waypoint or spawner): the sets it's in, comma-separated, which SET steps pick a random member of.
+	 *  With several points selected it shows and edits the sets they all share, keeping each one's other sets. */
+	void DrawSelectedPointSets(const ABaseWaypoint& Point);
+
 	/** Selects only Actor and moves the transform gizmo onto it (or clears the selection and hides the gizmo when Actor is null). */
 	void SelectWithGizmo(AActor* Actor);
 
 	/** Ctrl+click: adds Actor to the selection, or removes it if it is already selected. The gizmo goes to the last selected object. */
 	void ToggleSelectWithGizmo(AActor* Actor);
+
+	/** Adds Actors to the selection and puts the gizmo on the last selected object, for objects just made or changed in code (paste, undo). */
+	void AddToSelectionWithGizmo(TConstArrayView<AActor*> Actors);
+
+	/** Keeps the gizmo's move and rotate in World or Local space (bLocalGizmoSpace), and scale always Local. */
+	void ApplyGizmoSpace();
 
 	/** Puts the transform gizmo on Actor (or hides it when Actor is null) without changing the selection. */
 	void MoveGizmoTo(AActor* Actor);
@@ -201,8 +246,11 @@ private:
 
 	bool IsSelected(const AActor* Actor) const;
 
-	/** Deletes Actor, first hiding the gizmo if it is attached to it. */
+	/** Deletes Actor (one undo step), first hiding the gizmo if it is attached to it. */
 	void DeleteWithGizmo(ULayoutEditorSystem& Layout, AActor* Actor);
+
+	/** Deletes Actors as one undo step, hiding the gizmo first if it is on one of them. */
+	void DeleteObjectsWithGizmo(ULayoutEditorSystem& Layout, TConstArrayView<AActor*> Actors);
 
 	/** Deletes every selected object (Delete selected button and the Delete key). */
 	void DeleteSelectedWithGizmo(ULayoutEditorSystem& Layout);
@@ -262,6 +310,12 @@ private:
 	/** Type placed by left-clicking in the world, or INDEX_NONE when not placing. */
 	int32 PlacingTypeIndex = INDEX_NONE;
 
+	/** Type of the last object placed, placed again by the 3 key. INDEX_NONE until something is placed or after that type is removed. */
+	int32 LastPlacedTypeIndex = INDEX_NONE;
+
+	/** PlacementSize the last object was placed at, given back by the 3 key. */
+	FVector LastPlacedSize = FVector::OneVector;
+
 	/** Imported model the "Remove model?" popup is asking about, or INDEX_NONE. */
 	int32 RemovingTypeIndex = INDEX_NONE;
 
@@ -274,8 +328,8 @@ private:
 	/** Selected objects in the order they were selected (Ctrl+click selects several). The last one has the gizmo. */
 	TArray<TWeakObjectPtr<AActor>> SelectedActors;
 
-	/** A Ctrl+click in the world changed the selection: put the gizmo back on the last selected object next frame,
-	 *  after BP_CCPawn has moved it to whatever was clicked. */
+	/** A click in the world changed the selection: put the gizmo on the last selected object next frame, after
+	 *  BP_CCPawn has moved it to whatever was clicked. */
 	bool bSyncGizmoToSelection = false;
 
 	/** Object the gizmo is on, and the frame (GFrameCounter) it last changed. A click on the gizmo leaves it unchanged,
@@ -288,6 +342,15 @@ private:
 	FVector GroupPivotLocation = FVector::ZeroVector;
 	FQuat GroupPivotRotation = FQuat::Identity;
 
+	/** Gizmo moves and rotates along the object's own axes (Local) instead of the world's. Key 1 or the top bar button. */
+	bool bLocalGizmoSpace = false;
+
+	/** The gizmo shows its scale handles, which are always Local, so the World / Local button is greyed out. */
+	bool bGizmoScaling = false;
+
+	/** True once the "World / Local doesn't work" warning has been logged, so it's only logged once, not every frame. */
+	bool bWarnedGizmoSpace = false;
+
 	/** Post-process material that outlines whatever is drawn into Custom Depth */
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> SelectionOutlineMaterial;
@@ -298,8 +361,20 @@ private:
 	int32 SelectedConfigIndex{ INDEX_NONE };
 	bool bConfigsLoaded{};
 
+	/** Profiles in a spawner's Personality list, found the first time it opens. Held here so a profile no spawner uses
+	 *  any more stays loaded: its agents still walking only point to it weakly (debug view). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UCrowdPersonalityProfile>> PersonalityProfiles;
+	bool bPersonalityProfilesFound = false;
+
 	/** Actors currently drawn into Custom Depth, i.e. currently outlined */
 	TArray<TWeakObjectPtr<AActor>> OutlinedActors;
+
+	/** Text of the selected point's Sets box (UTF-8). Filled from the point while it isn't being typed in, so a new selection or an undo shows */
+	char PointSetsBuffer[1024] = "";
+
+	/** The Sets box has keyboard focus: PointSetsBuffer keeps the typed text instead of being refilled from the point */
+	bool bTypingPointSets = false;
 
 	/** Layout name typed in the Save / Load box (UTF-8, as ImGui uses) */
 	char LayoutNameBuffer[64] = "layout";

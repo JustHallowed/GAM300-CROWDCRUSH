@@ -138,6 +138,9 @@ public:
 	/** Index into GetObjects() for Actor, or INDEX_NONE if it is not a placed object. */
 	int32 FindObject(const AActor* Actor) const;
 
+	/** Every layout object's type index, in one pass (FindObject for each of many actors would be slow in a big layout). */
+	TMap<const AActor*, int32> MapActorsToTypes() const;
+
 	/** True if Actor is one of the level's own objects (see FLayoutObjectType::bLevelObject). */
 	bool IsLevelObject(const AActor* Actor) const;
 
@@ -152,6 +155,9 @@ public:
 
 	/** Number of objects placed by the user, i.e. not counting level objects. */
 	int32 GetPlacedObjectCount() const;
+
+	/** The objects placed by the user (not level objects): what DeleteAllObjects deletes. */
+	TArray<AActor*> GetPlacedActors() const;
 
 	/** Index into GetObjectTypes() for TypeName (e.g. "Wall"), or INDEX_NONE if there is no such type. */
 	int32 FindObjectType(const FString& TypeName) const;

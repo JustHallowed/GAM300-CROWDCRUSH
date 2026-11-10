@@ -29,8 +29,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "10"))
 	float MinAltitudeM = 150.f;
 
+	// High enough to see all of a city-sized map (the map loads overview tiles of main roads above 3 km)
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "10"))
-	float MaxAltitudeM = 3000.f;
+	float MaxAltitudeM = 15000.f;
 
 	// Degrees below the horizon
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "10", ClampMax = "90"))
@@ -43,8 +44,9 @@ public:
 	// Moves the focus by north/east metres
 	void Pan(double NorthM, double EastM);
 
-	// Multiplies the altitude (below 1 zooms in)
-	void Zoom(float Factor);
+	// Multiplies the altitude (below 1 zooms in), keeping GroundPoint (world space, on the ground) where it is on
+	// screen, so the view zooms towards it
+	void ZoomAt(float Factor, const FVector& GroundPoint);
 
 	FVector GetFocus() const { return Focus; }
 
@@ -86,7 +88,7 @@ protected:
 	virtual void PlayerTick(float DeltaTime) override;
 
 private:
-	void FocusOnFirstStation(AStationBrowserPawn& BrowserPawn);
+	void FocusOnStartStation(AStationBrowserPawn& BrowserPawn);
 	// Lights up the station under the cursor and un-lights the previous one
 	void UpdateHoveredStation();
 

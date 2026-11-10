@@ -28,7 +28,7 @@ struct FLayoutSaveStep {
 
 /**
  * One placed object as stored in a layout file: its type and transform, plus a few per-type settings (a gate's Plane
- * Size, a waypoint's name, a spawner's batch and steps). Other settings of actor classes come back with their class defaults.
+ * Size, a waypoint's name, a spawner's batch, personality and steps). Other settings of actor classes come back with their class defaults.
  */
 USTRUCT()
 struct FLayoutSaveObject {
@@ -56,6 +56,9 @@ struct FLayoutSaveObject {
 	FString WaypointName;	//Waypoints and spawners only: the name spawner steps target it by. Empty gives a new <Class>_<n>
 
 	UPROPERTY()
+	TArray<FString> WaypointSets;	//Waypoints and spawners only: the sets it's in, which SET steps pick a random member of
+
+	UPROPERTY()
 	int32 BatchCount = -1;	//Spawners only: agents per batch. -1 keeps the default
 
 	UPROPERTY()
@@ -63,6 +66,9 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	FVector2D SpawnArea = FVector2D(-1.f, -1.f);	//Spawners only: length and width of the area agents start in, in m. Negative keeps the default
+
+	UPROPERTY()
+	FString Personality;	//Spawners only: its personality profile's asset path, e.g. "/Game/Mass/Config/Personalities/PP_Tourist.PP_Tourist". Empty: none
 
 	UPROPERTY()
 	TArray<FLayoutSaveStep> Steps;	//Spawners only: the steps its agents go through
@@ -110,7 +116,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 10;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file
+	int32 Version = 10;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;

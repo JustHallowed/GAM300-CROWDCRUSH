@@ -8,334 +8,30 @@
 #include "GameFramework/PlayerController.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "HAL/FileManager.h"
 #include "Misc/Paths.h"
+#include "OsmDatabase.h"
+#include "OsmMapLog.h"
+#include "OsmProjection.h"
 #include "ProceduralMeshComponent.h"
 #include "SQLiteDatabase.h"
 #include "SQLitePreparedStatement.h"
 #include "UObject/ConstructorHelpers.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogOsmMap, Log, All);
+DEFINE_LOG_CATEGORY(LogOsmMap);
 
 namespace
 {
-	// Metres per degree, as in the prof's viewer (equirectangular projection around the origin)
-	constexpr double MetresPerDegLat = 110540.0;
-	constexpr double MetresPerDegLonAtEquator = 111320.0;
-
 	// The folder under Content that holds the database (staged as a loose file in the .exe)
 	const TCHAR* DataFolder = TEXT("OsmData");
+
 
 	// BasicShapeMaterial's colour parameter
 	const FName ColorParam(TEXT("Color"));
 
-	// Road surfaces sit above street level, far enough not to flicker against the ground plane (GroundOffsetCm) when
-	// seen from a distance. Each road layer is a little higher than the one below it so crossings don't flicker;
-	// footpaths are drawn on top.
-	constexpr float RoadBaseZ = 10.f;
-	constexpr float RoadLayerStepZ = 1.5f;
-
-	// POI markers: square posts, in cm
-	constexpr float PoiHalfWidth = 40.f;
-	constexpr float PoiHeight = 800.f;
-
-	// Colours are written as sRGB bytes (as in a colour picker); the material's Color parameter is linear
-	FLinearColor Srgb(uint8 R, uint8 G, uint8 B)
+	int32 LayerIndex(EOsmTileLayer Layer)
 	{
-		return FLinearColor::FromSRGBColor(FColor(R, G, B));
+		return static_cast<int32>(Layer);
 	}
-
-	// OSM closes a polygon by repeating its first node; drop the duplicate
-	void DropClosingNode(TArray<FVector>& Points)
-	{
-		if (Points.Num() > 1 && FVector::DistSquared2D(Points[0], Points.Last()) < 1.0)
-		{
-			Points.Pop();
-		}
-	}
-
-	// OSM landuse/leisure/amenity areas (parks, parking, pitches, ...) that are in the buildings table.
-	// They're drawn as thin 2 m slabs instead of buildings.
-	bool IsGroundFeature(const FString& Type)
-	{
-		static const TSet<FString> Types = {
-			TEXT("parking"), TEXT("parking_lot"), TEXT("bicycle_parking"),
-			TEXT("park"), TEXT("garden"), TEXT("grass"), TEXT("meadow"), TEXT("forest"), TEXT("wood"),
-			TEXT("scrub"), TEXT("heath"), TEXT("allotments"), TEXT("orchard"), TEXT("vineyard"),
-			TEXT("pitch"), TEXT("playground"), TEXT("sports_centre"), TEXT("track"),
-			TEXT("farmland"), TEXT("farmyard"), TEXT("farm"), TEXT("greenhouse_horticulture"),
-			TEXT("water"), TEXT("reservoir"), TEXT("basin"), TEXT("beach"), TEXT("sand"),
-			TEXT("cemetery"), TEXT("construction"), TEXT("brownfield"), TEXT("greenfield"), TEXT("quarry"),
-			TEXT("landfill")
-		};
-		return Types.Contains(Type);
-	}
-
-	// Building type -> approximate number of floors. The database has no building:levels column yet.
-	int32 BuildingLevels(const FString& Type)
-	{
-		if (Type == TEXT("apartments"))  return 8;
-		if (Type == TEXT("hospital"))    return 5;
-		if (Type == TEXT("commercial"))  return 4;
-		if (Type == TEXT("retail"))      return 3;
-		if (Type == TEXT("school"))      return 3;
-		if (Type == TEXT("university"))  return 3;
-		if (Type == TEXT("residential")) return 3;
-		if (Type == TEXT("house"))       return 1;
-		if (Type == TEXT("detached"))    return 1;
-		if (Type == TEXT("industrial"))  return 2;
-		if (Type == TEXT("warehouse"))   return 3;
-		if (Type == TEXT("garage"))      return 1;
-		if (Type == TEXT("garages"))     return 1;
-		if (Type == TEXT("shed"))        return 1;
-		return 2;
-	}
-
-	bool IsFootpath(const FString& Type)
-	{
-		return Type == TEXT("footway") || Type == TEXT("path") || Type == TEXT("pedestrian")
-			|| Type == TEXT("cycleway") || Type == TEXT("steps");
-	}
-
-	// Draw order of road types: higher layers are drawn on top where roads cross
-	int32 RoadLayer(const FString& Type)
-	{
-		if (IsFootpath(Type))                                         return 7;
-		if (Type.StartsWith(TEXT("motorway")))                        return 6;
-		if (Type.StartsWith(TEXT("trunk")))                           return 5;
-		if (Type.StartsWith(TEXT("primary")))                         return 4;
-		if (Type.StartsWith(TEXT("secondary")))                       return 3;
-		if (Type.StartsWith(TEXT("tertiary")))                        return 2;
-		if (Type == TEXT("residential") || Type == TEXT("unclassified") ||
-			Type == TEXT("living_street"))                            return 1;
-		return 0;
-	}
-
-	uint32 ColorKey(const FLinearColor& C)
-	{
-		return (uint32(C.R * 255.f) << 16) | (uint32(C.G * 255.f) << 8) | uint32(C.B * 255.f);
-	}
-
-	// 2D ear clipping (the prof's Triangulate2D). Fan triangulation only works for convex polygons, and OSM
-	// footprints are often L-shaped. Outputs indices into Poly; winding is fixed later by AddTriangle.
-	void Triangulate2D(const TArray<FVector>& Poly, TArray<int32>& OutTris)
-	{
-		const int32 N = Poly.Num();
-		if (N < 3) return;
-		if (N == 3) { OutTris.Append({ 0, 1, 2 }); return; }
-
-		// Signed area (positive = counter-clockwise in XY)
-		double Area = 0.0;
-		for (int32 i = 0; i < N; ++i)
-		{
-			const int32 j = (i + 1) % N;
-			Area += Poly[i].X * Poly[j].Y - Poly[j].X * Poly[i].Y;
-		}
-		const bool bCCW = (Area > 0.0);
-
-		TArray<int32> Idx;
-		Idx.Reserve(N);
-		for (int32 i = 0; i < N; ++i) Idx.Add(i);
-
-		auto InTriangle = [](const FVector& A, const FVector& B, const FVector& C, const FVector& P)
-		{
-			const double D1 = (P.X - B.X) * (A.Y - B.Y) - (A.X - B.X) * (P.Y - B.Y);
-			const double D2 = (P.X - C.X) * (B.Y - C.Y) - (B.X - C.X) * (P.Y - C.Y);
-			const double D3 = (P.X - A.X) * (C.Y - A.Y) - (C.X - A.X) * (P.Y - A.Y);
-			return !((D1 < 0 || D2 < 0 || D3 < 0) && (D1 > 0 || D2 > 0 || D3 > 0));
-		};
-
-		auto IsEar = [&](int32 Pi, int32 Ci, int32 Ni)
-		{
-			const FVector& A = Poly[Idx[Pi]];
-			const FVector& B = Poly[Idx[Ci]];
-			const FVector& C = Poly[Idx[Ni]];
-			// Must be a convex corner for the polygon's winding
-			const double Cross = (B.X - A.X) * (C.Y - A.Y) - (B.Y - A.Y) * (C.X - A.X);
-			if (bCCW ? (Cross <= 0.0) : (Cross >= 0.0)) return false;
-			// No other corner may lie inside the ear
-			for (int32 k = 0; k < Idx.Num(); ++k)
-			{
-				if (k == Pi || k == Ci || k == Ni) continue;
-				if (InTriangle(A, B, C, Poly[Idx[k]])) return false;
-			}
-			return true;
-		};
-
-		int32 Remaining = Idx.Num();
-		int32 Curr = 0;
-		int32 Attempts = 0;
-		const int32 MaxAttempts = Remaining * Remaining + 1;
-		while (Remaining > 3 && Attempts <= MaxAttempts)
-		{
-			const int32 Prev = (Curr - 1 + Remaining) % Remaining;
-			const int32 Next = (Curr + 1) % Remaining;
-			if (IsEar(Prev, Curr, Next))
-			{
-				OutTris.Append({ Idx[Prev], Idx[Curr], Idx[Next] });
-				Idx.RemoveAt(Curr);
-				--Remaining;
-				if (Curr >= Remaining) Curr = 0;
-				Attempts = 0;
-			}
-			else
-			{
-				Curr = (Curr + 1) % Remaining;
-				++Attempts;
-			}
-		}
-		if (Remaining == 3)
-		{
-			OutTris.Append({ Idx[0], Idx[1], Idx[2] });
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// FOsmMeshSection
-// ---------------------------------------------------------------------------
-
-void FOsmMeshSection::AddTriangle(const FVector& A, const FVector& B, const FVector& C, const FVector& Normal)
-{
-	// A procedural mesh triangle faces the side where (B - A) x (C - A) points away (same rule as
-	// UKismetProceduralMeshLibrary::GenerateBoxMesh), so swap two corners if it would face the wrong way.
-	const bool bFlip = FVector::DotProduct(FVector::CrossProduct(B - A, C - A), Normal) > 0.0;
-	const int32 Base = Vertices.Num();
-	Vertices.Add(A);
-	Vertices.Add(bFlip ? C : B);
-	Vertices.Add(bFlip ? B : C);
-	Normals.Add(Normal);
-	Normals.Add(Normal);
-	Normals.Add(Normal);
-	Triangles.Append({ Base, Base + 1, Base + 2 });
-}
-
-void FOsmMeshSection::AddQuad(const FVector& A, const FVector& B, const FVector& C, const FVector& D, const FVector& Normal)
-{
-	AddTriangle(A, B, C, Normal);
-	AddTriangle(A, C, D, Normal);
-}
-
-void FOsmMeshSection::AddPrism(const TArray<FVector>& Footprint, double Bottom, double Top)
-{
-	const int32 N = Footprint.Num();
-	if (N < 3) return;
-
-	for (int32 i = 0; i < N; ++i)
-	{
-		const int32 j = (i + 1) % N;
-		const FVector V0(Footprint[i].X, Footprint[i].Y, Bottom);
-		const FVector V1(Footprint[j].X, Footprint[j].Y, Bottom);
-		const FVector V2(Footprint[j].X, Footprint[j].Y, Top);
-		const FVector V3(Footprint[i].X, Footprint[i].Y, Top);
-		const FVector Edge = (V1 - V0).GetSafeNormal();
-		const FVector WallNormal(-Edge.Y, Edge.X, 0.0);
-		// Both sides, so it doesn't matter which way round the footprint is wound
-		AddQuad(V0, V1, V2, V3, WallNormal);
-		AddQuad(V0, V1, V2, V3, -WallNormal);
-	}
-
-	TArray<int32> RoofTris;
-	Triangulate2D(Footprint, RoofTris);
-	for (int32 t = 0; t + 2 < RoofTris.Num(); t += 3)
-	{
-		AddTriangle(
-			FVector(Footprint[RoofTris[t]].X, Footprint[RoofTris[t]].Y, Top),
-			FVector(Footprint[RoofTris[t + 1]].X, Footprint[RoofTris[t + 1]].Y, Top),
-			FVector(Footprint[RoofTris[t + 2]].X, Footprint[RoofTris[t + 2]].Y, Top),
-			FVector::UpVector);
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Type -> colour, width, height
-// ---------------------------------------------------------------------------
-
-FLinearColor AOsmMapActor::RoadTypeColor(const FString& Type)
-{
-	if (Type == TEXT("motorway"))      return Srgb(255,  61,  61);
-	if (Type == TEXT("trunk"))         return Srgb(255, 140,  51);
-	if (Type == TEXT("primary"))       return Srgb(255, 219,   0);
-	if (Type == TEXT("secondary"))     return Srgb(199, 199,   0);
-	if (Type == TEXT("tertiary"))      return Srgb(179, 179, 179);
-	if (Type == TEXT("residential"))   return Srgb(161, 161, 161);
-	if (Type == TEXT("service"))       return Srgb(120, 120, 120);
-	if (Type == TEXT("footway"))       return Srgb( 79, 199,  79);
-	if (Type == TEXT("path"))          return Srgb( 79, 199,  79);
-	if (Type == TEXT("cycleway"))      return Srgb( 61, 140, 219);
-	if (Type == TEXT("living_street")) return Srgb(140, 181, 140);
-	if (Type == TEXT("steps"))         return Srgb(161, 120,  79);
-	return                                    Srgb( 99,  99,  99);
-}
-
-float AOsmMapActor::RoadWidthCm(const FString& Type)
-{
-	if (IsFootpath(Type))                           return 200.f;
-	if (Type.StartsWith(TEXT("motorway")))          return 1200.f;
-	if (Type.StartsWith(TEXT("trunk")))             return 1000.f;
-	if (Type.StartsWith(TEXT("primary")))           return 900.f;
-	if (Type.StartsWith(TEXT("secondary")))         return 800.f;
-	if (Type.StartsWith(TEXT("tertiary")))          return 700.f;
-	if (Type == TEXT("residential"))                return 600.f;
-	if (Type == TEXT("living_street"))              return 500.f;
-	if (Type == TEXT("unclassified"))               return 500.f;
-	if (Type == TEXT("track"))                      return 300.f;
-	return 400.f;
-}
-
-FLinearColor AOsmMapActor::BuildingColor(const FString& Type)
-{
-	// Buildings
-	if (Type == TEXT("apartments"))  return Srgb(180, 120, 200);
-	if (Type == TEXT("hospital"))    return Srgb(255, 100, 100);
-	// Warm colours instead of the prof's blues: blue is kept for clickable stations (AStationMarker)
-	if (Type == TEXT("commercial"))  return Srgb(225, 190, 150);
-	if (Type == TEXT("retail"))      return Srgb(240, 170, 120);
-	if (Type == TEXT("school"))      return Srgb(255, 200,  80);
-	if (Type == TEXT("university"))  return Srgb(255, 220, 100);
-	if (Type == TEXT("residential")) return Srgb(200, 200, 200);
-	if (Type == TEXT("house"))       return Srgb(210, 210, 210);
-	if (Type == TEXT("detached"))    return Srgb(220, 220, 220);
-	if (Type == TEXT("industrial"))  return Srgb(160, 140, 120);
-	if (Type == TEXT("garage"))      return Srgb(170, 170, 165);
-	if (Type == TEXT("garages"))     return Srgb(170, 170, 165);
-	if (Type == TEXT("shed"))        return Srgb(180, 155, 120);
-	if (Type == TEXT("warehouse"))   return Srgb(150, 135, 115);
-
-	// Ground features
-	if (Type == TEXT("parking") || Type == TEXT("parking_lot") || Type == TEXT("bicycle_parking"))
-		return Srgb(120, 120, 135);
-	if (Type == TEXT("park") || Type == TEXT("garden") || Type == TEXT("grass") || Type == TEXT("meadow"))
-		return Srgb(120, 200, 100);
-	if (Type == TEXT("forest") || Type == TEXT("wood") || Type == TEXT("scrub") || Type == TEXT("heath"))
-		return Srgb( 60, 130,  60);
-	if (Type == TEXT("allotments") || Type == TEXT("orchard") || Type == TEXT("vineyard") ||
-		Type == TEXT("farmland") || Type == TEXT("farmyard") || Type == TEXT("farm") ||
-		Type == TEXT("greenhouse_horticulture"))
-		return Srgb(190, 200, 120);
-	if (Type == TEXT("pitch") || Type == TEXT("track"))
-		return Srgb( 80, 170,  80);
-	if (Type == TEXT("playground"))    return Srgb(255, 180,  80);
-	if (Type == TEXT("sports_centre")) return Srgb( 80, 200, 160);
-	if (Type == TEXT("water") || Type == TEXT("reservoir") || Type == TEXT("basin"))
-		return Srgb( 80, 150, 220);
-	if (Type == TEXT("beach") || Type == TEXT("sand"))
-		return Srgb(225, 205, 145);
-	if (Type == TEXT("cemetery"))      return Srgb(160, 175, 145);
-	if (Type == TEXT("construction") || Type == TEXT("brownfield") || Type == TEXT("landfill"))
-		return Srgb(200, 140,  60);
-	if (Type == TEXT("greenfield"))    return Srgb(170, 210, 140);
-	if (Type == TEXT("quarry"))        return Srgb(180, 160, 140);
-
-	return Srgb(180, 180, 180);
-}
-
-// Height = 6 m for the first floor + 3 m per extra floor. Ground features are 2 m slabs.
-float AOsmMapActor::BuildingHeightCm(const FString& Type)
-{
-	if (IsGroundFeature(Type)) return 200.f;
-
-	return 600.f + FMath::Max(BuildingLevels(Type) - 1, 0) * 300.f;
 }
 
 // Higher camera = more zoomed out = lower level
@@ -345,17 +41,6 @@ int32 AOsmMapActor::LodLevel(float AltM) const
 	if (AltM > Lod1AltM) return 1;
 	if (AltM > Lod2AltM) return 2;
 	return 3;
-}
-
-bool AOsmMapActor::IsTypeVisible(const FString& Type, float AltM) const
-{
-	const int32 Lod = LodLevel(AltM);
-	if (Lod >= 3) return true;
-	if (Type == TEXT("motorway") || Type == TEXT("trunk")) return true;
-	if (Lod >= 1 && (Type == TEXT("primary") || Type == TEXT("secondary"))) return true;
-	if (Lod >= 2 && (Type == TEXT("tertiary") || Type == TEXT("residential") ||
-		Type == TEXT("unclassified") || Type == TEXT("living_street"))) return true;
-	return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -370,23 +55,13 @@ AOsmMapActor::AOsmMapActor()
 
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 
-	auto MakeMesh = [this](const TCHAR* Name)
-	{
-		UProceduralMeshComponent* Mesh = CreateDefaultSubobject<UProceduralMeshComponent>(Name);
-		Mesh->SetupAttachment(RootComponent);
-		// Scenery only: nothing collides with the map and it never changes the navmesh
-		Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		Mesh->SetCanEverAffectNavigation(false);
-		Mesh->bUseAsyncCooking = true;
-		return Mesh;
-	};
-	GroundMesh = MakeMesh(TEXT("GroundMesh"));
-	RoadMesh = MakeMesh(TEXT("RoadMesh"));
-	BuildingMesh = MakeMesh(TEXT("BuildingMesh"));
-	PoiMesh = MakeMesh(TEXT("PoiMesh"));
+	GroundMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("GroundMesh"));
+	GroundMesh->SetupAttachment(RootComponent);
+	// Scenery only: nothing collides with the map and it never changes the navmesh
+	GroundMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	GroundMesh->SetCanEverAffectNavigation(false);
 	// Flat surfaces don't need shadows
 	GroundMesh->SetCastShadow(false);
-	RoadMesh->SetCastShadow(false);
 
 	// Hard reference, so it's cooked into the .exe. It has a "Color" parameter.
 	static ConstructorHelpers::FObjectFinder<UMaterial> MaterialFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial"));
@@ -398,7 +73,12 @@ AOsmMapActor::AOsmMapActor()
 
 FString AOsmMapActor::GetDatabaseFullPath() const
 {
-	FString Path = DatabaseFile;
+	return ResolveDatabasePath(DatabaseFile);
+}
+
+FString AOsmMapActor::ResolveDatabasePath(const FString& File)
+{
+	FString Path = File;
 	if (FPaths::IsRelative(Path))
 	{
 		Path = FPaths::ProjectContentDir() / DataFolder / Path;
@@ -406,48 +86,141 @@ FString AOsmMapActor::GetDatabaseFullPath() const
 	return FPaths::ConvertRelativePathToFull(Path);
 }
 
-bool AOsmMapActor::OpenDatabase(FSQLiteDatabase& Db) const
+FString AOsmMapActor::ResolveOpenablePath() const
 {
-	const FString Path = GetDatabaseFullPath();
-	if (Db.Open(*Path, ESQLiteDatabaseOpenMode::ReadOnly)) return true;
+	return OsmDatabase::OpenableFile(GetDatabaseFullPath(), FPaths::ProjectSavedDir() / DataFolder);
+}
 
-	// SQLite's Unreal file layer opens a file with write access unless the file itself is marked read-only, so a
-	// read-only open fails in a folder the user can't write to (e.g. Program Files). Use a copy under Saved then,
-	// refreshed when the original is newer.
-	if (!FPaths::FileExists(Path)) return false;
-	IFileManager& Files = IFileManager::Get();
-	const FString Copy = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / DataFolder / FPaths::GetCleanFilename(Path));
-	if (!FPaths::FileExists(Copy) || Files.GetTimeStamp(*Copy) < Files.GetTimeStamp(*Path) || Files.FileSize(*Copy) != Files.FileSize(*Path))
+FString AOsmMapActor::GetOpenablePath() const
+{
+	return OpenablePath.IsEmpty() ? ResolveOpenablePath() : OpenablePath;
+}
+
+TArray<AOsmMapActor::FMapRegion> AOsmMapActor::ReadRegions(const FString& IndexPath, bool& bOutSplit) const
+{
+	TArray<FMapRegion> Found;
+	bOutSplit = false;
+	OsmDatabase::WithDatabase(IndexPath, [&Found, &bOutSplit](FSQLiteDatabase& Db)
 	{
-		if (Files.Copy(*Copy, *Path) != COPY_OK) return false;
+		if (!OsmDatabase::HasTable(Db, TEXT("regions"))) return;
+		bOutSplit = true;
+		FSQLitePreparedStatement St(Db, TEXT("SELECT file, min_lat, max_lat, min_lon, max_lon FROM regions ORDER BY region_id"));
+		while (St.Step() == ESQLitePreparedStatementStepResult::Row)
+		{
+			FMapRegion& Region = Found.AddDefaulted_GetRef();
+			St.GetColumnValueByIndex(0, Region.Path);
+			St.GetColumnValueByIndex(1, Region.MinLat);
+			St.GetColumnValueByIndex(2, Region.MaxLat);
+			St.GetColumnValueByIndex(3, Region.MinLon);
+			St.GetColumnValueByIndex(4, Region.MaxLon);
+		}
+	});
+	if (!bOutSplit)
+	{
+		// One file with everything
+		return { FMapRegion{ IndexPath, -90.0, 90.0, -180.0, 180.0 } };
 	}
-	return Db.Open(*Copy, ESQLiteDatabaseOpenMode::ReadOnly);
+
+	// Region files are named relative to the index (the original, not a copy under Saved)
+	const FString Folder = FPaths::GetPath(GetDatabaseFullPath());
+	for (int32 Index = Found.Num() - 1; Index >= 0; --Index)
+	{
+		const FString File = Folder / Found[Index].Path;
+		Found[Index].Path = OsmDatabase::OpenableFile(File, FPaths::ProjectSavedDir() / DataFolder);
+		if (Found[Index].Path.IsEmpty())
+		{
+			UE_LOG(LogOsmMap, Error, TEXT("OsmMapActor: region file %s of %s can't be opened; that part of the map is empty"), *File, *IndexPath);
+			Found.RemoveAt(Index);
+		}
+	}
+	return Found;
+}
+
+TArray<AOsmMapActor::FMapRegion> AOsmMapActor::GetRegions() const
+{
+	if (bRefInitialised) return Regions;
+	bool bSplit = false;
+	return ReadRegions(GetOpenablePath(), bSplit);
 }
 
 FVector AOsmMapActor::GeoToLocal(double Lat, double Lon) const
 {
-	// +X = north, +Y = east, in cm
-	const double MetresPerDegLon = MetresPerDegLonAtEquator * FMath::Cos(FMath::DegreesToRadians(OriginLat));
-	return FVector((Lat - OriginLat) * MetresPerDegLat * 100.0, (Lon - OriginLon) * MetresPerDegLon * 100.0, 0.0);
+	return OsmProjection::GeoToLocal(Lat, Lon, OriginLat, OriginLon);
 }
 
 void AOsmMapActor::LocalToGeo(const FVector& Local, double& OutLat, double& OutLon) const
 {
-	const double MetresPerDegLon = MetresPerDegLonAtEquator * FMath::Cos(FMath::DegreesToRadians(OriginLat));
-	OutLat = OriginLat + Local.X / (MetresPerDegLat * 100.0);
-	OutLon = OriginLon + Local.Y / (MetresPerDegLon * 100.0);
+	OsmProjection::LocalToGeo(Local, OriginLat, OriginLon, OutLat, OutLon);
 }
 
 bool AOsmMapActor::GetBuildingFootprint(int64 BuildingId, TArray<FVector>& OutWorldPoints) const
 {
 	OutWorldPoints.Reset();
-
-	FSQLiteDatabase Db;
-	if (!OpenDatabase(Db)) return false;
+	// The index first: a split map's index has the stations' buildings, which is what markers ask for. Then the regions:
+	// a building is in one, which isn't known from its id, so each is asked until it's found.
+	const FString IndexPath = GetOpenablePath();
+	TArray<FString> Paths = { IndexPath };
+	auto AddRegions = [this, &Paths, &IndexPath]()
 	{
+		for (const FMapRegion& Region : GetRegions())
+		{
+			if (Region.Path != IndexPath) Paths.Add(Region.Path);
+		}
+	};
+	for (int32 PathIndex = 0; PathIndex < Paths.Num(); ++PathIndex)
+	{
+		OsmDatabase::WithDatabase(Paths[PathIndex], [&](FSQLiteDatabase& Db)
+		{
+			FSQLitePreparedStatement St(Db, TEXT("SELECT lat, lon FROM building_nodes WHERE building_id = ? ORDER BY sequence"));
+			St.SetBindingValueByIndex(1, BuildingId);
+			while (St.Step() == ESQLitePreparedStatementStepResult::Row)
+			{
+				double Lat = 0.0, Lon = 0.0;
+				St.GetColumnValueByIndex(0, Lat);
+				St.GetColumnValueByIndex(1, Lon);
+				OutWorldPoints.Add(GetActorTransform().TransformPosition(GeoToLocal(Lat, Lon)));
+			}
+		});
+		if (OutWorldPoints.Num() > 0) break;
+		if (PathIndex == 0) AddRegions();
+	}
+	OsmTiles::DropClosingNode(OutWorldPoints);
+	return OutWorldPoints.Num() >= 3;
+}
+
+bool AOsmMapActor::GetStations(TArray<FOsmStation>& OutStations) const
+{
+	OutStations.Reset();
+	return OsmDatabase::WithDatabase(GetOpenablePath(), [&](FSQLiteDatabase& Db)
+	{
+		if (!OsmDatabase::HasTable(Db, TEXT("stations"))) return;
 		FSQLitePreparedStatement St(Db,
-			TEXT("SELECT lat, lon FROM building_nodes WHERE building_id = ? ORDER BY sequence"));
-		St.SetBindingValueByIndex(1, BuildingId);
+			TEXT("SELECT station_id, osm_type, osm_id, name, ref, lat, lon, building_id FROM stations ORDER BY station_id"));
+		while (St.Step() == ESQLitePreparedStatementStepResult::Row)
+		{
+			FOsmStation& Station = OutStations.AddDefaulted_GetRef();
+			double Lat = 0.0, Lon = 0.0;
+			St.GetColumnValueByIndex(0, Station.Id);
+			St.GetColumnValueByIndex(1, Station.OsmType);
+			St.GetColumnValueByIndex(2, Station.OsmId);
+			St.GetColumnValueByIndex(3, Station.Name);
+			St.GetColumnValueByIndex(4, Station.Ref);
+			St.GetColumnValueByIndex(5, Lat);
+			St.GetColumnValueByIndex(6, Lon);
+			St.GetColumnValueByIndex(7, Station.BuildingId);
+			Station.Location = GetActorTransform().TransformPosition(GeoToLocal(Lat, Lon));
+		}
+	});
+}
+
+bool AOsmMapActor::GetStationOutline(int64 StationId, TArray<FVector>& OutWorldPoints) const
+{
+	OutWorldPoints.Reset();
+	OsmDatabase::WithDatabase(GetOpenablePath(), [&](FSQLiteDatabase& Db)
+	{
+		if (!OsmDatabase::HasTable(Db, TEXT("station_nodes"))) return;
+		FSQLitePreparedStatement St(Db, TEXT("SELECT lat, lon FROM station_nodes WHERE station_id = ? ORDER BY sequence"));
+		St.SetBindingValueByIndex(1, StationId);
 		while (St.Step() == ESQLitePreparedStatementStepResult::Row)
 		{
 			double Lat = 0.0, Lon = 0.0;
@@ -455,10 +228,7 @@ bool AOsmMapActor::GetBuildingFootprint(int64 BuildingId, TArray<FVector>& OutWo
 			St.GetColumnValueByIndex(1, Lon);
 			OutWorldPoints.Add(GetActorTransform().TransformPosition(GeoToLocal(Lat, Lon)));
 		}
-	}
-	Db.Close();
-
-	DropClosingNode(OutWorldPoints);
+	});
 	return OutWorldPoints.Num() >= 3;
 }
 
@@ -468,18 +238,9 @@ bool AOsmMapActor::GetDataBounds(FBox& OutLocalBounds) const
 	return DataBounds.IsValid != 0;
 }
 
-bool AOsmMapActor::InitOrigin()
+bool AOsmMapActor::ReadNodeBounds()
 {
-	const FString Path = GetDatabaseFullPath();
-	FSQLiteDatabase Db;
-	if (!OpenDatabase(Db))
-	{
-		UE_LOG(LogOsmMap, Error, TEXT("OsmMapActor: cannot open %s"), *Path);
-		bInitFailed = true;
-		return false;
-	}
-	// Area covered by the data, for the ground. Road nodes reach furthest; buildings and POIs lie inside them.
-	DataBounds.Init();
+	return OsmDatabase::WithDatabase(OpenablePath, [this](FSQLiteDatabase& Db)
 	{
 		FSQLitePreparedStatement St(Db,
 			TEXT("SELECT COUNT(*), MIN(min_lat), MAX(max_lat), MIN(min_lon), MAX(max_lon) FROM nodes_rtree"));
@@ -495,37 +256,77 @@ bool AOsmMapActor::InitOrigin()
 			DataBounds += GeoToLocal(MinLat, MinLon);
 			DataBounds += GeoToLocal(MaxLat, MaxLon);
 		}
+	});
+}
+
+TArray<FString> AOsmMapActor::RegionFilesOverlapping(double MinLat, double MaxLat, double MinLon, double MaxLon) const
+{
+	TArray<FString> Paths;
+	for (const FMapRegion& Region : Regions)
+	{
+		if (Region.MaxLat >= MinLat && Region.MinLat <= MaxLat && Region.MaxLon >= MinLon && Region.MinLon <= MaxLon)
+		{
+			Paths.Add(Region.Path);
+		}
 	}
-	Db.Close();
+	return Paths;
+}
+
+bool AOsmMapActor::InitOrigin()
+{
+	OpenablePath = ResolveOpenablePath();
+	bool bSplit = false;
+	Regions = OpenablePath.IsEmpty() ? TArray<FMapRegion>() : ReadRegions(OpenablePath, bSplit);
+
+	// Area covered by the data, for the ground and the tiles: the regions of a split map, or else the road nodes, which
+	// reach furthest (buildings and POIs lie inside them)
+	DataBounds.Init();
+	if (bSplit)
+	{
+		for (const FMapRegion& Region : Regions)
+		{
+			DataBounds += GeoToLocal(Region.MinLat, Region.MinLon);
+			DataBounds += GeoToLocal(Region.MaxLat, Region.MaxLon);
+		}
+	}
+	const bool bOpened = !OpenablePath.IsEmpty() && (bSplit || ReadNodeBounds());
+	if (!bOpened)
+	{
+		UE_LOG(LogOsmMap, Error, TEXT("OsmMapActor: cannot open %s"), *GetDatabaseFullPath());
+		bInitFailed = true;
+		return false;
+	}
 
 	bRefInitialised = true;
 	bInitFailed = false;
-	RebuildGroundMesh();
-	UE_LOG(LogOsmMap, Log, TEXT("OsmMapActor: opened %s, origin (%.6f, %.6f)"), *Path, OriginLat, OriginLon);
-	return true;
-}
-
-void AOsmMapActor::RequestFullRefresh()
-{
-	bNeedsRefresh = true;
-	bBldNeedsRefresh = true;
-	bPoiNeedsRefresh = true;
 	TimeSinceLastCheck = CheckIntervalSeconds;
+	TileRetrySeconds = 0.0;
+	bLoggedTileFailure = false;
+	RebuildGroundMesh();
+	UE_LOG(LogOsmMap, Log, TEXT("OsmMapActor: opened %s (%d region%s), origin (%.6f, %.6f)"), *OpenablePath, Regions.Num(),
+		Regions.Num() == 1 ? TEXT("") : TEXT("s"), OriginLat, OriginLon);
+	return true;
 }
 
 void AOsmMapActor::BeginPlay()
 {
 	Super::BeginPlay();
 
+	CancelPendingTiles();
+	UnloadAllTiles();
 	bRefInitialised = false;
-	if (InitOrigin())
-	{
-		RequestFullRefresh();
-	}
+	InitOrigin();
 }
 
-// Editor preview: build the map as soon as the actor is placed or a property changes. Moving the actor doesn't
-// re-query, because the map is built in actor space.
+void AOsmMapActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	CancelPendingTiles();
+	UnloadAllTiles();
+	Super::EndPlay(EndPlayReason);
+}
+
+// Editor preview: build the map as soon as the actor is placed or a property changes; Tick loads the tiles. Moving
+// the actor doesn't reload, because the map is built in actor space.
 void AOsmMapActor::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
@@ -535,17 +336,15 @@ void AOsmMapActor::OnConstruction(const FTransform& Transform)
 	{
 		return;
 	}
-	if (InitOrigin())
-	{
-		RequestFullRefresh();
-		UpdateMap();
-	}
+	InitOrigin();
 }
 
 #if WITH_EDITOR
 void AOsmMapActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	// Rebuild from scratch on any change; Super re-runs the construction script
+	CancelPendingTiles();
+	UnloadAllTiles();
 	bRefInitialised = false;
 	bInitFailed = false;
 	Super::PostEditChangeProperty(PropertyChangedEvent);
@@ -553,272 +352,421 @@ void AOsmMapActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChanged
 #endif
 
 // The map is rebuilt from the database whenever it's needed, so don't save the generated geometry or materials
-// into the level (it would add megabytes to the actor file on every save).
+// into the level (it would add megabytes to the actor file on every save). Tile meshes are transient anyway.
 void AOsmMapActor::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
-	ClearAllMeshes();
+	CancelPendingTiles();
+	UnloadAllTiles();
+	GroundMesh->ClearAllMeshSections();
+	GroundMesh->EmptyOverrideMaterials();
 	bRefInitialised = false;
 	Super::PreSave(ObjectSaveContext);
 }
-
-// ---------------------------------------------------------------------------
-// Tick: three-layer dirty-flag check
-// ---------------------------------------------------------------------------
 
 void AOsmMapActor::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (!bRefInitialised)
+	if (!bRefInitialised && (bInitFailed || !InitOrigin()))
 	{
-		if (bInitFailed || !InitOrigin())
-		{
-			return;
-		}
-		RequestFullRefresh();
+		return;
 	}
+
+	UploadFinishedTiles();
 
 	TimeSinceLastCheck += DeltaTime;
-	if (TimeSinceLastCheck < CheckIntervalSeconds && !bNeedsRefresh) return;
-	TimeSinceLastCheck = 0.f;
+	if (TimeSinceLastCheck >= CheckIntervalSeconds)
+	{
+		TimeSinceLastCheck = 0.f;
+		UpdateTiles();
+	}
+	UpdateTileVisibility();
 
-	UpdateMap();
+	LogStatsIfVerbose(DeltaTime);
 }
 
-void AOsmMapActor::UpdateMap()
+// The frame cost (what stat unit shows) and what the map draws, every 2 s, so it can be measured from the log (e.g. in
+// a packaged build, or by a tool that can't read the screen)
+void AOsmMapActor::LogStatsIfVerbose(float DeltaTime)
 {
-	double VMinLon, VMaxLon, VMinLat, VMaxLat;
-	GetCameraGeoBounds(VMinLon, VMaxLon, VMinLat, VMaxLat);
-	const float CurrentAlt = GetCameraAltitudeM();
-	const double LonSpan = VMaxLon - VMinLon;
-	const double LatSpan = VMaxLat - VMinLat;
+	if (!UE_LOG_ACTIVE(LogOsmMap, Verbose) || !GetWorld() || !GetWorld()->IsGameWorld()) return;
 
-	// Roads
-	const bool bRoadsOutside = bNeedsRefresh ||
-		VMinLon < CacheMinLon || VMaxLon > CacheMaxLon ||
-		VMinLat < CacheMinLat || VMaxLat > CacheMaxLat;
-	const bool bLodChanged = (LodLevel(CurrentAlt) != LodLevel(LastDrawAltitudeM));
-
-	// Buildings
-	const bool bBldVisible = (CurrentAlt <= ShowBuildingsAltM);
-	const bool bBldThresholdCrossed = (bBldVisible != (LastDrawAltitudeM <= ShowBuildingsAltM));
-	const bool bBldOutside = bBldNeedsRefresh ||
-		VMinLon < BldCacheMinLon || VMaxLon > BldCacheMaxLon ||
-		VMinLat < BldCacheMinLat || VMaxLat > BldCacheMaxLat;
-
-	// POIs
-	const bool bPoiVisible = (CurrentAlt <= ShowPoisAltM);
-	const bool bPoiThresholdCrossed = (bPoiVisible != (LastDrawAltitudeM <= ShowPoisAltM));
-	const bool bPoiOutside = bPoiNeedsRefresh ||
-		VMinLon < PoiCacheMinLon || VMaxLon > PoiCacheMaxLon ||
-		VMinLat < PoiCacheMinLat || VMaxLat > PoiCacheMaxLat;
-
-	bool bAnyDirty = false;
-
-	if (bRoadsOutside)
+	StatsFrameMsSum += DeltaTime * 1000.0;
+	++StatsFrames;
+	const double NowSeconds = FPlatformTime::Seconds();
+	if (StatsReportSeconds == 0.0)
 	{
-		CacheMinLon = VMinLon - LonSpan * CacheMargin;
-		CacheMaxLon = VMaxLon + LonSpan * CacheMargin;
-		CacheMinLat = VMinLat - LatSpan * CacheMargin;
-		CacheMaxLat = VMaxLat + LatSpan * CacheMargin;
-		QueryAndStore(CacheMinLon, CacheMaxLon, CacheMinLat, CacheMaxLat);
-		bNeedsRefresh = false;
-		++QueryCount;
-		bAnyDirty = true;
+		StatsReportSeconds = NowSeconds;
 	}
-	else if (bLodChanged)
-	{
-		bAnyDirty = true;
-	}
+	if (NowSeconds - StatsReportSeconds < 2.0) return;
 
-	if (bBldVisible && (bBldOutside || bBldThresholdCrossed))
-	{
-		BldCacheMinLon = VMinLon - LonSpan * CacheMargin;
-		BldCacheMaxLon = VMaxLon + LonSpan * CacheMargin;
-		BldCacheMinLat = VMinLat - LatSpan * CacheMargin;
-		BldCacheMaxLat = VMaxLat + LatSpan * CacheMargin;
-		QueryAndStoreBuildings(BldCacheMinLon, BldCacheMaxLon, BldCacheMinLat, BldCacheMaxLat);
-		bBldNeedsRefresh = false;
-		bAnyDirty = true;
-	}
-	else if (bBldThresholdCrossed && !bBldVisible)
-	{
-		CachedBuildings.Reset();
-		BuildingCount = 0;
-		bAnyDirty = true;
-	}
-
-	if (bPoiVisible && (bPoiOutside || bPoiThresholdCrossed))
-	{
-		PoiCacheMinLon = VMinLon - LonSpan * CacheMargin;
-		PoiCacheMaxLon = VMaxLon + LonSpan * CacheMargin;
-		PoiCacheMinLat = VMinLat - LatSpan * CacheMargin;
-		PoiCacheMaxLat = VMaxLat + LatSpan * CacheMargin;
-		QueryAndStorePOIs(PoiCacheMinLon, PoiCacheMaxLon, PoiCacheMinLat, PoiCacheMaxLat);
-		bPoiNeedsRefresh = false;
-		bAnyDirty = true;
-	}
-	else if (bPoiThresholdCrossed && !bPoiVisible)
-	{
-		CachedPOIs.Reset();
-		PoiCount = 0;
-		bAnyDirty = true;
-	}
-
-	if (bAnyDirty)
-	{
-		const double T0 = FPlatformTime::Seconds();
-		RedrawAll(CurrentAlt);
-		UE_LOG(LogOsmMap, Log, TEXT("OsmMapActor: roads=%d/%d bld=%d poi=%d lod=%d alt=%.0f m (%.1f ms)"),
-			DrawnSegmentCount, TotalSegmentCount, BuildingCount, PoiCount, LodLevel(CurrentAlt),
-			(double)CurrentAlt, (FPlatformTime::Seconds() - T0) * 1000.0);
-		LastDrawAltitudeM = CurrentAlt;
-	}
+	UE_LOG(LogOsmMap, Verbose,
+		TEXT("OsmMapActor stats: frame %.1f ms average over %d frames; %.0f m up, %d tiles, drawing %d road segments, %d buildings, %d POIs"),
+		StatsFrameMsSum / FMath::Max(StatsFrames, 1), StatsFrames, LastAltitudeM, LoadedTileCount, DrawnSegmentCount, DrawnBuildingCount, DrawnPoiCount);
+	StatsReportSeconds = NowSeconds;
+	StatsFrameMsSum = 0.0;
+	StatsFrames = 0;
 }
 
 // ---------------------------------------------------------------------------
-// Camera
+// Tiles: which ones
 // ---------------------------------------------------------------------------
 
-bool AOsmMapActor::GetViewLocation(FVector& OutLocal) const
+bool AOsmMapActor::GetView(FVector& OutCameraLocal, TArray<FVector>& OutCornerDirections) const
 {
+	OutCornerDirections.Reset();
 	const UWorld* World = GetWorld();
 	const APlayerController* PC = (World && World->IsGameWorld()) ? World->GetFirstPlayerController() : nullptr;
 	if (!PC || !PC->PlayerCameraManager)
 	{
 		return false;
 	}
-	OutLocal = GetActorTransform().InverseTransformPosition(PC->PlayerCameraManager->GetCameraLocation());
+	const FTransform& ToWorld = GetActorTransform();
+	OutCameraLocal = ToWorld.InverseTransformPosition(PC->PlayerCameraManager->GetCameraLocation());
+
+	int32 SizeX = 0, SizeY = 0;
+	PC->GetViewportSize(SizeX, SizeY);
+	if (SizeX <= 0 || SizeY <= 0)
+	{
+		return true;
+	}
+	for (const FVector2D Corner : { FVector2D(0, 0), FVector2D(SizeX, 0), FVector2D(SizeX, SizeY), FVector2D(0, SizeY) })
+	{
+		FVector Origin, Direction;
+		if (!PC->DeprojectScreenPositionToWorld(Corner.X, Corner.Y, Origin, Direction))
+		{
+			OutCornerDirections.Reset();
+			return true;
+		}
+		OutCornerDirections.Add(ToWorld.InverseTransformVectorNoScale(Direction));
+	}
 	return true;
 }
 
-float AOsmMapActor::GetCameraAltitudeM() const
+TArray<FVector2D> AOsmMapActor::GroundFootprint(const FVector& Camera, TConstArrayView<FVector> CornerDirections, double MaxDistanceCm)
 {
-	FVector Local;
-	if (GetViewLocation(Local))
+	TArray<FVector2D> Points;
+	Points.Add(FVector2D(Camera.X, Camera.Y));
+	for (const FVector& RawDirection : CornerDirections)
 	{
-		return FMath::Max(Local.Z / 100.f, 0.f);
+		const FVector Direction = RawDirection.GetSafeNormal();
+		// Distance along the ray to the ground (Z = 0), if it goes down to it
+		const double ToGround = Direction.Z < -UE_KINDA_SMALL_NUMBER ? -Camera.Z / Direction.Z : TNumericLimits<double>::Max();
+		const FVector Point = Camera + Direction * FMath::Min(ToGround, MaxDistanceCm);
+		Points.Add(FVector2D(Point.X, Point.Y));
 	}
-	// Editor viewport: full detail
-	return 0.f;
+	return Points;
 }
 
-void AOsmMapActor::GetCameraGeoBounds(double& OutMinLon, double& OutMaxLon, double& OutMinLat, double& OutMaxLat) const
+FIntRect AOsmMapActor::TilesCovering(TConstArrayView<FVector2D> Points, double TileSizeCm, int32 MarginTiles)
 {
-	FVector Centre = FVector::ZeroVector;
-	double HalfExtentM = EditorViewRadiusM;
-	if (GetViewLocation(Centre))
+	if (Points.IsEmpty()) return FIntRect();
+	FBox2D Box(ForceInit);
+	for (const FVector2D& Point : Points) Box += Point;
+	return FIntRect(
+		FMath::FloorToInt32(Box.Min.X / TileSizeCm) - MarginTiles, FMath::FloorToInt32(Box.Min.Y / TileSizeCm) - MarginTiles,
+		FMath::FloorToInt32(Box.Max.X / TileSizeCm) + MarginTiles, FMath::FloorToInt32(Box.Max.Y / TileSizeCm) + MarginTiles);
+}
+
+double AOsmMapActor::TileSizeCm(EOsmTileLayer Layer) const
+{
+	return (Layer == EOsmTileLayer::Detail ? TileSizeM : OverviewTileSizeM) * 100.0;
+}
+
+void AOsmMapActor::UpdateTiles()
+{
+	FVector Camera = FVector::ZeroVector;
+	TArray<FVector> Corners;
+	const bool bHasCamera = GetView(Camera, Corners);
+	LastAltitudeM = bHasCamera ? FMath::Max(Camera.Z / 100.0, 0.0) : 0.f;
+
+	TArray<FVector2D> Footprint;
+	if (Corners.Num() == 4)
 	{
-		HalfExtentM = FMath::Max(Centre.Z / 100.0, (double)MinViewRadiusM);
+		Footprint = GroundFootprint(Camera, Corners, MaxViewDistanceM * 100.0);
+	}
+	else
+	{
+		// No view to read (editor viewport, or no game viewport): a square around the camera (or the actor)
+		const double Half = (bHasCamera ? FMath::Max<double>(LastAltitudeM, MinViewRadiusM) : EditorViewRadiusM) * 100.0;
+		Footprint = { FVector2D(Camera.X - Half, Camera.Y - Half), FVector2D(Camera.X + Half, Camera.Y + Half) };
+	}
+	FVector2D FootprintCentre = FVector2D::ZeroVector;
+	for (const FVector2D& Point : Footprint) FootprintCentre += Point;
+	FootprintCentre /= Footprint.Num();
+
+	// Both layers are loaded near the switch height, so neither pops in empty when it's crossed
+	constexpr float LayerOverlap = 1.25f;
+	auto IsLayerWanted = [this](EOsmTileLayer Layer)
+	{
+		return Layer == EOsmTileLayer::Detail ? LastAltitudeM <= Lod2AltM * LayerOverlap : LastAltitudeM > Lod2AltM / LayerOverlap;
+	};
+
+	struct FCandidate
+	{
+		FTileKey Key;
+		double DistSq;
+	};
+	TArray<FCandidate> ToLoad;
+	for (const EOsmTileLayer Layer : { EOsmTileLayer::Overview, EOsmTileLayer::Detail })
+	{
+		TOptional<FIntRect>& Keep = KeepTiles[LayerIndex(Layer)];
+		if (!IsLayerWanted(Layer) || !DataBounds.IsValid)
+		{
+			Keep.Reset();
+			continue;
+		}
+		const double Size = TileSizeCm(Layer);
+		const FIntRect DataTiles = TilesCovering({ FVector2D(DataBounds.Min), FVector2D(DataBounds.Max) }, Size, 0);
+		FIntRect View = TilesCovering(Footprint, Size, 1);
+		View.Min = View.Min.ComponentMax(DataTiles.Min);
+		View.Max = View.Max.ComponentMin(DataTiles.Max);
+		// Tiles stay loaded one tile beyond the view, so small moves don't unload and reload them
+		Keep = FIntRect(View.Min - FIntPoint(1, 1), View.Max + FIntPoint(1, 1));
+
+		for (int32 X = View.Min.X; X <= View.Max.X; ++X)
+		{
+			for (int32 Y = View.Min.Y; Y <= View.Max.Y; ++Y)
+			{
+				const FTileKey Key{ Layer, FIntPoint(X, Y) };
+				if (Tiles.Contains(Key) || PendingTiles.Contains(Key)) continue;
+				const FVector2D Centre((X + 0.5) * Size, (Y + 0.5) * Size);
+				ToLoad.Add({ Key, FVector2D::DistSquared(Centre, FootprintCentre) });
+			}
+		}
 	}
 
-	double MinLat, MinLon, MaxLat, MaxLon;
-	LocalToGeo(FVector(Centre.X - HalfExtentM * 100.0, Centre.Y - HalfExtentM * 100.0, 0.0), MinLat, MinLon);
-	LocalToGeo(FVector(Centre.X + HalfExtentM * 100.0, Centre.Y + HalfExtentM * 100.0, 0.0), MaxLat, MaxLon);
-	OutMinLon = MinLon;
-	OutMaxLon = MaxLon;
-	OutMinLat = MinLat;
-	OutMaxLat = MaxLat;
+	// Unload what's out of reach, and stop loading it
+	auto IsKept = [this](const FTileKey& Key)
+	{
+		const TOptional<FIntRect>& Keep = KeepTiles[LayerIndex(Key.Layer)];
+		return Keep && Key.Index.X >= Keep->Min.X && Key.Index.X <= Keep->Max.X && Key.Index.Y >= Keep->Min.Y && Key.Index.Y <= Keep->Max.Y;
+	};
+	TArray<FTileKey> ToUnload;
+	for (const TPair<FTileKey, FLoadedTile>& Tile : Tiles)
+	{
+		if (!IsKept(Tile.Key)) ToUnload.Add(Tile.Key);
+	}
+	for (const FTileKey& Key : ToUnload)
+	{
+		UnloadTile(Key);
+	}
+	if (ToUnload.Num() > 0)
+	{
+		CountDrawn();
+	}
+	for (auto It = PendingTiles.CreateIterator(); It; ++It)
+	{
+		if (!IsKept(It.Key()))
+		{
+			It.Value().Cancelled->store(true);
+			It.RemoveCurrent();
+		}
+	}
+
+	// After a failed load, wait a little before trying again
+	if (FPlatformTime::Seconds() < TileRetrySeconds) return;
+
+	// Nearest the middle of the view first. Each load waits for the one before it: they'd only queue on the database
+	// lock otherwise, holding worker threads.
+	ToLoad.Sort([](const FCandidate& A, const FCandidate& B) { return A.DistSq < B.DistSq; });
+	for (const FCandidate& Candidate : ToLoad)
+	{
+		if (PendingTiles.Num() >= MaxTileLoadsInFlight) break;
+		const FOsmTileRequest Request = MakeTileRequest(Candidate.Key);
+		FPendingTile Pending;
+		const TSharedRef<std::atomic<bool>> Cancelled = Pending.Cancelled;
+		auto Load = [Request, Cancelled]() { return OsmTiles::BuildTileData(Request, &Cancelled.Get()); };
+		Pending.Task = LastTileLoad.IsValid()
+			? UE::Tasks::Launch(UE_SOURCE_LOCATION, MoveTemp(Load), UE::Tasks::Prerequisites(LastTileLoad), UE::Tasks::ETaskPriority::BackgroundNormal)
+			: UE::Tasks::Launch(UE_SOURCE_LOCATION, MoveTemp(Load), UE::Tasks::ETaskPriority::BackgroundNormal);
+		LastTileLoad = Pending.Task;
+		PendingTiles.Add(Candidate.Key, MoveTemp(Pending));
+	}
+}
+
+FOsmTileRequest AOsmMapActor::MakeTileRequest(const FTileKey& Key) const
+{
+	const double Size = TileSizeCm(Key.Layer);
+	FOsmTileRequest Request;
+	Request.OriginLat = OriginLat;
+	Request.OriginLon = OriginLon;
+	Request.Layer = Key.Layer;
+	LocalToGeo(FVector(Key.Index.X * Size, Key.Index.Y * Size, 0.0), Request.MinLat, Request.MinLon);
+	LocalToGeo(FVector((Key.Index.X + 1) * Size, (Key.Index.Y + 1) * Size, 0.0), Request.MaxLat, Request.MaxLon);
+	Request.DatabasePaths = RegionFilesOverlapping(Request.MinLat, Request.MaxLat, Request.MinLon, Request.MaxLon);
+	return Request;
+}
+
+void AOsmMapActor::CancelPendingTiles()
+{
+	for (TPair<FTileKey, FPendingTile>& Pending : PendingTiles)
+	{
+		Pending.Value.Cancelled->store(true);
+	}
+	PendingTiles.Empty();
+	// It holds the last tile's geometry until the next load
+	LastTileLoad = {};
 }
 
 // ---------------------------------------------------------------------------
-// Queries
+// Tiles: meshes (game thread)
 // ---------------------------------------------------------------------------
 
-// Roads: nodes CONTAINED in the box (R-tree)
-void AOsmMapActor::QueryAndStore(double MinLon, double MaxLon, double MinLat, double MaxLat)
+void AOsmMapActor::UploadFinishedTiles()
 {
-	CachedRows.Reset();
-
-	FSQLiteDatabase Db;
-	if (!OpenDatabase(Db)) return;
+	int32 Uploaded = 0;
+	for (auto It = PendingTiles.CreateIterator(); It && Uploaded < MaxTileUploadsPerFrame; ++It)
 	{
-		FSQLitePreparedStatement St(Db,
-			TEXT("SELECT r.road_id, r.highway_type, rn.sequence, n.lat, n.lon ")
-			TEXT("FROM nodes_rtree AS idx ")
-			TEXT("JOIN nodes      AS n  ON n.node_id  = idx.node_id ")
-			TEXT("JOIN road_nodes AS rn ON rn.node_id = n.node_id ")
-			TEXT("JOIN roads      AS r  ON r.road_id  = rn.road_id ")
-			TEXT("WHERE idx.min_lon >= ? AND idx.max_lon <= ? ")
-			TEXT("  AND idx.min_lat >= ? AND idx.max_lat <= ? ")
-			TEXT("ORDER BY r.road_id, rn.sequence"));
-		St.SetBindingValueByIndex(1, MinLon);
-		St.SetBindingValueByIndex(2, MaxLon);
-		St.SetBindingValueByIndex(3, MinLat);
-		St.SetBindingValueByIndex(4, MaxLat);
-		while (St.Step() == ESQLitePreparedStatementStepResult::Row)
+		if (!It.Value().Task.IsCompleted()) continue;
+		const TSharedPtr<FOsmTileData> Data = It.Value().Task.GetResult();
+		const FTileKey Key = It.Key();
+		It.RemoveCurrent();
+		if (!Data)
 		{
-			FRoadRow Row;
-			St.GetColumnValueByIndex(0, Row.RoadId);
-			St.GetColumnValueByIndex(1, Row.HighwayType);
-			St.GetColumnValueByIndex(2, Row.Sequence);
-			St.GetColumnValueByIndex(3, Row.Lat);
-			St.GetColumnValueByIndex(4, Row.Lon);
-			CachedRows.Add(MoveTemp(Row));
+			// Only a tile still wanted gets here, so the database didn't open (e.g. another program has it open). The
+			// tile is tried again later.
+			TileRetrySeconds = FPlatformTime::Seconds() + 2.0;
+			if (!bLoggedTileFailure)
+			{
+				UE_LOG(LogOsmMap, Warning, TEXT("OsmMapActor: can't open the map's database (%s, or one of its region files) to load the map; trying again every 2 s"), *OpenablePath);
+				bLoggedTileFailure = true;
+			}
+			continue;
 		}
+		UploadTile(Key, *Data);
+		++Uploaded;
+		// Loading works again, so a later failure is logged again
+		bLoggedTileFailure = false;
 	}
-	Db.Close();
+	if (Uploaded > 0)
+	{
+		LoadedTileCount = Tiles.Num();
+		CountDrawn();
+		UE_LOG(LogOsmMap, Verbose, TEXT("OsmMapActor: %d tiles loaded (%d loading), drawing %d road segments, %d buildings, %d POIs at %.0f m"),
+			LoadedTileCount, PendingTiles.Num(), DrawnSegmentCount, DrawnBuildingCount, DrawnPoiCount, LastAltitudeM);
+	}
 }
 
-// Buildings: bounding boxes OVERLAPPING the box (R-tree)
-void AOsmMapActor::QueryAndStoreBuildings(double MinLon, double MaxLon, double MinLat, double MaxLat)
+UProceduralMeshComponent* AOsmMapActor::MakeTileMesh(bool bCastShadow)
 {
-	CachedBuildings.Reset();
-	BuildingCount = 0;
-
-	FSQLiteDatabase Db;
-	if (!OpenDatabase(Db)) return;
-	{
-		FSQLitePreparedStatement St(Db,
-			TEXT("SELECT b.building_id, b.building_type, bn.lat, bn.lon ")
-			TEXT("FROM buildings_rtree AS idx ")
-			TEXT("JOIN buildings       AS b  ON b.building_id  = idx.building_id ")
-			TEXT("JOIN building_nodes  AS bn ON bn.building_id = b.building_id ")
-			TEXT("WHERE idx.max_lon >= ? AND idx.min_lon <= ? ")
-			TEXT("  AND idx.max_lat >= ? AND idx.min_lat <= ? ")
-			TEXT("ORDER BY b.building_id, bn.sequence"));
-		St.SetBindingValueByIndex(1, MinLon);
-		St.SetBindingValueByIndex(2, MaxLon);
-		St.SetBindingValueByIndex(3, MinLat);
-		St.SetBindingValueByIndex(4, MaxLat);
-		while (St.Step() == ESQLitePreparedStatementStepResult::Row)
-		{
-			FBuildingRow Row;
-			St.GetColumnValueByIndex(0, Row.BuildingId);
-			St.GetColumnValueByIndex(1, Row.BuildingType);
-			St.GetColumnValueByIndex(2, Row.Lat);
-			St.GetColumnValueByIndex(3, Row.Lon);
-			CachedBuildings.Add(MoveTemp(Row));
-		}
-	}
-	Db.Close();
+	UProceduralMeshComponent* Mesh = NewObject<UProceduralMeshComponent>(this, NAME_None, RF_Transient);
+	Mesh->SetupAttachment(RootComponent);
+	// Scenery only: nothing collides with the map and it never changes the navmesh
+	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetCanEverAffectNavigation(false);
+	Mesh->SetCastShadow(bCastShadow);
+	Mesh->RegisterComponent();
+	return Mesh;
 }
 
-// POIs: points CONTAINED in the box
-void AOsmMapActor::QueryAndStorePOIs(double MinLon, double MaxLon, double MinLat, double MaxLat)
+void AOsmMapActor::UploadTile(const FTileKey& Key, const FOsmTileData& Data)
 {
-	CachedPOIs.Reset();
+	UnloadTile(Key);
+	FLoadedTile& Tile = Tiles.Add(Key);
 
-	FSQLiteDatabase Db;
-	if (!OpenDatabase(Db)) return;
+	// Flat roads don't need shadows
+	Tile.Roads = MakeTileMesh(false);
+	int32 NextSection = 0;
+	for (int32 Class = 0; Class < FOsmTileData::RoadClassCount; ++Class)
 	{
-		FSQLitePreparedStatement St(Db,
-			TEXT("SELECT lat, lon, poi_type FROM pois ")
-			TEXT("WHERE lon >= ? AND lon <= ? AND lat >= ? AND lat <= ?"));
-		St.SetBindingValueByIndex(1, MinLon);
-		St.SetBindingValueByIndex(2, MaxLon);
-		St.SetBindingValueByIndex(3, MinLat);
-		St.SetBindingValueByIndex(4, MaxLat);
-		while (St.Step() == ESQLitePreparedStatementStepResult::Row)
+		Tile.RoadSections[Class] = UploadSections(Tile.Roads, Data.Roads[Class], NextSection);
+		NextSection += Tile.RoadSections[Class].Num();
+		Tile.RoadSegments[Class] = Data.RoadSegments[Class];
+	}
+	if (Data.BuildingCount > 0)
+	{
+		Tile.Buildings = MakeTileMesh(true);
+		UploadSections(Tile.Buildings, Data.Buildings);
+		Tile.BuildingCount = Data.BuildingCount;
+	}
+	if (Data.PoiCount > 0)
+	{
+		Tile.Pois = MakeTileMesh(true);
+		UploadSections(Tile.Pois, { { 0u, Data.Pois } });
+		Tile.PoiCount = Data.PoiCount;
+	}
+	ApplyTileVisibility(Key, Tile, GetTileVisibility());
+}
+
+void AOsmMapActor::UnloadTile(const FTileKey& Key)
+{
+	FLoadedTile Tile;
+	if (!Tiles.RemoveAndCopyValue(Key, Tile)) return;
+	for (UProceduralMeshComponent* Mesh : { Tile.Roads.Get(), Tile.Buildings.Get(), Tile.Pois.Get() })
+	{
+		if (Mesh)
 		{
-			FPoiRow Row;
-			St.GetColumnValueByIndex(0, Row.Lat);
-			St.GetColumnValueByIndex(1, Row.Lon);
-			St.GetColumnValueByIndex(2, Row.PoiType);
-			CachedPOIs.Add(MoveTemp(Row));
+			Mesh->DestroyComponent();
 		}
 	}
-	Db.Close();
+	LoadedTileCount = Tiles.Num();
+}
+
+void AOsmMapActor::UnloadAllTiles()
+{
+	TArray<FTileKey> Keys;
+	Tiles.GetKeys(Keys);
+	for (const FTileKey& Key : Keys)
+	{
+		UnloadTile(Key);
+	}
+	AppliedVisibility.Reset();
+	CountDrawn();
+}
+
+AOsmMapActor::FTileVisibility AOsmMapActor::GetTileVisibility() const
+{
+	FTileVisibility Visibility;
+	Visibility.Lod = LodLevel(LastAltitudeM);
+	Visibility.Layer = LastAltitudeM <= Lod2AltM ? EOsmTileLayer::Detail : EOsmTileLayer::Overview;
+	Visibility.bBuildings = LastAltitudeM <= ShowBuildingsAltM;
+	Visibility.bPois = LastAltitudeM <= ShowPoisAltM;
+	return Visibility;
+}
+
+void AOsmMapActor::ApplyTileVisibility(const FTileKey& Key, FLoadedTile& Tile, const FTileVisibility& Visibility) const
+{
+	const bool bTileShown = Key.Layer == Visibility.Layer;
+	Tile.Roads->SetVisibility(bTileShown);
+	for (int32 Class = 0; Class < FOsmTileData::RoadClassCount; ++Class)
+	{
+		for (const int32 Section : Tile.RoadSections[Class])
+		{
+			Tile.Roads->SetMeshSectionVisible(Section, Class <= Visibility.Lod);
+		}
+	}
+	if (Tile.Buildings) Tile.Buildings->SetVisibility(bTileShown && Visibility.bBuildings);
+	if (Tile.Pois) Tile.Pois->SetVisibility(bTileShown && Visibility.bPois);
+}
+
+void AOsmMapActor::UpdateTileVisibility()
+{
+	const FTileVisibility Visibility = GetTileVisibility();
+	if (AppliedVisibility && *AppliedVisibility == Visibility) return;
+	AppliedVisibility = Visibility;
+
+	for (TPair<FTileKey, FLoadedTile>& Tile : Tiles)
+	{
+		ApplyTileVisibility(Tile.Key, Tile.Value, Visibility);
+	}
+	CountDrawn();
+}
+
+void AOsmMapActor::CountDrawn()
+{
+	const FTileVisibility Visibility = GetTileVisibility();
+	DrawnSegmentCount = DrawnBuildingCount = DrawnPoiCount = 0;
+	for (const TPair<FTileKey, FLoadedTile>& Tile : Tiles)
+	{
+		if (Tile.Key.Layer != Visibility.Layer) continue;
+		for (int32 Class = 0; Class <= FMath::Min(Visibility.Lod, FOsmTileData::RoadClassCount - 1); ++Class)
+		{
+			DrawnSegmentCount += Tile.Value.RoadSegments[Class];
+		}
+		DrawnBuildingCount += Visibility.bBuildings ? Tile.Value.BuildingCount : 0;
+		DrawnPoiCount += Visibility.bPois ? Tile.Value.PoiCount : 0;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -829,7 +777,7 @@ UMaterialInstanceDynamic* AOsmMapActor::GetColorMaterial(const FLinearColor& Col
 {
 	if (!BaseMaterial) return nullptr;
 
-	const uint32 Key = ColorKey(Color);
+	const uint32 Key = OsmTiles::ColorKey(Color);
 	if (const TObjectPtr<UMaterialInstanceDynamic>* Found = ColorMaterials.Find(Key))
 	{
 		return *Found;
@@ -841,16 +789,15 @@ UMaterialInstanceDynamic* AOsmMapActor::GetColorMaterial(const FLinearColor& Col
 }
 
 // One mesh section and one material per colour group
-void AOsmMapActor::UploadSections(UProceduralMeshComponent* Mesh, TMap<uint32, FOsmMeshSection>& Sections)
+TArray<int32> AOsmMapActor::UploadSections(UProceduralMeshComponent* Mesh, const TMap<uint32, FOsmMeshSection>& Sections, int32 FirstSection)
 {
-	Mesh->ClearAllMeshSections();
-
 	static const TArray<FVector2D> NoUVs;
 	static const TArray<FColor> NoColors;
 	static const TArray<FProcMeshTangent> NoTangents;
 
-	int32 SectionIndex = 0;
-	for (TPair<uint32, FOsmMeshSection>& Pair : Sections)
+	TArray<int32> Indices;
+	int32 SectionIndex = FirstSection;
+	for (const TPair<uint32, FOsmMeshSection>& Pair : Sections)
 	{
 		const FOsmMeshSection& Section = Pair.Value;
 		if (Section.Triangles.Num() == 0) continue;
@@ -858,170 +805,25 @@ void AOsmMapActor::UploadSections(UProceduralMeshComponent* Mesh, TMap<uint32, F
 		Mesh->CreateMeshSection(SectionIndex, Section.Vertices, Section.Triangles, Section.Normals,
 			NoUVs, NoColors, NoTangents, false);
 		Mesh->SetMaterial(SectionIndex, GetColorMaterial(Section.Color));
+		Indices.Add(SectionIndex);
 		++SectionIndex;
 	}
-}
-
-void AOsmMapActor::ClearAllMeshes()
-{
-	for (UProceduralMeshComponent* Mesh : { GroundMesh.Get(), RoadMesh.Get(), BuildingMesh.Get(), PoiMesh.Get() })
-	{
-		if (Mesh)
-		{
-			Mesh->ClearAllMeshSections();
-			Mesh->EmptyOverrideMaterials();
-		}
-	}
-}
-
-void AOsmMapActor::RedrawAll(float AltitudeM)
-{
-	RebuildRoadMesh(AltitudeM);
-
-	if (AltitudeM <= ShowBuildingsAltM)
-	{
-		RebuildBuildingMesh();
-	}
-	else
-	{
-		BuildingMesh->ClearAllMeshSections();
-	}
-
-	if (AltitudeM <= ShowPoisAltM && CachedPOIs.Num() > 0)
-	{
-		RebuildPoiMesh();
-	}
-	else
-	{
-		PoiMesh->ClearAllMeshSections();
-	}
+	return Indices;
 }
 
 // One rectangle under everything in the database, GroundMarginM wider on each side
 void AOsmMapActor::RebuildGroundMesh()
 {
+	GroundMesh->ClearAllMeshSections();
 	TMap<uint32, FOsmMeshSection> Sections;
 	if (DataBounds.IsValid)
 	{
 		const FBox Area = DataBounds.ExpandBy(FVector(GroundMarginM * 100.0, GroundMarginM * 100.0, 0.0));
 		const double Z = GroundOffsetCm;
 		FOsmMeshSection& Ground = Sections.Add(0);
-		Ground.Color = Srgb(70, 76, 68);
+		Ground.Color = OsmTiles::Srgb(70, 76, 68);
 		Ground.AddQuad(FVector(Area.Min.X, Area.Min.Y, Z), FVector(Area.Max.X, Area.Min.Y, Z),
 			FVector(Area.Max.X, Area.Max.Y, Z), FVector(Area.Min.X, Area.Max.Y, Z), FVector::UpVector);
 	}
 	UploadSections(GroundMesh, Sections);
-}
-
-// Roads as flat ribbons, one per segment, extended at both ends so joints don't show gaps
-void AOsmMapActor::RebuildRoadMesh(float AltitudeM)
-{
-	TMap<uint32, FOsmMeshSection> Sections;
-	int32 Drawn = 0;
-	int32 Total = 0;
-
-	const FRoadRow* Prev = nullptr;
-	for (const FRoadRow& Row : CachedRows)
-	{
-		// Only consecutive nodes of the same road form a segment (nodes outside the queried box are missing)
-		if (Prev && Prev->RoadId == Row.RoadId && Row.Sequence == Prev->Sequence + 1)
-		{
-			++Total;
-			const FVector P0 = GeoToLocal(Prev->Lat, Prev->Lon);
-			const FVector P1 = GeoToLocal(Row.Lat, Row.Lon);
-			if (IsTypeVisible(Row.HighwayType, AltitudeM))
-			{
-				const FVector Dir = (P1 - P0).GetSafeNormal2D();
-				if (!Dir.IsNearlyZero())
-				{
-					const double HalfWidth = RoadWidthCm(Row.HighwayType) * 0.5;
-					const FVector Side(-Dir.Y * HalfWidth, Dir.X * HalfWidth, 0.0);
-					const FVector Extend = Dir * HalfWidth;
-					const FVector Z(0.0, 0.0, RoadBaseZ + RoadLayer(Row.HighwayType) * RoadLayerStepZ);
-					const FVector A = P0 - Extend + Z;
-					const FVector B = P1 + Extend + Z;
-
-					const FLinearColor Color = RoadTypeColor(Row.HighwayType);
-					FOsmMeshSection& Section = Sections.FindOrAdd(ColorKey(Color));
-					Section.Color = Color;
-					Section.AddQuad(A - Side, B - Side, B + Side, A + Side, FVector::UpVector);
-					++Drawn;
-				}
-			}
-		}
-		Prev = &Row;
-	}
-
-	DrawnSegmentCount = Drawn;
-	TotalSegmentCount = Total;
-	UploadSections(RoadMesh, Sections);
-}
-
-// Wall quads (both sides) per polygon edge plus an ear-clipped roof, grouped by colour
-void AOsmMapActor::RebuildBuildingMesh()
-{
-	TMap<uint32, FOsmMeshSection> Sections;
-	TArray<FVector> Nodes;
-	int64 CurId = -1;
-	FString CurType;
-	int32 Drawn = 0;
-
-	auto FlushBuilding = [&]()
-	{
-		DropClosingNode(Nodes);
-		if (Nodes.Num() < 3) return;
-
-		const FLinearColor Color = BuildingColor(CurType);
-		const double H = BuildingHeightCm(CurType);
-		FOsmMeshSection& Section = Sections.FindOrAdd(ColorKey(Color));
-		Section.Color = Color;
-		Section.AddPrism(Nodes, 0.0, H);
-		++Drawn;
-	};
-
-	for (const FBuildingRow& Row : CachedBuildings)
-	{
-		if (Row.BuildingId != CurId)
-		{
-			FlushBuilding();
-			Nodes.Reset();
-			CurId = Row.BuildingId;
-			CurType = Row.BuildingType;
-		}
-		Nodes.Add(GeoToLocal(Row.Lat, Row.Lon));
-	}
-	FlushBuilding();
-
-	BuildingCount = Drawn;
-	UploadSections(BuildingMesh, Sections);
-}
-
-// A square post per POI
-void AOsmMapActor::RebuildPoiMesh()
-{
-	TMap<uint32, FOsmMeshSection> Sections;
-	FOsmMeshSection& Section = Sections.Add(0);
-	Section.Color = Srgb(0, 220, 220);
-	int32 Drawn = 0;
-
-	for (const FPoiRow& Row : CachedPOIs)
-	{
-		const FVector P = GeoToLocal(Row.Lat, Row.Lon);
-		const double W = PoiHalfWidth;
-		const FVector C[4] = {
-			P + FVector(-W, -W, 0.0), P + FVector(W, -W, 0.0), P + FVector(W, W, 0.0), P + FVector(-W, W, 0.0)
-		};
-		const FVector Up(0.0, 0.0, PoiHeight);
-		for (int32 i = 0; i < 4; ++i)
-		{
-			const int32 j = (i + 1) % 4;
-			const FVector Outward = ((C[i] + C[j]) * 0.5 - P).GetSafeNormal();
-			Section.AddQuad(C[i], C[j], C[j] + Up, C[i] + Up, Outward);
-		}
-		Section.AddQuad(C[0] + Up, C[1] + Up, C[2] + Up, C[3] + Up, FVector::UpVector);
-		++Drawn;
-	}
-
-	PoiCount = Drawn;
-	UploadSections(PoiMesh, Sections);
 }

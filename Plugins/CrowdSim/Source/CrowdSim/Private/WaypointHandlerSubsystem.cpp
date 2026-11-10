@@ -155,6 +155,20 @@ FString UWaypointHandlerSubsystem::RegisterWaypoint(const UClass* waypointClass,
 }
 
 void UWaypointHandlerSubsystem::DeregisterWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& name) {
+
+	TArray<FString>* setList{waypointSetTracker.Find(waypoint)};
+	if (setList){
+		for (const FString& setName : *setList) {
+			// Cannot call removewaypointfromset here as it will invalidate the setList
+			TArray<AActor*>* waypointList{ setStore.Find(GetSetKey(waypointClass, setName)) };
+			if (!waypointList) continue;
+
+			waypointList->Remove(waypoint);
+		}
+		waypointSetTracker.Remove(waypoint);
+	}
+
+
 	TMap<FString, AActor*>* map{ waypointStore.Find(GetTypeKey(waypointClass)) };
 	AActor** registered{ map ? map->Find(name) : nullptr };
 	if (registered && *registered == waypoint) {
@@ -199,6 +213,18 @@ void UWaypointHandlerSubsystem::RemoveAgentFromWaypoint(AActor* waypoint, FMassE
 int32 UWaypointHandlerSubsystem::GetNumAgentsOf(const AActor* waypoint) const {
 	const TArray<FMassEntityHandle>* agents{ agentStore.Find(waypoint) };
 	return agents ? agents->Num() : 0;
+}
+
+//Renive deleted agents from eveery waypoint's agent list
+void UWaypointHandlerSubsystem::ForgetDestroyedAgents() {
+	//Mass know which agents still exist
+	const UMassEntitySubsystem* entitySubsystem{ GetWorld()->GetSubsystem<UMassEntitySubsystem>() };
+	if (!entitySubsystem) return;
+
+	const FMassEntityManager& entityManager{ entitySubsystem->GetEntityManager() };
+	for (TPair<AActor*, TArray<FMassEntityHandle>>& waypointAgents : agentStore) {	//For each waypoint, remove all agents that are no longer exist (destroyed)
+		waypointAgents.Value.RemoveAll([&entityManager](FMassEntityHandle handle) { return !entityManager.IsEntityValid(handle); });
+	}
 }
 
 AActor* UWaypointHandlerSubsystem::ChooseRandomWaypoint(const FControllerEntry& controllerEntry) const {
