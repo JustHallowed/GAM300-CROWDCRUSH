@@ -2,6 +2,9 @@
 
 #include "CoreMinimal.h"
 #include "SpawnerWaypoint.h"
+#include "CrowdZoneTypes.h"
+
+class ACrowdLaneZone;
 
 // A "photo" of one layout object: its transform and the settings the editor can change.
 // Used by undo / redo (ULayoutUndoRedoSystem) and copy / paste (ULayoutClipboard).
@@ -20,16 +23,27 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	FSoftObjectPath Personality;	//By path: the profile may be unloaded while no spawner uses it
 	TArray<FControllerEntry> Steps;
 
+	// Lane zones (ACrowdLaneZone's panel settings, as it holds them: belt speed in m/s)
+	ECrowdLaneFlow LaneFlow = ECrowdLaneFlow::TwoWay;
+	bool bFlowMandatory = true;
+	int32 LaneCount = 0;
+	float BeltSpeed = 0.f;
+	float MaxHoldSeconds = 10.f;	//The zone's default
+
 	// Read the object into this photo. Returns true if anything changed
 	bool Refresh(const AActor& Actor);
 
 	// Put this photo back onto the object (not the name: only a new object can take it)
 	void ApplyTo(AActor& Actor) const;
 
-	// Before a new object starts (undoing a delete, or a paste): give it the saved name, sets and spawner settings
+	// Before a new object starts (undoing a delete, or a paste): give it the saved name, sets, spawner and lane zone settings
 	void ApplyBeforeBeginPlay(AActor& Actor) const;
 
 	void ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const;
+
+	// Gives a lane zone this photo's settings. Only what differs is set, so an unchanged zone doesn't restart its settle time
+	// (and its lane rebuild)
+	void ApplyLaneZoneSettings(ACrowdLaneZone& Zone) const;
 
 	// Same photo (tiny rounding differences ignored)
 	bool operator==(const FLayoutObjectState& Other) const;

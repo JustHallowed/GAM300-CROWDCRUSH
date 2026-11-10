@@ -1,5 +1,6 @@
 #include "LayoutObjectState.h"
 #include "BaseWaypoint.h"
+#include "CrowdLaneZone.h"
 #include "CrowdPersonalityProfile.h"
 #include "ThroughputTrigger.h"
 
@@ -64,6 +65,13 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 			bChanged = true;
 		}
 	}
+	if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
+		bChanged |= SetIfDifferent(LaneFlow, Zone->Flow);
+		bChanged |= SetIfDifferent(bFlowMandatory, Zone->bFlowMandatory);
+		bChanged |= SetIfDifferent(LaneCount, Zone->LaneCount);
+		bChanged |= SetIfDifferent(BeltSpeed, Zone->BeltSpeed);
+		bChanged |= SetIfDifferent(MaxHoldSeconds, Zone->MaxHoldSeconds);
+	}
 	return bChanged;
 }
 
@@ -81,6 +89,9 @@ void FLayoutObjectState::ApplyTo(AActor& Actor) const {
 		// Its Tick redraws the area, but doesn't run while paused
 		Spawner->UpdateSpawnAreaDisplay();
 	}
+	if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
+		ApplyLaneZoneSettings(*Zone);
+	}
 }
 
 void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
@@ -91,6 +102,10 @@ void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
 	}
 	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&Actor)) {
 		ApplySpawnerSettings(*Spawner);
+	}
+	// Before BeginPlay, so its lanes are first built with them (as loading a layout does)
+	if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
+		ApplyLaneZoneSettings(*Zone);
 	}
 }
 
@@ -103,10 +118,21 @@ void FLayoutObjectState::ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const {
 	Spawner.controllers = Steps;
 }
 
+void FLayoutObjectState::ApplyLaneZoneSettings(ACrowdLaneZone& Zone) const {
+	// Each setter restarts its settle time (its lanes are rebuilt once it settles), so only what differs is set
+	if (Zone.LaneCount != LaneCount) {
+		Zone.SetLaneCount(LaneCount);
+	}
+	if (Zone.Flow != LaneFlow || Zone.bFlowMandatory != bFlowMandatory || Zone.BeltSpeed != BeltSpeed || Zone.MaxHoldSeconds != MaxHoldSeconds) {
+		Zone.SetSettings(LaneFlow, bFlowMandatory, BeltSpeed, MaxHoldSeconds);
+	}
+}
+
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 	// The same fields as Refresh
 	return AreSameTransforms(Transform, Other.Transform) && WaypointName == Other.WaypointName
 		&& WaypointSets == Other.WaypointSets && PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
 		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
-		&& AreSameSteps(Steps, Other.Steps);
+		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
+		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds;
 }

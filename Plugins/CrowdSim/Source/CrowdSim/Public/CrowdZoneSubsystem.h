@@ -229,9 +229,12 @@ public:
 	// Whether any built zone has a belt (escalator, travelator)
 	bool HasBelts() const { return NumBeltZones > 0; }
 
-	// The belt carrying an agent at Location (cm/s velocity): the way the lane it's on goes (in a two-way zone, the side it's
-	// on), whichever way the agent walks, so one walking against it is slowed. False if it's on no belt
-	bool GetBeltVelocity(const FVector& Location, FVector& OutVelocity) const;
+	// The belt carrying an agent at Location (cm/s velocity). An agent whose route takes a lane of that zone is carried the way
+	// that lane goes, wherever it is across the zone: one coming in at the top of a two-way escalator, or pushed across by the
+	// crowd, isn't carried back out by the other way's lanes (faster than it walks, it would never get on). Any other agent
+	// (none given, no route through it) the way the lane it's nearest goes (in a two-way zone, the side it's on), whichever way
+	// it walks, so one walking against it is slowed. False if it's on no belt
+	bool GetBeltVelocity(const FVector& Location, FVector& OutVelocity, FMassEntityHandle Agent = FMassEntityHandle()) const;
 
 	// How many agents other than Except are heading into or along a lane (planning load: their routes claimed it)
 	int32 GetLaneLoad(int32 ZoneId, int32 LaneIndex, FMassEntityHandle Except = FMassEntityHandle()) const;

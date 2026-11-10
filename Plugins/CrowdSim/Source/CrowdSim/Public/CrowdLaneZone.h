@@ -62,6 +62,9 @@ public:
 	// How many lanes it gets: LaneCount, or as many as fit its width (when it's 0, or it's more than fit)
 	int32 GetEffectiveLaneCount() const;
 
+	// The settings its lanes were last built with (differ from GetSettings until a change settles and it rebuilds)
+	const FCrowdZoneSettings& GetBuiltSettings() const { return BuiltSettings; }
+
 	// Lets clicks (Visibility traces) hit it, for the layout editor; off by default, so nothing else hits it
 	void SetClickable(bool bClickable);
 

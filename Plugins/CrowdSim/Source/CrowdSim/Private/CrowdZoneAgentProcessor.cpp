@@ -51,7 +51,7 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 
 			// Along the lane it's on, whichever way it walks: with the belt it goes faster, against it slower by as much
 			FVector Belt;
-			if (!Zones->GetBeltVelocity(Transform.GetLocation(), Belt)) continue;
+			if (!Zones->GetBeltVelocity(Transform.GetLocation(), Belt, ChunkContext.GetEntity(i))) continue;
 			const FVector Carried{ Belt * DeltaTime };
 			Transform.AddToTranslation(Carried);
 			if (MoveTargets.IsEmpty()) continue;

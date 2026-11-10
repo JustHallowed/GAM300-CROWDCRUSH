@@ -366,16 +366,27 @@ void UCrowdZoneSubsystem::SwitchAlternatingZones() {
 	}
 }
 
-bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutVelocity) const {
+bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutVelocity, FMassEntityHandle Agent) const {
 	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	TOptional<TArray<FCrowdLaneKey>> AgentLanes;	// Looked up once it's on a belt
 	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
 		const FCrowdZone& Zone{ Pair.Value };
 		if (Zone.bRemoved || Zone.BuiltSettings.BeltCmPerSecond <= 0.f) continue;
 		if (!CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location, Tuning.Layout.FloorTolerance)) continue;
-		// By where it is, not where it heads: a belt that followed the agent's heading would turn round whenever the agent
-		// turned (pushed back by the crowd or its steering), and carry it back and forth
 		const FZoneGraphStorage* Storage{ GetStorage(Pair.Key) };
 		FVector LaneDirection;
+		// Its route's lane here: the way it's going through the zone (claims are dropped when the zone is rebuilt, so the
+		// index is this build's)
+		if (Storage && Agent.IsSet()) {
+			if (!AgentLanes) AgentLanes = LaneClaims.LanesOf(Agent);
+			const FCrowdLaneKey* Own{ AgentLanes->FindByPredicate([&Pair](const FCrowdLaneKey& Lane) { return Lane.ZoneId == Pair.Key; }) };
+			if (Own && CrowdLaneRouting::LaneDirectionAt(*Storage, Own->LaneIndex, Location, LaneDirection)) {
+				OutVelocity = LaneDirection * Zone.BuiltSettings.BeltCmPerSecond;
+				return true;
+			}
+		}
+		// Otherwise by where it is, not where it heads: a belt that followed the agent's heading would turn round whenever
+		// the agent turned (pushed back by the crowd or its steering), and carry it back and forth
 		double Margin, LaneWidth;
 		if (!Storage || !CrowdLaneRouting::NearestLaneDirection(*Storage, Location, LaneDirection, &Margin, &LaneWidth)) continue;
 		// Right between a two-way belt's two ways (within a share of the lane's own width): on neither, or an agent there

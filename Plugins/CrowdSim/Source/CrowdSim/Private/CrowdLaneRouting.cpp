@@ -137,25 +137,25 @@ namespace CrowdLaneRouting {
 		OutRun = {};
 		if (CentreLine.Num() < 2) return false;
 
-		// The first stretch of the path inside the zone (within half its width of its line, on its floor)
-		const double HalfWidth{ Width * 0.5 };
-		const auto Inside = [&](const FVector& Point) {
-			const FLinePoint OnLine{ NearestOnLine(CentreLine, Point) };
-			return OnLine.DistanceSquared <= FMath::Square(HalfWidth) && FMath::Abs(OnLine.Location.Z - Point.Z) <= FloorTolerance;
-		};
+		// The first stretch of the path inside the zone (IsInZone: between its ends, within half its width of its line, on its
+		// floor) that goes MinStretch along its line. Measured along the line, not along the path: a path cutting across the
+		// corner of a narrow zone's mouth (a gantry's, out past its walls, on its way into the gantry beside it) is longer in
+		// it than it goes along it, and isn't running along it
+		const auto Along = [&](int32 Sample) { return NearestOnLine(CentreLine, Samples[Sample]).Along; };
+		const auto LongEnough = [&](int32 From, int32 To) { return FMath::Abs(Along(To) - Along(From)) >= MinStretch; };
 		int32 First{ INDEX_NONE }, Last{ INDEX_NONE };
 		for (int32 i{}; i < Samples.Num(); ++i) {
-			if (Inside(Samples[i])) {
+			if (IsInZone(CentreLine, Width, Samples[i], FloorTolerance)) {
 				if (First == INDEX_NONE) First = i;
 				Last = i;
 			}
 			else if (First != INDEX_NONE) {
-				if (double(Last - First) * PathSampleStep >= MinStretch) break;
+				if (LongEnough(First, Last)) break;
 				// Crossing it, not along it: look for a later stretch
 				First = Last = INDEX_NONE;
 			}
 		}
-		if (First == INDEX_NONE || double(Last - First) * PathSampleStep < MinStretch) return false;
+		if (First == INDEX_NONE || !LongEnough(First, Last)) return false;
 		OutRun.PathIn = Samples[First];
 		OutRun.PathOut = Samples[Last];
 		OutRun.Direction = NearestOnLine(CentreLine, OutRun.PathOut).Along >= NearestOnLine(CentreLine, OutRun.PathIn).Along ? 1 : -1;
@@ -236,6 +236,16 @@ namespace CrowdLaneRouting {
 				if (FVector::DotProduct(Lane.Direction, Nearest->Direction) < 0.) *OutMargin = FMath::Min(*OutMargin, Lane.Distance - Nearest->Distance);
 			}
 		}
+		return true;
+	}
+
+	bool LaneDirectionAt(const FZoneGraphStorage& Storage, int32 LaneIndex, const FVector& Point, FVector& OutDirection) {
+		if (!Storage.Lanes.IsValidIndex(LaneIndex)) return false;
+		const FZoneLaneData& Lane{ Storage.Lanes[LaneIndex] };
+		if (Lane.GetNumPoints() < 2) return false;
+		const TConstArrayView<FVector> Points{ MakeArrayView(Storage.LanePoints.GetData() + Lane.PointsBegin, Lane.GetNumPoints()) };
+		const FLinePoint OnLane{ NearestOnLine(Points, Point) };
+		OutDirection = (Points[OnLane.Segment + 1] - Points[OnLane.Segment]).GetSafeNormal();
 		return true;
 	}
 

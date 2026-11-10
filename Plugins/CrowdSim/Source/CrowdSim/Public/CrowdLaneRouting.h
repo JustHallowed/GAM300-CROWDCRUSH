@@ -69,8 +69,9 @@ namespace CrowdLaneRouting {
 	// The length (cm) of a walk through points
 	CROWDSIM_API double Length(TConstArrayView<FVector> Points);
 
-	// Where the sampled path first runs along a zone (its line and width) for at least MinStretch (cm), on its floor (within
-	// FloorTolerance cm of its line). False if it runs along none (crossing it isn't running along it)
+	// Where the sampled path first runs along a zone (its line and width) for at least MinStretch (cm) along its line, inside it
+	// (IsInZone: between its ends, on its floor within FloorTolerance cm of its line). False if it runs along none (crossing
+	// it, or cutting across a corner of it, isn't running along it)
 	CROWDSIM_API bool FindZoneRun(TConstArrayView<FVector> Samples, TConstArrayView<FVector> CentreLine, float Width, double MinStretch,
 		double FloorTolerance, FCrowdZoneRun& OutRun);
 
@@ -96,6 +97,9 @@ namespace CrowdLaneRouting {
 	// two ways), and that lane's width (cm). False if the storage has no lane
 	CROWDSIM_API bool NearestLaneDirection(const FZoneGraphStorage& Storage, const FVector& Point, FVector& OutDirection, double* OutMargin = nullptr,
 		double* OutLaneWidth = nullptr);
+
+	// The way one lane goes at the point of it nearest Point (3D, unit). False if there's no such lane
+	CROWDSIM_API bool LaneDirectionAt(const FZoneGraphStorage& Storage, int32 LaneIndex, const FVector& Point, FVector& OutDirection);
 
 	// The way across the lane (its right, unit) where a crossing joins it (or leaves it, bAtExit)
 	CROWDSIM_API FVector StretchRight(const FZoneGraphStorage& Storage, const FCrowdLaneCrossing& Crossing, bool bAtExit);

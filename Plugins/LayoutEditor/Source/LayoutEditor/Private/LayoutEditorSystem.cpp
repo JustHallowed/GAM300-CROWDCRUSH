@@ -242,7 +242,14 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 	} else if (Type.Mesh) {
 		Lift = GetPivotHeightAboveBottom(*Type.Mesh, Scale.Z);
 	}
-	const FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Scale);
+	FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Scale);
+	// SpawnObjectAt takes the actor's whole transform; a new one starts at its class's own size (e.g. a Lane Zone's box is
+	// 10 m by 3 m by its root's scale)
+	if (Type.ActorClass) {
+		if (const USceneComponent* DefaultRoot = Type.ActorClass->GetDefaultObject<AActor>()->GetRootComponent()) {
+			Transform = DefaultRoot->GetRelativeTransform() * Transform;
+		}
+	}
 
 	return SpawnObjectAt(TypeIndex, Transform);
 }
@@ -259,8 +266,10 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	}
 
 	if (Type.ActorClass) {
-		// Deferred so BeforeBeginPlay runs before BeginPlay (in FinishSpawning)
-		AActor* Actor = World->SpawnActorDeferred<AActor>(Type.ActorClass, Transform, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		// Deferred so BeforeBeginPlay runs before BeginPlay (in FinishSpawning). Transform is the actor's own (as saved,
+		// undone or copied): not multiplied by its root's default scale, which would grow a Lane Zone on every load
+		AActor* Actor = World->SpawnActorDeferred<AActor>(Type.ActorClass, Transform, nullptr, nullptr,
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn, ESpawnActorScaleMethod::OverrideRootScale);
 		if (!Actor) {
 			return nullptr;
 		}

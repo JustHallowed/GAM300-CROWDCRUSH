@@ -220,11 +220,17 @@ FNavPathSharedPtr UCrowdZoneSubsystem::FindWayRound(const ANavigationData& NavDa
 	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
 	OutFilter = FCrowdZoneQueryFilter::Make(NavData, MoveTemp(Excluded), { Start, End }, Tuning.Layout.FloorTolerance);
 	const FNavPathSharedPtr Round{ CrowdZones::FindNavPath(NavData, Agent.Properties, Start, End, OutFilter, this) };
-	if (!Round || (Round->IsPartial() && !bPartialAllowed)) return nullptr;
+	if (!Round || (Round->IsPartial() && !bPartialAllowed)) {
+		UE_LOG(LogCrowdZones, Verbose, TEXT("Way round %d zone(s): %s"), LeftOut.Num(), Round ? TEXT("only a partial navmesh path") : TEXT("no navmesh path"));
+		return nullptr;
+	}
 	const TArray<FVector> Samples{ CrowdLaneRouting::SamplePath(CrowdZones::PathPoints(*Round)) };
-	for (const FCrowdZone* Zone : LeftOutZones) {
+	for (int32 i{}; i < LeftOutZones.Num(); ++i) {
+		const FCrowdZone* Zone{ LeftOutZones[i] };
 		FCrowdZoneRun Run;
 		if (CrowdLaneRouting::FindZoneRun(Samples, Zone->BuiltCentreLine, Zone->BuiltWidth, Tuning.Routes.MinLaneStretch, Tuning.Layout.FloorTolerance, Run)) {
+			UE_LOG(LogCrowdZones, Verbose, TEXT("Way round still runs along a left-out zone, from %s to %s"), *Run.PathIn.ToCompactString(),
+				*Run.PathOut.ToCompactString());
 			return nullptr;
 		}
 	}

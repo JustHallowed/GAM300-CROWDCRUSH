@@ -432,6 +432,19 @@ bool FCrowdCrushLayoutLaneZones::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Its line at the floor"), Line[0].Z, 0.0, 1.0);
 	TestEqual(TEXT("Made a zone"), Zones->GetNumZones(), 1);
 
+	// Loading a layout, undoing a delete and pasting spawn it from its own transform: the same size, not multiplied again by
+	// its box's default scale (it grew 10 by 3 times on every load)
+	const ACrowdLaneZone* Respawned = Cast<ACrowdLaneZone>(Layout->SpawnObjectAt(Layout->FindObjectType(TEXT("Lane Zone")), Placed->GetActorTransform()));
+	if (TestNotNull(TEXT("Respawned from its transform"), Respawned)) {
+		TestTrue(TEXT("Same scale"), Respawned->GetActorScale3D().Equals(Placed->GetActorScale3D(), 1e-4));
+		TArray<FVector> RespawnedLine;
+		float RespawnedWidth = 0.f;
+		Respawned->GetCorridor(RespawnedLine, RespawnedWidth);
+		TestEqual(TEXT("Same length"), FVector::Dist(RespawnedLine[0], RespawnedLine[1]), 1000.0, 1.0);
+		TestEqual(TEXT("Same width"), double(RespawnedWidth), 300.0, 1.0);
+		Layout->DeleteObject(const_cast<ACrowdLaneZone*>(Respawned));
+	}
+
 	// Clicks hit it while editing
 	FHitResult Hit;
 	TestTrue(TEXT("Click trace hits the zone"), TestWorld.World->LineTraceSingleByChannel(Hit, FVector(500, 0, 1000), FVector(500, 0, -100), ECC_Visibility)
@@ -1603,6 +1616,66 @@ bool FCrowdCrushUndoSpawnerAndWaypoint::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoLaneZone, "CrowdCrush.Layout.Undo.LaneZone", CC_TEST_FLAGS)
+bool FCrowdCrushUndoLaneZone::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::FSelection;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	ULayoutClipboard* Clipboard = TestWorld.World->GetSubsystem<ULayoutClipboard>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Clipboard exists"), Clipboard)
+		|| !TestNotNull(TEXT("Zone subsystem exists (zones build their lanes in BeginPlay)"), TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>())) return false;
+	const int32 ZoneType = Layout->FindObjectType(TEXT("Lane Zone"));
+	ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Layout->SpawnObject(ZoneType, FVector(0, 0, 0)));
+	if (!TestNotNull(TEXT("Lane zone placed"), Zone)) return false;
+	UndoRedoSystem->RecordPlaced(Zone);
+	const FSelection Selected = { Zone };
+	const FVector ZoneScale = Zone->GetActorScale3D();
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	const int32 StepsBefore = UndoRedoSystem->GetUndoStepCount();
+
+	// Panel edits of the selected zone (as the Lane Zone panel makes them)
+	Zone->SetLaneCount(3);
+	Zone->SetSettings(ECrowdLaneFlow::Alternating, false, 0.5f, 20.f);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
+	TestEqual(TEXT("A settings change is a step"), UndoRedoSystem->GetUndoStepCount(), StepsBefore + 1);
+	TestTrue(TEXT("Undo the settings"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("Settings back"), Zone->Flow == ECrowdLaneFlow::TwoWay && Zone->bFlowMandatory && Zone->LaneCount == 0
+		&& Zone->BeltSpeed == 0.f && Zone->MaxHoldSeconds == GetDefault<ACrowdLaneZone>()->MaxHoldSeconds);
+	TestTrue(TEXT("Redo the settings"), UndoRedoSystem->Redo().bApplied);
+	auto HasEdits = [](const ACrowdLaneZone& Edited) {
+		return Edited.Flow == ECrowdLaneFlow::Alternating && !Edited.bFlowMandatory && Edited.LaneCount == 3
+			&& Edited.BeltSpeed == 0.5f && Edited.MaxHoldSeconds == 20.f;
+	};
+	TestTrue(TEXT("Edited settings again"), HasEdits(*Zone));
+
+	// A copy has the same settings
+	TestEqual(TEXT("Copies the zone"), Clipboard->Copy({ Zone }), 1);
+	const TArray<AActor*> Pasted = Clipboard->Paste();
+	const ACrowdLaneZone* Copy = Pasted.Num() == 1 ? Cast<ACrowdLaneZone>(Pasted[0]) : nullptr;
+	if (TestNotNull(TEXT("Zone pasted"), Copy)) {
+		TestTrue(TEXT("Copy has the settings"), HasEdits(*Copy));
+		TestTrue(TEXT("... and the same size"), Copy->GetActorScale3D().Equals(Zone->GetActorScale3D(), 1e-4));
+		TestTrue(TEXT("... and its lanes were first built with them (set before BeginPlay)"), Copy->GetBuiltSettings() == Copy->GetSettings());
+	}
+
+	// A deleted zone comes back with them
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	UndoRedoSystem->RecordDeleting(TArray<AActor*>{ Zone });
+	Layout->DeleteObject(Zone);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestTrue(TEXT("Undo delete"), UndoRedoSystem->Undo().bApplied);
+	bool bFoundRestored = false;
+	for (const FLayoutObject& Object : Layout->GetObjects()) {
+		const ACrowdLaneZone* Restored = Object.TypeIndex == ZoneType ? Cast<ACrowdLaneZone>(Object.Actor) : nullptr;
+		bFoundRestored |= Restored && Restored != Copy && HasEdits(*Restored) && Restored->GetBuiltSettings() == Restored->GetSettings()
+			&& Restored->GetActorScale3D().Equals(ZoneScale, 1e-4);
+	}
+	TestTrue(TEXT("Deleted zone back with its size and settings, its lanes first built with them"), bFoundRestored);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoClearedByLoad, "CrowdCrush.Layout.Undo.ClearedByLoad", CC_TEST_FLAGS)
 bool FCrowdCrushUndoClearedByLoad::RunTest(const FString& Parameters) {
 	CrowdCrushTests::FTestWorld TestWorld;
@@ -2581,6 +2654,16 @@ bool FCrowdCrushZonesLaneCrossing::RunTest(const FString& Parameters) {
 		CrowdLaneRouting::FindZoneRun(Samples, Line, 380.f, Routes.MinLaneStretch, Layout.FloorTolerance, Run)
 		&& CrowdLaneRouting::LanesForRun(Run, Storage, Routes.MinLaneStretch)[0].LaneIndex == Crossing.LaneIndex);
 
+	// Cutting across the corner of a narrow zone's mouth (a gantry beside the one it's going into) isn't running along it:
+	// it goes 175 cm within the zone's width of its end, but under 20 cm along its line. Going through it is, from its mouth
+	const TArray<FVector> Gantry{ FVector(0., 0., 0.), FVector(600., 0., 0.) };
+	FCrowdZoneRun Clip;
+	TestFalse(TEXT("Across a gantry's mouth corner: not along it"), CrowdLaneRouting::FindZoneRun(
+		CrowdLaneRouting::SamplePath({ FVector(850., -200., 0.), FVector(400., 250., 0.) }), Gantry, 200.f, Routes.MinLaneStretch, Layout.FloorTolerance, Clip));
+	TestTrue(TEXT("Through the gantry: along it, from its mouth"), CrowdLaneRouting::FindZoneRun(
+		CrowdLaneRouting::SamplePath({ FVector(900., 20., 0.), FVector(-300., 20., 0.) }), Gantry, 200.f, Routes.MinLaneStretch, Layout.FloorTolerance, Clip)
+		&& Clip.Direction == -1 && Clip.PathIn.X <= 600. && Clip.PathIn.X > 550.);
+
 	// The route along it: the lane's stretch, in order, inside the corridor
 	FNavCorridor Route;
 	CrowdLaneRouting::AppendLaneStretch(CrowdLaneRouting::StretchPortals(Storage, Crossing), Route);
@@ -2979,6 +3062,24 @@ bool FCrowdCrushZonesFlowAndBelts::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Two-way: the +Y side's lanes carry towards -X"), Zones->GetBeltVelocity(FVector(500., 60., 0.), Belt) && Belt.Equals(FVector(-60., 0., 0.), 0.1));
 	TestTrue(TEXT("Two-way: the -Y side's towards +X"), Zones->GetBeltVelocity(FVector(500., -60., 0.), Belt) && Belt.Equals(FVector(60., 0., 0.), 0.1));
 	TestFalse(TEXT("Two-way: right between the two ways, on neither"), Zones->GetBeltVelocity(FVector(500., 5., 0.), Belt));
+	// An agent whose route takes a lane is carried that lane's way wherever it is across the zone: one coming down a two-way
+	// escalator onto the up side (or pushed there) isn't carried back up and out
+	int32 TowardsMinusX = INDEX_NONE;
+	const FZoneGraphStorage* TwoWayStorage = Zones->GetStorage(Corridor);	// Rebuilt: not the one-way zone's storage
+	for (int32 LaneIndex = 0; TwoWayStorage && LaneIndex < TwoWayStorage->Lanes.Num(); ++LaneIndex) {
+		const FZoneLaneData& Lane = TwoWayStorage->Lanes[LaneIndex];
+		if ((TwoWayStorage->LanePoints[Lane.PointsEnd - 1] - TwoWayStorage->LanePoints[Lane.PointsBegin]).X < 0.) TowardsMinusX = LaneIndex;
+	}
+	const FMassEntityHandle Rider(3, 1);
+	if (TestTrue(TEXT("A lane towards -X"), TowardsMinusX != INDEX_NONE)) {
+		Zones->ClaimLanes(Rider, { FCrowdLaneClaim{ FCrowdLaneKey{ Corridor, TowardsMinusX }, 1e6 } });
+		TestTrue(TEXT("Its route's lane: on the +X side, still carried towards -X"), Zones->GetBeltVelocity(FVector(500., -60., 0.), Belt, Rider)
+			&& Belt.Equals(FVector(-60., 0., 0.), 0.1));
+		TestTrue(TEXT("... and between the two ways too"), Zones->GetBeltVelocity(FVector(500., 5., 0.), Belt, Rider) && Belt.Equals(FVector(-60., 0., 0.), 0.1));
+		TestTrue(TEXT("An agent with no route through it: by its side"), Zones->GetBeltVelocity(FVector(500., -60., 0.), Belt, FMassEntityHandle(4, 1))
+			&& Belt.Equals(FVector(60., 0., 0.), 0.1));
+		Zones->ReleaseLanes(Rider);
+	}
 	FVector OnLane;
 	TestTrue(TEXT("Nearest lane's way, on a lane's segment"), CrowdLaneRouting::NearestLaneDirection(*Zones->GetStorage(Corridor), FVector(500., -60., 0.), OnLane)
 		&& OnLane.Equals(FVector(1., 0., 0.), 0.01));
