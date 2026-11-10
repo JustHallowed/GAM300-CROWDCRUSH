@@ -64,6 +64,34 @@ bool FCrowdLaneClaims::IsInZone(FMassEntityHandle Agent, int32 ZoneId, double No
 	return false;
 }
 
+void FCrowdLaneClaims::ReleaseZone(FMassEntityHandle Agent, int32 ZoneId) {
+	if (!Agent.IsValid()) return;
+	FRWScopeLock Write(Lock, SLT_Write);
+	TArray<FCrowdLaneKey>* Lanes{ ByAgent.Find(Agent) };
+	if (!Lanes) return;
+	for (const FCrowdLaneKey& Lane : *Lanes) {
+		if (Lane.ZoneId != ZoneId) continue;
+		if (TArray<FHolder>* Holders{ ByLane.Find(Lane) }) RemoveAgent(*Holders, Agent);
+	}
+	Lanes->RemoveAllSwap([ZoneId](const FCrowdLaneKey& Lane) { return Lane.ZoneId == ZoneId; });
+	if (Lanes->IsEmpty()) ByAgent.Remove(Agent);
+}
+
+TArray<FCrowdLaneKey> FCrowdLaneClaims::LanesOf(FMassEntityHandle Agent) const {
+	FRWScopeLock Read(Lock, SLT_ReadOnly);
+	const TArray<FCrowdLaneKey>* Lanes{ ByAgent.Find(Agent) };
+	return Lanes ? *Lanes : TArray<FCrowdLaneKey>();
+}
+
+TArray<FMassEntityHandle> FCrowdLaneClaims::AgentsRoutedThrough(int32 ZoneId) const {
+	FRWScopeLock Read(Lock, SLT_ReadOnly);
+	TArray<FMassEntityHandle> Agents;
+	for (const TPair<FMassEntityHandle, TArray<FCrowdLaneKey>>& Agent : ByAgent) {
+		if (Agent.Value.ContainsByPredicate([ZoneId](const FCrowdLaneKey& Lane) { return Lane.ZoneId == ZoneId; })) Agents.Add(Agent.Key);
+	}
+	return Agents;
+}
+
 void FCrowdLaneClaims::DropZone(int32 ZoneId) {
 	FRWScopeLock Write(Lock, SLT_Write);
 	for (auto It{ ByLane.CreateIterator() }; It; ++It) {

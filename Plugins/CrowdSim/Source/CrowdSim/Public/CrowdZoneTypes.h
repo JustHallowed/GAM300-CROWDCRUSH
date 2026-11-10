@@ -23,8 +23,19 @@ struct FCrowdZoneSettings {
 	UPROPERTY()
 	ECrowdLaneFlow Flow{ ECrowdLaneFlow::TwoWay };
 
-	// Escalator or travelator: agents in the zone are carried along its flow at this speed on top of their own walking
-	// (along the way each walks in a two-way zone). 0: an ordinary corridor. cm/s (ACrowdLaneZone shows it in m/s)
+	// How many lanes (lines of traffic) it has: 0 as many as fit its width (UCrowdLaneSettings' LaneWidth apart); more,
+	// that many sharing its width (a two-way zone at least one each way)
+	UPROPERTY()
+	int32 LaneCount{ 0 };
+
+	// One-way or alternating: nobody goes against its flow (a gantry). Off, agents whose personality lets them
+	// (FCrowdLanePreference::AgainstFlowDetour, from Defiance) may walk against it rather than go a long way round or wait
+	UPROPERTY()
+	bool bFlowMandatory{ true };
+
+	// Escalator or travelator: agents in the zone are carried along the lane they're on at this speed, on top of their own
+	// walking (so walking against it, they're slowed by as much). 0: an ordinary corridor. cm/s (ACrowdLaneZone shows it
+	// in m/s)
 	UPROPERTY()
 	float BeltCmPerSecond{ 0.f };
 

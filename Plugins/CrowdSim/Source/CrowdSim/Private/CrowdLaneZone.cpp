@@ -37,10 +37,13 @@ void ACrowdLaneZone::OnConstruction(const FTransform& Transform) {
 }
 
 void ACrowdLaneZone::UpdateArrow() {
-	// From the back of the box along its arrow, at its floor
+	// The way its lanes go now, at its floor: from its back along its forward, or (an alternating zone going the other way
+	// for now) from its front back along it
 	const FVector Unscaled{ Box->GetUnscaledBoxExtent() };
-	Arrow->SetRelativeLocation(FVector(-Unscaled.X, 0., -Unscaled.Z));
-	Arrow->SetVisibility(Flow != ECrowdLaneFlow::TwoWay);
+	const bool bBackwards{ CrowdZoneFlow::CanTurn(Flow) && ShownDirection < 0 };
+	Arrow->SetRelativeLocation(FVector(bBackwards ? Unscaled.X : -Unscaled.X, 0., -Unscaled.Z));
+	Arrow->SetRelativeRotation(FRotator(0., bBackwards ? 180. : 0., 0.));
+	Arrow->SetVisibility(CrowdZoneFlow::IsDirectional(Flow));
 }
 
 void ACrowdLaneZone::GetCorridor(TArray<FVector>& OutCentreLine, float& OutWidth) const {
@@ -55,18 +58,35 @@ void ACrowdLaneZone::GetCorridor(TArray<FVector>& OutCentreLine, float& OutWidth
 FCrowdZoneSettings ACrowdLaneZone::GetSettings() const {
 	FCrowdZoneSettings Settings;
 	Settings.Flow = Flow;
+	Settings.LaneCount = LaneCount;
+	Settings.bFlowMandatory = bFlowMandatory;
 	Settings.BeltCmPerSecond = BeltSpeed * 100.f;
 	Settings.MaxHoldSeconds = MaxHoldSeconds;
 	return Settings;
 }
 
-void ACrowdLaneZone::SetSettings(ECrowdLaneFlow InFlow, float InBeltMetresPerSecond, float InMaxHoldSeconds) {
+void ACrowdLaneZone::SetSettings(ECrowdLaneFlow InFlow, bool bInFlowMandatory, float InBeltMetresPerSecond, float InMaxHoldSeconds) {
 	Flow = InFlow;
+	bFlowMandatory = bInFlowMandatory;
 	BeltSpeed = FMath::Clamp(InBeltMetresPerSecond, 0.f, MaxBeltSpeedLimit);
 	MaxHoldSeconds = FMath::Clamp(InMaxHoldSeconds, MinHoldLimit, MaxHoldLimit);
 	UpdateArrow();
 	// Tick sees the settings differ from the built ones and rebuilds once it has settled
 	StillTime = 0.f;
+}
+
+void ACrowdLaneZone::SetLaneCount(int32 InLaneCount) {
+	LaneCount = FMath::Clamp(InLaneCount, 0, MaxLaneCountLimit);
+	StillTime = 0.f;
+}
+
+int32 ACrowdLaneZone::GetEffectiveLaneCount() const {
+	TArray<FVector> Line;
+	float Width;
+	GetCorridor(Line, Width);
+	int32 Forward, Backward;
+	UCrowdZoneSubsystem::LaneCounts(Width, Forward, Backward, Flow, LaneCount);
+	return Forward + Backward;
 }
 
 void ACrowdLaneZone::BeginPlay() {
@@ -84,6 +104,15 @@ void ACrowdLaneZone::EndPlay(const EEndPlayReason::Type EndPlayReason) {
 
 void ACrowdLaneZone::Tick(float DeltaSeconds) {
 	Super::Tick(DeltaSeconds);
+	// An alternating zone's arrow turns with its lanes
+	if (const UCrowdZoneSubsystem* Zones{ GetWorld()->GetSubsystem<UCrowdZoneSubsystem>() }) {
+		const int32 Direction{ Zones->GetFlowDirection(ZoneId) };
+		if (Direction != ShownDirection) {
+			ShownDirection = Direction;
+			UpdateArrow();
+		}
+	}
+
 	const FTransform Now{ GetActorTransform() };
 	// Still being dragged: wait until it settles
 	if (!Now.Equals(LastTransform, 0.1)) {

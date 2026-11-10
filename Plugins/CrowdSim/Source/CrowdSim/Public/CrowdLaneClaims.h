@@ -51,6 +51,16 @@ public:
 	// Whether Agent's route goes through a lane of the zone (claimed and not ended by Now)
 	bool IsInZone(FMassEntityHandle Agent, int32 ZoneId, double Now) const;
 
+	// Drops Agent's claims on a zone's lanes (it has gone through the zone)
+	void ReleaseZone(FMassEntityHandle Agent, int32 ZoneId);
+
+	// The lanes Agent's current route takes, ended claims included
+	TArray<FCrowdLaneKey> LanesOf(FMassEntityHandle Agent) const;
+
+	// The agents whose current route goes through a zone's lanes, ended claims included (an agent slower than planned is
+	// still on its way): those to re-plan when the zone changes under them
+	TArray<FMassEntityHandle> AgentsRoutedThrough(int32 ZoneId) const;
+
 	// Drops every claim on a zone's lanes (rebuilt: its lane indices may now be other lanes; or removed)
 	void DropZone(int32 ZoneId);
 
@@ -63,6 +73,7 @@ private:
 		double Ends{};
 	};
 
+	// Takes Agent's holds out of one lane's holders (callers hold the write lock)
 	static void RemoveAgent(TArray<FHolder>& Holders, FMassEntityHandle Agent);
 
 	// Who holds each lane, and until when

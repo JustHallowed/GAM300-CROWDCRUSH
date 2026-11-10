@@ -125,7 +125,7 @@ void UControllerFloorProcessor::UpdateAllAgents(FMassEntityManager& entityManage
 						location, crowd.Destination, radii[i].Radius, heights[i].Height, settings.WalkingSpeed * 100.f,
 						cachedPaths[i], shortPaths[i], moveTargets[i],
 						// Disabled processor: the neutral lane choice, claims that only end by time
-						FCrowdLanePreference(), FMassEntityHandle())};
+						FCrowdLanePreference::Default(), FMassEntityHandle())};
 
 					if (bPathFound)
 						crowd.bMovingToWaypoint = true;

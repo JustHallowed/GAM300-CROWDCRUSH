@@ -1,6 +1,9 @@
 #include "CrowdZoneSubsystem.h"
+#include "CrowdZoneInternal.h"
 #include "CrowdZoneQueryFilter.h"
 #include "MassEntitySubsystem.h"
+#include "MassSignalSubsystem.h"
+#include "MassStateTreeTypes.h"
 #include "MassSubsystemBase.h"
 #include "NavCorridor.h"
 #include "NavigationData.h"
@@ -14,8 +17,7 @@
 #include "Engine/World.h"
 #include "UObject/UnrealType.h"
 
-// Zones built (Log) and why each route took a lane or not (Verbose: Log LogCrowdZones Verbose)
-DEFINE_LOG_CATEGORY_STATIC(LogCrowdZones, Log, All);
+DEFINE_LOG_CATEGORY(LogCrowdZones);
 
 namespace CrowdZones {
 	// Marks the lane profiles made here, so their IDs never match a hand-made profile's
@@ -23,30 +25,6 @@ namespace CrowdZones {
 
 	// Centre-line points closer than this (cm) to the one before are dropped
 	constexpr double MinPointSpacing{ 1. };
-
-	// An agent this far (cm) into a zone from the end it would go in by is at its entrance, not in it: a zone closed to its
-	// way doesn't let it through (deeper in, it's let out, or it would be stuck)
-	constexpr double EntranceDepth{ 200. };
-
-	// Zones closed to an agent that one route goes round at most (each one more path search)
-	constexpr int32 MaxClosedZonesPerRoute{ 4 };
-
-	// A navmesh path (null if there's none, or it has fewer than 2 points), maybe partial
-	FNavPathSharedPtr FindNavPath(const ANavigationData& NavData, const FNavAgentProperties& Agent, const FVector& From, const FVector& To,
-		const FSharedConstNavQueryFilter& Filter, const UObject* Querier) {
-		const FPathFindingQuery Query(Querier, NavData, From, To, Filter);
-		const FPathFindingResult Result{ NavData.FindPath(Agent, Query) };
-		if (!Result.IsSuccessful()) return nullptr;
-		Result.Path->RemoveOverlappingPoints(FNavCorridor::OverlappingPointTolerance);
-		return Result.Path->GetPathPoints().Num() >= 2 ? Result.Path : nullptr;
-	}
-
-	// A navmesh path's points
-	TArray<FVector> PathPoints(const FNavigationPath& Path) {
-		TArray<FVector> Points;
-		for (const FNavPathPoint& Point : Path.GetPathPoints()) Points.Add(Point.Location);
-		return Points;
-	}
 
 	/**
 	 * Builds one zone's shape into that zone's data. FZoneGraphBuilder registers shapes only in the editor; its Build
@@ -74,13 +52,31 @@ void UCrowdZoneSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
 	// Mass processors and StateTree tasks that declare it as a dependency (FWalkToDestinationTask::GetDependencies) need
 	// its type registered with Mass, or ST_Crowd fails to set up. Game thread only (the default traits)
 	UE::Mass::Subsystems::RegisterSubsystemType(Collection, GetClass(), UE::Mass::FSubsystemTypeTraits::Make<UCrowdZoneSubsystem>());
+#if WITH_EDITOR
+	LaneSettingsChangedHandle = GetMutableDefault<UCrowdLaneSettings>()->OnSettingChanged().AddUObject(this, &UCrowdZoneSubsystem::OnLaneSettingsChanged);
+#endif
 }
 
+#if WITH_EDITOR
+void UCrowdZoneSubsystem::OnLaneSettingsChanged(UObject* Settings, FPropertyChangedEvent& Event) {
+	// Lane widths and counts may have changed: every zone is built again (in the next Tick, as any change is). Zones not
+	// built yet (NewZones) are already in ChangedZones, from AddCorridor
+	for (const TPair<int32, FCrowdZone>& Zone : Zones) ChangedZones.Add(Zone.Key);
+	bRoutesChanged = true;
+}
+#endif
+
 void UCrowdZoneSubsystem::Deinitialize() {
+#if WITH_EDITOR
+	GetMutableDefault<UCrowdLaneSettings>()->OnSettingChanged().Remove(LaneSettingsChangedHandle);
+#endif
 	// The world is going: its actors with it (their EndPlay unregistered the data). Only the settings need restoring
 	Zones.Reset();
 	NewZones.Reset();
 	ChangedZones.Reset();
+	ReplanAgents.Reset();
+	StuckMemory.Reset();
+	Waiters.Reset();
 	LaneClaims.Reset();
 	if (TArray<FZoneLaneProfile>* Profiles{ CrowdZones::GetSettingsProfiles() }) {
 		Profiles->RemoveAll([this](const FZoneLaneProfile& Profile) { return AddedProfiles.Contains(Profile.ID); });
@@ -95,6 +91,15 @@ TStatId UCrowdZoneSubsystem::GetStatId() const {
 
 void UCrowdZoneSubsystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
+	// The agents waiting for zones keep asking (so a hold lasts while they wait, and an emptied zone turns for them),
+	// whatever their own retries are doing
+	const double Now{ GetWorld()->GetTimeSeconds() };
+	if (Now >= NextWaiterAsk) {
+		NextWaiterAsk = Now + UCrowdLaneSettings::Get().Waiting.WaiterAskInterval;
+		for (const TPair<FMassEntityHandle, FCrowdZoneWaiters::FWaiter>& Waiter : Waiters.Current(Now)) {
+			CheckAccess(Waiter.Value.ZoneId, Waiter.Value.Direction, Waiter.Key, false, Now);
+		}
+	}
 	SwitchAlternatingZones();
 	if (ChangedZones.IsEmpty()) return;
 	// Mass reads lanes on worker threads while it processes: wait for a tick when it isn't
@@ -108,10 +113,22 @@ void UCrowdZoneSubsystem::ApplyChanges() {
 	// Zones made since the last time join the ones routes see (only here, where no route is being planned)
 	Zones.Append(MoveTemp(NewZones));
 	NewZones.Reset();
+	TArray<FMassEntityHandle> ToReplan;
 	for (const int32 ZoneId : ChangedZones) {
 		FCrowdZone* Zone{ Zones.Find(ZoneId) };
 		if (!Zone) continue;
+		// Agents whose routes go through it plan again (one on its way to a gantry that turned would walk in against it), and
+		// those waiting for it (it may have turned their way)
+		TArray<FMassEntityHandle> Affected{ LaneClaims.AgentsRoutedThrough(ZoneId) };
+		Affected.Append(Waiters.TakeZone(ZoneId));
+		for (const FMassEntityHandle Agent : Affected) {
+			bool bAlreadyIn{ false };
+			ReplanAgents.Add(Agent, &bAlreadyIn);
+			if (!bAlreadyIn) ToReplan.Add(Agent);
+		}
 		LaneClaims.DropZone(ZoneId);
+		StuckMemory.DropZone(ZoneId, Zone->bRemoved);
+		Zone->SeenInside.Reset();
 		if (Zone->bRemoved) {
 			// Destroying the data unregisters it
 			if (IsValid(Zone->Data)) Zone->Data->Destroy();
@@ -126,11 +143,16 @@ void UCrowdZoneSubsystem::ApplyChanges() {
 			Zone->BuiltCentreLine.Num(), Zone->BuiltSettings.BeltCmPerSecond);
 	}
 	ChangedZones.Reset();
-	NumBeltZones = NumAlternatingZones = 0;
+	NumBeltZones = NumCountedZones = 0;
 	for (const TPair<int32, FCrowdZone>& Zone : Zones) {
 		if (Zone.Value.bRemoved) continue;
 		if (Zone.Value.BuiltSettings.BeltCmPerSecond > 0.f) ++NumBeltZones;
-		if (Zone.Value.BuiltSettings.Flow == ECrowdLaneFlow::Alternating) ++NumAlternatingZones;
+		if (CrowdZoneFlow::CountsAgentsInside(Zone.Value.BuiltSettings.Flow)) ++NumCountedZones;
+	}
+
+	// Their StateTrees only tick when signalled
+	if (!ToReplan.IsEmpty()) {
+		if (UMassSignalSubsystem* Signals{ GetWorld()->GetSubsystem<UMassSignalSubsystem>() }) Signals->SignalEntities(UE::Mass::Signals::StateTreeActivate, ToReplan);
 	}
 
 	// Walking agents' routes were made with the old lanes: they plan again (spread out, like after a navmesh rebuild)
@@ -139,20 +161,66 @@ void UCrowdZoneSubsystem::ApplyChanges() {
 	if (UWaypointHandlerSubsystem* Waypoints{ GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>() }) Waypoints->NotifyRoutesChanged();
 }
 
+void UCrowdZoneSubsystem::ReportStuck(FMassEntityHandle Agent, const FVector& Location) {
+	// The zones it was going through and is at (in, or in front of an end), and one it stands in: not every zone nearby
+	// (the down escalator next to the up one it was queuing for)
+	const TArray<FCrowdLaneKey> OnLanes{ LaneClaims.LanesOf(Agent) };
+	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	TArray<int32> StuckZones;
+	TArray<FCrowdLaneKey> StuckLanes;
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.bRemoved) continue;
+		const bool bRouted{ OnLanes.ContainsByPredicate([&Pair](const FCrowdLaneKey& Lane) { return Lane.ZoneId == Pair.Key; }) };
+		const bool bAtIt{ bRouted
+			? CrowdLaneRouting::IsAtZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location, Tuning.Stuck.StuckNearZone, Tuning.Layout.FloorTolerance)
+			: CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location, Tuning.Layout.FloorTolerance) };
+		if (!bAtIt) continue;
+		StuckZones.Add(Pair.Key);
+		for (const FCrowdLaneKey& Lane : OnLanes) if (Lane.ZoneId == Pair.Key) StuckLanes.Add(Lane);
+	}
+	if (StuckZones.IsEmpty()) return;
+	UE_LOG(LogCrowdZones, Verbose, TEXT("Agent %s stuck at %d zone(s): avoids them for %.0f s"), *Agent.DebugGetDescription(), StuckZones.Num(),
+		Tuning.Stuck.StuckMemorySeconds);
+	const double Now{ GetWorld()->GetTimeSeconds() };
+	StuckMemory.Remember(Agent, MoveTemp(StuckZones), MoveTemp(StuckLanes), Now, Now + Tuning.Stuck.StuckMemorySeconds);
+}
+
+TArray<int32> UCrowdZoneSubsystem::GetAvoidedZones(FMassEntityHandle Agent) const {
+	const FCrowdStuckMemory::FEntry* Entry{ StuckMemory.Find(Agent, GetWorld()->GetTimeSeconds()) };
+	return Entry ? Entry->Zones : TArray<int32>();
+}
+
+void UCrowdZoneSubsystem::ClaimLanes(FMassEntityHandle Agent, TConstArrayView<FCrowdLaneClaim> Claims) {
+	LaneClaims.Claim(Agent, Claims, GetWorld()->GetTimeSeconds());
+}
+
 int32 UCrowdZoneSubsystem::GetLaneLoad(int32 ZoneId, int32 LaneIndex, FMassEntityHandle Except) const {
 	return LaneClaims.Load({ ZoneId, LaneIndex }, GetWorld()->GetTimeSeconds(), Except);
 }
 
-void UCrowdZoneSubsystem::LaneCounts(float Width, int32& OutForward, int32& OutBackward, ECrowdLaneFlow Flow) {
-	const int32 Fit{ FMath::FloorToInt32((Width - 2.f * WallClearance) / LaneWidth) };
-	if (Flow != ECrowdLaneFlow::TwoWay) {
-		OutForward = FMath::Max(Fit, 1);
+void UCrowdZoneSubsystem::LaneCounts(float Width, int32& OutForward, int32& OutBackward, ECrowdLaneFlow Flow, int32 LaneCount) {
+	// As many as fit the settings' LaneWidth apart, or as many as asked for, but no more than fit MinLaneWidth apart (lanes
+	// past the walls or off the navmesh are never taken)
+	const FCrowdLaneLayoutTuning& Tuning{ UCrowdLaneSettings::Get().Layout };
+	const float Usable{ Width - 2.f * Tuning.WallClearance };
+	const int32 Lanes{ LaneCount > 0 ? FMath::Min(LaneCount, FMath::Max(1, FMath::FloorToInt32(Usable / Tuning.MinLaneWidth)))
+		: FMath::FloorToInt32(Usable / Tuning.LaneWidth) };
+	if (!CrowdZoneFlow::HasLanesBothWays(Flow)) {
+		OutForward = FMath::Max(Lanes, 1);
 		OutBackward = 0;
 		return;
 	}
-	const int32 Lanes{ FMath::Max(Fit, 2) };
-	OutForward = (Lanes + 1) / 2;
-	OutBackward = Lanes - OutForward;
+	const int32 BothWays{ FMath::Max(Lanes, 2) };
+	OutForward = (BothWays + 1) / 2;
+	OutBackward = BothWays - OutForward;
+}
+
+float UCrowdZoneSubsystem::LaneWidthFor(float Width, int32 Lanes, int32 LaneCount) {
+	// Asked for: the width between the wall clearances shared out (fewer lanes are wider, more narrower)
+	const FCrowdLaneLayoutTuning& Tuning{ UCrowdLaneSettings::Get().Layout };
+	if (LaneCount <= 0 || Lanes <= 0) return Tuning.LaneWidth;
+	return FMath::Max(Tuning.MinLaneWidth, (Width - 2.f * Tuning.WallClearance) / Lanes);
 }
 
 TArray<FVector> UCrowdZoneSubsystem::CleanLine(TConstArrayView<FVector> CentreLine) {
@@ -163,12 +231,12 @@ TArray<FVector> UCrowdZoneSubsystem::CleanLine(TConstArrayView<FVector> CentreLi
 	return Line;
 }
 
-FZoneLaneProfileRef UCrowdZoneSubsystem::GetLaneProfile(int32 Forward, int32 Backward) {
+FZoneLaneProfileRef UCrowdZoneSubsystem::GetLaneProfile(int32 Forward, int32 Backward, float Width) {
 	// Added for this world only: Deinitialize takes them out again, so they never reach a saved config
 	TArray<FZoneLaneProfile>* Profiles{ CrowdZones::GetSettingsProfiles() };
 	if (!ensureMsgf(Profiles, TEXT("UZoneGraphSettings::LaneProfiles not found: corridor lanes can't be made"))) return {};
 
-	const FGuid Id{ CrowdZones::ProfileIdTag, uint32(Forward), uint32(Backward), uint32(LaneWidth) };
+	const FGuid Id{ CrowdZones::ProfileIdTag, uint32(Forward), uint32(Backward), uint32(FMath::RoundToInt32(Width)) };
 	if (const FZoneLaneProfile* Existing{ Profiles->FindByPredicate([&Id](const FZoneLaneProfile& Profile) { return Profile.ID == Id; }) }) {
 		return FZoneLaneProfileRef(*Existing);
 	}
@@ -177,10 +245,10 @@ FZoneLaneProfileRef UCrowdZoneSubsystem::GetLaneProfile(int32 Forward, int32 Bac
 	// ones on its left, so walkers both ways keep left (as in Singapore)
 	FZoneLaneProfile Profile;
 	Profile.ID = Id;
-	Profile.Name = *FString::Printf(TEXT("CrowdLanes_%d_%d"), Forward, Backward);
+	Profile.Name = *FString::Printf(TEXT("CrowdLanes_%d_%d_%d"), Forward, Backward, FMath::RoundToInt32(Width));
 	for (int32 i{}; i < Backward + Forward; ++i) {
 		FZoneLaneDesc& Lane{ Profile.Lanes.AddDefaulted_GetRef() };
-		Lane.Width = LaneWidth;
+		Lane.Width = float(FMath::RoundToInt32(Width));
 		Lane.Direction = i < Backward ? EZoneLaneDirection::Backward : EZoneLaneDirection::Forward;
 	}
 	Profiles->Add(Profile);
@@ -237,36 +305,52 @@ bool UCrowdZoneSubsystem::UpdateCorridor(int32 ZoneId, TConstArrayView<FVector> 
 	return true;
 }
 
-ECrowdZoneAccess UCrowdZoneSubsystem::CheckAccess(int32 ZoneId, int32 Direction, FMassEntityHandle Agent, bool bRouteEndsInZone, double Now) {
+ECrowdZoneAccess UCrowdZoneSubsystem::CheckAccess(int32 ZoneId, int32 Direction, FMassEntityHandle Agent, bool bRouteEndsInZone, double Now, bool bRecord) {
 	FCrowdZone* Zone{ Zones.Find(ZoneId) };
 	if (!Zone || Zone->bRemoved) return ECrowdZoneAccess::Allowed;
 	// Going through it on its last route counts as in it; others in it are those heading into it or standing in it
 	const bool bInIt{ bRouteEndsInZone || LaneClaims.IsInZone(Agent, ZoneId, Now) };
 	const int32 Claimed{ LaneClaims.ZoneLoad(ZoneId, Now, Agent) };
 	FScopeLock Lock(&FlowLock);
-	const ECrowdZoneAccess Access{ CrowdZoneFlow::DecideAccess(Zone->BuiltSettings, Zone->BuiltDirection, Zone->Alternating, Direction, bInIt,
-		FMath::Max(Claimed, Zone->AgentsInside), Now) };
+	FCrowdAlternatingState Asked{ Zone->Alternating };
+	const ECrowdZoneAccess Access{ CrowdZoneFlow::DecideAccess(Zone->BuiltSettings, Zone->BuiltDirection, bRecord ? Zone->Alternating : Asked,
+		Direction, bInIt, FMath::Max(Claimed, Zone->AgentsInside), Now, UCrowdLaneSettings::Get().Flow) };
 	UE_CLOG(Access == ECrowdZoneAccess::Wait, LogCrowdZones, Verbose, TEXT("Zone %d waits: way %d, %d claimed, %d standing in it, waited since %.1f (now %.1f)%s"),
 		ZoneId, Zone->Alternating.Direction, Claimed, Zone->AgentsInside, Zone->Alternating.OppositeWaitingSince, Now,
 		Zone->Alternating.bSwitchRequested ? TEXT(", switching") : TEXT(""));
 	return Access;
 }
 
-void UCrowdZoneSubsystem::CountAgents(TConstArrayView<FVector> Locations) {
+void UCrowdZoneSubsystem::CountAgents(TConstArrayView<FCrowdZoneAgentSample> Agents) {
 	FScopeLock Lock(&FlowLock);
+	const double FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
 	for (TPair<int32, FCrowdZone>& Pair : Zones) {
 		FCrowdZone& Zone{ Pair.Value };
 		Zone.AgentsInside = 0;
-		if (Zone.bRemoved || Zone.BuiltSettings.Flow != ECrowdLaneFlow::Alternating) continue;
-		// Not those at its entrances: agents waiting there are nudged about by the crowd (moving, but not going through),
-		// and one walking out that close is nearly out (agents coming in have claims)
-		for (const FVector& Location : Locations) {
-			if (CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location)
-				&& CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Location, 1) > CrowdZones::EntranceDepth
-				&& CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Location, -1) > CrowdZones::EntranceDepth) {
-				++Zone.AgentsInside;
-			}
+		if (Zone.bRemoved || !CrowdZoneFlow::CountsAgentsInside(Zone.BuiltSettings.Flow)) {
+			Zone.SeenInside.Reset();
+			continue;
 		}
+		TSet<FMassEntityHandle> WellInside;
+		const double Entrance{ CrowdZones::EntranceDepthOf(Zone.BuiltCentreLine) };
+		for (const FCrowdZoneAgentSample& Agent : Agents) {
+			if (!CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Agent.Location, FloorTolerance)
+				|| CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, 1) <= Entrance
+				|| CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, -1) <= Entrance) {
+				continue;
+			}
+			// Past its entrances: agents waiting there are nudged in and out by the crowd, and one walking out that close is
+			// nearly out (agents coming in have claims)
+			WellInside.Add(Agent.Entity);
+			// Going through it, not standing in it (lingering, at a waypoint)
+			if (Agent.bMoving) ++Zone.AgentsInside;
+		}
+		// Seen well inside and now gone: through it, so its claims here end (they're made long enough for a slow crowd,
+		// CrowdZones::ClaimSpeed). Not on leaving its entrance area: waiting agents jostled across its mouth keep theirs
+		for (const FMassEntityHandle Agent : Zone.SeenInside) {
+			if (!WellInside.Contains(Agent)) LaneClaims.ReleaseZone(Agent, Pair.Key);
+		}
+		Zone.SeenInside = MoveTemp(WellInside);
 	}
 }
 
@@ -275,27 +359,29 @@ void UCrowdZoneSubsystem::SwitchAlternatingZones() {
 	for (TPair<int32, FCrowdZone>& Zone : Zones) {
 		FCrowdAlternatingState& State{ Zone.Value.Alternating };
 		// Asked and not turned yet (it stays asked until its lanes are rebuilt, so nobody new gets in meanwhile)
-		if (Zone.Value.BuiltSettings.Flow != ECrowdLaneFlow::Alternating || !State.bSwitchRequested || State.Direction != Zone.Value.BuiltDirection) continue;
+		if (!CrowdZoneFlow::CanTurn(Zone.Value.BuiltSettings.Flow) || !State.bSwitchRequested || State.Direction != Zone.Value.BuiltDirection) continue;
 		State.Direction = -State.Direction;
 		ChangedZones.Add(Zone.Key);
 		UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d switches way (now %d)"), Zone.Key, State.Direction);
 	}
 }
 
-bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, const FVector& Heading, FVector& OutVelocity) const {
+bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutVelocity) const {
+	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
 	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
 		const FCrowdZone& Zone{ Pair.Value };
 		if (Zone.bRemoved || Zone.BuiltSettings.BeltCmPerSecond <= 0.f) continue;
-		FVector Tangent;
-		if (!CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location, &Tangent)) continue;
-		int32 Way{ Zone.BuiltDirection };
-		if (Zone.BuiltSettings.Flow == ECrowdLaneFlow::TwoWay) {
-			// Each way's belt carries those heading its way; someone heading across it isn't on either
-			const double Along{ FVector::DotProduct(Heading.GetSafeNormal2D(), Tangent.GetSafeNormal2D()) };
-			if (FMath::Abs(Along) < 0.3) continue;
-			Way = Along > 0. ? 1 : -1;
-		}
-		OutVelocity = Tangent * (Way * Zone.BuiltSettings.BeltCmPerSecond);
+		if (!CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location, Tuning.Layout.FloorTolerance)) continue;
+		// By where it is, not where it heads: a belt that followed the agent's heading would turn round whenever the agent
+		// turned (pushed back by the crowd or its steering), and carry it back and forth
+		const FZoneGraphStorage* Storage{ GetStorage(Pair.Key) };
+		FVector LaneDirection;
+		double Margin, LaneWidth;
+		if (!Storage || !CrowdLaneRouting::NearestLaneDirection(*Storage, Location, LaneDirection, &Margin, &LaneWidth)) continue;
+		// Right between a two-way belt's two ways (within a share of the lane's own width): on neither, or an agent there
+		// would be carried one way then the other as it sways across the line
+		if (Margin < Tuning.Belts.BeltDeadBandShare * LaneWidth) continue;
+		OutVelocity = LaneDirection * Zone.BuiltSettings.BeltCmPerSecond;
 		return true;
 	}
 	return false;
@@ -320,16 +406,17 @@ void UCrowdZoneSubsystem::Build(FCrowdZone& Zone) {
 	if (!ZoneGraph || !IsValid(Zone.Shape) || !IsValid(Zone.Data)) return;
 	// Which way its lanes go: half each way, along its line (one-way), or the way an alternating zone goes now
 	int32 Direction{ 1 };
-	if (Zone.Settings.Flow == ECrowdLaneFlow::Alternating) {
+	if (CrowdZoneFlow::CanTurn(Zone.Settings.Flow)) {
 		FScopeLock Lock(&FlowLock);
 		// Made alternating just now: it starts along its line
-		if (Zone.BuiltSettings.Flow != ECrowdLaneFlow::Alternating) Zone.Alternating = FCrowdAlternatingState();
+		if (!CrowdZoneFlow::CanTurn(Zone.BuiltSettings.Flow)) Zone.Alternating = FCrowdAlternatingState();
 		Direction = Zone.Alternating.Direction;
 	}
 	int32 Forward, Backward;
-	LaneCounts(Zone.Width, Forward, Backward, Zone.Settings.Flow);
+	LaneCounts(Zone.Width, Forward, Backward, Zone.Settings.Flow, Zone.Settings.LaneCount);
+	const float Width{ LaneWidthFor(Zone.Width, Forward + Backward, Zone.Settings.LaneCount) };
 	if (Direction < 0) Swap(Forward, Backward);
-	const FZoneLaneProfileRef Profile{ GetLaneProfile(Forward, Backward) };
+	const FZoneLaneProfileRef Profile{ GetLaneProfile(Forward, Backward, Width) };
 	if (!Profile.ID.IsValid()) return;
 
 	// The line, as sharp points facing along it, up or down its slope (the shape is at the origin, so its points are in
@@ -361,179 +448,3 @@ void UCrowdZoneSubsystem::Build(FCrowdZone& Zone) {
 	Zone.BuiltDirection = Direction;
 }
 
-bool UCrowdZoneSubsystem::FindZoneHit(TConstArrayView<FVector> Path, TConstArrayView<int32> SkipZones, FCrowdZoneHit& OutHit) const {
-	OutHit = {};
-	// Sampled once for every zone
-	const TArray<FVector> Samples{ CrowdLaneRouting::SamplePath(Path) };
-	double FirstAlong{ TNumericLimits<double>::Max() };
-	for (const TPair<int32, FCrowdZone>& Zone : Zones) {
-		if (SkipZones.Contains(Zone.Key) || !GetStorage(Zone.Key)) continue;
-		FCrowdZoneRun Run;
-		if (!CrowdLaneRouting::FindZoneRun(Samples, Zone.Value.BuiltCentreLine, Zone.Value.BuiltWidth, Run)) continue;
-		// The zone the path reaches first
-		const double Along{ CrowdLaneRouting::DistanceAlong(Path, Run.PathIn) };
-		if (Along >= FirstAlong) continue;
-		FirstAlong = Along;
-		OutHit.ZoneId = Zone.Key;
-		OutHit.Run = Run;
-	}
-	if (OutHit.ZoneId == INDEX_NONE) return false;
-	OutHit.Lanes = CrowdLaneRouting::LanesForRun(OutHit.Run, *GetStorage(OutHit.ZoneId));
-	for (FCrowdLaneCrossing& Crossing : OutHit.Lanes) Crossing.ZoneId = OutHit.ZoneId;
-	return true;
-}
-
-bool UCrowdZoneSubsystem::FindLaneCrossings(TConstArrayView<FVector> Path, TConstArrayView<int32> SkipZones, TArray<FCrowdLaneCrossing>& OutBestFirst) const {
-	FCrowdZoneHit Hit;
-	OutBestFirst.Reset();
-	if (FindZoneHit(Path, SkipZones, Hit)) OutBestFirst = MoveTemp(Hit.Lanes);
-	return !OutBestFirst.IsEmpty();
-}
-
-ECrowdRouteResult UCrowdZoneSubsystem::BuildRoute(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath,
-	const FVector& End, const FNavCorridorParams& Params, FNavCorridor& OutCorridor, FNavPathSharedPtr& OutNavPath) {
-	OutCorridor.Reset();
-	OutNavPath.Reset();
-	if (NavPath.GetPathPoints().IsEmpty()) return ECrowdRouteResult::NoRoute;
-	const double Now{ GetWorld()->GetTimeSeconds() };
-	UE_LOG(LogCrowdZones, Verbose, TEXT("Route from %s: %d path points, %d zones"), *NavPath.GetPathPoints()[0].Location.ToCompactString(),
-		NavPath.GetPathPoints().Num(), Zones.Num());
-
-	// Along the path; if it goes through a zone closed to it, the path again without that zone (and any closed before)
-	TArray<int32> Closed;
-	FSharedConstNavQueryFilter Filter{ NavData.GetDefaultQueryFilter() };
-	const FNavigationPath* Path{ &NavPath };
-	for (int32 Attempt{}; Attempt <= CrowdZones::MaxClosedZonesPerRoute; ++Attempt) {
-		const FRouteAttempt Route{ PlanAlong(NavData, Agent, *Path, End, Params, Filter, Closed, Now, OutCorridor) };
-		if (Route.bPlanned) {
-			// The agent's lanes now (none if it walks the navmesh all the way), in place of its last route's
-			LaneClaims.Claim(Agent.Entity, Route.Taken, Now);
-			return ECrowdRouteResult::Planned;
-		}
-		if (Route.ClosedZone == INDEX_NONE) return ECrowdRouteResult::NoRoute;
-
-		Closed.Add(Route.ClosedZone);
-		TArray<FCrowdZoneQueryFilter::FZone> Excluded;
-		for (const int32 ZoneId : Closed) {
-			if (const FCrowdZone* Zone{ Zones.Find(ZoneId) }) Excluded.Add({ Zone->BuiltCentreLine, Zone->BuiltWidth });
-		}
-		Filter = FCrowdZoneQueryFilter::Make(NavData, MoveTemp(Excluded));
-		const FNavPathSharedPtr Round{ CrowdZones::FindNavPath(NavData, Agent.Properties, NavPath.GetPathPoints()[0].Location, End, Filter, this) };
-		// No way round (or only one stopping short of where it was going): wait
-		if (!Round || (Round->IsPartial() && !NavPath.IsPartial())) {
-			UE_LOG(LogCrowdZones, Verbose, TEXT("No way round zone %d: blocked for now"), Route.ClosedZone);
-			return ECrowdRouteResult::Blocked;
-		}
-		// The zones are left out by their polygons' centres: a large polygon reaching into one can still take the path along it
-		const TArray<FVector> Samples{ CrowdLaneRouting::SamplePath(CrowdZones::PathPoints(*Round)) };
-		for (const int32 ZoneId : Closed) {
-			const FCrowdZone* Zone{ Zones.Find(ZoneId) };
-			FCrowdZoneRun Run;
-			if (Zone && CrowdLaneRouting::FindZoneRun(Samples, Zone->BuiltCentreLine, Zone->BuiltWidth, Run)) {
-				UE_LOG(LogCrowdZones, Verbose, TEXT("The way round still goes along zone %d: blocked for now"), ZoneId);
-				return ECrowdRouteResult::Blocked;
-			}
-		}
-		OutNavPath = Round;
-		Path = OutNavPath.Get();
-		UE_LOG(LogCrowdZones, Verbose, TEXT("Going round zone %d"), Route.ClosedZone);
-	}
-	return ECrowdRouteResult::Blocked;
-}
-
-UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigationData& NavData, const FCrowdRouteAgent& Agent,
-	const FNavigationPath& NavPath, const FVector& End, const FNavCorridorParams& Params, const FSharedConstNavQueryFilter& Filter,
-	TConstArrayView<int32> Closed, double Now, FNavCorridor& OutCorridor) {
-	OutCorridor.Reset();
-	FRouteAttempt Attempt;
-	const auto AppendNavmesh = [&](const FNavigationPath& Path) {
-		FNavCorridor Piece;
-		Piece.BuildFromPath(Path, Filter, Params);
-		CrowdLaneRouting::AppendPortals(Piece.Portals, OutCorridor);
-	};
-	// Navmesh paths to and from lanes keep out of the zones closed to the agent too
-	const auto FindPath = [&](const FVector& From, const FVector& To) {
-		return CrowdZones::FindNavPath(NavData, Agent.Properties, From, To, Filter, this);
-	};
-	// The route's ends: an agent in a zone, or going to a place in one, is let through it whichever way
-	const FVector Start{ NavPath.GetPathPoints()[0].Location };
-	// A lane stretch walkable on the navmesh in straight lines (an obstacle placed in the zone blocks the lanes it crosses)
-	const auto IsClear = [&](TConstArrayView<FVector> Points) {
-		FVector Hit;
-		for (int32 i{}; i + 1 < Points.Num(); ++i) {
-			if (NavData.Raycast(Points[i], Points[i + 1], Hit, NavData.GetDefaultQueryFilter(), this)) return false;
-		}
-		return true;
-	};
-
-	// Along the navmesh path until it runs along a zone; the navmesh up to a clear lane there, the lane, then on from where
-	// it leaves it. A zone none of whose lanes can be taken is walked on the navmesh (and not looked at again)
-	TArray<int32> UsedZones{ Closed };
-	FNavPathSharedPtr Remaining;	// owns the path Current points into, after the first lane
-	const FNavigationPath* Current{ &NavPath };
-	double WalkedBefore{};	// how far the route has gone up to Current's start
-	FCrowdZoneHit Hit;
-	while (UsedZones.Num() - Closed.Num() < CrowdLaneRouting::MaxZonesPerRoute && FindZoneHit(CrowdZones::PathPoints(*Current), UsedZones, Hit)) {
-		UsedZones.Add(Hit.ZoneId);
-		// Its way through the zone may be closed to it (one-way the other way, an alternating zone going the other way)
-		const FCrowdZone& Zone{ Zones[Hit.ZoneId] };
-		// Starting in it counts only past its entrance: those waiting there get pushed a little way in, and would otherwise
-		// all be let through, so it never empties
-		const bool bEndInIt{ (CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Start)
-				&& CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Start, Hit.Run.Direction) > CrowdZones::EntranceDepth)
-			|| CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, End) };
-		const ECrowdZoneAccess Access{ CheckAccess(Hit.ZoneId, Hit.Run.Direction, Agent.Entity, bEndInIt, Now) };
-		if (Access != ECrowdZoneAccess::Allowed) {
-			UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d closed to this way (%d): %s"), Hit.ZoneId, Hit.Run.Direction,
-				Access == ECrowdZoneAccess::WrongWay ? TEXT("one-way the other way") : TEXT("going the other way for now"));
-			Attempt.ClosedZone = Hit.ZoneId;
-			return Attempt;
-		}
-		if (Hit.Lanes.IsEmpty()) continue;
-
-		const FZoneGraphStorage& Storage{ *GetStorage(Hit.ZoneId) };
-		// Cheapest for this agent first: near its path and with few other agents heading into it (its own last route's
-		// claims don't count: they're about to be replaced)
-		CrowdLaneRouting::SortByCost(Hit.Lanes,
-			[this, &Agent](const FCrowdLaneCrossing& Crossing) { return GetLaneLoad(Crossing.ZoneId, Crossing.LaneIndex, Agent.Entity); },
-			Agent.LanePreference);
-		for (const FCrowdLaneCrossing& Crossing : Hit.Lanes) {
-			const TArray<FVector> Stretch{ CrowdLaneRouting::StretchPoints(Storage, Crossing) };
-			if (!IsClear(Stretch)) {
-				UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d lane %d: stretch %s to %s not clear on the navmesh"), Crossing.ZoneId, Crossing.LaneIndex,
-					*Crossing.Entry.ToCompactString(), *Crossing.Exit.ToCompactString());
-				continue;
-			}
-			// Partial paths stop short of where they were asked to go: a lane they don't reach isn't taken (leaving it may
-			// be partial only if the whole route was)
-			const FNavPathSharedPtr ToLane{ FindPath(Current->GetPathPoints()[0].Location, Crossing.Entry) };
-			const FNavPathSharedPtr FromLane{ ToLane && !ToLane->IsPartial() ? FindPath(Crossing.Exit, End) : nullptr };
-			if (!FromLane || (FromLane->IsPartial() && !NavPath.IsPartial())) {
-				UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d lane %d: can't be %s on the navmesh"), Crossing.ZoneId, Crossing.LaneIndex,
-					!ToLane || ToLane->IsPartial() ? TEXT("reached") : TEXT("left"));
-				continue;
-			}
-			UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d lane %d taken (%d others heading into it), %s to %s"), Crossing.ZoneId, Crossing.LaneIndex,
-				GetLaneLoad(Crossing.ZoneId, Crossing.LaneIndex, Agent.Entity), *Crossing.Entry.ToCompactString(), *Crossing.Exit.ToCompactString());
-			// On the lane until it should be through: the route so far, the walk to the lane, along it
-			const double ToLaneLength{ ToLane->GetLength() };
-			const double StretchLength{ CrowdLaneRouting::Length(Stretch) };
-			Attempt.Taken.Add({ { Crossing.ZoneId, Crossing.LaneIndex },
-				Now + CrowdLaneRouting::ClaimSeconds(WalkedBefore, ToLaneLength, StretchLength, Agent.Speed) });
-			WalkedBefore += ToLaneLength + StretchLength;
-			AppendNavmesh(*ToLane);
-			// Joined and left where the navmesh paths end and start (on the navmesh, a little above the lane), so the route
-			// has one portal there, not two at different heights
-			FCrowdLaneCrossing Joined{ Crossing };
-			Joined.Entry = ToLane->GetPathPoints().Last().Location;
-			Joined.Exit = FromLane->GetPathPoints()[0].Location;
-			CrowdLaneRouting::AppendLaneStretch(Storage, Joined, OutCorridor);
-			Remaining = FromLane;
-			Current = Remaining.Get();
-			break;
-		}
-	}
-	AppendNavmesh(*Current);
-	Attempt.bPlanned = OutCorridor.IsValid();
-	return Attempt;
-}

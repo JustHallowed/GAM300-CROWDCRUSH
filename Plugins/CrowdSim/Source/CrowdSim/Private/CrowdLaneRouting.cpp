@@ -1,16 +1,15 @@
 #include "CrowdLaneRouting.h"
 #include "NavCorridor.h"
 #include "ZoneGraphTypes.h"
+#include "Algo/BinarySearch.h"
 
 namespace CrowdLaneRouting {
 	namespace {
-		// Path points are looked at this far apart (cm) to find where a path is inside a zone
+		// Path points are looked at this far apart (cm) to find where a path is inside a zone: fine enough for any lane
+		// stretch worth taking (MinLaneStretch is several of them)
 		constexpr double PathSampleStep{ 25. };
 
-		// Further above or below a zone's line than this (cm) is another floor
-		constexpr double ZoneFloorHeight{ 100. };
-
-		// A route's corridors are joined where they meet: a portal this close (cm) to the last is the same one
+		// A route's corridors are joined where they meet: a portal this close (cm, 2D) to the last is the same one
 		constexpr double SamePortalDistance{ 1. };
 
 		// The nearest point to Point on a polyline (2D): its segment, the point, and how far along the line it is
@@ -42,16 +41,75 @@ namespace CrowdLaneRouting {
 			return Nearest;
 		}
 
-		// A portal across a lane at Location, its sides the lane's edges (Right: right of the lane's direction)
-		FNavCorridorPortal LanePortal(const FVector& Location, const FVector& Right, double HalfWidth, bool bCorner) {
+		// A line's length seen from above (cm): what NearestOnLine's Along is measured against (a sloped line is shorter so)
+		double Length2D(TConstArrayView<FVector> Line) {
+			double Total{};
+			for (int32 i{ 1 }; i < Line.Num(); ++i) Total += FVector::Dist2D(Line[i - 1], Line[i]);
+			return Total;
+		}
+
+		// Right of a lane's direction along one of its segments (Y is right of X, Z up)
+		FVector SegmentRight(const FZoneGraphStorage& Storage, const FZoneLaneData& Lane, int32 Segment) {
+			const int32 Point{ Lane.PointsBegin + Segment };
+			const FVector Along{ (Storage.LanePoints[Point + 1] - Storage.LanePoints[Point]).GetSafeNormal() };
+			return FVector::CrossProduct(Storage.LaneUpVectors[Point], Along).GetSafeNormal();
+		}
+
+		// The mouth a zone is gone into by going Direction along its line: its end there, the way in (2D) and its right
+		bool MouthFrame(TConstArrayView<FVector> CentreLine, int32 Direction, FVector& OutEnd, FVector& OutInto, FVector& OutRight) {
+			if (CentreLine.Num() < 2) return false;
+			const bool bFromStart{ Direction >= 0 };
+			OutEnd = bFromStart ? CentreLine[0] : CentreLine.Last();
+			const FVector Next{ bFromStart ? CentreLine[1] : CentreLine[CentreLine.Num() - 2] };
+			OutInto = (Next - OutEnd).GetSafeNormal2D();
+			OutRight = FVector::CrossProduct(FVector::UpVector, OutInto);
+			return true;
+		}
+
+		// A point of a lane stretch: where, the lane's right there, how far along the stretch (cm), a corner of the route
+		struct FStretchPoint {
+			FVector Location;
+			FVector Right;
+			double Along;
+			bool bCorner;
+		};
+
+		// Points where a funnel has narrowed to the lane and starts widening again (a straight lane has none of its own)
+		void InsertMergePoints(TArray<FStretchPoint>& Points, double Merge) {
+			const double Total{ Points.Last().Along };
+			for (const double Along : { Merge, Total - Merge }) {
+				const int32 After{ int32(Algo::LowerBoundBy(Points, Along, &FStretchPoint::Along)) };
+				if (!Points.IsValidIndex(After) || After == 0 || FMath::IsNearlyEqual(Points[After].Along, Along, 1.)) continue;
+				const FStretchPoint& Before{ Points[After - 1] };
+				const double T{ (Along - Before.Along) / FMath::Max(Points[After].Along - Before.Along, UE_SMALL_NUMBER) };
+				Points.Insert({ FMath::Lerp(Before.Location, Points[After].Location, T), Before.Right, Along, false }, After);
+			}
+		}
+
+		// The portal at a stretch point: across the lane, its sides the lane's edges and, towards the zone's ends, the room
+		// there, its Location moved across to where the agent walks in or out (FCrowdLaneFunnel's offsets, along Right)
+		FNavCorridorPortal FunnelPortal(const FStretchPoint& Point, const FCrowdLaneFunnel& Funnel, double HalfWidth, double Total, double Merge) {
+			const bool bEntryHalf{ Point.Along <= Total * 0.5 };
+			const FCrowdLaneFunnel::FEnd& End{ bEntryHalf ? Funnel.Entry : Funnel.Exit };
+			const double FromEnd{ bEntryHalf ? Point.Along : Total - Point.Along };
+			// 1 at the zone's end, 0 once narrowed to the lane
+			const double Open{ Merge > 0. ? 1. - FMath::Clamp(FromEnd / Merge, 0., 1.) : 0. };
+			const double RoomLeft{ FMath::Min(End.Left, -HalfWidth) };
+			const double RoomRight{ FMath::Max(End.Right, HalfWidth) };
+			const double LeftOffset{ FMath::Lerp(-HalfWidth, RoomLeft, Open) };
+			const double RightOffset{ FMath::Lerp(HalfWidth, RoomRight, Open) };
+			// Inside the portal's sides wherever it is: they open at least as fast as it moves across
+			const double Across{ FMath::Clamp(End.Across, RoomLeft, RoomRight) * Open };
 			FNavCorridorPortal Portal;
-			Portal.Location = Location;
-			Portal.Left = Location - Right * HalfWidth;
-			Portal.Right = Location + Right * HalfWidth;
-			Portal.bIsPathCorner = bCorner;
+			Portal.Location = Point.Location + Point.Right * Across;
+			Portal.Left = Point.Location + Point.Right * LeftOffset;
+			Portal.Right = Point.Location + Point.Right * RightOffset;
+			Portal.bIsPathCorner = Point.bCorner;
 			return Portal;
 		}
 	}
+
+	// ---- Paths and zones ----
 
 	TArray<FVector> SamplePath(TConstArrayView<FVector> Path) {
 		TArray<FVector> Samples;
@@ -68,7 +126,14 @@ namespace CrowdLaneRouting {
 		return NearestOnLine(Path, Point).Along;
 	}
 
-	bool FindZoneRun(TConstArrayView<FVector> Samples, TConstArrayView<FVector> CentreLine, float Width, FCrowdZoneRun& OutRun) {
+	double Length(TConstArrayView<FVector> Points) {
+		double Total{};
+		for (int32 i{ 1 }; i < Points.Num(); ++i) Total += FVector::Dist(Points[i - 1], Points[i]);
+		return Total;
+	}
+
+	bool FindZoneRun(TConstArrayView<FVector> Samples, TConstArrayView<FVector> CentreLine, float Width, double MinStretch,
+		double FloorTolerance, FCrowdZoneRun& OutRun) {
 		OutRun = {};
 		if (CentreLine.Num() < 2) return false;
 
@@ -76,7 +141,7 @@ namespace CrowdLaneRouting {
 		const double HalfWidth{ Width * 0.5 };
 		const auto Inside = [&](const FVector& Point) {
 			const FLinePoint OnLine{ NearestOnLine(CentreLine, Point) };
-			return OnLine.DistanceSquared <= FMath::Square(HalfWidth) && FMath::Abs(OnLine.Location.Z - Point.Z) <= ZoneFloorHeight;
+			return OnLine.DistanceSquared <= FMath::Square(HalfWidth) && FMath::Abs(OnLine.Location.Z - Point.Z) <= FloorTolerance;
 		};
 		int32 First{ INDEX_NONE }, Last{ INDEX_NONE };
 		for (int32 i{}; i < Samples.Num(); ++i) {
@@ -85,20 +150,44 @@ namespace CrowdLaneRouting {
 				Last = i;
 			}
 			else if (First != INDEX_NONE) {
-				if (double(Last - First) * PathSampleStep >= MinLaneStretch) break;
+				if (double(Last - First) * PathSampleStep >= MinStretch) break;
 				// Crossing it, not along it: look for a later stretch
 				First = Last = INDEX_NONE;
 			}
 		}
-		if (First == INDEX_NONE || double(Last - First) * PathSampleStep < MinLaneStretch) return false;
+		if (First == INDEX_NONE || double(Last - First) * PathSampleStep < MinStretch) return false;
 		OutRun.PathIn = Samples[First];
 		OutRun.PathOut = Samples[Last];
 		OutRun.Direction = NearestOnLine(CentreLine, OutRun.PathOut).Along >= NearestOnLine(CentreLine, OutRun.PathIn).Along ? 1 : -1;
 		return true;
 	}
 
-	TArray<FCrowdLaneCrossing> LanesForRun(const FCrowdZoneRun& Run, const FZoneGraphStorage& Storage) {
-		// The lanes that run from where the path comes in to where it goes out (its way), nearest to it at both ends first
+	bool IsInZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, double FloorTolerance) {
+		if (CentreLine.Num() < 2) return false;
+		const FLinePoint OnLine{ NearestOnLine(CentreLine, Point) };
+		// Past an end, the nearest point is that end
+		if (OnLine.Along <= 0. || OnLine.Along >= Length2D(CentreLine)) return false;
+		return OnLine.DistanceSquared <= FMath::Square(Width * 0.5)
+			&& FMath::Abs(OnLine.Location.Z - Point.Z) <= FloorTolerance;
+	}
+
+	bool IsAtZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, double NearEnd, double FloorTolerance) {
+		if (CentreLine.Num() < 2) return false;
+		const double Reach{ Width * 0.5 + NearEnd };
+		return IsInZone(CentreLine, Width, Point, FloorTolerance) || FVector::Dist2D(Point, CentreLine[0]) < Reach || FVector::Dist2D(Point, CentreLine.Last()) < Reach;
+	}
+
+	double DepthInZone(TConstArrayView<FVector> CentreLine, const FVector& Point, int32 Direction) {
+		const double Along{ NearestOnLine(CentreLine, Point).Along };
+		return Direction >= 0 ? Along : Length2D(CentreLine) - Along;
+	}
+
+	// ---- Lanes ----
+
+	TArray<FCrowdLaneCrossing> LanesForRun(const FCrowdZoneRun& Run, const FZoneGraphStorage& Storage, double MinStretch) {
+		// The lanes that run from where the path comes in to where it goes out (its way), nearest to it at both ends first.
+		// Measured between the path's nearest points on the lane, which can be shorter than the run: half will do
+		const double MinLaneStretch{ MinStretch * 0.5 };
 		TArray<FCrowdLaneCrossing> BestFirst;
 		for (int32 LaneIndex{}; LaneIndex < Storage.Lanes.Num(); ++LaneIndex) {
 			const FZoneLaneData& Lane{ Storage.Lanes[LaneIndex] };
@@ -106,7 +195,7 @@ namespace CrowdLaneRouting {
 			const TConstArrayView<FVector> LanePoints{ MakeArrayView(Storage.LanePoints.GetData() + Lane.PointsBegin, Lane.GetNumPoints()) };
 			const FLinePoint In{ NearestOnLine(LanePoints, Run.PathIn) };
 			const FLinePoint Out{ NearestOnLine(LanePoints, Run.PathOut) };
-			if (Out.Along - In.Along < MinLaneStretch * 0.5) continue;
+			if (Out.Along - In.Along < MinLaneStretch) continue;
 
 			FCrowdLaneCrossing Crossing;
 			Crossing.LaneIndex = LaneIndex;
@@ -121,89 +210,99 @@ namespace CrowdLaneRouting {
 		return BestFirst;
 	}
 
-	bool FindCrossingsInZone(TConstArrayView<FVector> Samples, TConstArrayView<FVector> CentreLine, float Width,
-		const FZoneGraphStorage& Storage, TArray<FCrowdLaneCrossing>& OutBestFirst) {
-		OutBestFirst.Reset();
-		FCrowdZoneRun Run;
-		if (!FindZoneRun(Samples, CentreLine, Width, Run)) return false;
-		OutBestFirst = LanesForRun(Run, Storage);
-		return !OutBestFirst.IsEmpty();
-	}
-
-	bool IsInZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, FVector* OutTangent) {
-		if (CentreLine.Num() < 2) return false;
-		const FLinePoint OnLine{ NearestOnLine(CentreLine, Point) };
-		// Past an end, the nearest point is that end. Along is measured in 2D, so the length is too (a sloped line is
-		// shorter seen from above)
-		double LineLength2D{};
-		for (int32 i{ 1 }; i < CentreLine.Num(); ++i) LineLength2D += FVector::Dist2D(CentreLine[i - 1], CentreLine[i]);
-		if (OnLine.Along <= 0. || OnLine.Along >= LineLength2D) return false;
-		if (OnLine.DistanceSquared > FMath::Square(Width * 0.5) || FMath::Abs(OnLine.Location.Z - Point.Z) > ZoneFloorHeight) return false;
-		if (OutTangent) *OutTangent = (CentreLine[OnLine.Segment + 1] - CentreLine[OnLine.Segment]).GetSafeNormal();
+	bool NearestLaneDirection(const FZoneGraphStorage& Storage, const FVector& Point, FVector& OutDirection, double* OutMargin,
+		double* OutLaneWidth) {
+		// Each lane's distance, way at Point (lane points run the way the lane goes) and width
+		struct FNearLane {
+			double Distance{};
+			FVector Direction{ FVector::ZeroVector };
+			double Width{};
+		};
+		TArray<FNearLane, TInlineAllocator<8>> Lanes;
+		for (const FZoneLaneData& Lane : Storage.Lanes) {
+			if (Lane.GetNumPoints() < 2) continue;
+			const TConstArrayView<FVector> Points{ MakeArrayView(Storage.LanePoints.GetData() + Lane.PointsBegin, Lane.GetNumPoints()) };
+			const FLinePoint OnLane{ NearestOnLine(Points, Point) };
+			Lanes.Add({ FMath::Sqrt(OnLane.DistanceSquared), (Points[OnLane.Segment + 1] - Points[OnLane.Segment]).GetSafeNormal(), double(Lane.Width) });
+		}
+		if (Lanes.IsEmpty()) return false;
+		const FNearLane* Nearest{ &Lanes[0] };
+		for (const FNearLane& Lane : Lanes) if (Lane.Distance < Nearest->Distance) Nearest = &Lane;
+		OutDirection = Nearest->Direction;
+		if (OutLaneWidth) *OutLaneWidth = Nearest->Width;
+		if (OutMargin) {
+			*OutMargin = TNumericLimits<double>::Max();
+			for (const FNearLane& Lane : Lanes) {
+				if (FVector::DotProduct(Lane.Direction, Nearest->Direction) < 0.) *OutMargin = FMath::Min(*OutMargin, Lane.Distance - Nearest->Distance);
+			}
+		}
 		return true;
 	}
 
-	double DepthInZone(TConstArrayView<FVector> CentreLine, const FVector& Point, int32 Direction) {
-		const double Along{ NearestOnLine(CentreLine, Point).Along };
-		if (Direction >= 0) return Along;
-		double LineLength2D{};
-		for (int32 i{ 1 }; i < CentreLine.Num(); ++i) LineLength2D += FVector::Dist2D(CentreLine[i - 1], CentreLine[i]);
-		return LineLength2D - Along;
+	FVector StretchRight(const FZoneGraphStorage& Storage, const FCrowdLaneCrossing& Crossing, bool bAtExit) {
+		if (!Storage.Lanes.IsValidIndex(Crossing.LaneIndex)) return FVector::RightVector;
+		return SegmentRight(Storage, Storage.Lanes[Crossing.LaneIndex], bAtExit ? Crossing.ExitSegment : Crossing.EntrySegment);
 	}
 
-	double LaneCost(const FCrowdLaneCrossing& Crossing, int32 Load, const FCrowdLanePreference& Preference) {
-		return Crossing.PathDistance + double(Preference.DetourPerAgent) * Load;
+	// ---- Choosing a lane ----
+
+	double LaneCost(const FCrowdLaneCrossing& Crossing, int32 Load, const FCrowdLanePreference& Preference, const FCrowdLaneChoiceTuning& Tuning) {
+		return Crossing.PathDistance + double(Preference.DetourOr(Tuning.DetourPerAgent)) * Load;
 	}
 
 	void SortByCost(TArray<FCrowdLaneCrossing>& InOutCrossings, TFunctionRef<int32(const FCrowdLaneCrossing&)> LoadOf,
-		const FCrowdLanePreference& Preference) {
+		const FCrowdLanePreference& Preference, const FCrowdLaneChoiceTuning& Tuning) {
 		TArray<TPair<double, FCrowdLaneCrossing>> Costed;
-		for (const FCrowdLaneCrossing& Crossing : InOutCrossings) Costed.Emplace(LaneCost(Crossing, LoadOf(Crossing), Preference), Crossing);
+		for (const FCrowdLaneCrossing& Crossing : InOutCrossings) Costed.Emplace(LaneCost(Crossing, LoadOf(Crossing), Preference, Tuning), Crossing);
 		Costed.StableSort([](const TPair<double, FCrowdLaneCrossing>& A, const TPair<double, FCrowdLaneCrossing>& B) { return A.Key < B.Key; });
 		InOutCrossings.Reset();
 		for (const TPair<double, FCrowdLaneCrossing>& Entry : Costed) InOutCrossings.Add(Entry.Value);
 	}
 
-	double ClaimSeconds(double WalkBefore, double ToLane, double Stretch, float Speed) {
-		return (WalkBefore + ToLane + Stretch) / FMath::Max(Speed, MinClaimSpeed);
+	double ClaimSeconds(double WalkBefore, double ToLane, double Stretch, float Speed, float MinSpeed) {
+		return (WalkBefore + ToLane + Stretch) / FMath::Max3(Speed, MinSpeed, 1.f);
 	}
 
-	double Length(TConstArrayView<FVector> Points) {
-		double Total{};
-		for (int32 i{ 1 }; i < Points.Num(); ++i) Total += FVector::Dist(Points[i - 1], Points[i]);
-		return Total;
-	}
+	// ---- Lane stretches as path corridors ----
 
-	TArray<FVector> StretchPoints(const FZoneGraphStorage& Storage, const FCrowdLaneCrossing& Crossing) {
-		TArray<FVector> Points;
-		if (!Storage.Lanes.IsValidIndex(Crossing.LaneIndex)) return Points;
-		const FZoneLaneData& Lane{ Storage.Lanes[Crossing.LaneIndex] };
-		Points.Add(Crossing.Entry);
-		for (int32 Segment{ Crossing.EntrySegment + 1 }; Segment <= Crossing.ExitSegment; ++Segment) Points.Add(Storage.LanePoints[Lane.PointsBegin + Segment]);
-		Points.Add(Crossing.Exit);
-		return Points;
-	}
-
-	void AppendLaneStretch(const FZoneGraphStorage& Storage, const FCrowdLaneCrossing& Crossing, FNavCorridor& InOutCorridor) {
-		if (!Storage.Lanes.IsValidIndex(Crossing.LaneIndex)) return;
+	TArray<FNavCorridorPortal> StretchPortals(const FZoneGraphStorage& Storage, const FCrowdLaneCrossing& Crossing, const FCrowdLaneFunnel& Funnel) {
+		TArray<FNavCorridorPortal> Portals;
+		if (!Storage.Lanes.IsValidIndex(Crossing.LaneIndex)) return Portals;
 		const FZoneLaneData& Lane{ Storage.Lanes[Crossing.LaneIndex] };
 		const double HalfWidth{ Lane.Width * 0.5 };
-		// Right of the lane's direction along a segment (Y is right of X, Z up)
-		const auto SegmentRight = [&](int32 Segment) {
-			const int32 Point{ Lane.PointsBegin + Segment };
-			const FVector Along{ (Storage.LanePoints[Point + 1] - Storage.LanePoints[Point]).GetSafeNormal() };
-			return FVector::CrossProduct(Storage.LaneUpVectors[Point], Along).GetSafeNormal();
-		};
 
-		TArray<FNavCorridorPortal> Portals;
-		Portals.Add(LanePortal(Crossing.Entry, SegmentRight(Crossing.EntrySegment), HalfWidth, true));
-		// The lane's own points between where it's joined and left
+		// The stretch's points: its entry, the lane's own points between, its exit
+		TArray<FStretchPoint> Points;
+		Points.Add({ Crossing.Entry, SegmentRight(Storage, Lane, Crossing.EntrySegment), 0., true });
 		for (int32 Segment{ Crossing.EntrySegment + 1 }; Segment <= Crossing.ExitSegment; ++Segment) {
 			const int32 Point{ Lane.PointsBegin + Segment };
 			const FVector Right{ FVector::CrossProduct(Storage.LaneUpVectors[Point], Storage.LaneTangentVectors[Point]).GetSafeNormal() };
-			Portals.Add(LanePortal(Storage.LanePoints[Point], Right, HalfWidth, false));
+			Points.Add({ Storage.LanePoints[Point], Right, Points.Last().Along + FVector::Dist(Points.Last().Location, Storage.LanePoints[Point]), false });
 		}
-		Portals.Add(LanePortal(Crossing.Exit, SegmentRight(Crossing.ExitSegment), HalfWidth, true));
+		Points.Add({ Crossing.Exit, SegmentRight(Storage, Lane, Crossing.ExitSegment),
+			Points.Last().Along + FVector::Dist(Points.Last().Location, Crossing.Exit), true });
+
+		const double Total{ Points.Last().Along };
+		const double Merge{ FMath::Min(Funnel.MergeLength, Total * 0.5) };
+		// A plain lane at both ends needs no points where it would have narrowed
+		const auto Opens = [HalfWidth](const FCrowdLaneFunnel::FEnd& End) {
+			return End.Left < -HalfWidth || End.Right > HalfWidth || End.Across != 0.;
+		};
+		if (Opens(Funnel.Entry) || Opens(Funnel.Exit)) InsertMergePoints(Points, Merge);
+		for (const FStretchPoint& Point : Points) Portals.Add(FunnelPortal(Point, Funnel, HalfWidth, Total, Merge));
+		return Portals;
+	}
+
+	void AppendLaneStretch(TConstArrayView<FNavCorridorPortal> Portals, FNavCorridor& InOutCorridor) {
+		if (Portals.IsEmpty()) return;
+		// The navmesh path to the lane ends where it's walked into, as a point: as wide as the stretch's first portal there,
+		// so the walls avoidance keeps the agent in don't pinch to nothing at the mouth
+		if (!InOutCorridor.Portals.IsEmpty() && FVector::Dist2D(InOutCorridor.Portals.Last().Location, Portals[0].Location) < SamePortalDistance) {
+			FNavCorridorPortal& Joint{ InOutCorridor.Portals.Last() };
+			const FVector Lift{ 0., 0., Joint.Location.Z - Portals[0].Location.Z };
+			Joint.Left = Portals[0].Left + Lift;
+			Joint.Right = Portals[0].Right + Lift;
+		}
 		AppendPortals(Portals, InOutCorridor);
 	}
 
@@ -215,17 +314,31 @@ namespace CrowdLaneRouting {
 		}
 	}
 
-	bool MakeLaneCorridor(const FZoneGraphStorage& Storage, int32 LaneIndex, FNavCorridor& OutCorridor) {
-		OutCorridor.Reset();
-		if (!Storage.Lanes.IsValidIndex(LaneIndex) || Storage.Lanes[LaneIndex].GetNumPoints() < 2) return false;
-		const FZoneLaneData& Lane{ Storage.Lanes[LaneIndex] };
-		FCrowdLaneCrossing Whole;
-		Whole.LaneIndex = LaneIndex;
-		Whole.EntrySegment = 0;
-		Whole.Entry = Storage.LanePoints[Lane.PointsBegin];
-		Whole.ExitSegment = Lane.GetNumPoints() - 2;
-		Whole.Exit = Storage.LanePoints[Lane.PointsEnd - 1];
-		AppendLaneStretch(Storage, Whole, OutCorridor);
-		return true;
+	void ZoneRoom(TConstArrayView<FVector> CentreLine, double UsableHalfWidth, bool bOwnSideOnly, const FVector& Point, const FVector& Right,
+		double& OutLeft, double& OutRight) {
+		// Where the lane is across the zone, from its line
+		const FLinePoint OnLine{ NearestOnLine(CentreLine, Point) };
+		const double Offset{ FVector::DotProduct(FVector(FVector2D(Point - OnLine.Location), 0.), Right) };
+		OutLeft = -UsableHalfWidth - Offset;
+		OutRight = UsableHalfWidth - Offset;
+		// Not past the line: a lane left of it has its room up to it on its right, one right of it up to it on its left
+		if (bOwnSideOnly) {
+			if (Offset < 0.) OutRight = FMath::Min(OutRight, -Offset);
+			else OutLeft = FMath::Max(OutLeft, -Offset);
+		}
+	}
+
+	// ---- Waiting beside a zone ----
+
+	FVector WaitingSpot(TConstArrayView<FVector> CentreLine, float Width, int32 Direction, double Setback, double Aside, int32 Side) {
+		FVector End, Into, Right;
+		if (!MouthFrame(CentreLine, Direction, End, Into, Right)) return FVector::ZeroVector;
+		return End - Into * Setback + Right * (Side >= 0 ? 1. : -1.) * (Width * 0.5 + Aside);
+	}
+
+	double AcrossMouth(TConstArrayView<FVector> CentreLine, int32 Direction, const FVector& Point) {
+		FVector End, Into, Right;
+		if (!MouthFrame(CentreLine, Direction, End, Into, Right)) return 0.;
+		return FVector::DotProduct(FVector(FVector2D(Point - End), 0.), Right);
 	}
 }

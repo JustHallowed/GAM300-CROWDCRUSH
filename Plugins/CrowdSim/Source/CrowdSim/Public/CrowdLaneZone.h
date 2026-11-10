@@ -27,9 +27,13 @@ class CROWDSIM_API ACrowdLaneZone : public AActor {
 	GENERATED_BODY()
 
 public:
+	// A 10 m by 3 m box drawn as lines (no collision, no navmesh effect) and the flow arrow; ticks while paused
 	ACrowdLaneZone();
 
+	// Turns the arrow with an alternating zone's lanes, and rebuilds the zone's lanes once it has stood still for SettleTime
+	// after being moved or edited
 	virtual void Tick(float DeltaSeconds) override;
+	// Places the arrow (also in the editor)
 	virtual void OnConstruction(const FTransform& Transform) override;
 
 	// Seconds it must stand still after a change before its lanes are rebuilt (the same as a waypoint)
@@ -43,13 +47,20 @@ public:
 	static constexpr float MaxBeltSpeedLimit{ 5.f };	// m/s
 	static constexpr float MinHoldLimit{ 1.f };	// s
 	static constexpr float MaxHoldLimit{ 120.f };	// s
+	static constexpr int32 MaxLaneCountLimit{ 12 };
 
 	// Its settings as the zone subsystem takes them (belt speed in cm/s)
 	FCrowdZoneSettings GetSettings() const;
 
-	// Changes its flow, belt speed and alternating hold, clamped to the limits above; its lanes are rebuilt (layout editor,
-	// layouts)
-	void SetSettings(ECrowdLaneFlow InFlow, float InBeltMetresPerSecond, float InMaxHoldSeconds);
+	// Changes its flow, whether nobody may go against it, belt speed and alternating hold, clamped to the limits above; its
+	// lanes are rebuilt (layout editor, layouts). Its lane count: SetLaneCount
+	void SetSettings(ECrowdLaneFlow InFlow, bool bInFlowMandatory, float InBeltMetresPerSecond, float InMaxHoldSeconds);
+
+	// Changes how many lanes it has (0: as many as fit its width), clamped to MaxLaneCountLimit; its lanes are rebuilt
+	void SetLaneCount(int32 InLaneCount);
+
+	// How many lanes it gets: LaneCount, or as many as fit its width (when it's 0, or it's more than fit)
+	int32 GetEffectiveLaneCount() const;
 
 	// Lets clicks (Visibility traces) hit it, for the layout editor; off by default, so nothing else hits it
 	void SetClickable(bool bClickable);
@@ -62,8 +73,17 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Lane Zone")
 	ECrowdLaneFlow Flow{ ECrowdLaneFlow::TwoWay };
 
-	// Escalator or travelator: agents in it are carried along its flow at this speed on top of their walking (along the way
-	// each walks, in a two-way zone). 0: an ordinary corridor. m/s
+	// How many lanes (lines of traffic): 0 as many as fit its width; more, that many sharing its width
+	UPROPERTY(EditAnywhere, Category = "Lane Zone", meta = (ClampMin = "0", ClampMax = "12"))
+	int32 LaneCount{ 0 };
+
+	// One-way or alternating: nobody goes against its flow (a gantry). Off: agents whose personality lets them (Defiance)
+	// may walk against it rather than go a long way round or wait (a corridor, an escalator someone runs up)
+	UPROPERTY(EditAnywhere, Category = "Lane Zone", meta = (EditCondition = "Flow != ECrowdLaneFlow::TwoWay"))
+	bool bFlowMandatory{ true };
+
+	// Escalator or travelator: agents in it are carried along the lane they're on at this speed on top of their walking
+	// (against it, slowed by as much). 0: an ordinary corridor. m/s
 	UPROPERTY(EditAnywhere, Category = "Lane Zone", meta = (ClampMin = "0.0", ClampMax = "5.0", Units = "MetersPerSecond"))
 	float BeltSpeed{ 0.f };
 
@@ -72,14 +92,16 @@ public:
 	float MaxHoldSeconds{ 10.f };
 
 protected:
+	// Makes its zone in UCrowdZoneSubsystem
 	virtual void BeginPlay() override;
+	// Removes its zone
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	// Its extent: 1 m across before scaling (extent 50 cm), so its scale in metres is its size; drawn as lines
 	UPROPERTY(VisibleAnywhere, Category = "Lane Zone")
 	TObjectPtr<UBoxComponent> Box;
 
-	// Its forward (one-way: the way its lanes go), on its floor
+	// The way its lanes go (one-way: its forward; alternating: the way it goes now), on its floor
 	UPROPERTY(VisibleAnywhere, Category = "Lane Zone")
 	TObjectPtr<UArrowComponent> Arrow;
 
@@ -87,11 +109,14 @@ private:
 	// Gives UCrowdZoneSubsystem its corridor as it is now: makes its zone if it has none yet, otherwise updates it
 	void SubmitCorridor();
 
-	// Shows the arrow for one-way and alternating zones, at its floor
+	// Shows the arrow for one-way and alternating zones, at its floor, the way its lanes go now
 	void UpdateArrow();
 
 	// Its zone in UCrowdZoneSubsystem
 	int32 ZoneId{ INDEX_NONE };
+
+	// The way the arrow shows its lanes going: +1 along its forward, -1 against (an alternating zone turned)
+	int32 ShownDirection{ 1 };
 
 	// The transform and settings its lanes were last built for, and how long it has stood still since it last changed
 	FTransform BuiltTransform;

@@ -193,6 +193,8 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		}
 		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Object.Actor)) {
 			SaveObject.LaneFlow = StaticEnum<ECrowdLaneFlow>()->GetNameStringByValue(int64(Zone->Flow));
+			SaveObject.FlowMandatory = Zone->bFlowMandatory ? 1 : 0;
+			SaveObject.LaneCount = Zone->LaneCount;
 			SaveObject.BeltSpeed = Zone->BeltSpeed;
 			SaveObject.MaxHoldSeconds = Zone->MaxHoldSeconds;
 		}
@@ -445,7 +447,9 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			// Before BeginPlay, so its lanes are first built with them
 			if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&NewActor)) {
 				const int64 Flow = SaveObject.LaneFlow.IsEmpty() ? INDEX_NONE : StaticEnum<ECrowdLaneFlow>()->GetValueByNameString(SaveObject.LaneFlow);
+				if (SaveObject.LaneCount >= 0) Zone->SetLaneCount(SaveObject.LaneCount);
 				Zone->SetSettings(Flow == INDEX_NONE ? Zone->Flow : ECrowdLaneFlow(Flow),
+					SaveObject.FlowMandatory >= 0 ? SaveObject.FlowMandatory != 0 : Zone->bFlowMandatory,
 					SaveObject.BeltSpeed >= 0.f ? SaveObject.BeltSpeed : Zone->BeltSpeed,
 					SaveObject.MaxHoldSeconds >= 0.f ? SaveObject.MaxHoldSeconds : Zone->MaxHoldSeconds);
 			}

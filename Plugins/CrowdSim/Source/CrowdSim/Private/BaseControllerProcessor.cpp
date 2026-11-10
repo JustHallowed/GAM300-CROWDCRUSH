@@ -84,7 +84,7 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	if (Route == ECrowdRouteResult::NoRoute) {
 		CachedPath.Corridor->BuildFromPath(*CachedPath.NavPath, NavData->GetDefaultQueryFilter(), CorridorParams);
 	} else if (RoundPath) {
-		// It goes round a closed zone: that's its navmesh path now
+		// It goes round a closed zone (or to a spot beside it to wait): that's its navmesh path now
 		CachedPath.NavPath = RoundPath;
 	}
 	// The short path needs at least two portals

@@ -2,6 +2,7 @@
 #include "BaseControllerProcessor.h"
 #include "BaseWaypoint.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdLaneSettings.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
@@ -70,8 +71,8 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
 	const float Speed{ MoveTarget.DesiredSpeed.Get() > 0.f ? MoveTarget.DesiredSpeed.Get() : Movement.DefaultDesiredSpeed };
 
-	// How it picks a corridor lane: the same for everyone for now (phase 4 of hybrid navigation sets it from Crowd.Personality)
-	const FCrowdLanePreference LanePreference;
+	// How it goes through lane zones, from its personality (Defiance: whether it goes against a zone's flow)
+	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, UCrowdLaneSettings::Get().Flow) };
 	const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
 
 	return UBaseControllerProcessor::RequestPath(*World, *NavSys,
@@ -81,8 +82,14 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 }
 
 void FWalkToDestinationTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const {
+	// Failed: it's still trying to get there (no Linger or Wander until it does); arrived: free to again
+	if (Transition.CurrentRunStatus == EStateTreeRunStatus::Failed) Context.GetExternalData(CrowdHandle).bLastWalkFailed = true;
+	else if (Transition.CurrentRunStatus == EStateTreeRunStatus::Succeeded) Context.GetExternalData(CrowdHandle).bLastWalkFailed = false;
 	if (UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) }) {
-		Zones->ReleaseLanes(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity());
+		const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+		Zones->ReleaseLanes(Entity);
+		// Arrived: it waits for no zone any more (failed, it still does: it's in Retry or on its way to its waiting spot)
+		if (Transition.CurrentRunStatus == EStateTreeRunStatus::Succeeded) Zones->StopWaiting(Entity);
 	}
 }
 
@@ -117,7 +124,11 @@ EStateTreeRunStatus FWalkToDestinationTask::ArriveInCrowd(FStateTreeExecutionCon
 EStateTreeRunStatus FWalkToDestinationTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
 	if (!Context.GetExternalData(CrowdHandle).TargetWaypoint.IsValid()) return EStateTreeRunStatus::Failed;
 	if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
-	if (!RequestPath(Context)) return EStateTreeRunStatus::Failed;
+	if (!RequestPath(Context)) {
+		// No route now (no path, a zone closed to it): still trying to get there
+		Context.GetExternalData(CrowdHandle).bLastWalkFailed = true;
+		return EStateTreeRunStatus::Failed;
+	}
 
 	StartProgressCheck(Context, /*bNewPath*/ true);
 	return EStateTreeRunStatus::Running;
@@ -132,9 +143,12 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	ABaseWaypoint* TargetWaypoint{ Cast<ABaseWaypoint>(Crowd.TargetWaypoint.Get()) };
 	if (!TargetWaypoint) return EStateTreeRunStatus::Failed;
 
-	// The waypoint moved or the navmesh changed since the path was found: find a new one from here
+	// The waypoint moved, the navmesh changed, or a zone on its route turned since the path was found: find a new one from
+	// here
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
-	if (!Crowd.Destination.Equals(Data.PathDestination, 1.f)
+	UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) };
+	const bool bZoneTurned{ Zones && Zones->TakeReplan(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity()) };
+	if (bZoneTurned || !Crowd.Destination.Equals(Data.PathDestination, 1.f)
 		|| Data.PathNavVersion != Context.GetExternalData(WaypointsHandle).GetNavVersion()) {
 		if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
 		if (!RequestPath(Context)) return EStateTreeRunStatus::Failed;
@@ -148,7 +162,10 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 		switch (DecideProgress(float(FVector::Dist2D(Location, Data.ProgressLocation)),
 			Crowd.bArrivedInCrowd || TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination), Data.StuckChecks)) {
 			case EWalkProgress::ArrivedInCrowd: return ArriveInCrowd(Context);
-			case EWalkProgress::Stuck: return EStateTreeRunStatus::Failed;
+			case EWalkProgress::Stuck:
+				// Its next routes avoid the jam it's in (a zone, its lane), so it doesn't plan straight back into it
+				if (Zones) Zones->ReportStuck(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity(), Location);
+				return EStateTreeRunStatus::Failed;
 			case EWalkProgress::KeepWalking: break;
 		}
 		StartProgressCheck(Context, /*bNewPath*/ false);

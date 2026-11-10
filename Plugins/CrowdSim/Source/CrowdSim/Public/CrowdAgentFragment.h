@@ -28,6 +28,12 @@ struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment {
 	UPROPERTY()
 	bool bArrivedInCrowd{ false };
 
+	// Its last Walk To Destination failed (stuck, blocked, no path) and it hasn't arrived anywhere since: it's trying to get
+	// somewhere, so it doesn't stop to Linger or Wander (Personality Roll fails) until it does. Wander has no stuck check,
+	// and a jammed agent that wandered stayed stuck for good
+	UPROPERTY()
+	bool bLastWalkFailed{ false };
+
 	UPROPERTY()
 	int32 CrowdID{};
 

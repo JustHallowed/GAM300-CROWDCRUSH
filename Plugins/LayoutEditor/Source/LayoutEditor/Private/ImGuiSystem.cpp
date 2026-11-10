@@ -8,6 +8,7 @@
 #include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
 #include "CrowdLaneZone.h"
+#include "CrowdZoneFlow.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
 #include "Engine/GameViewportClient.h"
@@ -1370,6 +1371,7 @@ void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
 	int32 Flow = int32(Zone.Flow);
 	float BeltSpeed = Zone.BeltSpeed;
 	float MaxHold = Zone.MaxHoldSeconds;
+	bool bMandatory = Zone.bFlowMandatory;
 	bool bChanged = false;
 
 	// In ECrowdLaneFlow's order (the index is the value)
@@ -1380,20 +1382,41 @@ void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
 		"Two-way: lanes both ways, keeping left.\n"
 		"One-way: every lane along the arrow; agents going the other way find another route, or wait.\n"
 		"Alternating: one way at a time, like a gantry. It switches once it has emptied.");
-	if (Flow == int32(ECrowdLaneFlow::Alternating)) {
+	const ECrowdLaneFlow Chosen = ECrowdLaneFlow(Flow);
+	if (CrowdZoneFlow::CanTurn(Chosen)) {
 		bChanged |= ImGui::DragFloat("Hold before switching", &MaxHold, 0.5f, ACrowdLaneZone::MinHoldLimit, ACrowdLaneZone::MaxHoldLimit, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SetItemTooltip("Once agents wait for the other way, it lets new agents in its current way for this long, then empties and switches.");
+	}
+	// Lines of traffic: 0 for as many as fit its width; what it gets is shown when that's not what's typed
+	int32 Lanes = Zone.LaneCount;
+	if (ImGui::InputInt("Lanes", &Lanes)) Zone.SetLaneCount(Lanes);
+	ImGui::SetItemTooltip("How many lines of traffic it has. 0: as many as fit its width.\n"
+		"More or fewer share its width, up to as many as fit (a two-way zone has at least one each way).");
+	const int32 Effective = Zone.GetEffectiveLaneCount();
+	if (Zone.LaneCount == 0 || Effective != Zone.LaneCount) {
+		ImGui::SameLine();
+		// Fewer than typed fit, or a two-way zone gets at least one each way
+		ImGui::TextDisabled(Zone.LaneCount == 0 ? "(auto: %d)" : "(gets: %d)", Effective);
+	}
+
+	if (CrowdZoneFlow::IsDirectional(Chosen)) {
+		bChanged |= ImGui::Checkbox("Flow mandatory", &bMandatory);
+		ImGui::SetItemTooltip(
+			"On: nobody goes against the flow (a gantry).\n"
+			"Off: agents with some Defiance (personality) may walk against it rather than go a long way round or wait\n"
+			"(a corridor, an escalator someone runs up).");
 	}
 
 	bChanged |= ImGui::DragFloat("Belt speed", &BeltSpeed, 0.05f, 0.f, ACrowdLaneZone::MaxBeltSpeedLimit, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip(
-		"Escalator or travelator: agents in the zone are carried along at this speed on top of their walking.\n"
-		"0 for an ordinary corridor. For an escalator, tilt the zone to lie on the ramp (rotate mode, R).");
+		"Escalator or travelator: agents in the zone are carried along the lane they're on at this speed, on top of their\n"
+		"walking (walking against it slows them by as much). 0 for an ordinary corridor.\n"
+		"For an escalator, tilt the zone to lie on the ramp (rotate mode, R).");
 	if (bChanged) {
-		Zone.SetSettings(ECrowdLaneFlow(Flow), BeltSpeed, MaxHold);
+		Zone.SetSettings(ECrowdLaneFlow(Flow), bMandatory, BeltSpeed, MaxHold);
 	}
 
-	if (Flow != int32(ECrowdLaneFlow::TwoWay)) {
+	if (CrowdZoneFlow::IsDirectional(Chosen)) {
 		if (ImGui::Button("Flip direction")) {
 			// The lanes go along the arrow: turning the zone round turns them. About its own up axis, so a zone tilted onto
 			// an escalator stays on the ramp (a world turn would mirror the slope)
@@ -1401,7 +1424,7 @@ void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
 			MoveGizmoTo(&Zone);
 		}
 		ImGui::SameLine();
-		ImGui::TextDisabled(Flow == int32(ECrowdLaneFlow::OneWay) ? "(along the arrow)" : "(starts along the arrow)");
+		ImGui::TextDisabled(CrowdZoneFlow::CanTurn(Chosen) ? "(starts along the arrow)" : "(along the arrow)");
 	}
 	ImGui::Separator();
 }

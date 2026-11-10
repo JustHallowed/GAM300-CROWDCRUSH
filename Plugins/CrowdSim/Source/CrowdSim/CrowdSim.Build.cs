@@ -13,6 +13,8 @@ public class CrowdSim : ModuleRules
 			"Core", "CoreUObject", "Engine",
 			"MassEntity", "MassCore", "MassCommon", "MassSpawner", "MassNavigation", "MassNavMeshNavigation", "MassAIBehavior",
 			"StateTreeModule", "NavCorridor", "NavigationSystem",
+			// Project Settings pages (UCrowdLaneSettings)
+			"DeveloperSettings",
 			// Lanes for corridors and gantries, built at runtime (UCrowdZoneSubsystem)
 			"ZoneGraph",
 		});
