@@ -13,11 +13,16 @@ struct CROWDREPLAY_API FReplayAgentState {
 	FVector3f Destination = FVector3f::ZeroVector;
 	bool bWander = false;
 	bool bArrivedInCrowd = false;
+	/** FCrowdAgentFragment::DecisionSeed: its random stream at its last decision point. Changes with the fields above. */
+	int32 DecisionSeed = 0;
+	/** False in a file from before seeds were recorded (track version 1): a restored agent gets a fresh seed */
+	bool bHasSeed = true;
 
 	/** Same state, whenever it was (Destination within 1 cm) */
 	bool IsSameAs(const FReplayAgentState& Other) const;
 
-	friend FArchive& operator<<(FArchive& Ar, FReplayAgentState& State);
+	/** Writes or reads it as saved in a file of track version FileVersion */
+	static void Serialize(FArchive& Ar, FReplayAgentState& State, int32 FileVersion);
 };
 
 /** A waypoint or spawner by the class it registered under and its name (UWaypointHandlerSubsystem), both in the track's strings. */
@@ -52,16 +57,20 @@ struct CROWDREPLAY_API FReplayAgent {
 	const FReplayAgentState* GetStateAt(double Time) const;
 };
 
-/** A spawner's batch timer (ASpawnerWaypoint::GetSpawnTimerState) at one sample, so a resumed spawner carries on where it was. */
-struct FReplaySpawnerTimer {
+/**
+ * A spawner's batch timer and random stream (ASpawnerWaypoint::GetSpawnTimerState) at one sample, so a resumed spawner
+ * carries on where it was and spawns the same batches.
+ */
+struct CROWDREPLAY_API FReplaySpawnerTimer {
 	double Time = 0.0;
 	int32 SpawnerRef = INDEX_NONE;	// Points
 	float InternalTimer = 0.f;
 	float CurrentSpawnDelay = 0.f;
+	int32 RandomSeed = 0;
+	bool bHasSeed = true;	// False in a file from before seeds were recorded (track version 1)
 
-	friend FArchive& operator<<(FArchive& Ar, FReplaySpawnerTimer& Timer) {
-		return Ar << Timer.Time << Timer.SpawnerRef << Timer.InternalTimer << Timer.CurrentSpawnDelay;
-	}
+	/** Writes or reads it as saved in a file of track version FileVersion */
+	static void Serialize(FArchive& Ar, FReplaySpawnerTimer& Timer, int32 FileVersion);
 };
 
 /** An agent as it was at some moment (FReplayAgentTrack::GetAgentsAt) */
@@ -81,8 +90,11 @@ struct FReplayAgentAtTime {
  */
 class CROWDREPLAY_API FReplayAgentTrack {
 public:
-	/** Format of Serialize; a file with a newer one is refused. Bump it when the saved fields change. */
-	static constexpr int32 Version = 1;
+	/**
+	 * Format of Serialize; a file with a newer one is refused. Bump it when the saved fields change.
+	 * 2: random seeds (FReplayAgentState::DecisionSeed, FReplaySpawnerTimer::RandomSeed). Version 1 files still load.
+	 */
+	static constexpr int32 Version = 2;
 
 	void Reset();
 

@@ -15,6 +15,7 @@ struct CROWDSIM_API FCrowdFloatRange {
 	FCrowdFloatRange(float _Min, float _Max) : Min(FMath::Clamp(_Min, 0.f, 1.f)), Max(FMath::Clamp(_Max, 0.f, 1.f)) { }
 
 	inline float GetRandomValue() const { return FMath::FRandRange(Min, Max); }
+	inline float GetRandomValue(const FRandomStream& Random) const { return Random.FRandRange(Min, Max); }
 	inline FFloatInterval ToFloatInterval() const { return FFloatInterval(Min, Max); }
 
 	// Loads profiles saved while these were FFloatInterval (before 2026-11-02): without it their values were dropped
@@ -81,6 +82,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Debug")
 	FLinearColor DebugColor{ FLinearColor::White };
 
+	// A personality drawn from Random (a spawner's stream: the same stream state rolls the same personality)
+	FCrowdPersonality Roll(const FRandomStream& Random) const;
+
+	// Same, unseeded
 	FCrowdPersonality Roll() const;
 
 	FString GetDisplayName() const;

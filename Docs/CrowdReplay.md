@@ -39,8 +39,9 @@ replicated; making them so (MassReplication plus replicating every layout actor)
 past moment or running on from it. So the replay is a recorder of our own, built on the same state the layout
 editor's undo and save/load already use.
 
-The simulation is **not deterministic** (spawn points, personality rolls, waypoint picks and wait times use unseeded
-random numbers), so a past moment can't be re-simulated from the start: it is rebuilt from what was recorded.
+The simulation is **not deterministic**: random choices are seeded per agent and per spawner (see
+[Randomness](#randomness)), but movement, avoidance and collision depend on frame times and neighbours. So a past
+moment can't be re-simulated from the start: it is rebuilt from what was recorded.
 
 ## How it works
 
@@ -135,7 +136,7 @@ Agents of the old `ACrowdSpawner` (`Prototype1`) aren't recorded: they have no s
 layouts. Format (little-endian `FArchive`):
 - header: magic `CCRP`, file version (1), compressed flag, uncompressed size;
 - payload (zlib when `bCompressFiles`): recording version, level package name, start and end time, the agent track
-  (its own version first), then each track as `name + byte block` (its own version first; a track this build doesn't
+  (its own version first: 2 since random seeds were added, and version 1 still loads), then each track as `name + byte block` (its own version first; a track this build doesn't
   have is skipped).
 
 Every version is checked: a file with a newer one is refused. Steps are stored by path with the mode by name
@@ -156,21 +157,51 @@ A mesh or material set here is loaded by soft path: put it somewhere `Directorie
 
 ## Randomness
 
-Every random choice is recorded as its result, not re-rolled:
+Scrubbing involves no random choice at all: it plays recorded poses. For **Run from Here**, every random choice draws
+from a seeded `FRandomStream`, never `FMath`, and the replay records where each stream was, so a resumed run makes
+the same choices again:
 
-| Random choice | Where | In the replay |
-|---|---|---|
-| Waypoint of a set | `ChooseRandomWaypoint` (Claim Waypoint) | The chosen waypoint (class + name) is part of the state |
-| Point inside the waypoint's area | `GetWalkDestination` | `Destination` is part of the state |
-| Personality, walk speed, personal space | `UCrowdPersonalityProfile::Roll` | Stored once per agent |
-| Spawn position in the spawn area | `ASpawnerWaypoint::SpawnAgent` | Not needed: poses are recorded |
-| Wait before the next batch | `spawnDelayVariance` | Each spawner's timer and rolled wait |
-| Linger, wait and wander rolls | StateTree tasks | Not recorded |
+- **Each agent** has its own stream, `FCrowdAgentFragment::Random`, seeded by its spawner. It also keeps
+  `DecisionSeed`: the stream's seed at its last *decision point* (`MarkDecisionPoint`, called when it spawns, claims a
+  waypoint after picking it, and releases one). The replay records `DecisionSeed` in `FReplayAgentState`, and
+  `RestoreAtHead` seeds the stream with it. A restored agent's StateTree starts again from its root, so it redoes
+  everything since that decision point with the same numbers.
+- **Each spawner** has its own stream, `ASpawnerWaypoint::spawnRandom`, seeded afresh in BeginPlay and
+  `RestartSpawning`. It is recorded with the spawner's timer (`FSpawnTimerState::RandomSeed`,
+  `FReplaySpawnerTimer::RandomSeed`) and restored with it. Its next batches come at the same times, at the same
+  points, with the same personalities and agent seeds.
 
-Scrubbing involves no random choice at all. On Run from Here an agent keeps its waypoint and destination; every
-choice after that is rolled afresh: its next SET step, a wait it was in the middle of, new batches. A waypoint that
-was deleted since is picked again from the step, and a waypoint that moves and settles gives its agents a new random
-point (the waypoint subsystem's own behaviour).
+| Random choice | Where | Stream | In the replay |
+|---|---|---|---|
+| Waypoint of a set | `ChooseRandomWaypoint` (Claim Waypoint) | Agent | Result in the state (class + name); the same pick again after a resume |
+| Point inside the waypoint's area | `GetWalkDestination` (Claim Waypoint) | Agent | `Destination` in the state |
+| Linger and wander rolls | Personality Roll condition | Agent | Rolled again from the decision point: same results |
+| Linger and wait durations | Pick Duration | Agent | Same |
+| Personality, walk speed, personal space | `UCrowdPersonalityProfile::Roll(Stream)` | Spawner | Stored once per agent |
+| Agent's own seed | `ASpawnerWaypoint::SpawnAgent` | Spawner | `DecisionSeed` in the state |
+| Spawn position in the spawn area | `ASpawnerWaypoint::SpawnAgent` | Spawner | Poses are recorded |
+| Wait before the next batch | `spawnDelayVariance` | Spawner | The spawner's timer and stream |
+| New destination when a waypoint moves or the navmesh rebuilds | `RefreshAgentsOf` | Unseeded, one point for all its agents | `Destination` in the state |
+| Wake-up spread after a navmesh change | `SignalAgents` | Unseeded | Not recorded (timing only) |
+| Wander's target point | Engine task Find Random Reachable Target in `ST_Crowd` | Unseeded (engine) | Not recorded: a resumed wanderer walks somewhere else |
+
+What is the same after Run from Here, and what isn't:
+- **The same**:
+  - each agent's next waypoint of a set and point in it;
+  - its linger and wander rolls and their durations, in the order it meets them;
+  - each spawner's batches.
+- **Not bit-identical**:
+  - Positions drift: avoidance, collision and path following depend on frame times and on the neighbours.
+  - Choices that depend on timing can go differently, such as a Retry after a failed path, a crowd arrival, or a
+    re-plan after a navmesh change. After such a branch the agent's later draws shift, because it takes numbers from
+    its stream in a different order.
+  - An agent that was mid-linger lingers again from the start, for the same duration: the tree restarts at its last
+    decision point.
+- **Old recordings**: a version 1 file has no seeds (`bHasSeed` is false). Its agents and spawners get fresh seeds, as
+  before seeds were recorded.
+
+A waypoint deleted since is picked again from the step. A waypoint that moves and settles gives its agents a new
+random point (the waypoint subsystem's own behaviour).
 
 ## New crowd behaviour and the replay
 
@@ -187,6 +218,10 @@ Works without replay changes:
 - New step types (e.g. Loop or Queue once they do something): step lists are stored by type path.
 
 Needs replay work, or it's lost on resume:
+- **A new random choice** must draw from the agent's `Crowd.Random` (or the spawner's `spawnRandom`), never `FMath`,
+  or a resumed agent rolls differently. Use a task's `GetDependencies` with `FCrowdAgentFragment` as **ReadWrite**,
+  because drawing advances the stream. A new task that changes what the replay records of an agent (step, target,
+  destination, a new recorded field) calls `Crowd.MarkDecisionPoint()` after its draws.
 - **A new field the behaviour depends on** in `FCrowdAgentFragment`, `FControllerIndexFragment` or
   `FCrowdGroundFragment`, or a new per-agent fragment: record and restore it (checklist below). The test
   `CrowdCrush.Replay.Contracts.AgentFieldsKnown` fails on a field of those three it doesn't know, until it's added to
@@ -207,9 +242,12 @@ Needs replay work, or it's lost on resume:
 
 ## Adding something to the recording
 
-- **New per-agent state** that matters on resume: add it to `FReplayAgentState` (and `IsSameAs`, its `operator<<`),
-  fill it in `SampleAgents`, apply it in `RestoreAtHead`, bump `FReplayAgentTrack::Version`, and list the field as
-  Recorded in `CrowdCrush.Replay.Contracts.AgentFieldsKnown`.
+- **New per-agent state** that matters on resume:
+  - add it to `FReplayAgentState`, and to its `IsSameAs` and `Serialize`;
+  - bump `FReplayAgentTrack::Version`, and read the new field only when the file's version is new enough, so older files
+    still load (as `DecisionSeed` does from version 2);
+  - fill it in `SampleAgents` and apply it in `RestoreAtHead`;
+  - list the field as Recorded in `CrowdCrush.Replay.Contracts.AgentFieldsKnown`.
 - **A new layout setting**: add it to `FLayoutObjectState` (undo and copy need it anyway) and to
   `FLayoutObjectState::Serialize`, then bump `FLayoutReplayTrack::Version`.
 - **A new part of the world** (e.g. trains): implement `IReplayTrack` in the plugin that can see it and register it

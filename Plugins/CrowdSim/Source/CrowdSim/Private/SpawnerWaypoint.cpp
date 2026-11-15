@@ -53,6 +53,8 @@ void ASpawnerWaypoint::BeginPlay()
 	// A layout sets the area before BeginPlay; the Blueprint only redraws on Tick, which doesn't run while paused
 	UpdateSpawnAreaDisplay();
 
+	spawnRandom.Initialize(FMath::Rand32());
+
 	// Spawners placed at runtime have no level settings: use the project's crowd agent
 	if (!entityConfig) {
 		entityConfig = LoadObject<UMassEntityConfigAsset>(nullptr, CrowdSpawnerMarker::DefaultEntityConfigPath);
@@ -101,7 +103,7 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 
 		// The next delay: spawnDelay, give or take up to spawnDelayVariance (never below MinSpawnDelay, or it would spawn every frame)
 		internalTimer = internalTimer - currentSpawnDelay;
-		currentSpawnDelay = FMath::Max(spawnDelay + FMath::RandRange(-spawnDelayVariance, spawnDelayVariance), MinSpawnDelay);
+		currentSpawnDelay = FMath::Max(spawnDelay + spawnRandom.FRandRange(-spawnDelayVariance, spawnDelayVariance), MinSpawnDelay);
 	}
 
 	// if the spawn delay variable has been changed (e.g. in the layout editor), the current wait changes by as much
@@ -135,6 +137,7 @@ void ASpawnerWaypoint::RestartSpawning()
 	internalTimer = 0.f;
 	currentSpawnDelay = FMath::Max(spawnDelay, MinSpawnDelay);	//Wait spawnDelay before next spawn, but never below MinSpawnDelay
 	oldSpawnDelay = spawnDelay;
+	spawnRandom.Initialize(FMath::Rand32());
 }
 
 void ASpawnerWaypoint::AdoptAgents(TConstArrayView<FMassEntityHandle> agents)
@@ -148,6 +151,9 @@ void ASpawnerWaypoint::SetSpawnTimerState(const FSpawnTimerState& state)
 	currentSpawnDelay = FMath::Max(state.CurrentSpawnDelay, MinSpawnDelay);
 	// The delay already follows the current spawnDelay: Tick mustn't shift it again
 	oldSpawnDelay = spawnDelay;
+	if (state.bHasRandomSeed) {
+		spawnRandom.Initialize(state.RandomSeed);
+	}
 }
 
 void ASpawnerWaypoint::UpdateSpawnAreaDisplay()
@@ -213,14 +219,18 @@ void ASpawnerWaypoint::SpawnAgent()
 		FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, handle) };
 		if (!entityView.IsValid()) continue;
 
-		// Each agent rolls its own personality from this spawner's profile (neutral values if none is assigned)
+		// Each agent rolls its own personality from this spawner's profile (neutral values if none is assigned), and gets
+		// its own random stream. All drawn from spawnRandom, so a replay's Run from Here spawns the same batches again
 		if (FCrowdAgentFragment * crowd{ entityView.GetFragmentDataPtr<FCrowdAgentFragment>() }) {
-			crowd->Personality = personality ? personality->Roll() : FCrowdPersonality{};
+			crowd->Personality = personality ? personality->Roll(spawnRandom) : FCrowdPersonality{};
 			crowd->PersonalityProfile = personality;
+			crowd->SeedRandom(int32(spawnRandom.GetUnsignedInt()));
 		}
 
-		// Randomly setting spawnpoint based on spawn area width and length
-		FVector disp = { FMath::RandRange(-halflen,halflen), FMath::RandRange(-halfwid, halfwid), 0 };
+		// Randomly setting spawnpoint based on spawn area width and length (two statements: argument order is unspecified)
+		const double dispX = spawnRandom.FRandRange(-halflen, halflen);
+		const double dispY = spawnRandom.FRandRange(-halfwid, halfwid);
+		FVector disp = { dispX, dispY, 0 };
 
 		// Turned and scaled with the spawner, like the area the Blueprint draws
 		const FVector spawnPoint{ GetActorTransform().TransformPosition(disp) };

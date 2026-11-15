@@ -72,11 +72,16 @@ struct CROWDSIM_API FControllerEntryPaths
 	bool operator==(const FControllerEntryPaths& Other) const = default;
 };
 
-/** Where a spawner's batch timer is (seconds since the last batch, and the wait before the next), for the crowd replay. */
+/**
+ * Where a spawner's batch timer is (seconds since the last batch, and the wait before the next) and its random stream
+ * (ASpawnerWaypoint's spawn randomness), for the crowd replay.
+ */
 struct FSpawnTimerState
 {
 	float InternalTimer = 0.f;
 	float CurrentSpawnDelay = 0.f;
+	int32 RandomSeed = 0;	// FRandomStream::GetCurrentSeed
+	bool bHasRandomSeed = true;	// False: leave the stream as it is (a replay recorded before the seed was)
 };
 
 UCLASS()
@@ -150,8 +155,8 @@ public:
 	/** Counts these agents as its own, e.g. ones the crowd replay brought back: RestartSpawning and deleting it remove them too. */
 	void AdoptAgents(TConstArrayView<FMassEntityHandle> agents);
 
-	/** Its batch timer, read and put back by the crowd replay so a resumed spawner carries on where it was. */
-	FSpawnTimerState GetSpawnTimerState() const { return { internalTimer, currentSpawnDelay }; }
+	/** Its batch timer and random stream, read and put back by the crowd replay so a resumed spawner carries on where it was. */
+	FSpawnTimerState GetSpawnTimerState() const { return { internalTimer, currentSpawnDelay, spawnRandom.GetCurrentSeed() }; }
 	void SetSpawnTimerState(const FSpawnTimerState& state);
 
 	/** Redraws the spawn area now (spawnerwaypointbp's UpdatePlaneScale, found by name). Call after changing spawnWidth/spawnLength: the Blueprint's Tick, which normally does it, doesn't run while paused. */
@@ -175,6 +180,10 @@ private:
 
 	// Shortest wait between batches, in seconds, however big spawnDelayVariance is
 	static constexpr float MinSpawnDelay = 0.1f;
+
+	// Every random choice it makes draws from here: the delay variance, spawn points, personalities and each agent's own
+	// seed (FCrowdAgentFragment::Random). Seeded afresh in BeginPlay and RestartSpawning; the replay restores it
+	FRandomStream spawnRandom;
 
 	/** Agents it spawned; some may have despawned since (invalid handles are dropped on the next spawn) */
 	TArray<FMassEntityHandle> spawnedAgents;

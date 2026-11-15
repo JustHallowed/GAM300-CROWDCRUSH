@@ -259,6 +259,7 @@ bool UCrowdReplaySubsystem::SampleAgents(double Time) {
 			State.Destination = FVector3f(Crowd.Destination);
 			State.bWander = Crowd.bWander;
 			State.bArrivedInCrowd = Crowd.bArrivedInCrowd;
+			State.DecisionSeed = Crowd.DecisionSeed;
 			AgentTrack.AddState(AgentIndex, State);
 		}
 	});
@@ -271,7 +272,7 @@ bool UCrowdReplaySubsystem::SampleAgents(double Time) {
 			continue;
 		}
 		const FSpawnTimerState Timer = It->GetSpawnTimerState();
-		AgentTrack.AddSpawnerTimer({ Time, PointRefOf(*It), Timer.InternalTimer, Timer.CurrentSpawnDelay });
+		AgentTrack.AddSpawnerTimer({ Time, PointRefOf(*It), Timer.InternalTimer, Timer.CurrentSpawnDelay, Timer.RandomSeed });
 		if (!NewAgents.IsEmpty()) {
 			for (const FMassEntityHandle Handle : It->GetSpawnedAgents()) {
 				SpawnerOfAgent.Add(Handle, *It);
@@ -468,12 +469,12 @@ bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage) {
 	DestroyLiveCrowd();
 	ResolvedPoints.Reset();
 
-	// Spawners carry on with their timers as they were
+	// Spawners carry on with their timers and random streams as they were, so their next batches are the same again
 	for (TActorIterator<ASpawnerWaypoint> It(World); It; ++It) {
 		if (It->IsWaypointRegistered()) {
 			const int32 SpawnerRef = AgentTrack.AddPoint(CrowdReplay::PathOf(It->GetRegisteredClass()), It->GetWaypointName());
 			if (const FReplaySpawnerTimer* Timer = AgentTrack.FindSpawnerTimer(SpawnerRef, Time)) {
-				It->SetSpawnTimerState({ Timer->InternalTimer, Timer->CurrentSpawnDelay });
+				It->SetSpawnTimerState({ Timer->InternalTimer, Timer->CurrentSpawnDelay, Timer->RandomSeed, Timer->bHasSeed });
 			}
 		}
 	}
@@ -533,6 +534,9 @@ bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage) {
 			if (FCrowdAgentFragment* Crowd = View.GetFragmentDataPtr<FCrowdAgentFragment>()) {
 				Crowd->Personality = Agent.Personality;
 				Crowd->PersonalityProfile = Profile;
+				// Its random stream as at its last decision point: the StateTree starts again from its root, so it makes
+				// the same choices from there as it did (a file from before seeds were recorded: a fresh one)
+				Crowd->SeedRandom(At.State && At.State->bHasSeed ? At.State->DecisionSeed : FMath::Rand32());
 				if (At.State) {
 					Crowd->Destination = FVector(At.State->Destination);
 					Crowd->bWander = At.State->bWander;

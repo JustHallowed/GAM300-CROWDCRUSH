@@ -25,22 +25,44 @@ namespace {
 
 	// Smallest size of an element in a file, for ReplayArchive::SerializeArray's checks (lower bounds: a bool is 4 bytes in an archive)
 	constexpr int64 PoseBytes = 8;	// X, Y, Z, Yaw: 2 bytes each
-	constexpr int64 StateBytes = 8 + 4 + 4 + 12 + 1;	// Time, StepIndex, WaypointRef, Destination, flags
+	// Version 1 sizes: also the lower bounds of later versions, which only add fields
+	constexpr int64 StateBytes = 8 + 4 + 4 + 12 + 1;	// Time, StepIndex, WaypointRef, Destination, flags (+ DecisionSeed from 2)
 	constexpr int64 AgentBytes = 5 * 4 + 7 * 4 + 2 * 4;	// Five ints, the personality's seven floats, the two array counts
-	constexpr int64 SpawnerTimerBytes = 8 + 4 + 4 + 4;	// Time, SpawnerRef, the two timer floats
+	constexpr int64 SpawnerTimerBytes = 8 + 4 + 4 + 4;	// Time, SpawnerRef, the two timer floats (+ RandomSeed, a flag from 2)
+
+	constexpr int32 SeedsVersion = 2;	// First FReplayAgentTrack::Version with random seeds
+
+	enum EStateFlags : uint8 {
+		Wander = 1,
+		ArrivedInCrowd = 2,
+		HasSeed = 4,
+	};
 }
 
 bool FReplayAgentState::IsSameAs(const FReplayAgentState& Other) const {
 	return StepIndex == Other.StepIndex && WaypointRef == Other.WaypointRef && bWander == Other.bWander
-		&& bArrivedInCrowd == Other.bArrivedInCrowd && Destination.Equals(Other.Destination, 1.f);
+		&& bArrivedInCrowd == Other.bArrivedInCrowd && Destination.Equals(Other.Destination, 1.f)
+		&& DecisionSeed == Other.DecisionSeed && bHasSeed == Other.bHasSeed;
 }
 
-FArchive& operator<<(FArchive& Ar, FReplayAgentState& State) {
-	uint8 Flags = (State.bWander ? 1 : 0) | (State.bArrivedInCrowd ? 2 : 0);
+void FReplayAgentState::Serialize(FArchive& Ar, FReplayAgentState& State, int32 FileVersion) {
+	uint8 Flags = (State.bWander ? Wander : 0) | (State.bArrivedInCrowd ? ArrivedInCrowd : 0) | (State.bHasSeed ? HasSeed : 0);
 	Ar << State.Time << State.StepIndex << State.WaypointRef << State.Destination << Flags;
-	State.bWander = (Flags & 1) != 0;
-	State.bArrivedInCrowd = (Flags & 2) != 0;
-	return Ar;
+	if (FileVersion >= SeedsVersion) {
+		Ar << State.DecisionSeed;
+	}
+	State.bWander = (Flags & Wander) != 0;
+	State.bArrivedInCrowd = (Flags & ArrivedInCrowd) != 0;
+	State.bHasSeed = FileVersion >= SeedsVersion && (Flags & HasSeed) != 0;
+}
+
+void FReplaySpawnerTimer::Serialize(FArchive& Ar, FReplaySpawnerTimer& Timer, int32 FileVersion) {
+	Ar << Timer.Time << Timer.SpawnerRef << Timer.InternalTimer << Timer.CurrentSpawnDelay;
+	if (FileVersion >= SeedsVersion) {
+		Ar << Timer.RandomSeed << Timer.bHasSeed;
+	} else {
+		Timer.bHasSeed = false;
+	}
 }
 
 const FReplayAgentState* FReplayAgent::GetStateAt(double Time) const {
@@ -329,18 +351,23 @@ void FReplayAgentTrack::Serialize(FArchive& Ar) {
 }
 
 void FReplayAgentTrack::SerializeFields(FArchive& Ar) {
-	ReplayArchive::SerializeVersion(Ar, Version);
+	// Saving writes the current version; loading reads the file's (older ones lack fields added since)
+	const int32 FileVersion = ReplayArchive::SerializeVersion(Ar, Version);
 	Ar << Origin << bHasOrigin << BaseSample;
 	ReplayArchive::SerializeArray(Ar, SampleTimes, sizeof(double));
 	ReplayArchive::SerializeArray(Ar, Strings, sizeof(int32));
 	ReplayArchive::SerializeArray(Ar, Points, 2 * sizeof(int32));
 	ReplayArchive::SerializeArray(Ar, StepLists, sizeof(int32));
-	ReplayArchive::SerializeArray(Ar, SpawnerTimers, SpawnerTimerBytes);
-	ReplayArchive::SerializeArray(Ar, Agents, AgentBytes, [](FArchive& InAr, FReplayAgent& Agent) {
+	ReplayArchive::SerializeArray(Ar, SpawnerTimers, SpawnerTimerBytes, [FileVersion](FArchive& InAr, FReplaySpawnerTimer& Timer) {
+		FReplaySpawnerTimer::Serialize(InAr, Timer, FileVersion);
+	});
+	ReplayArchive::SerializeArray(Ar, Agents, AgentBytes, [FileVersion](FArchive& InAr, FReplayAgent& Agent) {
 		InAr << Agent.FirstSample << Agent.SpawnerRef << Agent.ConfigRef << Agent.ProfileRef << Agent.StepListRef;
 		SerializePersonality(InAr, Agent.Personality);
 		ReplayArchive::SerializeArray(InAr, Agent.Poses, PoseBytes);
-		ReplayArchive::SerializeArray(InAr, Agent.States, StateBytes);
+		ReplayArchive::SerializeArray(InAr, Agent.States, StateBytes, [FileVersion](FArchive& StateAr, FReplayAgentState& State) {
+			FReplayAgentState::Serialize(StateAr, State, FileVersion);
+		});
 		Agent.LiveHandle = FMassEntityHandle();
 	});
 }

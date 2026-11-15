@@ -119,7 +119,11 @@ void UWaypointHandlerSubsystem::SignalAgents(const TArray<FMassEntityHandle>& ag
 }
 
 FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypoint) const {
-	const FVector location{ waypoint.GetRandomDespawnLocation() };
+	return GetWalkDestination(waypoint, FRandomStream(FMath::Rand32()));
+}
+
+FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypoint, const FRandomStream& random) const {
+	const FVector location{ waypoint.GetRandomDespawnLocation(random) };
 	const UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) };
 
 	FNavLocation onNavmesh;
@@ -224,9 +228,13 @@ void UWaypointHandlerSubsystem::ForgetDestroyedAgents() {
 }
 
 AActor* UWaypointHandlerSubsystem::ChooseRandomWaypoint(const FControllerEntry& controllerEntry) const {
+	return ChooseRandomWaypoint(controllerEntry, FRandomStream(FMath::Rand32()));
+}
+
+AActor* UWaypointHandlerSubsystem::ChooseRandomWaypoint(const FControllerEntry& controllerEntry, const FRandomStream& random) const {
 	if (controllerEntry.Mode == EControllerNameMode::SET) {
 		const TArray<AActor*>* waypointSet{ GetWaypointsOfSet(controllerEntry.ActorClass, controllerEntry.Name) };
-		return waypointSet && !waypointSet->IsEmpty() ? (*waypointSet)[FMath::RandRange(0, waypointSet->Num() - 1)] : nullptr;
+		return waypointSet && !waypointSet->IsEmpty() ? (*waypointSet)[random.RandRange(0, waypointSet->Num() - 1)] : nullptr;
 	}
 	else {
 		return GetWaypointByName(controllerEntry.ActorClass, controllerEntry.Name);

@@ -2412,6 +2412,14 @@ bool FCrowdCrushPersonalityRoll::RunTest(const FString& Parameters) {
 		TestTrue(TEXT("Trait in range"), Rolled.Curiosity >= 0.9f && Rolled.Curiosity <= 1.f);
 	}
 	TestEqual(TEXT("Neutral personality sets no stats"), FCrowdPersonality{}.WalkSpeed, 0.f);
+
+	// Seeded: the same stream state rolls the same personality (a spawner resumed by the replay rolls its agents again)
+	const FCrowdPersonality First = Profile->Roll(FRandomStream(1234));
+	const FCrowdPersonality Again = Profile->Roll(FRandomStream(1234));
+	TestTrue(TEXT("Same seed, same personality"), First.WalkSpeed == Again.WalkSpeed && First.PersonalSpace == Again.PersonalSpace
+		&& First.Curiosity == Again.Curiosity && First.Patience == Again.Patience);
+	TestTrue(TEXT("Another seed, another personality"), Profile->Roll(FRandomStream(98765)).WalkSpeed != First.WalkSpeed);
+
 	TestEqual(TEXT("Display name from the asset name"), Profile->GetDisplayName(), FString(TEXT("Tester")));
 	Profile->DisplayName = TEXT("Test passenger");
 	TestEqual(TEXT("Display name when set"), Profile->GetDisplayName(), FString(TEXT("Test passenger")));
@@ -4384,7 +4392,10 @@ bool FCrowdCrushReplaySerialize::RunTest(const FString& Parameters) {
 	State.WaypointRef = Track.AddPoint(TEXT("/Script/CrowdSim.Waypoint"), TEXT("Gate A"));
 	State.Destination = FVector3f(10, 20, 30);
 	State.bWander = true;
+	State.DecisionSeed = -123456;
 	Track.AddState(Index, State);
+	const int32 SpawnerRef = Track.GetAgents()[Index].SpawnerRef;
+	Track.AddSpawnerTimer({ 0.0, SpawnerRef, 1.5f, 5.f, 424242 });
 	Track.FinishSample();
 
 	TArray<uint8> Bytes;
@@ -4404,7 +4415,31 @@ bool FCrowdCrushReplaySerialize::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Config path"), Loaded.GetString(Read.ConfigRef), FString(TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent")));
 	TestEqual(TEXT("State step"), Read.States[0].StepIndex, 1);
 	TestTrue(TEXT("State wander"), Read.States[0].bWander);
+	TestEqual(TEXT("Decision seed"), Read.States[0].DecisionSeed, -123456);
+	TestTrue(TEXT("Has a seed"), Read.States[0].bHasSeed);
+	const FReplaySpawnerTimer* Timer = Loaded.FindSpawnerTimer(SpawnerRef, 0.0);
+	TestTrue(TEXT("Spawner seed"), Timer && Timer->RandomSeed == 424242 && Timer->bHasSeed);
 	TestFalse(TEXT("Not live after loading"), Read.LiveHandle.IsSet());
+
+	// A state and timer as a version 1 file (before seeds) has them: read without seeds, so a restore seeds afresh
+	{
+		TArray<uint8> OldBytes;
+		FMemoryWriter OldWriter(OldBytes);
+		FReplayAgentState OldState = State;
+		FReplayAgentState::Serialize(OldWriter, OldState, 1);
+		FReplaySpawnerTimer OldTimer{ 0.0, SpawnerRef, 1.5f, 5.f, 424242 };
+		FReplaySpawnerTimer::Serialize(OldWriter, OldTimer, 1);
+		FMemoryReader OldReader(OldBytes);
+		FReplayAgentState ReadState;
+		FReplayAgentState::Serialize(OldReader, ReadState, 1);
+		FReplaySpawnerTimer ReadTimer;
+		FReplaySpawnerTimer::Serialize(OldReader, ReadTimer, 1);
+		TestFalse(TEXT("Version 1 read without error"), OldReader.IsError());
+		TestTrue(TEXT("Version 1 at its end"), OldReader.AtEnd());
+		TestEqual(TEXT("Version 1 state"), ReadState.StepIndex, 1);
+		TestFalse(TEXT("Version 1 state has no seed"), ReadState.bHasSeed);
+		TestFalse(TEXT("Version 1 timer has no seed"), ReadTimer.bHasSeed);
+	}
 	TestEqual(TEXT("Tables looked up again after loading"), Loaded.AddPoint(TEXT("/Script/CrowdSim.Waypoint"), TEXT("Gate A")), State.WaypointRef);
 
 	// Steps come back as the same entries, the mode by name
@@ -4633,12 +4668,34 @@ bool FCrowdCrushReplayResume::RunTest(const FString& Parameters) {
 	Run.PlaceSpawner();
 	if (!TestNotNull(TEXT("Exit placed"), Run.Exit) || !TestNotNull(TEXT("Spawner placed"), Run.Spawner)) return false;
 
+	FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+	// Each agent's seed and spawn point, sorted (handles change on a restore)
+	auto SeedsAndPlaces = [&Entities](TConstArrayView<FMassEntityHandle> Handles) {
+		TArray<FString> Out;
+		for (const FMassEntityHandle Handle : Handles) {
+			const FCrowdAgentFragment* Crowd = Entities.GetFragmentDataPtr<FCrowdAgentFragment>(Handle);
+			const FTransformFragment* Transform = Entities.GetFragmentDataPtr<FTransformFragment>(Handle);
+			if (Crowd && Transform) {
+				Out.Add(FString::Printf(TEXT("%d %s %.3f"), Crowd->DecisionSeed, *Transform->GetTransform().GetLocation().ToString(), Crowd->Personality.WalkSpeed));
+			}
+		}
+		Out.Sort();
+		return Out;
+	};
+
 	// One batch recorded at 1 s, a second at 2 s
 	Run.SpawnBatch();
 	Run.Advance(1.0);
+	const TArray<FMassEntityHandle> FirstBatch = CrowdCrushTests::FindStepAgents(World);
+	const TArray<FString> FirstBatchSeeds = SeedsAndPlaces(FirstBatch);
+	const int32 SpawnerSeedAt1 = Run.Spawner->GetSpawnTimerState().RandomSeed;
 	Run.SpawnBatch();
 	Run.Advance(2.0);
 	TestEqual(TEXT("Six agents live"), CrowdCrushTests::FindStepAgents(World).Num(), 6);
+	TArray<FMassEntityHandle> SecondBatch = CrowdCrushTests::FindStepAgents(World);
+	SecondBatch.RemoveAll([&FirstBatch](FMassEntityHandle Handle) { return FirstBatch.Contains(Handle); });
+	const TArray<FString> SecondBatchSeeds = SeedsAndPlaces(SecondBatch);
+	TestEqual(TEXT("Agents get different seeds"), TSet<FString>(SecondBatchSeeds).Num(), 3);
 	TestEqual(TEXT("Six agents recorded"), Run.Replay->GetAgentTrack().GetAgents().Num(), 6);
 
 	// Back to 1 s and run from there: the first batch again, the second never happened
@@ -4654,17 +4711,31 @@ bool FCrowdCrushReplayResume::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Counted as the spawner's"), Run.Spawner->GetAgentCount(), 3);
 	UWaypointHandlerSubsystem* Waypoints = World.GetSubsystem<UWaypointHandlerSubsystem>();
 	TestEqual(TEXT("Heading to the exit again"), Waypoints->GetNumAgentsOf(Run.Exit), 3);
-	FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
 	for (const FMassEntityHandle Handle : Agents) {
 		const FCrowdAgentFragment* Crowd = Entities.GetFragmentDataPtr<FCrowdAgentFragment>(Handle);
 		TestTrue(TEXT("Its target restored"), Crowd && Crowd->TargetWaypoint.Get() == Run.Exit);
 		TestTrue(TEXT("Its steps restored"), Entities.GetConstSharedFragmentDataPtr<FControllerStorageFragment>(Handle) != nullptr);
+		TestTrue(TEXT("Its random stream is at its decision point"), Crowd && Crowd->Random.GetCurrentSeed() == Crowd->DecisionSeed);
 	}
 	TestTrue(TEXT("Recorded from the new entities"), Run.Replay->GetAgentTrack().FindLiveAgent(Agents[0]) != INDEX_NONE);
+
+	// Seeded: the resumed agents have their seeds back (and the places they were recorded at, to 2 cm)
+	const TArray<FString> ResumedSeeds = SeedsAndPlaces(Agents);
+	TestEqual(TEXT("Resumed agents"), ResumedSeeds.Num(), FirstBatchSeeds.Num());
+	for (int32 Index = 0; Index < ResumedSeeds.Num() && Index < FirstBatchSeeds.Num(); ++Index) {
+		TestEqual(TEXT("Resumed seed"), FCString::Atoi(*ResumedSeeds[Index]), FCString::Atoi(*FirstBatchSeeds[Index]));
+	}
+	// and the spawner its stream, so the batch it spawns next is the second batch again: same seeds, places, personalities
+	TestEqual(TEXT("The spawner's stream restored"), Run.Spawner->GetSpawnTimerState().RandomSeed, SpawnerSeedAt1);
+	Run.SpawnBatch();
+	TArray<FMassEntityHandle> NextBatch = CrowdCrushTests::FindStepAgents(World);
+	NextBatch.RemoveAll([&Agents](FMassEntityHandle Handle) { return Agents.Contains(Handle); });
+	TestEqual(TEXT("The second batch again, exactly"), SeedsAndPlaces(NextBatch), SecondBatchSeeds);
 
 	// Restart clears everything
 	Run.Spawner->RestartSpawning();
 	TestEqual(TEXT("Restart removes the resumed agents too"), CrowdCrushTests::FindStepAgents(World).Num(), 0);
+	TestNotEqual(TEXT("Restart seeds the spawner afresh"), Run.Spawner->GetSpawnTimerState().RandomSeed, SpawnerSeedAt1);
 	UGameplayStatics::SetGamePaused(&World, false);
 	return true;
 }
@@ -4769,7 +4840,9 @@ bool FCrowdCrushReplayAgentFields::RunTest(const FString& Parameters) {
 	};
 	const FFragmentFields Fragments[] = {
 		{ FCrowdAgentFragment::StaticStruct(),
-			{ TEXT("Personality"), TEXT("PersonalityProfile"), TEXT("bArrivedInCrowd"), TEXT("bWander"), TEXT("Destination"), TEXT("TargetWaypoint") },
+			// Random is restored from DecisionSeed (its stream at the last decision point), not saved itself
+			{ TEXT("Personality"), TEXT("PersonalityProfile"), TEXT("bArrivedInCrowd"), TEXT("bWander"), TEXT("Destination"), TEXT("TargetWaypoint"),
+				TEXT("Random"), TEXT("DecisionSeed") },
 			// The old ACrowdSpawner and the disabled UCrowdAgentProcessor / UControllerFloorProcessor only
 			{ TEXT("Spawner"), TEXT("CrowdID"), TEXT("CurrentWaypoint"), TEXT("IdleTimeLeft"), TEXT("bMovingToWaypoint"), TEXT("PathVersion"), TEXT("PathRetryTimeLeft") } },
 		{ FControllerIndexFragment::StaticStruct(),

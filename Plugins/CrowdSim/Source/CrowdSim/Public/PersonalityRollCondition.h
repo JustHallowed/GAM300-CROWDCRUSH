@@ -28,6 +28,7 @@ struct CROWDSIM_API FPersonalityRollCondition: public FMassStateTreeConditionBas
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
 	virtual bool Link(FStateTreeLinker& Linker) override;
 	virtual bool TestCondition(FStateTreeExecutionContext& Context) const override;
+	virtual void GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const override;
 
 	TStateTreeExternalDataHandle<FCrowdAgentFragment> CrowdHandle;
 };
