@@ -422,6 +422,16 @@ void AThroughputTrigger::ResetCounts()
 	UpdateLabel();
 }
 
+void AThroughputTrigger::RestoreCounts(int32 NewCount, TConstArrayView<double> CrossingTimes, double StatsStart)
+{
+	Count = FMath::Max(NewCount, 0);
+	RecentCrossings = TArray<double>(CrossingTimes);
+	StatsStartTime = StatsStart;
+	EnteredFromBehind.Reset();
+	PendingCrossings.Reset();
+	UpdateLabel();
+}
+
 FString AThroughputTrigger::GetLabelText() const
 {
 	return FString::FromInt(Count);

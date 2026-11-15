@@ -43,6 +43,10 @@ LayoutEditor depends on all four others: it places throughput gates (`LayoutEdit
 `ImGuiSystem` include `ThroughputTrigger`), creates the runtime heatmap, shows audio debug (`ImGuiSystem` includes
 `CrowdAudioSubsystem`) and hosts the station map hooks. The four others depend on nothing of ours.
 
+Since 2026-11-15 there is a sixth plugin, **CrowdReplay** (the replay timeline), between them: CrowdReplay depends on
+CrowdSim and CrowdAnalytics, and LayoutEditor on CrowdReplay. The current diagram is in
+[PluginDevelopment.md](PluginDevelopment.md#where-the-code-is).
+
 | Plugin | Files (from `Source/Gam300`) | Depends on (our plugins; engine modules: see its `Build.cs`) |
 |---|---|---|
 | **CrowdSim** | `CrowdAgentFragment`, `CrowdAgentTrait`, `CrowdSpawner`, `CrowdSpawnerMarker`, `CrowdAgentProcessor`, `CrowdCollisionProcessor`, `CrowdGroundProcessor`, `CrowdSettingsSubsystem`, `CrowdSimulationSubsystem`, `BaseWaypoint`, `Waypoint`, `SpawnerWaypoint`, `WaypointHandlerSubsystem`, `BaseControllerProcessor`, `Controller*Processor`, `Controller*Fragment`, `ChooseWaypointTask`, `DespawnCrowdTask` (StateTree tasks), `NavmeshCallbackGenerator` | — |

@@ -147,32 +147,6 @@ void ADensityHeatmap::Sample(float DeltaTime)
 
 	FMemory::Memzero(Counts.GetData(), Counts.Num() * sizeof(float));
 
-	// Split each agent across the 4 nearest cells so the map doesn't jump as agents cross cell borders
-	auto Splat = [this](const FVector& Location)
-	{
-		float GX, GY;
-		if (!LocalToGrid(Location, GX, GY))
-		{
-			return;
-		}
-
-		const int32 X0 = FMath::FloorToInt(GX);
-		const int32 Y0 = FMath::FloorToInt(GY);
-		const float TX = GX - X0;
-		const float TY = GY - Y0;
-
-		auto Add = [this](int32 X, int32 Y, float Weight)
-		{
-			X = FMath::Clamp(X, 0, GridX - 1);
-			Y = FMath::Clamp(Y, 0, GridY - 1);
-			Counts[Y * GridX + X] += Weight;
-		};
-		Add(X0,     Y0,     (1.f - TX) * (1.f - TY));
-		Add(X0 + 1, Y0,     TX         * (1.f - TY));
-		Add(X0,     Y0 + 1, (1.f - TX) * TY);
-		Add(X0 + 1, Y0 + 1, TX         * TY);
-	};
-
 	// Actor agents
 	UClass* CountedClass = AgentClass ? AgentClass.Get() : APawn::StaticClass();
 	for (TActorIterator<APawn> It(GetWorld(), CountedClass); It; ++It)
@@ -180,7 +154,7 @@ void ADensityHeatmap::Sample(float DeltaTime)
 		const APawn* Agent = *It;
 		if (!Agent->IsPlayerControlled())
 		{
-			Splat(Agent->GetActorLocation());
+			SplatToCounts(Agent->GetActorLocation());
 		}
 	}
 
@@ -195,29 +169,84 @@ void ADensityHeatmap::Sample(float DeltaTime)
 		Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 
 		FMassExecutionContext Context = EntityManager.CreateExecutionContext(0.f);
-		Query.ForEachEntityChunk(Context, [&Splat](FMassExecutionContext& ChunkContext)
+		Query.ForEachEntityChunk(Context, [this](FMassExecutionContext& ChunkContext)
 		{
 			const TConstArrayView<FTransformFragment> Transforms = ChunkContext.GetFragmentView<FTransformFragment>();
 			for (int32 i = 0; i < ChunkContext.GetNumEntities(); ++i)
 			{
-				Splat(Transforms[i].GetTransform().GetLocation());
+				SplatToCounts(Transforms[i].GetTransform().GetLocation());
 			}
 		});
 	}
 
 	const float Alpha = SmoothingTime > 0.f ? 1.f - FMath::Exp(-DeltaTime / SmoothingTime) : 1.f;
 	SampledTime += DeltaTime;
-	PeakDensity = 0.f;
 
 	for (int32 i = 0; i < Counts.Num(); ++i)
 	{
 		const float Density = Counts[i] / CellAreaM2;
 		LiveDensity[i] += (Density - LiveDensity[i]) * Alpha;
 		DensityTimeSum[i] += Density * DeltaTime;
-
-		PeakDensity = FMath::Max(PeakDensity, GetShownDensity(i));
 	}
 
+	RefreshDisplay();
+}
+
+void ADensityHeatmap::SplatToCounts(const FVector& Location)
+{
+	// Split each agent across the 4 nearest cells so the map doesn't jump as agents cross cell borders
+	float GX, GY;
+	if (!LocalToGrid(Location, GX, GY))
+	{
+		return;
+	}
+
+	const int32 X0 = FMath::FloorToInt(GX);
+	const int32 Y0 = FMath::FloorToInt(GY);
+	const float TX = GX - X0;
+	const float TY = GY - Y0;
+
+	auto Add = [this](int32 X, int32 Y, float Weight)
+	{
+		X = FMath::Clamp(X, 0, GridX - 1);
+		Y = FMath::Clamp(Y, 0, GridY - 1);
+		Counts[Y * GridX + X] += Weight;
+	};
+	Add(X0,     Y0,     (1.f - TX) * (1.f - TY));
+	Add(X0 + 1, Y0,     TX         * (1.f - TY));
+	Add(X0,     Y0 + 1, (1.f - TX) * TY);
+	Add(X0 + 1, Y0 + 1, TX         * TY);
+}
+
+void ADensityHeatmap::AddRecordedSample(TConstArrayView<FVector> Positions, double Dt)
+{
+	if (Counts.IsEmpty())
+	{
+		return;
+	}
+
+	FMemory::Memzero(Counts.GetData(), Counts.Num() * sizeof(float));
+	for (const FVector& Location : Positions)
+	{
+		SplatToCounts(Location);
+	}
+
+	SampledTime += Dt;
+	for (int32 i = 0; i < Counts.Num(); ++i)
+	{
+		const float Density = Counts[i] / CellAreaM2;
+		LiveDensity[i] = Density;
+		DensityTimeSum[i] += Density * Dt;
+	}
+}
+
+void ADensityHeatmap::RefreshDisplay()
+{
+	PeakDensity = 0.f;
+	for (int32 i = 0; i < Counts.Num(); ++i)
+	{
+		PeakDensity = FMath::Max(PeakDensity, GetShownDensity(i));
+	}
 	UploadTexture();
 }
 

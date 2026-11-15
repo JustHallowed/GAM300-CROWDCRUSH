@@ -18,6 +18,13 @@
 #include "CrowdCollisionProcessor.h"
 #include "CrowdGroundProcessor.h"
 #include "CrowdPersonalityProfile.h"
+#include "ControllerStorageFragment.h"
+#include "CrowdReplaySubsystem.h"
+#include "Kismet/GameplayStatics.h"
+#include "LayoutReplayTrack.h"
+#include "ReplayAgentTrack.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "WalkToDestinationTask.h"
 #include "CrowdAudioSettings.h"
 #include "CrowdAudioSpace.h"
@@ -4095,6 +4102,714 @@ bool FCrowdCrushThemeFonts::RunTest(const FString& Parameters) {
 	// U+F04B is ICON_FA_PLAY, on the Run Simulation button
 	TestTrue(TEXT("Icons merged into the default font"), Atlas.Fonts[0]->IsGlyphInFont(0xF04B));
 	TestTrue(TEXT("Icons merged into the heading font"), Heading->IsGlyphInFont(0xF04B));
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Crowd replay (CrowdReplay plugin, layout track in LayoutEditor)
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace CrowdCrushTests {
+	/** A recorded agent spawned in the current sample of Track, at Location, on step StepIndex */
+	int32 AddReplayAgent(FReplayAgentTrack& Track, FMassEntityHandle Handle, const FVector& Location, double Time, int32 StepIndex = 0) {
+		const int32 Index = Track.AddAgent(FReplayAgent(), Handle);
+		Track.AddPose(Index, FReplayPose::Encode(Location, 90.0, Track.GetOrigin()));
+		FReplayAgentState State;
+		State.Time = Time;
+		State.StepIndex = StepIndex;
+		Track.AddState(Index, State);
+		return Index;
+	}
+
+	/** The only placed object of the type name, or null */
+	AActor* FindOnlyObjectOfTypeName(const ULayoutEditorSystem& Layout, const TCHAR* TypeName) {
+		return FindOnlyObjectOfType(Layout, Layout.FindObjectType(TypeName));
+	}
+
+	/** Spawner agents (entities with steps) in the world */
+	TArray<FMassEntityHandle> FindStepAgents(UWorld& World) {
+		FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+		TArray<FMassEntityHandle> Handles;
+		FMassEntityQuery Query;
+		Query.Initialize(Entities.AsShared());
+		Query.AddRequirement<FControllerIndexFragment>(EMassFragmentAccess::ReadOnly);
+		FMassExecutionContext Context = Entities.CreateExecutionContext(0.f);
+		Query.ForEachEntityChunk(Context, [&Handles](FMassExecutionContext& Chunk) {
+			Handles.Append(Chunk.GetEntities().GetData(), Chunk.GetNumEntities());
+		});
+		return Handles;
+	}
+
+	/**
+	 * A run to record: a waypoint "Exit" and a spawner (batches of 3) walking there then despawning. Nothing ticks by
+	 * itself in a test world: SpawnBatch runs the spawner past its delay, Advance moves world time and lets the replay record.
+	 */
+	struct FReplayRun {
+		UWorld& World;
+		ULayoutEditorSystem* Layout = nullptr;
+		UCrowdReplaySubsystem* Replay = nullptr;
+		ABaseWaypoint* Exit = nullptr;
+		ASpawnerWaypoint* Spawner = nullptr;
+
+		explicit FReplayRun(UWorld& InWorld) : World(InWorld) {
+			Layout = World.GetSubsystem<ULayoutEditorSystem>();
+			Replay = UCrowdReplaySubsystem::Get(&World);
+		}
+
+		void PlaceExit() {
+			Exit = Cast<ABaseWaypoint>(Layout->SpawnObjectAt(Layout->GetWaypointType(), FTransform(FVector(1000, 0, 0)), [](AActor& Actor) {
+				Cast<ABaseWaypoint>(&Actor)->WaypointName = TEXT("Exit");
+			}));
+		}
+
+		void PlaceSpawner() {
+			Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObjectAt(Layout->GetSpawnerType(), FTransform::Identity, [this](AActor& Actor) {
+				ASpawnerWaypoint& NewSpawner = *Cast<ASpawnerWaypoint>(&Actor);
+				NewSpawner.WaypointName = TEXT("Entrance");
+				NewSpawner.batchCount = 3;
+				FControllerEntry& Walk = NewSpawner.controllers.AddDefaulted_GetRef();
+				Walk.Fragment.InitializeAs<FControllerFloorFragment>();
+				Walk.ActorClass = Exit->GetRegisteredClass();
+				Walk.Mode = EControllerNameMode::NAME;
+				Walk.Name = TEXT("Exit");
+				NewSpawner.controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+			}));
+		}
+
+		/** One batch now; agents get the exit as their target, as Claim Waypoint would give them */
+		void SpawnBatch() {
+			// The timer is checked before the tick counts, so a fresh spawner needs two ticks, a running one just one
+			const int32 Before = Spawner->GetAgentCount();
+			Spawner->Tick(Spawner->spawnDelay + 0.1f);
+			if (Spawner->GetAgentCount() == Before) {
+				Spawner->Tick(Spawner->spawnDelay + 0.1f);
+			}
+			FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+			for (const FMassEntityHandle Handle : FindStepAgents(World)) {
+				if (FCrowdAgentFragment* Crowd = Entities.GetFragmentDataPtr<FCrowdAgentFragment>(Handle); Crowd && !Crowd->TargetWaypoint.IsValid()) {
+					Crowd->TargetWaypoint = Exit;
+					Crowd->Destination = Exit->GetActorLocation();
+				}
+			}
+		}
+
+		/** World time moves on to Seconds (on the replay's axis) and the replay records, layout included */
+		void Advance(double Seconds) {
+			World.TimeSeconds = Replay->GetClock().SimToWorld(Seconds);
+			Replay->Tick(1.f);
+		}
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayPose, "CrowdCrush.Replay.PoseRoundTrip", CC_TEST_FLAGS)
+bool FCrowdCrushReplayPose::RunTest(const FString& Parameters) {
+	const FVector Origin(1000.0, -2000.0, 50.0);
+	const FVector Location(1234.5, -1987.6, 151.0);
+	const FReplayPose Pose = FReplayPose::Encode(Location, 123.4, Origin);
+	TestTrue(TEXT("Location within 1 cm"), Pose.GetLocation(Origin).Equals(Location, 1.0));
+	TestEqual(TEXT("Yaw within 0.01 degree"), Pose.GetYaw(), 123.4, 0.01);
+	TestEqual(TEXT("Negative yaw wraps to 0..360"), FReplayPose::Encode(Location, -90.0, Origin).GetYaw(), 270.0, 0.01);
+
+	// Beyond +-655 m it's clamped, not wrapped round
+	const FReplayPose Far = FReplayPose::Encode(Origin + FVector(100000.0, 0.0, 0.0), 0.0, Origin);
+	TestTrue(TEXT("Far away clamps to the edge"), Far.GetLocation(Origin).X > Origin.X + 60000.0);
+
+	// Interpolation turns the short way round (350 -> 10 passes through 0, not 180)
+	FVector Mid;
+	double MidYaw = 0.0;
+	FReplayPose::Lerp(FReplayPose::Encode(Origin, 350.0, Origin), FReplayPose::Encode(Origin + FVector(200, 0, 0), 10.0, Origin), 0.5, Origin, Mid, MidYaw);
+	TestTrue(TEXT("Halfway"), Mid.Equals(Origin + FVector(100, 0, 0), 1.0));
+	TestTrue(TEXT("Short way round"), FMath::IsNearlyEqual(MidYaw, 0.0, 0.1) || FMath::IsNearlyEqual(MidYaw, 360.0, 0.1));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplaySeek, "CrowdCrush.Replay.AgentTrack.Seek", CC_TEST_FLAGS)
+bool FCrowdCrushReplaySeek::RunTest(const FString& Parameters) {
+	FReplayAgentTrack Track;
+	const FMassEntityHandle A(1, 1), B(2, 1), C(3, 1);
+
+	// Sample 0 at 0 s: A and B. Sample 1 at 1 s: A has walked 1 m, B has despawned, C has spawned
+	Track.BeginSample(0.0);
+	const int32 AgentA = CrowdCrushTests::AddReplayAgent(Track, A, FVector(0, 0, 0), 0.0);
+	CrowdCrushTests::AddReplayAgent(Track, B, FVector(500, 0, 0), 0.0);
+	Track.FinishSample();
+	Track.BeginSample(1.0);
+	Track.AddPose(AgentA, FReplayPose::Encode(FVector(100, 0, 0), 90.0, Track.GetOrigin()));
+	CrowdCrushTests::AddReplayAgent(Track, C, FVector(0, 300, 0), 1.0);
+	Track.FinishSample();
+
+	TestEqual(TEXT("B is no longer live"), Track.FindLiveAgent(B), int32(INDEX_NONE));
+	TestEqual(TEXT("A is still live"), Track.FindLiveAgent(A), AgentA);
+
+	TArray<FReplayAgentAtTime> At;
+	Track.GetAgentsAt(0.5, At);
+	TestEqual(TEXT("Halfway: only A (B gone, C not yet)"), At.Num(), 1);
+	if (At.Num() == 1) {
+		TestTrue(TEXT("A halfway along"), At[0].Location.Equals(FVector(50, 0, 0), 1.0));
+		TestNotNull(TEXT("A's state"), At[0].State);
+	}
+
+	Track.GetAgentsAt(1.0, At);
+	TestEqual(TEXT("At the last sample: A and C"), At.Num(), 2);
+	Track.GetAgentsAt(5.0, At);
+	TestEqual(TEXT("After the end: as at the end"), At.Num(), 2);
+	Track.GetAgentsAt(-1.0, At);
+	TestEqual(TEXT("Before the start: nobody"), At.Num(), 0);
+
+	TArray<FVector> Positions;
+	Track.GetPositionsAtSample(0, Positions);
+	TestEqual(TEXT("Both agents of sample 0 for the heatmap"), Positions.Num(), 2);
+
+	// The one-pass walk gives the same agents per sample
+	TArray<int32> Counts;
+	Track.ForEachSamplePositions(0, 1, [](int32) { return true; }, [&Counts](int32, TConstArrayView<FVector> SamplePositions) {
+		Counts.Add(SamplePositions.Num());
+	});
+	TestEqual(TEXT("Every sample visited"), Counts.Num(), 2);
+	if (Counts.Num() == 2) {
+		TestEqual(TEXT("Sample 0: A and B"), Counts[0], 2);
+		TestEqual(TEXT("Sample 1: A and C"), Counts[1], 2);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayTruncate, "CrowdCrush.Replay.AgentTrack.TruncateAndResume", CC_TEST_FLAGS)
+bool FCrowdCrushReplayTruncate::RunTest(const FString& Parameters) {
+	FReplayAgentTrack Track;
+	const FMassEntityHandle A(1, 1), B(2, 1);
+	int32 AgentA = INDEX_NONE;
+	for (int32 Sample = 0; Sample < 3; ++Sample) {
+		Track.BeginSample(Sample);
+		if (Sample == 0) {
+			AgentA = CrowdCrushTests::AddReplayAgent(Track, A, FVector::ZeroVector, 0.0);
+		} else {
+			Track.AddPose(AgentA, FReplayPose::Encode(FVector(100.0 * Sample, 0, 0), 0.0, Track.GetOrigin()));
+			FReplayAgentState State;
+			State.Time = Sample;
+			State.StepIndex = Sample;
+			Track.AddState(AgentA, State);
+		}
+		if (Sample == 2) {
+			CrowdCrushTests::AddReplayAgent(Track, B, FVector(0, 100, 0), 2.0);
+		}
+		Track.FinishSample();
+	}
+
+	// Resume at 1.5 s: A goes on as a new entity, B (spawned at 2 s) never happened
+	TArray<FReplayAgentAtTime> Resumed;
+	Track.GetAgentsAt(1.5, Resumed);
+	TestEqual(TEXT("Only A alive at 1.5 s"), Resumed.Num(), 1);
+	if (Resumed.Num() != 1) return false;
+	TestEqual(TEXT("A's step at 1.5 s"), Resumed[0].State->StepIndex, 1);
+
+	Track.Truncate(1.5);
+	TestEqual(TEXT("Samples after 1.5 s dropped"), Track.GetSampleTimes().Num(), 2);
+	TestEqual(TEXT("B dropped"), Track.GetAgents().Num(), 1);
+	TestEqual(TEXT("A's later state dropped"), Track.GetAgents()[0].States.Last().StepIndex, 1);
+
+	const FMassEntityHandle NewA(7, 1);
+	Track.RestoreAt(1.5, Resumed, { NewA });
+	TestEqual(TEXT("A sample at the resumed moment"), Track.GetEndTime(), 1.5);
+	TestEqual(TEXT("A has a pose there"), Track.GetAgents()[0].Poses.Num(), 3);
+	TestEqual(TEXT("A recorded from its new entity"), Track.FindLiveAgent(NewA), 0);
+
+	// Recording goes on with the new entity
+	Track.BeginSample(2.0);
+	Track.AddPose(0, FReplayPose::Encode(FVector(200, 0, 0), 0.0, Track.GetOrigin()));
+	Track.FinishSample();
+	TestEqual(TEXT("Still live after the next sample"), Track.FindLiveAgent(NewA), 0);
+	TestEqual(TEXT("Poses carry on"), Track.GetAgents()[0].Poses.Num(), 4);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayTrim, "CrowdCrush.Replay.AgentTrack.Trim", CC_TEST_FLAGS)
+bool FCrowdCrushReplayTrim::RunTest(const FString& Parameters) {
+	FReplayAgentTrack Track;
+	const FMassEntityHandle A(1, 1), B(2, 1);
+	int32 AgentA = INDEX_NONE, AgentB = INDEX_NONE;
+	for (int32 Sample = 0; Sample < 10; ++Sample) {
+		Track.BeginSample(Sample);
+		if (Sample == 0) {
+			AgentA = CrowdCrushTests::AddReplayAgent(Track, A, FVector::ZeroVector, 0.0);
+			AgentB = CrowdCrushTests::AddReplayAgent(Track, B, FVector(0, 100, 0), 0.0);
+		} else {
+			Track.AddPose(AgentA, FReplayPose::Encode(FVector(10.0 * Sample, 0, 0), 0.0, Track.GetOrigin()));
+			if (Sample <= 3) {
+				Track.AddPose(AgentB, FReplayPose::Encode(FVector(0, 100, 0), 0.0, Track.GetOrigin()));
+			}
+		}
+		Track.FinishSample();
+	}
+
+	Track.TrimBefore(5.0);
+	TestEqual(TEXT("Oldest kept sample"), Track.GetStartTime(), 5.0);
+	TestEqual(TEXT("Absolute numbering kept"), Track.GetBaseSample(), 5);
+	TestEqual(TEXT("B, gone by then, dropped"), Track.GetAgents().Num(), 1);
+	TestEqual(TEXT("A starts at the cut"), Track.GetAgents()[0].FirstSample, 5);
+	TestEqual(TEXT("A still live"), Track.FindLiveAgent(A), 0);
+
+	TArray<FReplayAgentAtTime> At;
+	Track.GetAgentsAt(6.5, At);
+	TestEqual(TEXT("A found after trimming"), At.Num(), 1);
+	if (At.Num() == 1) {
+		TestTrue(TEXT("A where it was"), At[0].Location.Equals(FVector(65, 0, 0), 1.0));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplaySerialize, "CrowdCrush.Replay.AgentTrack.Serialize", CC_TEST_FLAGS)
+bool FCrowdCrushReplaySerialize::RunTest(const FString& Parameters) {
+	FReplayAgentTrack Track;
+	Track.SetOriginIfUnset(FVector(100, 200, 0));
+
+	// A Walk to step and a Despawn step, as a spawner gives them
+	TArray<FControllerEntry> Entries;
+	FControllerEntry& Walk = Entries.AddDefaulted_GetRef();
+	Walk.Fragment.InitializeAs<FControllerFloorFragment>();
+	Walk.ActorClass = AWaypoint::StaticClass();
+	Walk.Mode = EControllerNameMode::SET;
+	Walk.Name = TEXT("Gates");
+	Entries.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+
+	Track.BeginSample(0.0);
+	FReplayAgent Agent;
+	Agent.StepListRef = Track.AddStepList(FReplayStepList::FromEntries(Entries));
+	Agent.ConfigRef = Track.AddString(TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent"));
+	Agent.SpawnerRef = Track.AddPoint(TEXT("/Script/CrowdSim.SpawnerWaypoint"), TEXT("Entrance"));
+	Agent.Personality.WalkSpeed = 142.f;
+	const int32 Index = Track.AddAgent(MoveTemp(Agent), FMassEntityHandle(1, 1));
+	Track.AddPose(Index, FReplayPose::Encode(FVector(150, 250, 0), 45.0, Track.GetOrigin()));
+	FReplayAgentState State;
+	State.StepIndex = 1;
+	State.WaypointRef = Track.AddPoint(TEXT("/Script/CrowdSim.Waypoint"), TEXT("Gate A"));
+	State.Destination = FVector3f(10, 20, 30);
+	State.bWander = true;
+	Track.AddState(Index, State);
+	Track.FinishSample();
+
+	TArray<uint8> Bytes;
+	FMemoryWriter Writer(Bytes);
+	Track.Serialize(Writer);
+	FReplayAgentTrack Loaded;
+	FMemoryReader Reader(Bytes);
+	Loaded.Serialize(Reader);
+	TestFalse(TEXT("Read without error"), Reader.IsError());
+
+	TestEqual(TEXT("Origin"), Loaded.GetOrigin(), Track.GetOrigin());
+	TestEqual(TEXT("Samples"), Loaded.GetSampleTimes().Num(), Track.GetSampleTimes().Num());
+	if (!TestEqual(TEXT("Agents"), Loaded.GetAgents().Num(), 1)) return false;
+	const FReplayAgent& Read = Loaded.GetAgents()[0];
+	TestTrue(TEXT("Pose"), Read.Poses[0] == Track.GetAgents()[0].Poses[0]);
+	TestEqual(TEXT("Personality"), Read.Personality.WalkSpeed, 142.f);
+	TestEqual(TEXT("Config path"), Loaded.GetString(Read.ConfigRef), FString(TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent")));
+	TestEqual(TEXT("State step"), Read.States[0].StepIndex, 1);
+	TestTrue(TEXT("State wander"), Read.States[0].bWander);
+	TestFalse(TEXT("Not live after loading"), Read.LiveHandle.IsSet());
+	TestEqual(TEXT("Tables looked up again after loading"), Loaded.AddPoint(TEXT("/Script/CrowdSim.Waypoint"), TEXT("Gate A")), State.WaypointRef);
+
+	// Steps come back as the same entries, the mode by name
+	TArray<FControllerEntry> Steps;
+	const FReplayStepList* StepList = Loaded.GetStepList(Read.StepListRef);
+	TestTrue(TEXT("Steps resolve"), StepList && StepList->ToEntries(Steps));
+	if (TestEqual(TEXT("Both steps"), Steps.Num(), 2)) {
+		TestTrue(TEXT("Walk step"), Steps[0].IsStep<FControllerFloorFragment>());
+		TestEqual(TEXT("Walk target"), Steps[0].Name, FString(TEXT("Gates")));
+		TestTrue(TEXT("Walk mode"), Steps[0].Mode == EControllerNameMode::SET);
+		TestTrue(TEXT("Walk target class"), Steps[0].ActorClass == AWaypoint::StaticClass());
+		TestTrue(TEXT("Despawn step"), Steps[1].IsStep<FControllerEndFragment>());
+	}
+
+	// A damaged copy (cut short, or a huge count) is refused and leaves the track as it was
+	FReplayAgentTrack Kept;
+	{
+		FMemoryReader Whole(Bytes);
+		Kept.Serialize(Whole);
+	}
+	TArray<uint8> Short(Bytes.GetData(), Bytes.Num() / 2);
+	FMemoryReader ShortReader(Short);
+	Kept.Serialize(ShortReader);
+	TestTrue(TEXT("A file cut short is an error"), ShortReader.IsError());
+	TestEqual(TEXT("And changes nothing"), Kept.GetAgents().Num(), 1);
+
+	TArray<uint8> Huge = Bytes;
+	const int32 Count = MAX_int32 / 2;
+	// The sample count: after the version (4 bytes), the origin (24), bHasOrigin (a bool is 4 bytes in an archive) and the base sample (4)
+	FMemory::Memcpy(Huge.GetData() + 4 + 24 + 4 + 4, &Count, sizeof(Count));
+	FMemoryReader HugeReader(Huge);
+	Kept.Serialize(HugeReader);
+	TestTrue(TEXT("A huge count is an error, not an allocation"), HugeReader.IsError());
+	TestEqual(TEXT("And changes nothing either"), Kept.GetAgents().Num(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutMove, "CrowdCrush.Replay.Layout.MoveAndSeekBack", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLayoutMove::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	AActor* Wall = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+	const FVector Start = Wall->GetActorLocation();
+
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	Wall->SetActorLocation(Start + FVector(500, 0, 0));
+	Track.Record(1.0, 0.f, true);
+	TestEqual(TEXT("The move was recorded"), Track.GetEventCount(), 2);	// Placed at the start, moved at 1 s
+
+	Track.Seek(0.5);
+	TestTrue(TEXT("Back where it was"), Wall->GetActorLocation().Equals(Start, 0.1));
+	TestEqual(TEXT("Same actor, not a new one"), CrowdCrushTests::FindOnlyObjectOfTypeName(*Layout, TEXT("Wall")), Wall);
+	TestFalse(TEXT("A wall doesn't disturb the crowd"), Track.HasSeekDisturbedSimulation());
+
+	Track.Seek(1.0);
+	TestTrue(TEXT("Moved again"), Wall->GetActorLocation().Equals(Start + FVector(500, 0, 0), 0.1));
+
+	// Nothing changed since: recording again adds nothing
+	Track.Record(2.0, 0.f, true);
+	TestEqual(TEXT("No spurious change"), Track.GetEventCount(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutStart, "CrowdCrush.Replay.Layout.SetUpAfterReset", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLayoutStart::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	// An object that turns up just after the reset (adopted from the level later in the same BeginPlay) was there from the start
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	AActor* Late = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector::ZeroVector);
+	Track.Record(0.25, 0.f, true);
+	Track.Seek(0.0);
+	TestTrue(TEXT("Still there at the very start"), IsValid(Late) && CrowdCrushTests::FindOnlyObjectOfTypeName(*Layout, TEXT("Wall")) == Late);
+
+	// Later on, a new object is placed at its own time
+	AActor* Placed = Layout->SpawnObject(Layout->FindObjectType(TEXT("Pillar")), FVector(500, 0, 0));
+	Track.Record(3.0, 0.f, true);
+	Track.Seek(1.0);
+	TestFalse(TEXT("Not there before it was placed"), IsValid(Placed));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutDelete, "CrowdCrush.Replay.Layout.DeleteAndSeekBack", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLayoutDelete::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	const int32 WaypointType = Layout->GetWaypointType();
+	AActor* Placed = Layout->SpawnObjectAt(WaypointType, FTransform(FVector(300, 0, 0)), [](AActor& Actor) {
+		Cast<ABaseWaypoint>(&Actor)->WaypointName = TEXT("Gate A");
+	});
+	if (!TestNotNull(TEXT("Waypoint placed"), Placed)) return false;
+
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	Layout->DeleteObject(Placed);
+	Track.Record(1.0, 0.f, true);
+
+	Track.Seek(0.5);
+	const ABaseWaypoint* Back = Cast<ABaseWaypoint>(CrowdCrushTests::FindOnlyObjectOfType(*Layout, WaypointType));
+	if (!TestNotNull(TEXT("Made again"), Back)) return false;
+	TestEqual(TEXT("Under its old name, so steps find it"), Back->GetWaypointName(), FString(TEXT("Gate A")));
+	TestTrue(TEXT("Where it was"), Back->GetActorLocation().Equals(FVector(300, 0, 0), 0.1));
+	TestTrue(TEXT("Making a waypoint again disturbs the live crowd"), Track.HasSeekDisturbedSimulation());
+
+	Track.Seek(1.0);
+	TestNull(TEXT("Deleted again"), CrowdCrushTests::FindOnlyObjectOfType(*Layout, WaypointType));
+
+	// Resuming at 0.5 s: the deletion never happened, and recording again finds nothing new
+	Track.Seek(0.5);
+	Track.Truncate(0.5);
+	TestFalse(TEXT("Resuming makes the world consistent again"), Track.HasSeekDisturbedSimulation());
+	const int32 EventsAfterTruncate = Track.GetEventCount();
+	Track.Record(0.6, 0.f, true);
+	TestEqual(TEXT("Deletion dropped"), EventsAfterTruncate, 1);
+	TestEqual(TEXT("No spurious change after resuming"), Track.GetEventCount(), EventsAfterTruncate);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutFile, "CrowdCrush.Replay.Layout.Serialize", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLayoutFile::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	AActor* Wall = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	Wall->SetActorLocation(FVector(0, 800, Wall->GetActorLocation().Z));
+	Track.Record(1.0, 0.f, true);
+
+	TArray<uint8> Bytes;
+	FMemoryWriter Writer(Bytes);
+	Track.Serialize(Writer);
+	TestTrue(TEXT("Its own data can be loaded"), Track.CanLoad(Bytes));
+	TArray<uint8> Short(Bytes.GetData(), Bytes.Num() - 10);
+	TestFalse(TEXT("Cut short can't"), Track.CanLoad(Short));
+
+	// Another layout in the world when the file is loaded: the file's objects replace it
+	Layout->DeleteObject(Wall);
+	Layout->SpawnObject(Layout->FindObjectType(TEXT("Pillar")), FVector(-500, 0, 0));
+
+	FLayoutReplayTrack Loaded(*TestWorld.World);
+	FMemoryReader Reader(Bytes);
+	Loaded.Serialize(Reader);
+	TestFalse(TEXT("Read without error"), Reader.IsError());
+	Loaded.Seek(1.0);
+
+	const AActor* LoadedWall = CrowdCrushTests::FindOnlyObjectOfTypeName(*Layout, TEXT("Wall"));
+	if (!TestNotNull(TEXT("The wall from the file"), LoadedWall)) return false;
+	TestEqual(TEXT("At its recorded position"), LoadedWall->GetActorLocation().Y, 800.0, 0.1);
+	TestNull(TEXT("The other layout's pillar gone"), CrowdCrushTests::FindOnlyObjectOfTypeName(*Layout, TEXT("Pillar")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayGateCounts, "CrowdCrush.Replay.Layout.GateCounts", CC_TEST_FLAGS)
+bool FCrowdCrushReplayGateCounts::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Throughput Gate")), FVector::ZeroVector));
+	if (!TestNotNull(TEXT("Gate placed"), Gate)) return false;
+
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	// Five crossings by 1 s, then Reset counts at 2 s
+	const double Now = TestWorld.World->GetTimeSeconds();
+	Gate->RestoreCounts(5, { Now, Now, Now, Now, Now }, Now);
+	Track.Record(1.0, 0.f, true);
+	Gate->ResetCounts();
+	Track.Record(2.0, 0.f, true);
+
+	Track.Seek(1.5);
+	TestEqual(TEXT("Count as it was at 1.5 s"), Gate->GetCount(), 5);
+	TestTrue(TEXT("Its crossings are in the flow rate"), Gate->GetFlowRate() > 0.f);
+	TestEqual(TEXT("Recorded count at 0.5 s"), Track.GetGateCountAt(Track.FindId(Gate), 0.5), 0);
+
+	Track.Seek(2.5);
+	TestEqual(TEXT("Reset again at 2.5 s"), Gate->GetCount(), 0);
+	TestEqual(TEXT("No flow after the reset"), Gate->GetFlowRate(), 0.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayHeatmap, "CrowdCrush.Replay.Heatmap.RecordedSamples", CC_TEST_FLAGS)
+bool FCrowdCrushReplayHeatmap::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ADensityHeatmap* Heatmap = TestWorld.World->SpawnActor<ADensityHeatmap>(FVector::ZeroVector, FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Heatmap spawned"), Heatmap)) return false;
+
+	// 1 m² cells: 1 s with one agent in a cell, then 1 s with nobody, averages 0.5 people/m²
+	const FVector CellCentre(50, 50, 0);
+	Heatmap->Mode = EHeatmapMode::Cumulative;
+	Heatmap->AddRecordedSample({ CellCentre }, 1.0);
+	Heatmap->AddRecordedSample({}, 1.0);
+	Heatmap->RefreshDisplay();
+	TestEqual(TEXT("Cumulative from recorded samples"), Heatmap->GetDensityAt(CellCentre), 0.5f, 0.01f);
+
+	// The live map shows the last sample as it is, unsmoothed; a 0 s sample leaves the average alone
+	Heatmap->Mode = EHeatmapMode::Live;
+	Heatmap->AddRecordedSample({ CellCentre, CellCentre }, 0.0);
+	Heatmap->RefreshDisplay();
+	TestEqual(TEXT("Live shows the moment"), Heatmap->GetDensityAt(CellCentre), 2.f, 0.01f);
+	TestEqual(TEXT("Peak follows"), Heatmap->GetPeakDensity(), 2.f, 0.01f);
+	Heatmap->Mode = EHeatmapMode::Cumulative;
+	TestEqual(TEXT("Average unchanged by a 0 s sample"), Heatmap->GetDensityAt(CellCentre), 0.5f, 0.01f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayResume, "CrowdCrush.Replay.Subsystem.RunFromHere", CC_TEST_FLAGS)
+bool FCrowdCrushReplayResume::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Layout exists"), Run.Layout)) return false;
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	if (!TestNotNull(TEXT("Exit placed"), Run.Exit) || !TestNotNull(TEXT("Spawner placed"), Run.Spawner)) return false;
+
+	// One batch recorded at 1 s, a second at 2 s
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.SpawnBatch();
+	Run.Advance(2.0);
+	TestEqual(TEXT("Six agents live"), CrowdCrushTests::FindStepAgents(World).Num(), 6);
+	TestEqual(TEXT("Six agents recorded"), Run.Replay->GetAgentTrack().GetAgents().Num(), 6);
+
+	// Back to 1 s and run from there: the first batch again, the second never happened
+	Run.Replay->Seek(1.0);
+	TestTrue(TEXT("Scrubbing"), Run.Replay->IsScrubbing());
+	FString Message;
+	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
+	TestFalse(TEXT("Live again"), Run.Replay->IsScrubbing());
+	TestEqual(TEXT("The recording ends there now"), Run.Replay->GetEndTime(), 1.0);
+
+	const TArray<FMassEntityHandle> Agents = CrowdCrushTests::FindStepAgents(World);
+	TestEqual(TEXT("The three agents of 1 s"), Agents.Num(), 3);
+	TestEqual(TEXT("Counted as the spawner's"), Run.Spawner->GetAgentCount(), 3);
+	UWaypointHandlerSubsystem* Waypoints = World.GetSubsystem<UWaypointHandlerSubsystem>();
+	TestEqual(TEXT("Heading to the exit again"), Waypoints->GetNumAgentsOf(Run.Exit), 3);
+	FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+	for (const FMassEntityHandle Handle : Agents) {
+		const FCrowdAgentFragment* Crowd = Entities.GetFragmentDataPtr<FCrowdAgentFragment>(Handle);
+		TestTrue(TEXT("Its target restored"), Crowd && Crowd->TargetWaypoint.Get() == Run.Exit);
+		TestTrue(TEXT("Its steps restored"), Entities.GetConstSharedFragmentDataPtr<FControllerStorageFragment>(Handle) != nullptr);
+	}
+	TestTrue(TEXT("Recorded from the new entities"), Run.Replay->GetAgentTrack().FindLiveAgent(Agents[0]) != INDEX_NONE);
+
+	// Restart clears everything
+	Run.Spawner->RestartSpawning();
+	TestEqual(TEXT("Restart removes the resumed agents too"), CrowdCrushTests::FindStepAgents(World).Num(), 0);
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLiveAfterSpawnerSeek, "CrowdCrush.Replay.Subsystem.LiveAfterSeekBeforeSpawner", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLiveAfterSpawnerSeek::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay)) return false;
+	Run.PlaceExit();
+
+	// The spawner is placed at 1 s; its agents are out by 2 s
+	Run.Advance(1.0);
+	Run.PlaceSpawner();
+	if (!TestNotNull(TEXT("Spawner placed"), Run.Spawner)) return false;
+	Run.Advance(1.5);
+	Run.SpawnBatch();
+	Run.Advance(2.0);
+
+	// Looking at 0.5 s deletes the spawner (and its live agents with it); Live must bring both back
+	Run.Replay->Seek(0.5);
+	TestNull(TEXT("No spawner at 0.5 s"), CrowdCrushTests::FindOnlyObjectOfTypeName(*Run.Layout, TEXT("Spawner")));
+	FString Message;
+	TestTrue(TEXT("Live"), Run.Replay->ReturnToLive(Message));
+	TestFalse(TEXT("Not scrubbing"), Run.Replay->IsScrubbing());
+
+	ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(CrowdCrushTests::FindOnlyObjectOfTypeName(*Run.Layout, TEXT("Spawner")));
+	if (!TestNotNull(TEXT("The spawner is back"), Spawner)) return false;
+	TestEqual(TEXT("Its agents are back"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+	TestEqual(TEXT("And its own again"), Spawner->GetAgentCount(), 3);
+	TestEqual(TEXT("The recording still ends at 2 s"), Run.Replay->GetEndTime(), 2.0);
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayFile, "CrowdCrush.Replay.Subsystem.SaveAndLoad", CC_TEST_FLAGS)
+bool FCrowdCrushReplayFile::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay)) return false;
+
+	const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushReplay_") + FGuid::NewGuid().ToString());
+	UCrowdReplaySubsystem::SetReplayDirectoryOverride(Directory);
+	ON_SCOPE_EXIT {
+		UCrowdReplaySubsystem::SetReplayDirectoryOverride(FString());
+		IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	};
+
+	FString Message;
+	TestFalse(TEXT("Nothing recorded: nothing to save"), Run.Replay->SaveToFile(UCrowdReplaySubsystem::GetReplayFilePath(TEXT("Empty")), Message));
+	TestFalse(TEXT("A missing file isn't loaded"), Run.Replay->LoadFromFile(UCrowdReplaySubsystem::GetReplayFilePath(TEXT("Missing")), Message));
+	TestFalse(TEXT("Not scrubbing after a failed load"), Run.Replay->IsScrubbing());
+
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.Advance(2.0);
+	const FString File = UCrowdReplaySubsystem::GetReplayFilePath(TEXT("Rush hour"));
+	if (!TestTrue(TEXT("Saved"), Run.Replay->SaveToFile(File, Message))) return false;
+	TestEqual(TEXT("Listed"), UCrowdReplaySubsystem::FindSavedReplays(), TArray<FString>{ TEXT("Rush hour") });
+
+	// A damaged copy changes nothing: the live crowd and the recording stay
+	TArray<uint8> Bytes;
+	FFileHelper::LoadFileToArray(Bytes, *File);
+	const FString Damaged = UCrowdReplaySubsystem::GetReplayFilePath(TEXT("Damaged"));
+	FFileHelper::SaveArrayToFile(TArrayView<const uint8>(Bytes.GetData(), Bytes.Num() / 2), *Damaged);
+	AddExpectedError(TEXT("Failed to uncompress memory"), EAutomationExpectedErrorFlags::Contains, 1);	// The engine logs it as an error
+	TestFalse(TEXT("A damaged file isn't loaded"), Run.Replay->LoadFromFile(Damaged, Message));
+	TestFalse(TEXT("Not scrubbing"), Run.Replay->IsScrubbing());
+	TestEqual(TEXT("The live crowd is untouched"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+	TestEqual(TEXT("The recording is untouched"), Run.Replay->GetEndTime(), 2.0);
+
+	// Loading the good one: shown paused at its end, the live crowd removed; running from its start brings the crowd back
+	Run.Replay->ResetRecording();
+	if (!TestTrue(TEXT("Loaded"), Run.Replay->LoadFromFile(File, Message))) return false;
+	TestTrue(TEXT("Shown scrubbed"), Run.Replay->IsScrubbing());
+	TestEqual(TEXT("Its end"), Run.Replay->GetEndTime(), 2.0);
+	TestEqual(TEXT("Its agents"), Run.Replay->GetAgentTrack().GetAgents().Num(), 3);
+	TestEqual(TEXT("The live crowd removed"), CrowdCrushTests::FindStepAgents(World).Num(), 0);
+	TestTrue(TEXT("Live from its end"), Run.Replay->ReturnToLive(Message));
+	TestEqual(TEXT("Its crowd made again"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+
+	TestEqual(TEXT("File names cleaned"), UCrowdReplaySubsystem::CleanReplayName(TEXT("  rush hour?.  ")), FString(TEXT("rush hour")));
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+/**
+ * Guards the replay against new agent state being added without it: every field of the agents' own fragments must be
+ * either recorded by the replay (and restored by Run from Here) or deliberately left out. A field it doesn't know about
+ * fails here, so whoever adds it decides, instead of resumed agents silently losing it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayAgentFields, "CrowdCrush.Replay.Contracts.AgentFieldsKnown", CC_TEST_FLAGS)
+bool FCrowdCrushReplayAgentFields::RunTest(const FString& Parameters) {
+	struct FFragmentFields {
+		const UScriptStruct* Fragment;
+		TSet<FName> Recorded;	// Recorded in FReplayAgentState / FReplayAgent and restored in UCrowdReplaySubsystem::RestoreAtHead
+		TSet<FName> NotRecorded;	// Left out on purpose, with the reason in the comment
+	};
+	const FFragmentFields Fragments[] = {
+		{ FCrowdAgentFragment::StaticStruct(),
+			{ TEXT("Personality"), TEXT("PersonalityProfile"), TEXT("bArrivedInCrowd"), TEXT("bWander"), TEXT("Destination"), TEXT("TargetWaypoint") },
+			// The old ACrowdSpawner and the disabled UCrowdAgentProcessor / UControllerFloorProcessor only
+			{ TEXT("Spawner"), TEXT("CrowdID"), TEXT("CurrentWaypoint"), TEXT("IdleTimeLeft"), TEXT("bMovingToWaypoint"), TEXT("PathVersion"), TEXT("PathRetryTimeLeft") } },
+		{ FControllerIndexFragment::StaticStruct(),
+			{ TEXT("Index") },
+			{ TEXT("bDone") } },	// The disabled UControllerFloorProcessor only
+		{ FCrowdGroundFragment::StaticStruct(),
+			{},
+			// Caches UCrowdGroundProcessor / UCrowdCollisionProcessor rebuild from the navmesh on the agent's first frames
+			{ TEXT("LastGround"), TEXT("LostTime"), TEXT("bHasGround"), TEXT("Walls"), TEXT("WallsOrigin"), TEXT("WallsRadius"), TEXT("WallsNavGeneration") } },
+	};
+
+	for (const FFragmentFields& Fields : Fragments) {
+		TSet<FName> Found;
+		for (TFieldIterator<FProperty> It(Fields.Fragment); It; ++It) {
+			const FName Name = It->GetFName();
+			Found.Add(Name);
+			if (!Fields.Recorded.Contains(Name) && !Fields.NotRecorded.Contains(Name)) {
+				AddError(FString::Printf(TEXT("%s has a field the crowd replay doesn't know about: %s. If agents need it after Run from Here, ")
+					TEXT("record and restore it (Docs/CrowdReplay.md, \"New crowd behaviour and the replay\"); then add it to this test's ")
+					TEXT("Recorded list, or to NotRecorded with the reason."), *Fields.Fragment->GetName(), *Name.ToString()));
+			}
+		}
+		// A renamed or removed field must be updated here too, so the lists stay true
+		for (const TSet<FName>* Listed : { &Fields.Recorded, &Fields.NotRecorded }) {
+			for (const FName Name : *Listed) {
+				TestTrue(FString::Printf(TEXT("%s still has %s (update this test's lists)"), *Fields.Fragment->GetName(), *Name.ToString()), Found.Contains(Name));
+			}
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplaySubsystem, "CrowdCrush.Replay.Subsystem.Registered", CC_TEST_FLAGS)
+bool FCrowdCrushReplaySubsystem::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(TestWorld.World);
+	if (!TestNotNull(TEXT("Every game world records"), Replay)) return false;
+	ULayoutReplaySubsystem* LayoutReplay = TestWorld.World->GetSubsystem<ULayoutReplaySubsystem>();
+	TestTrue(TEXT("The layout track is registered"), LayoutReplay && LayoutReplay->GetTrack());
+	TestFalse(TEXT("Not scrubbing at the start"), Replay->IsScrubbing());
 	return true;
 }
 

@@ -2,11 +2,11 @@
 
 ## Project
 
-Crowd simulation of Singapore MRT stations, built in Unreal Engine 5.8 (C++ in five project plugins plus the game module `Gam300`). MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, runtime gizmos for placing/moving walls.
+Crowd simulation of Singapore MRT stations, built in Unreal Engine 5.8 (C++ in six project plugins plus the game module `Gam300`). MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, runtime gizmos for placing/moving walls.
 
 **Target: a standalone packaged `.exe`.** Users edit the station layout and run the crowd simulation inside the running game. Anything that only works in the editor (editor-only modules, editor utilities, placing actors by hand, `WITH_EDITOR` paths) doesn't count as done; runtime features must work in a Development/Shipping `.exe`.
 
-Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEditor.md](Docs/LayoutEditor.md), [Docs/CrowdAudio.md](Docs/CrowdAudio.md), [Docs/StationMap.md](Docs/StationMap.md), [Docs/PluginDevelopment.md](Docs/PluginDevelopment.md), [Docs/PluginMigration.md](Docs/PluginMigration.md). Keep them up to date along with this file.
+Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEditor.md](Docs/LayoutEditor.md), [Docs/CrowdReplay.md](Docs/CrowdReplay.md), [Docs/CrowdAudio.md](Docs/CrowdAudio.md), [Docs/StationMap.md](Docs/StationMap.md), [Docs/PluginDevelopment.md](Docs/PluginDevelopment.md), [Docs/PluginMigration.md](Docs/PluginMigration.md). Keep them up to date along with this file.
 
 ### Levels
 
@@ -21,15 +21,15 @@ Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEdi
 
 ## Code organisation: one plugin per feature
 
-The C++ lives in five project plugins in `Plugins/` (moved out of `Source/Gam300` on 2026-11-01): **CrowdSim** (agents, spawners and steps, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **StationMap** (OSM station map), **LayoutEditor** (layout editor, save/load, projects and start menu, model import, ImGui panels, the runtime navmesh/heatmap subsystems). `Gam300` is a thin game module with the automation tests. Dependencies only go one way: LayoutEditor → the other four; those four depend on nothing of ours, not even each other. How to change a plugin or make a new one: **[Docs/PluginDevelopment.md](Docs/PluginDevelopment.md)**; how the move was done and the redirects: [Docs/PluginMigration.md](Docs/PluginMigration.md).
+The C++ lives in six project plugins in `Plugins/` (moved out of `Source/Gam300` on 2026-11-01): **CrowdSim** (agents, spawners and steps, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **StationMap** (OSM station map), **CrowdReplay** (recording, the replay timeline, replay files; added 2026-11-15), **LayoutEditor** (layout editor, save/load, projects and start menu, model import, ImGui panels, the runtime navmesh/heatmap subsystems, the layout's replay track). `Gam300` is a thin game module with the automation tests. Dependencies only go one way: LayoutEditor → the other five; CrowdReplay → CrowdSim and CrowdAnalytics (it records and restores their state); the four base plugins (CrowdSim, CrowdAnalytics, CrowdAudio, StationMap) depend on nothing of ours, not even each other. How to change a plugin or make a new one: **[Docs/PluginDevelopment.md](Docs/PluginDevelopment.md)**; how the move was done and the redirects: [Docs/PluginMigration.md](Docs/PluginMigration.md).
 
 Adding code:
 - New code goes in its plugin's `Public`/`Private` with that plugin's `<MODULE>_API` macro (`CROWDSIM_API`, `LAYOUTEDITOR_API`, ...). A plain struct or free function used from another module (e.g. the tests) needs the macro too.
-- A new engine module goes in that plugin's `Build.cs` (and its engine/project plugin in the `.uplugin` `"Plugins"`). CrowdSim, CrowdAnalytics, CrowdAudio and StationMap include no header of LayoutEditor or of each other. If one of them really needs another, add it to its `Build.cs` and `.uplugin`, check it can't create a cycle, and update the diagram in the migration doc.
+- A new engine module goes in that plugin's `Build.cs` (and its engine/project plugin in the `.uplugin` `"Plugins"`). CrowdSim, CrowdAnalytics, CrowdAudio and StationMap include no header of LayoutEditor, CrowdReplay or of each other; CrowdReplay includes none of LayoutEditor. If one of them really needs another, add it to its `Build.cs` and `.uplugin`, check it can't create a cycle, and update the diagram in the migration doc.
 - Moving or renaming a reflected type needs a `CoreRedirects` entry in `DefaultEngine.ini`; a moved `UDeveloperSettings` class also needs its config section renamed. `LoadObject`/`LoadClass` on a saved type path don't follow class/struct redirects: run the path through `FCoreRedirects::GetRedirectedName` (as `FromSaveStep` does).
 - No new hard-coded `/Game/...` asset paths in C++ — use a `UPROPERTY` on the actor or a settings class. Existing ones are listed in the migration doc.
 - A new plugin or module needs a full build with the editor closed; Live Coding can't load it.
-- A new feature that fits none of the five gets its own plugin; add it to the doc's target layout.
+- A new feature that fits none of the six gets its own plugin; add it to the doc's target layout.
 
 ## Feature review (required after every feature)
 
@@ -49,7 +49,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 91 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 107 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
@@ -64,6 +64,7 @@ Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
   - Known gaps: Loop/Queue steps only wait; `ANavmeshCallbackGenerator` no longer does anything. Full list in the doc.
   - Waypoint and spawner meshes must not affect navigation (a navmesh hole there strands agents): `ABaseWaypoint` turns it off in OnConstruction and BeginPlay (`spawnerwaypointbp`'s Cube had it on).
   - Everything in a Mass **const shared fragment** must be a `UPROPERTY`: `GetOrCreateConstSharedFragment` shares by a CRC of reflected properties (fixed 2026-10-25 for `FControllerStorageFragment`, where all spawners got the first spawner's steps).
+  - **New agent behaviour must be checked against the replay**: Run from Here rebuilds agents from recorded fields only, so new agent state (fragment fields, StateTree instance data, handle-keyed subsystem lists), spawn set-up outside `ASpawnerWaypoint::InitAgentSteps`/`PlaceAgent`, another spawner class or animated meshes need replay work ([details](Docs/CrowdReplay.md#new-crowd-behaviour-and-the-replay)). The test `CrowdCrush.Replay.Contracts.AgentFieldsKnown` fails on an unknown field in `FCrowdAgentFragment`, `FControllerIndexFragment` or `FCrowdGroundFragment`.
 - The older `ACrowdSpawner` + `UCrowdAgentProcessor` system is still compiled (Prototype1 places it; no longer in the layout editor), but the processor is switched off on purpose (`Execute` returns immediately): its agents stand still. Of the Crowd & Ambient Settings sliders only Personal space applies, and only to agents without a personality profile (Walking speed was read by the disabled processors; ST_Crowd uses the profile's WalkSpeed or the agent config default).
 - Always active for every agent: `UCrowdCollisionProcessor` (hard non-overlap that never pushes an agent into a wall), `UCrowdGroundProcessor` (keeps agents on the navmesh: Z = navmesh under them, and agents the engine's movement took off it moved back onto it), the engine's path following, avoidance tuned for dense crowds. Agents are T-pose (no walk animation).
 
@@ -74,6 +75,17 @@ Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
 - The layout editor keeps working while paused: `UImGuiSystem::IsTickableWhenPaused`; `KeepPlayerToolsRunning()` makes the pawn, the actors it owns (gizmo) and their components tick, marks the pawn's Blueprint input bindings `bExecuteWhenPaused`, and sets the player controller's `bShouldPerformFullTickWhenPaused` (protected, set by reflection) — without it the camera doesn't update.
 - The navmesh still rebuilds while paused.
 - **Restart Simulation** (`UCrowdSimulationSubsystem::Restart`, plus the heatmap/throughput resets in `UImGuiSystem`, as CrowdSim can't see CrowdAnalytics): removes `ASpawnerWaypoint` agents and restarts spawn timers, leaving the layout (unsaved changes too) alone. Mass removes agents' instanced meshes only while it ticks, so a restart while paused runs one frame and pauses again (`SetTimerForNextTick`), or the removed agents would stay drawn.
+
+## Replay timeline
+
+Details: [Docs/CrowdReplay.md](Docs/CrowdReplay.md). A custom recorder, not Unreal's `UDemoNetDriver` replay (that one only records replicated actors and can't run on from a past moment); the simulation isn't deterministic, so past moments are rebuilt from recorded state, never re-simulated.
+- `UCrowdReplaySubsystem` (CrowdReplay) samples every spawner agent at 10 Hz (8-byte pose, state changes, identity once) while unpaused; time is simulation time (`FReplayClock`), capped at `MaxRecordedMinutes` (Project Settings → Game → Crowd Replay). Restart, a layout load and opening a project start a new recording.
+- Timeline in the Simulation bar (`UImGuiSystem::DrawReplayTimeline`): click/drag pauses and shows that moment; the live crowd's `AMassVisualizer` is hidden and an `AReplayPreviewActor` (one ISM) draws the recorded agents, since Mass doesn't run while paused. **Run from Here** (`PlayFromHead`) destroys the crowd, re-creates the agents alive then (same set-up as `ASpawnerWaypoint::SpawnAgent`, StateTree from its root, Claim Waypoint keeps the restored target), restores spawner timers and drops the recording after it. **Live** goes back to the end. Wait/linger times and paths aren't restored.
+- Other state is an `IReplayTrack` registered with the subsystem: `FLayoutReplayTrack` (LayoutEditor) polls every layout object's `FLayoutObjectState` every 0.25 s plus gate counts, and seeks like undo (same actor when it exists, `SpawnObjectAt` otherwise). Level objects are never deleted by a seek. A seek that changes the layout clears undo history; one that deletes or re-creates a spawner or waypoint makes **Live** rebuild the crowd from the recording (a deleted spawner takes its live agents with it). Heatmaps: `ADensityHeatmap::AddRecordedSample`.
+- Restored agents use `ASpawnerWaypoint::InitAgentSteps`/`PlaceAgent`, the same as spawning; steps are saved by path with `FControllerEntryPaths` (shared with layout files). Loading a replay reads and checks the whole file first (bounded counts, versions): a bad file changes nothing.
+- **New per-agent or layout state that must survive a jump** goes in `FReplayAgentState` (recorded in `SampleAgents`, applied in `RestoreAtHead`) or `FLayoutObjectState` (including its `Serialize`), and the track's `Version` goes up — files with a newer version are refused; see the doc.
+- Files: File → Save / Load Replay (`.ccreplay`, zlib) in `Saved/Replays` or `%LOCALAPPDATA%/CrowdCrush/Replays` in the `.exe`.
+- Not yet checked hands-on in PIE or the `.exe`. Tests cover the data, layout, gates, heatmap, resuming real Mass agents (no StateTree tick) and file save/load; the preview mesh, hiding the visualizer and agents walking on after a resume need PIE.
 
 ## Density heatmap
 
@@ -156,4 +168,5 @@ Open items for the `.exe`:
 | Crowd audio | Ambience, footstep voices, space reverb; heard in PIE, not checked in the `.exe` |
 | Layout editor | Place/move/scale/save objects, level objects editable, model import, start menu with projects |
 | Standalone `.exe` | Last packaged before the merges; needs a new build and hands-on test |
+| Replay timeline | Records crowd, layout, gate counts; scrub back, run on from a past moment, save/load `.ccreplay`. Built and unit-tested; not yet tried in PIE or the `.exe` |
 | Station map (OSM) | Menu tab → street map of all of Singapore (no World Partition, loaded in tiles from eight region files, zoom to 15 km) with its 238 stations → click a station with a layout (Punggol → `MRTStation`), and back. OSM credit shown. Clicking into a station from the map and the `.exe` untested |

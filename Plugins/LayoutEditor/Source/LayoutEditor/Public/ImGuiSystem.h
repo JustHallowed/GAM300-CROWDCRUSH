@@ -13,6 +13,7 @@ class ASpawnerWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
 class UCrowdPersonalityProfile;
+class UCrowdReplaySubsystem;
 class ULayoutClipboard;
 class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
@@ -175,8 +176,20 @@ private:
 	/** "Objects" panel: every editable object, click one to select it. */
 	void DrawObjectsWindow(ULayoutEditorSystem& Layout);
 
-	/** Bar docked under the 3D view with the Run Simulation / Pause button for the whole simulation (UCrowdSimulationSubsystem). */
+	/** Bar docked under the 3D view: Run Simulation / Pause, Restart (UCrowdSimulationSubsystem), and the replay timeline. */
 	void DrawSimulationBar();
+
+	/**
+	 * The replay timeline (UCrowdReplaySubsystem): the recorded stretch, the head, and the time under the mouse. Clicking
+	 * or dragging pauses and shows that moment; the bar's Run from Here then resumes from it, Live goes back to the end.
+	 */
+	void DrawReplayTimeline(UCrowdReplaySubsystem& Replay);
+
+	/** "Replays" dialog (File > Save / Load Replay...): save the recording under a name, or load a saved one. */
+	void DrawReplayWindow();
+
+	/** Lets go of the gizmo and the selection: a replay seek or load may delete or make again any placed object. */
+	void ReleaseSelectionForReplay();
 
 	/** "Crowd & Ambient Settings" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
 	void DrawCrowdSettingsWindow();
@@ -382,4 +395,14 @@ private:
 	FString SaveLoadMessage;
 	bool bSaveLoadFailed = false;
 	double SaveLoadMessageTime = 0.0;
+
+	/** Replays dialog: open, the name typed (UTF-8), the files found (re-scanned when dirty) */
+	bool bShowReplayWindow = false;
+	char ReplayNameBuffer[64] = "replay";
+	TArray<FString> SavedReplays;
+	bool bSavedReplaysDirty = true;
+
+	/** Result of the last replay action (resume, save, load), shown under the timeline */
+	FString ReplayMessage;
+	bool bReplayFailed = false;
 };

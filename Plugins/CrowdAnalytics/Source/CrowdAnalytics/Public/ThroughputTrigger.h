@@ -90,6 +90,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Throughput")
 	void ResetCounts();
 
+	// Crowd replay: the counts as they were at a past moment. CrossingTimes: world times of the crossings within the
+	// last RateWindow, oldest first; StatsStart: world time counting started (for the flow rate's window). Crossings in
+	// progress are dropped.
+	void RestoreCounts(int32 NewCount, TConstArrayView<double> CrossingTimes, double StatsStart);
+
 	// Resizes the plane at runtime. Width and height in cm, at least 10, multiplied by the actor scale.
 	UFUNCTION(BlueprintCallable, Category = "Throughput")
 	void SetPlaneSize(FVector2D NewSize);

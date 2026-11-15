@@ -18,8 +18,9 @@ Plugins/
   CrowdAnalytics/  density heatmap, throughput gate
   CrowdAudio/      crowd ambience, footsteps, space reverb
   StationMap/      OSM street map, station markers, station browser
+  CrowdReplay/     recording, replay timeline (scrub, run on from the past), replay files
   LayoutEditor/    layout editor, save/load, projects + start menu, model import, ImGui panels,
-                   runtime navmesh/heatmap subsystems
+                   runtime navmesh/heatmap subsystems, the layout's replay track
   ImGui/, glTFRuntime/   third-party, don't edit
 Source/Gam300/     the game module: Gam300.cpp and the CrowdCrush.* automation tests only
 ```
@@ -38,15 +39,20 @@ Plugins/<Name>/
 **Dependencies go one way:**
 
 ```
-CrowdAudio    CrowdAnalytics    CrowdSim    StationMap
+CrowdAudio    CrowdAnalytics    CrowdSim    StationMap       base plugins: nothing of ours
      ↑              ↑              ↑            ↑
-     └──────────────┴── LayoutEditor ───────────┘
+     │              └─ CrowdReplay ┘            │            CrowdReplay → CrowdSim, CrowdAnalytics
+     │                      ↑                   │
+     └─────────────── LayoutEditor ─────────────┘            LayoutEditor → all five
 
-Gam300 (tests) depends on all five
+Gam300 (tests) depends on all six
 ```
 
-LayoutEditor may include any of the other four. Those four include nothing of ours — not LayoutEditor, not each
-other. Unreal refuses circular module dependencies, so a wrong include fails the build.
+LayoutEditor may include any of the other five. CrowdReplay sits in between: it records and restores CrowdSim's
+agents and CrowdAnalytics' heatmaps, so it includes those two, and LayoutEditor registers the layout's replay track
+with it. The four base plugins (CrowdAudio, CrowdAnalytics, CrowdSim, StationMap) include nothing of ours — not
+LayoutEditor, not CrowdReplay, not each other. Unreal refuses circular module dependencies, so a wrong include fails
+the build.
 
 ## Changing an existing feature
 
@@ -70,7 +76,7 @@ LayoutEditor.
 1. Header in `Plugins/<Name>/Source/<Name>/Public/`, `.cpp` in `Private/`. A header only that plugin uses can go in
    `Private/` (e.g. `LayoutEditor/Private/MenuWidgets.h`).
 2. Export what other modules use with the plugin's API macro: `CROWDSIM_API`, `CROWDANALYTICS_API`,
-   `CROWDAUDIO_API`, `STATIONMAP_API`, `LAYOUTEDITOR_API` (module name in capitals + `_API`; never `GAM300_API`).
+   `CROWDAUDIO_API`, `STATIONMAP_API`, `CROWDREPLAY_API`, `LAYOUTEDITOR_API` (module name in capitals + `_API`; never `GAM300_API`).
    - `UCLASS`/`USTRUCT` types: `class CROWDSIM_API UMyThing`.
    - **Plain structs and free functions used from another module need it too** — including from the tests in
      `Gam300`. Without it the build fails at the link step (`LNK2019 unresolved external symbol`). Examples
@@ -133,26 +139,26 @@ The tests stay in `Source/Gam300/Private/Tests/CrowdCrushTests.cpp`, named `Crow
 
 ## Making a new plugin
 
-When a feature fits none of the five, give it its own plugin (e.g. a future *CrowdReplay* or *Evacuation*).
-Decide its place in the diagram first: what it needs, and who will need it.
+When a feature fits none of the six, give it its own plugin (e.g. a future *Evacuation*; CrowdReplay was made this
+way). Decide its place in the diagram first: what it needs, and who will need it.
 
 ### 1. Files
 
-Copy the shape of the closest existing plugin. For a plugin called `CrowdReplay`:
+Copy the shape of the closest existing plugin. For a plugin called `Evacuation`:
 
-`Plugins/CrowdReplay/CrowdReplay.uplugin`:
+`Plugins/Evacuation/Evacuation.uplugin`:
 ```json
 {
 	"FileVersion": 3,
 	"Version": 1,
 	"VersionName": "1.0",
-	"FriendlyName": "Crowd Replay",
+	"FriendlyName": "Evacuation",
 	"Description": "One sentence on what the plugin does.",
 	"Category": "CrowdCrush",
 	"CanContainContent": false,
 	"Modules": [
 		{
-			"Name": "CrowdReplay",
+			"Name": "Evacuation",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
 		}
@@ -169,13 +175,13 @@ Copy the shape of the closest existing plugin. For a plugin called `CrowdReplay`
   builds; use one only for editor-only tooling, never for a feature.
 - `"Plugins"`: every engine or project plugin whose modules it uses, including ours (`"CrowdSim"`, ...).
 
-`Plugins/CrowdReplay/Source/CrowdReplay/CrowdReplay.Build.cs`:
+`Plugins/Evacuation/Source/Evacuation/Evacuation.Build.cs`:
 ```csharp
 using UnrealBuildTool;
 
-public class CrowdReplay : ModuleRules
+public class Evacuation : ModuleRules
 {
-	public CrowdReplay(ReadOnlyTargetRules Target) : base(Target)
+	public Evacuation(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
@@ -188,21 +194,21 @@ public class CrowdReplay : ModuleRules
 }
 ```
 
-`Plugins/CrowdReplay/Source/CrowdReplay/Private/CrowdReplayModule.cpp`:
+`Plugins/Evacuation/Source/Evacuation/Private/EvacuationModule.cpp`:
 ```cpp
 #include "Modules/ModuleManager.h"
 
-IMPLEMENT_MODULE(FDefaultModuleImpl, CrowdReplay)
+IMPLEMENT_MODULE(FDefaultModuleImpl, Evacuation)
 ```
 
 Mass processors, subsystems and settings classes register themselves; the module needs no other code.
 
 ### 2. Register it
 
-- `Gam300.uproject` → `"Plugins"`: add `{ "Name": "CrowdReplay", "Enabled": true }`. The file is shared: tell the
+- `Gam300.uproject` → `"Plugins"`: add `{ "Name": "Evacuation", "Enabled": true }`. The file is shared: tell the
   team, and after merges check that list (git has merged two entries into one object with duplicate `"Name"` keys
   before, which stops UBT).
-- `Source/Gam300/Gam300.Build.cs`: add `"CrowdReplay"` to the plugin list if the tests cover it.
+- `Source/Gam300/Gam300.Build.cs`: add `"Evacuation"` to the plugin list if the tests cover it.
 - If LayoutEditor gets UI for it: add it to `LayoutEditor.Build.cs` and `LayoutEditor.uplugin`.
 
 ### 3. Build with the editor closed

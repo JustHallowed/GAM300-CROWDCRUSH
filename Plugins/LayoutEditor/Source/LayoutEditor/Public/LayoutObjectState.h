@@ -4,8 +4,9 @@
 #include "SpawnerWaypoint.h"
 
 // A "photo" of one layout object: its transform and the settings the editor can change.
-// Used by undo / redo (ULayoutUndoRedoSystem) and copy / paste (ULayoutClipboard).
-// Every setting the panel can edit must be here (and in save/load), or undo and copy will miss it
+// Used by undo / redo (ULayoutUndoRedoSystem), copy / paste (ULayoutClipboard) and the replay timeline (FLayoutReplayTrack).
+// Every setting the panel can edit must be here (Refresh, ApplyTo, operator==, Serialize) and in the layout file, or
+// undo, copy and replays will miss it
 struct LAYOUTEDITOR_API FLayoutObjectState {
 	FTransform Transform;
 	FString WaypointName;	//Waypoints and spawners: the name steps find them by
@@ -33,4 +34,7 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	// Same photo (tiny rounding differences ignored)
 	bool operator==(const FLayoutObjectState& Other) const;
+
+	// Writes or reads every field (replay files). Steps by path (FControllerEntryPaths); a damaged count sets Ar's error
+	void Serialize(FArchive& Ar);
 };

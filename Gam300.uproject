@@ -76,6 +76,10 @@
 		{
 			"Name": "LayoutEditor",
 			"Enabled": true
+		},
+		{
+			"Name": "CrowdReplay",
+			"Enabled": true
 		}
 	]
 }

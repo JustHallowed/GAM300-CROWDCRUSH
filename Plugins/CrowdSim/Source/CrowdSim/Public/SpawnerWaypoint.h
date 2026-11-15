@@ -13,6 +13,8 @@
 
 class UStaticMeshComponent;
 class UCrowdPersonalityProfile;
+struct FMassEntityManager;
+struct FMassEntityView;
 
 UENUM()
 enum class EControllerNameMode : uint8
@@ -46,6 +48,36 @@ struct FControllerEntry
 	bool HasTarget() const { return !Name.IsEmpty() && ActorClass != nullptr; }
 };
 
+
+/**
+ * A step by type paths and names, as layout files and replay files store it, so saved files depend neither on struct
+ * layouts nor on the order of EControllerNameMode. Files saved before the plugin migration name /Script/Gam300.* types:
+ * ToEntry follows [CoreRedirects].
+ */
+struct CROWDSIM_API FControllerEntryPaths
+{
+	FString StepType;	// Step struct, e.g. "/Script/CrowdSim.ControllerFloorFragment"; empty if the entry has none
+	FString TargetClass;	// Class the target registered under, e.g. "/Script/CrowdSim.Waypoint"; empty for steps without a target
+	FString Mode;	// EControllerNameMode by name: "NAME" or "SET"
+	FString Name;	// The target waypoint or set
+
+	static FControllerEntryPaths FromEntry(const FControllerEntry& Entry);
+
+	/** The step, or false if StepType isn't a step type any more (renamed, or a hand-edited file): such steps are left out. Logged. */
+	bool ToEntry(FControllerEntry& OutEntry) const;
+
+	/** A class saved by path, with [CoreRedirects] applied (LoadClass only follows package redirects). Null if it isn't one any more. */
+	static UClass* LoadRedirectedClass(const FString& Path);
+
+	bool operator==(const FControllerEntryPaths& Other) const = default;
+};
+
+/** Where a spawner's batch timer is (seconds since the last batch, and the wait before the next), for the crowd replay. */
+struct FSpawnTimerState
+{
+	float InternalTimer = 0.f;
+	float CurrentSpawnDelay = 0.f;
+};
 
 UCLASS()
 class CROWDSIM_API ASpawnerWaypoint : public ABaseWaypoint
@@ -102,6 +134,25 @@ public:
 
 	/** Removes its agents and starts its timer again, as for a newly placed spawner (UCrowdSimulationSubsystem::Restart). Its settings, steps and bSpawningPaused stay. */
 	void RestartSpawning();
+
+	/**
+	 * Gives newly spawned agents a step list as SpawnAgent does: the first step's fragment, the step index and the shared
+	 * list. The crowd replay uses it for the agents it brings back, so both stay the same. Steps must not be empty.
+	 */
+	static void InitAgentSteps(FMassEntityManager& entityManager, TConstArrayView<FMassEntityHandle> agents, const TArray<FControllerEntry>& steps);
+
+	/** Puts a newly spawned agent at transform, standing there until its StateTree sends it on (SpawnAgent, the crowd replay). */
+	static void PlaceAgent(FMassEntityView& agent, const FTransform& transform, const UWorld& world);
+
+	/** Agents it spawned (some may have despawned since: check IsEntityValid). */
+	TConstArrayView<FMassEntityHandle> GetSpawnedAgents() const { return spawnedAgents; }
+
+	/** Counts these agents as its own, e.g. ones the crowd replay brought back: RestartSpawning and deleting it remove them too. */
+	void AdoptAgents(TConstArrayView<FMassEntityHandle> agents);
+
+	/** Its batch timer, read and put back by the crowd replay so a resumed spawner carries on where it was. */
+	FSpawnTimerState GetSpawnTimerState() const { return { internalTimer, currentSpawnDelay }; }
+	void SetSpawnTimerState(const FSpawnTimerState& state);
 
 	/** Redraws the spawn area now (spawnerwaypointbp's UpdatePlaneScale, found by name). Call after changing spawnWidth/spawnLength: the Blueprint's Tick, which normally does it, doesn't run while paused. */
 	void UpdateSpawnAreaDisplay();
