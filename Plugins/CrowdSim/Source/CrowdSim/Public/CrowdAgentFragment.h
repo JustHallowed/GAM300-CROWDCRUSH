@@ -55,6 +55,9 @@ struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment {
 	UPROPERTY()
 	FVector Destination{};
 
+	UPROPERTY()
+	bool FinishedQueue = false;
+
 	// Waypoint the current Floor step walks to (Claim Waypoint in ST_Crowd), null while it has none: not picked yet,
 	// or the step's target doesn't exist, in which case the agent waits
 	UPROPERTY()

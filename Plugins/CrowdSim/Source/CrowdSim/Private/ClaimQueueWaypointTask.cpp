@@ -40,6 +40,7 @@ EStateTreeRunStatus FClaimQueueWaypointTask::EnterState(FStateTreeExecutionConte
 
 	Crowd.TargetWaypoint = Waypoint;
 	Crowd.bArrivedInCrowd = false;
+	Crowd.FinishedQueue = false;
 	// Passing the agent makes GetWalkDestination add it to the queue (AQueueWaypoint::RegisterAgent), once per claim
 	Crowd.Destination = Waypoints.GetQueueDestination(*Cast<AQueueWaypoint>(Waypoint), Agent);
 	Waypoints.AddAgentToWaypoint(Waypoint, Agent);
