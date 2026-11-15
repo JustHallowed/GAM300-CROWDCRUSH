@@ -10,6 +10,7 @@
 
 class ABaseWaypoint;
 class ASpawnerWaypoint;
+class AQueueWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
 class UCrowdPersonalityProfile;
@@ -216,6 +217,9 @@ private:
 
 	/** Batch size, spawn delay and the list of steps its agents go through, for the selected spawner in the Place / Edit panel. */
 	void DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner);
+
+	/** Spacing and let-through time of the selected queue waypoint, in the Place / Edit panel. */
+	void DrawSelectedQueueSettings(AQueueWaypoint& Queue);
 
 	/** "Sets" box of the selected point (waypoint or spawner): the sets it's in, comma-separated, which SET steps pick a random member of.
 	 *  With several points selected it shows and edits the sets they all share, keeping each one's other sets. */

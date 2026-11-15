@@ -22,8 +22,14 @@ public:
 
 	TArray<FVector> QueuePosition;
 	TDeque<FMassEntityHandle> AgentQueue;
-	float QueueDistance{ 5.f };
+
+	UPROPERTY(EditAnywhere, Category = "Waypoint Config")
+	float QueueDistance{ 0.5f };
+
+	UPROPERTY(EditAnywhere, Category = "Waypoint Config")
 	float QueueSpeed{ 5.f };
+
+	UPROPERTY()
 	float QueueCooldown{ 0.f };
 
 protected:

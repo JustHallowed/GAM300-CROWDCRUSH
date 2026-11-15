@@ -18,6 +18,7 @@
 #include "SpawnerWaypoint.h"
 #include "ThroughputTrigger.h"
 #include "UObject/CoreRedirects.h"
+#include "QueueWaypoint.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogLayoutSaveLoad, Log, All);
 
@@ -216,6 +217,10 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			for (const FControllerEntry& Entry : Spawner->controllers) {
 				SaveObject.Steps.Add(ToSaveStep(Entry));
 			}
+		}
+		if (const AQueueWaypoint* Queue = Cast<AQueueWaypoint>(Object.Actor)) {
+			SaveObject.QueueSpacing = Queue->QueueDistance;
+			SaveObject.QueueSpeed = Queue->QueueSpeed;
 		}
 		if (ModelImport && ModelImport->IsImportedType(Object.TypeIndex)) {
 			ModelTypeIndices.AddUnique(Object.TypeIndex);
@@ -471,6 +476,14 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 					if (FromSaveStep(Step, Entry)) {
 						Spawner->controllers.Add(MoveTemp(Entry));
 					}
+				}
+			}
+			if (AQueueWaypoint* Queue = Cast<AQueueWaypoint>(&NewActor)) {
+				if (SaveObject.QueueSpacing >= 0.f) {
+					Queue->QueueDistance = SaveObject.QueueSpacing;
+				}
+				if (SaveObject.QueueSpeed >= 0.f) {
+					Queue->QueueSpeed = SaveObject.QueueSpeed;
 				}
 			}
 		}) : nullptr;

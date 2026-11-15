@@ -139,6 +139,7 @@ namespace ImGuiTheme {
 	const ImVec4 FailureColor(1.f, 0.4f, 0.4f, 1.f);
 	const ImVec4 StartPointColor = Rgb(64, 199, 84);
 	const ImVec4 EndPointColor = Rgb(224, 43, 43);
+	const ImVec4 QueuePointColor = ImVec4(0.95f, 0.65f, 0.15f, 1.f);
 	const ImVec4 ListBackgroundColor = Rgb(64, 74, 143);
 	const ImU32 HighlightColor = IM_COL32(255, 200, 50, 255);
 

@@ -98,7 +98,9 @@ FVector AQueueWaypoint::GetQueueLocation(FMassEntityHandle agent) {
 	const FVector behind{ -GetActorForwardVector().GetSafeNormal2D() };
 
 	// The slot is the number of agents already queued: the first agent stands at the waypoint itself
-	const FVector location{ GetActorLocation() + behind * QueueDistance * QueuePosition.Num() };
+	const FVector location{ GetActorLocation() + behind * QueueDistance * 100.f * QueuePosition.Num() };
+
+	UE_LOG(LogTemp, Log, TEXT("agent going to location: %s"), *location.ToString());
 
 	AgentQueue.PushLast(agent);
 	QueuePosition.Add(location);
