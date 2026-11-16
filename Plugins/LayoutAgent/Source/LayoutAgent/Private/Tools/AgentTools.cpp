@@ -25,13 +25,16 @@ namespace {
 		const UScriptStruct* Struct;
 	};
 
-	TArray<FStepKind> GetStepKinds() {
-		return {
+	// A reference to one array that lives for the whole run: StepFromJson keeps a pointer to an entry after its loop
+	// (returning the array by value made that a pointer into a destroyed temporary, which crashed packaged builds)
+	const TArray<FStepKind>& GetStepKinds() {
+		static const TArray<FStepKind> Kinds = {
 			{ TEXT("walk"), FControllerFloorFragment::StaticStruct() },
 			{ TEXT("end"), FControllerEndFragment::StaticStruct() },
 			{ TEXT("loop"), FControllerLoopFragment::StaticStruct() },
 			{ TEXT("queue"), FControllerQueueFragment::StaticStruct() },
 		};
+		return Kinds;
 	}
 }
 
