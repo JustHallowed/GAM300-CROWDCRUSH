@@ -141,6 +141,49 @@ void ULayoutUndoRedoSystem::RecordDeleting(TConstArrayView<AActor*> Actors) {
 	}
 }
 
+void ULayoutUndoRedoSystem::RecordChange(TConstArrayView<AActor*> Actors, TFunctionRef<void()> Change) {
+	const ULayoutEditorSystem* Layout = GetLayout();
+	if (!Layout) {
+		Change();
+		return;
+	}
+
+	// An edit of the selection not recorded yet is a step of its own, before this one
+	RecordChangesMade();
+
+	const TMap<const AActor*, int32> TypeOfActor = Layout->MapActorsToTypes();
+	TArray<FObjectChange> Changes;
+	for (AActor* Actor : Actors) {
+		if (const int32* TypeIndex = Actor ? TypeOfActor.Find(Actor) : nullptr) {
+			FLayoutObjectState Before;
+			Before.Refresh(*Actor);
+			Changes.Add({ GetOrAssignId(*Actor), *TypeIndex, MoveTemp(Before), {} });
+		}
+	}
+
+	Change();
+
+	for (int32 Index = Changes.Num() - 1; Index >= 0; --Index) {
+		const TWeakObjectPtr<AActor>* Found = ActorOfId.Find(Changes[Index].Id);
+		const AActor* Actor = Found ? Found->Get() : nullptr;
+		FLayoutObjectState After;
+		if (Actor) {
+			After.Refresh(*Actor);
+		}
+		// Gone (Change isn't meant to delete: that's RecordDeleting) or not changed
+		if (!Actor || After == *Changes[Index].Before) {
+			Changes.RemoveAt(Index);
+		} else {
+			Changes[Index].After = MoveTemp(After);
+		}
+	}
+	if (!Changes.IsEmpty()) {
+		PushStep(MoveTemp(Changes));
+	}
+	// The selected objects' new "before": what Change did is in the step above, not an edit of the selection
+	ClearChangesMade();
+}
+
 int32 ULayoutUndoRedoSystem::GetOrAssignId(AActor& Actor) {
 	if (const int32* Id = IdOfActor.Find(&Actor)) {
 		return *Id;

@@ -21,5 +21,7 @@ EStateTreeRunStatus FReleaseWaypointTask::EnterState(FStateTreeExecutionContext&
 	
 	Crowd.TargetWaypoint.Reset();
 	Crowd.bArrivedInCrowd = false;
+	// Linger/wander rolls made on the way here are behind it now: a restore from here on doesn't repeat them
+	Crowd.MarkDecisionPoint();
 	return EStateTreeRunStatus::Succeeded;
 }

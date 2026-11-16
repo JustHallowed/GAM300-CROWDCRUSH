@@ -39,6 +39,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "CrowdReplay",
+			"Enabled": true
+		},
+		{
 			"Name": "ImGui",
 			"Enabled": true
 		},

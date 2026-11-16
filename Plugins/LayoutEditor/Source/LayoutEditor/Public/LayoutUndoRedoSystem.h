@@ -16,10 +16,11 @@ struct FLayoutUndoResult {
 	TArray<AActor*> Changed;
 };
 
-// Undo and redo (Ctrl+Z / Ctrl+Y) for the layout editor. It finds out about changes in three ways:
+// Undo and redo (Ctrl+Z / Ctrl+Y) for the layout editor. It finds out about changes in four ways:
 // - Placing: call RecordPlaced after placing
 // - Deleting: call RecordDeleting before deleting
 // - Moving and editing: Update watches only the selected objects, every frame, and saves a step when an edit is finished
+// - Changing objects that may not be selected (e.g. the layout agent): do it inside RecordChange
 // IMPORTANT : Anything else that changes objects must call one of these, or it can't be undone.
 // Loading a layout or removing a model clears the history. A deleted level object (e.g. the floor) can't come back.
 UCLASS()
@@ -52,6 +53,10 @@ public:
 	// The object with this id now (the re-made actor after an undo or redo), or null if it doesn't exist (undone or
 	// deleted). ClearHistory keeps the ids of objects that are still there
 	AActor* FindObjectById(int32 Id) const;
+
+	// Changes objects some other way than through the selection (e.g. the layout agent): Change runs between a "before"
+	// and an "after" photo of Actors, and one undo puts all of them back
+	void RecordChange(TConstArrayView<AActor*> Actors, TFunctionRef<void()> Change);
 
 	// Is there something to undo / redo
 	bool CanUndo() const { return !UndoSteps.IsEmpty() || bPendingChange; }

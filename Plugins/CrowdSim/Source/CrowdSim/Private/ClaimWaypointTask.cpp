@@ -29,14 +29,16 @@ EStateTreeRunStatus FClaimWaypointTask::EnterState(FStateTreeExecutionContext& C
 	// The step's target doesn't exist (deleted, or not placed yet): fail, the state tree waits and looks again.
 	// Only ABaseWaypoints register, so every target is one
 	UWaypointHandlerSubsystem& Waypoints{ Context.GetExternalData(WaypointsHandle) };
-	ABaseWaypoint* Waypoint{ Cast<ABaseWaypoint>(Waypoints.ChooseRandomWaypoint(Storage->ControllerList[Index->Index])) };
+	// Drawn from the agent's own stream, so a replay's Run from Here picks the same again (FCrowdAgentFragment::Random)
+	ABaseWaypoint* Waypoint{ Cast<ABaseWaypoint>(Waypoints.ChooseRandomWaypoint(Storage->ControllerList[Index->Index], Crowd.Random)) };
 	if (!Waypoint) return EStateTreeRunStatus::Failed;
 
 	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
 	Crowd.TargetWaypoint = Waypoint;
 	Crowd.bArrivedInCrowd = false;
 	// Where it settled, not where it is mid-drag (UWaypointHandlerSubsystem updates the agents once it's let go), on the navmesh
-	Crowd.Destination = Waypoints.GetWalkDestination(*Waypoint);
+	Crowd.Destination = Waypoints.GetWalkDestination(*Waypoint, Crowd.Random);
+	Crowd.MarkDecisionPoint();
 	Waypoints.AddAgentToWaypoint(Waypoint, MassContext.GetEntity());
 
 	return EStateTreeRunStatus::Running;

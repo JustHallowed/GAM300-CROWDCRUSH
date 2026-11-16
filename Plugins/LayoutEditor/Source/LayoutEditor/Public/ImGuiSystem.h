@@ -14,6 +14,7 @@ class AQueueWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
 class UCrowdPersonalityProfile;
+class UCrowdReplaySubsystem;
 class ULayoutClipboard;
 class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
@@ -35,6 +36,12 @@ public:
 	virtual void Tick(float DeltaTime) override;	//Runs every frame
 	virtual TStatId GetStatId() const override;
 	virtual bool IsTickableWhenPaused() const override { return true; }	//The editor panels keep working while the simulation is paused
+
+	/**
+	 * Lets go of the gizmo and the selection. Call it before anything other than this UI deletes, re-creates or reloads
+	 * placed objects (a replay seek or load, code outside the editor), so the gizmo isn't left on a destroyed actor.
+	 */
+	void ReleaseSelection();
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -176,8 +183,17 @@ private:
 	/** "Objects" panel: every editable object, click one to select it. */
 	void DrawObjectsWindow(ULayoutEditorSystem& Layout);
 
-	/** Bar docked under the 3D view with the Run Simulation / Pause button for the whole simulation (UCrowdSimulationSubsystem). */
+	/** Bar docked under the 3D view: Run Simulation / Pause, Restart (UCrowdSimulationSubsystem), and the replay timeline. */
 	void DrawSimulationBar();
+
+	/**
+	 * The replay timeline (UCrowdReplaySubsystem): the recorded stretch, the head, and the time under the mouse. Clicking
+	 * or dragging pauses and shows that moment; the bar's Run from Here then resumes from it, Live goes back to the end.
+	 */
+	void DrawReplayTimeline(UCrowdReplaySubsystem& Replay);
+
+	/** "Replays" dialog (File > Save / Load Replay...): save the recording under a name, or load a saved one. */
+	void DrawReplayWindow();
 
 	/** "Crowd & Ambient Settings" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
 	void DrawCrowdSettingsWindow();
@@ -413,4 +429,14 @@ private:
 	TArray<FVector, TInlineAllocator<2>> MeasurePoints;
 	double MeasuredPixels = 0.0;
 	double MeasuredMetres = 10.0;
+
+	/** Replays dialog: open, the name typed (UTF-8), the files found (re-scanned when dirty) */
+	bool bShowReplayWindow = false;
+	char ReplayNameBuffer[64] = "replay";
+	TArray<FString> SavedReplays;
+	bool bSavedReplaysDirty = true;
+
+	/** Result of the last replay action (resume, save, load), shown under the timeline */
+	FString ReplayMessage;
+	bool bReplayFailed = false;
 };

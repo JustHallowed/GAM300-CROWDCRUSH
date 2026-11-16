@@ -94,11 +94,21 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Heatmap")
 	float GetPeakDensity() const { return PeakDensity; }
 
+	// Fruin walkway level of service, 'A' (free) to 'F' (jammed), of a density in people/m^2 (the FruinLOS colours)
+	static TCHAR GetFruinLevel(float Density);
+
 	UFUNCTION(BlueprintCallable, Category = "Heatmap")
 	void ResetCumulative();
 
 	// Clears the live and the cumulative map at once, e.g. when the simulation restarts with no agents
 	void ResetDensity();
+
+	// A recorded moment (crowd replay): the live map shows these agent positions (unsmoothed), and the cumulative map
+	// counts them for Dt seconds (0: the live map only). Mass agents only; call RefreshDisplay after the last one.
+	void AddRecordedSample(TConstArrayView<FVector> Positions, double Dt);
+
+	// Redraws the map now and updates the peak, e.g. after AddRecordedSample while paused (the heatmap doesn't tick then)
+	void RefreshDisplay();
 
 	virtual void OnConstruction(const FTransform& Transform) override;
 
@@ -113,6 +123,9 @@ public:
 private:
 	void InitGrid();
 	void Sample(float DeltaTime);
+
+	// Splits one agent across the 4 nearest cells of Counts
+	void SplatToCounts(const FVector& Location);
 	void UploadTexture();
 	float GetShownDensity(int32 Cell) const;
 	FColor DensityToColor(float Value) const;

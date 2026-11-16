@@ -151,6 +151,8 @@ public:
 
 	// Where agents walking to the waypoint aim for: its settled location moved onto the navmesh near it, or the settled
 	// location itself if there's no navmesh near it (the path request then fails and the agent tries again later)
+	// The point in the waypoint's area is drawn from random (the agent's FCrowdAgentFragment::Random); without one, unseeded
+	FVector GetWalkDestination(const ABaseWaypoint& waypoint, const FRandomStream& random) const;
 	FVector GetWalkDestination(const ABaseWaypoint& waypoint) const;
 
 	FVector GetQueueDestination(AQueueWaypoint& waypoint, FMassEntityHandle agent);
@@ -176,6 +178,9 @@ public:
 	// Drops destroyed agents from every waypoint's list now, e.g. after a restart removed the whole crowd
 	void ForgetDestroyedAgents();
 
+	// The step's target: the named waypoint, or for a SET step a member of the set drawn from random (the agent's
+	// FCrowdAgentFragment::Random); without one, unseeded
+	AActor* ChooseRandomWaypoint(const FControllerEntry& controllerEntry, const FRandomStream& random) const;
 	AActor* ChooseRandomWaypoint(const FControllerEntry& controllerEntry) const;
 
 private:

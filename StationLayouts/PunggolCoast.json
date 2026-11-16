@@ -1,0 +1,5087 @@
+{
+	"version": 8,
+	"objects": [
+		{
+			"type": "Level",
+			"location":
+			{
+				"x": 0,
+				"y": 0,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 400,
+				"y": 400,
+				"z": 400
+			},
+			"levelActor": "StaticMeshActor_0",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Floor",
+			"location":
+			{
+				"x": 0,
+				"y": 0,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 14.059994851076103,
+				"y": 2.29,
+				"z": 0.39999975585952402
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": 0,
+				"y": 1130,
+				"z": 290
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 140.59999999999999,
+				"y": 0.29999999999999999,
+				"z": 5.7999999999999998
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 0,
+				"y": 860,
+				"z": 160
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 138,
+				"y": 3,
+				"z": 3.2000000000000002
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": 7015.0000000000009,
+				"y": 0,
+				"z": 290
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 22.899999999999999,
+				"y": 0.29999999999999999,
+				"z": 5.7999999999999998
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": 0,
+				"y": -1130,
+				"z": 290
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 140.59999999999999,
+				"y": 0.29999999999999999,
+				"z": 5.7999999999999998
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 0,
+				"y": -860,
+				"z": 160
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 138,
+				"y": 3,
+				"z": 3.2000000000000002
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": -7015.0000000000009,
+				"y": 0,
+				"z": 290
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 22.899999999999999,
+				"y": 0.29999999999999999,
+				"z": 5.7999999999999998
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": -6200,
+				"y": 0,
+				"z": 290
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.90000000000000002,
+				"y": 0.90000000000000002,
+				"z": 5.7999999999999998
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": 6200,
+				"y": 0,
+				"z": 290
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.90000000000000002,
+				"y": 0.90000000000000002,
+				"z": 5.7999999999999998
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -3100,
+				"y": 0,
+				"z": 290
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2.3999999999999999,
+				"y": 2.3999999999999999,
+				"z": 5.7999999999999998
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 3100,
+				"y": 0,
+				"z": 290
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2.3999999999999999,
+				"y": 2.3999999999999999,
+				"z": 5.7999999999999998
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -4465.5999999999995,
+				"y": 0,
+				"z": 285.69999999999999
+			},
+			"rotation":
+			{
+				"pitch": 29.999999999999986,
+				"yaw": 180,
+				"roll": 1.2232175948913808e-30
+			},
+			"scale":
+			{
+				"x": 12.4,
+				"y": 2.6000000000000001,
+				"z": 0.10000000000000001
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Floor",
+			"location":
+			{
+				"x": -5150,
+				"y": 515,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999989013675898,
+				"y": 1.29,
+				"z": 0.39999975585952402
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 4465.5999999999995,
+				"y": 0,
+				"z": 285.69999999999999
+			},
+			"rotation":
+			{
+				"pitch": 30.000000000000018,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 12.4,
+				"y": 2.6000000000000001,
+				"z": 0.10000000000000001
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Floor",
+			"location":
+			{
+				"x": 5150,
+				"y": 515,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999989013675898,
+				"y": 1.29,
+				"z": 0.39999975585952402
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 0,
+				"y": 870.40000000000009,
+				"z": 435.70000000000005
+			},
+			"rotation":
+			{
+				"pitch": 30.000000000000028,
+				"yaw": 90.000000000000057,
+				"roll": -3.672588203030572e-15
+			},
+			"scale":
+			{
+				"x": 6.4000000000000004,
+				"y": 3,
+				"z": 0.10000000000000001
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Floor",
+			"location":
+			{
+				"x": 0,
+				"y": 459.99999999999994,
+				"z": 300
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.69999974365243767,
+				"y": 0.35999999999999999,
+				"z": 0.39999975585952402
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -624.60000000000002,
+				"y": 430,
+				"z": 135.69999999999999
+			},
+			"rotation":
+			{
+				"pitch": 30.000000000000018,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 6.4000000000000004,
+				"y": 2,
+				"z": 0.10000000000000001
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 624.60000000000002,
+				"y": 430,
+				"z": 135.69999999999999
+			},
+			"rotation":
+			{
+				"pitch": 29.999999999999986,
+				"yaw": 180,
+				"roll": 1.2232175948913808e-30
+			},
+			"scale":
+			{
+				"x": 6.4000000000000004,
+				"y": 2,
+				"z": 0.10000000000000001
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Floor",
+			"location":
+			{
+				"x": 0,
+				"y": 2322.5,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 10.999995971681162,
+				"y": 2.355,
+				"z": 0.39999975585952402
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": -5400,
+				"y": 1155,
+				"z": 750
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2,
+				"y": 0.20000000000000001,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": -2575,
+				"y": 1155,
+				"z": 750
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 48.5,
+				"y": 0.20000000000000001,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": 2575,
+				"y": 1155,
+				"z": 750
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 48.5,
+				"y": 0.20000000000000001,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": 5400,
+				"y": 1155,
+				"z": 750
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2,
+				"y": 0.20000000000000001,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": -5510,
+				"y": 1929.8264787175303,
+				"z": 750
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 15.405024056096345,
+				"y": 0.20000000000000001,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": -8.2988459533651167,
+				"y": 3500,
+				"z": 750
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 109.96692100504701,
+				"y": 0.20000000000000001,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": -5000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": -4000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": -3000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": -2000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": -1000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": 0,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": 1000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": 2000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": 3000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": 4000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Pillar",
+			"location":
+			{
+				"x": 5000,
+				"y": 1670,
+				"z": 825
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1.6000000000000001,
+				"y": 1.6000000000000001,
+				"z": 4.5
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 0,
+				"y": 2360,
+				"z": 730
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 6,
+				"y": 3,
+				"z": 2.6000000000000001
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -1400,
+				"y": 3440,
+				"z": 690
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.90000000000000002,
+				"y": 0.59999999999999998,
+				"z": 1.8
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -1280,
+				"y": 3440,
+				"z": 690
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.90000000000000002,
+				"y": 0.59999999999999998,
+				"z": 1.8
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 1280,
+				"y": 3440,
+				"z": 690
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.90000000000000002,
+				"y": 0.59999999999999998,
+				"z": 1.8
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 1400,
+				"y": 3440,
+				"z": 690
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.90000000000000002,
+				"y": 0.59999999999999998,
+				"z": 1.8
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -500,
+				"y": 3250,
+				"z": 750
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 6,
+				"y": 4,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 500,
+				"y": 3250,
+				"z": 750
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 6,
+				"y": 4,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -5933.8907955642671,
+				"y": 2834.5351859083803,
+				"z": 835.69971096414724
+			},
+			"rotation":
+			{
+				"pitch": 29.999999999999986,
+				"yaw": 180,
+				"roll": 1.2232175948913808e-30
+			},
+			"scale":
+			{
+				"x": 10.4,
+				"y": 2.6000000000000001,
+				"z": 0.10000000000000001
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Floor",
+			"location":
+			{
+				"x": -6782.8036954242216,
+				"y": 2824.620323084202,
+				"z": 1100.0001070743283
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.39999985351567863,
+				"y": 0.80000000000000004,
+				"z": 0.39999975585952402
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -6451.7186195789563,
+				"y": 2815.6674873725665,
+				"z": 1100.0000818285287
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "ExitDD",
+			"waypointSets": [
+				"ExitsEast"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Spawner",
+			"location":
+			{
+				"x": -6801.742901077745,
+				"y": 2790.7065854791749,
+				"z": 1100.0002475998035
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "ExitDD_In",
+			"waypointSets": [],
+			"batchCount": 3,
+			"spawnDelay": 10,
+			"spawnArea":
+			{
+				"x": 3,
+				"y": 2
+			},
+			"personality": "/Game/Mass/Config/Personalities/PP_Commuter.PP_Commuter",
+			"steps": [
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "GateInE"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "Doors"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerEndFragment",
+					"targetClass": "",
+					"mode": "SET",
+					"target": ""
+				}
+			]
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 6349.6839437468707,
+				"y": 2843.8650469702097,
+				"z": 1085.6999442961974
+			},
+			"rotation":
+			{
+				"pitch": 29.999999999999996,
+				"yaw": 2.0386959914856346e-31,
+				"roll": -1.1317036149791818e-47
+			},
+			"scale":
+			{
+				"x": 20.399999999999999,
+				"y": 2.6000000000000001,
+				"z": 0.10000000000000001
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Floor",
+			"location":
+			{
+				"x": 7435.82199971502,
+				"y": 2881.0653167411933,
+				"z": 1599.9999988462669
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.39999985351567863,
+				"y": 0.80000000000000004,
+				"z": 0.39999975585952402
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 7269.6676219519022,
+				"y": 2836.729193577371,
+				"z": 1599.9999889497601
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "ExitBus",
+			"waypointSets": [
+				"ExitsEast"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Spawner",
+			"location":
+			{
+				"x": 7474.4600570035955,
+				"y": 2852.3363969390889,
+				"z": 1600.0000476999803
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "ExitBus_In",
+			"waypointSets": [],
+			"batchCount": 4,
+			"spawnDelay": 8,
+			"spawnArea":
+			{
+				"x": 3,
+				"y": 2
+			},
+			"personality": "/Game/Mass/Config/Personalities/PP_Commuter.PP_Commuter",
+			"steps": [
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "GateInE"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "Doors"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerEndFragment",
+					"targetClass": "",
+					"mode": "SET",
+					"target": ""
+				}
+			]
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -6500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_5",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -6500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_5",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -5500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_15",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -5500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_15",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -4500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_25",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -4500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_25",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -3500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_35",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -3500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_35",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -2500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_45",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -2500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_45",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -1500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_55",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -1500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_55",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_65",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_75",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 1500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_85",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 1500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_85",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 2500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_95",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 2500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_95",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 3500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_105",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 3500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_105",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 4500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_115",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 4500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_115",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 5500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_125",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 5500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_125",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 6500,
+				"y": 500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorA_135",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 6500,
+				"y": -500,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "DoorB_135",
+			"waypointSets": [
+				"Doors"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Spawner",
+			"location":
+			{
+				"x": -2935,
+				"y": 459.99999999999994,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "TrainA_W",
+			"waypointSets": [],
+			"batchCount": 6,
+			"spawnDelay": 20,
+			"spawnArea":
+			{
+				"x": 39,
+				"y": 1
+			},
+			"personality": "/Game/Mass/Config/Personalities/PP_Teenager.PP_Teenager",
+			"steps": [
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "GateOutW"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "ExitsWest"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerEndFragment",
+					"targetClass": "",
+					"mode": "SET",
+					"target": ""
+				}
+			]
+		},
+		{
+			"type": "Spawner",
+			"location":
+			{
+				"x": 2935,
+				"y": 459.99999999999994,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "TrainA_E",
+			"waypointSets": [],
+			"batchCount": 7,
+			"spawnDelay": 20,
+			"spawnArea":
+			{
+				"x": 39,
+				"y": 1
+			},
+			"personality": "/Game/Mass/Config/Personalities/PP_Commuter.PP_Commuter",
+			"steps": [
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "GateOutE"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "ExitsEast"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerEndFragment",
+					"targetClass": "",
+					"mode": "SET",
+					"target": ""
+				}
+			]
+		},
+		{
+			"type": "Spawner",
+			"location":
+			{
+				"x": -4500,
+				"y": -459.99999999999994,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "TrainB_W",
+			"waypointSets": [],
+			"batchCount": 6,
+			"spawnDelay": 20,
+			"spawnArea":
+			{
+				"x": 40,
+				"y": 1
+			},
+			"personality": "/Game/Mass/Config/Personalities/PP_Anxious.PP_Anxious",
+			"steps": [
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "GateOutW"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "ExitsWest"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerEndFragment",
+					"targetClass": "",
+					"mode": "SET",
+					"target": ""
+				}
+			]
+		},
+		{
+			"type": "Spawner",
+			"location":
+			{
+				"x": 0,
+				"y": -459.99999999999994,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "TrainB_M",
+			"waypointSets": [],
+			"batchCount": 6,
+			"spawnDelay": 20,
+			"spawnArea":
+			{
+				"x": 40,
+				"y": 1
+			},
+			"personality": "/Game/Mass/Config/Personalities/PP_Commuter.PP_Commuter",
+			"steps": [
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "GateOutE"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "ExitsEast"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerEndFragment",
+					"targetClass": "",
+					"mode": "SET",
+					"target": ""
+				}
+			]
+		},
+		{
+			"type": "Spawner",
+			"location":
+			{
+				"x": 4500,
+				"y": -459.99999999999994,
+				"z": 0
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "TrainB_E",
+			"waypointSets": [],
+			"batchCount": 6,
+			"spawnDelay": 20,
+			"spawnArea":
+			{
+				"x": 40,
+				"y": 1
+			},
+			"personality": "/Game/Mass/Config/Personalities/PP_Elderly.PP_Elderly",
+			"steps": [
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "GateOutE"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerFloorFragment",
+					"targetClass": "/Script/CrowdSim.Waypoint",
+					"mode": "SET",
+					"target": "ExitsEast"
+				},
+				{
+					"stepType": "/Script/CrowdSim.ControllerEndFragment",
+					"targetClass": "",
+					"mode": "SET",
+					"target": ""
+				}
+			]
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -3575,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -3415,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -3254.9999999999995,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -3095,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -2935,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -2775,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -2615,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": -2425,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": -3095,
+				"y": 2200,
+				"z": 660
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 8,
+				"y": 0.10000000000000001,
+				"z": 1.2
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -3495.0000000000005,
+				"y": 2450,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateOutW_1",
+			"waypointSets": [
+				"GateOutW"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -3335,
+				"y": 2450,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateOutW_2",
+			"waypointSets": [
+				"GateOutW"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -3175,
+				"y": 2450,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateOutW_3",
+			"waypointSets": [
+				"GateOutW"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -3015,
+				"y": 1950,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateInW_1",
+			"waypointSets": [
+				"GateInW"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -2855,
+				"y": 1950,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateInW_2",
+			"waypointSets": [
+				"GateInW"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -2695,
+				"y": 1950,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateInW_3",
+			"waypointSets": [
+				"GateInW"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": -2520,
+				"y": 1950,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateInW_4",
+			"waypointSets": [
+				"GateInW"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Throughput Gate",
+			"location":
+			{
+				"x": -3000,
+				"y": 2100,
+				"z": 725
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": -90.000000000000014,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 1180,
+				"y": 250
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Throughput Gate",
+			"location":
+			{
+				"x": -3000,
+				"y": 2080,
+				"z": 725
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 1180,
+				"y": 250
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 2425,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 2585,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 2745,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 2905,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 3065,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 3225,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 3385,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Box",
+			"location":
+			{
+				"x": 3575,
+				"y": 2200,
+				"z": 650
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 0.29999999999999999,
+				"y": 1.6000000000000001,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": 2905,
+				"y": 2200,
+				"z": 660
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 8,
+				"y": 0.10000000000000001,
+				"z": 1.2
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 2505,
+				"y": 2450,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateOutE_1",
+			"waypointSets": [
+				"GateOutE"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 2665,
+				"y": 2450,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateOutE_2",
+			"waypointSets": [
+				"GateOutE"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 2825,
+				"y": 2450,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateOutE_3",
+			"waypointSets": [
+				"GateOutE"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 2985,
+				"y": 1950,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateInE_1",
+			"waypointSets": [
+				"GateInE"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 3145,
+				"y": 1950,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateInE_2",
+			"waypointSets": [
+				"GateInE"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 3304.9999999999995,
+				"y": 1950,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateInE_3",
+			"waypointSets": [
+				"GateInE"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Waypoint",
+			"location":
+			{
+				"x": 3479.9999999999995,
+				"y": 1950,
+				"z": 600
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "GateInE_4",
+			"waypointSets": [
+				"GateInE"
+			],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Throughput Gate",
+			"location":
+			{
+				"x": 3000,
+				"y": 2100,
+				"z": 725
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": -90.000000000000014,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 1180,
+				"y": 250
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Throughput Gate",
+			"location":
+			{
+				"x": 3000,
+				"y": 2080,
+				"z": 725
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 1180,
+				"y": 250
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": 0,
+				"y": 2200,
+				"z": 660
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 48.200000000000003,
+				"y": 0.10000000000000001,
+				"z": 1.2
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": -4545,
+				"y": 2200,
+				"z": 660
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 19.100000000000001,
+				"y": 0.10000000000000001,
+				"z": 1.2
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": 4545,
+				"y": 2200,
+				"z": 660
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 19.100000000000001,
+				"y": 0.10000000000000001,
+				"z": 1.2
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": 0,
+				"y": 605,
+				"z": 110.00000000000001
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 140,
+				"y": 0.14999999999999999,
+				"z": 2.2000000000000002
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Barrier",
+			"location":
+			{
+				"x": 0,
+				"y": -605,
+				"z": 110.00000000000001
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 140,
+				"y": 0.14999999999999999,
+				"z": 2.2000000000000002
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": -5508.8660978842836,
+				"y": 3237.923049001964,
+				"z": 750.00000922600043
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 5.5080654774739806,
+				"y": 0.20000000000000001,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": 5509.1516239121802,
+				"y": 1940.9040374911788,
+				"z": 750
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 15.405024056096345,
+				"y": 0.20000000000000001,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		},
+		{
+			"type": "Wall",
+			"location":
+			{
+				"x": 5499.5524058491183,
+				"y": 3243.1767608422451,
+				"z": 750.00000922600043
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 5.5080654774739806,
+				"y": 0.20000000000000001,
+				"z": 3
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": []
+		}
+	],
+	"models": []
+}

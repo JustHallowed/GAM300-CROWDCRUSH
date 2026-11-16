@@ -12,6 +12,7 @@
 #include "ControllerLoopFragment.h"
 #include "CrowdAudioSubsystem.h"
 #include "CrowdPersonalityProfile.h"
+#include "CrowdReplaySubsystem.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
 #include "DensityHeatmap.h"
@@ -32,6 +33,7 @@
 #include "LayoutClipboard.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "LayoutSimulation.h"
 #include "LayoutUndoRedoSystem.h"
 #include "MainMenuGameMode.h"
 #include "Materials/MaterialInterface.h"
@@ -63,6 +65,7 @@ namespace {
 	const char* const SaveLoadWindowName = "Save / Load###LayoutsDialog";
 	const char* const PerformanceWindowName = "Performance";
 	const char* const SimulationWindowName = "Simulation";
+	const char* const ReplayWindowName = "Replays###ReplaysDialog";
 	const char* const ExitPopupName = "Exit?";
 	const char* const FilePopupName = "FileMenu";
 	const char* const EditPopupName = "EditMenu";
@@ -72,8 +75,8 @@ namespace {
 	const char* const ConfirmOpenProjectPopupName = "Open Project?";
 
 	// Renamed when the default layout changes, so layouts saved in ImGui.ini before are replaced by the new default
-	// (v2 was an unfinished mock-up layout, still in some ImGui.ini files)
-	const char* const DockspaceName = "CrowdCrushDockSpace_v3";
+	// (v2 was an unfinished mock-up layout, still in some ImGui.ini files; v4 made the Simulation bar taller for the replay timeline)
+	const char* const DockspaceName = "CrowdCrushDockSpace_v4";
 
 	constexpr float TopBarHeight = 64.f;
 	constexpr float ScreenMargin = 10.f;	// Gap between the panels and the edges of the game window
@@ -354,20 +357,6 @@ namespace {
 		return true;
 	}
 
-	// All personalities profiles, sorted by name
-	TArray<TObjectPtr<UCrowdPersonalityProfile>> FindPersonalityProfiles() {
-		TArray<FAssetData> Assets;
-		IAssetRegistry::GetChecked().GetAssetsByClass(UCrowdPersonalityProfile::StaticClass()->GetClassPathName(), Assets, true);
-		TArray<TObjectPtr<UCrowdPersonalityProfile>> Profiles;
-		for (const FAssetData& Asset : Assets) {
-			if (UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(Asset.GetAsset())) {
-				Profiles.Add(Profile);
-			}
-		}
-		Algo::SortBy(Profiles, [](const TObjectPtr<UCrowdPersonalityProfile>& Profile) { return Profile->GetDisplayName(); });
-		return Profiles;
-	}
-
 	/** Tooltip of a personality in the spawner's list: what it changes about the agents */
 	void SetPersonalityTooltip(const UCrowdPersonalityProfile* Profile) {
 		if (!Profile) {
@@ -547,19 +536,14 @@ namespace {
 		return Action;
 	}
 
-	/** Restart Simulation: a new crowd on the layout as it is now, and analytics from zero (CrowdSim can't reach CrowdAnalytics, so they're reset here). */
-	void RestartSimulation(UCrowdSimulationSubsystem& Simulation) {
-		Simulation.Restart();
-
-		UWorld* World = Simulation.GetWorld();
-		for (TActorIterator<ADensityHeatmap> It(World); It; ++It) {
-			It->ResetDensity();
-		}
-		TArray<AThroughputTrigger*> Gates;
-		AThroughputTrigger::GetTriggers(World, Gates);
-		for (AThroughputTrigger* Gate : Gates) {
-			Gate->ResetCounts();
-		}
+	/** Replay time as m:ss.s, or h:mm:ss.s from an hour on; bTenths false leaves the tenths out (timeline ticks) */
+	FString FormatReplayTime(double Seconds, bool bTenths = true) {
+		Seconds = FMath::Max(Seconds, 0.0);
+		const int32 Hours = int32(Seconds / 3600.0);
+		const int32 Minutes = int32(Seconds / 60.0) % 60;
+		const double Rest = FMath::Fmod(Seconds, 60.0);
+		const FString SecondsText = bTenths ? FString::Printf(TEXT("%04.1f"), FMath::FloorToDouble(Rest * 10.0) / 10.0) : FString::Printf(TEXT("%02d"), int32(Rest));
+		return Hours > 0 ? FString::Printf(TEXT("%d:%02d:%s"), Hours, Minutes, *SecondsText) : FString::Printf(TEXT("%d:%s"), Minutes, *SecondsText);
 	}
 }
 
@@ -690,6 +674,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawSimulationBar();
 	DrawSaveLoadWindow(*Layout);
 	DrawSiteImportWindow();
+	DrawReplayWindow();
 	DrawPerformanceWindow();
 	DrawExitPopup();
 	DrawProjectPopups();
@@ -893,6 +878,11 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	}
 	if (ImGui::MenuItem(ICON_FA_FILE_IMPORT "  Import floorplan...")) {
 		OpenSiteImportWindow();
+	}
+	if (ImGui::MenuItem(ICON_FA_FILM "  Save / Load Replay...", nullptr, false, UCrowdReplaySubsystem::Get(GetWorld()) != nullptr)) {
+		bShowReplayWindow = true;
+		bSavedReplaysDirty = true;
+		ImGui::SetWindowFocus(ReplayWindowName);
 	}
 	// A station saved in the .exe keeps the user's copy: this goes back to the team's layout
 	if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to team layout")) {
@@ -1110,9 +1100,9 @@ void UImGuiSystem::BuildDefaultDockLayout(ImGuiID DockspaceId) {
 	const ImGuiID Right = ImGui::DockBuilderSplitNode(Middle, ImGuiDir_Right, 0.25f, nullptr, &Middle);
 	const ImGuiID Bottom = ImGui::DockBuilderSplitNode(Middle, ImGuiDir_Down, 0.1f, nullptr, &Middle);
 
-	// Just tall enough for the Run Simulation button in its rounded frame (padding of the bar, then of the frame).
-	// It has no tab and stays docked: DrawSimulationBar sets that on its window every frame.
-	const float BarHeight = ImGui::GetFrameHeight() + 4.f * ImGui::GetStyle().WindowPadding.y;
+	// Just tall enough for the buttons and the replay timeline under them in its rounded frame (padding of the bar, then
+	// of the frame). It has no tab and stays docked: DrawSimulationBar sets that on its window every frame.
+	const float BarHeight = 2.f * ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y + 4.f * ImGui::GetStyle().WindowPadding.y;
 	ImGui::DockBuilderSetNodeSize(Bottom, ImVec2(ImGui::DockBuilderGetNode(Middle)->Size.x, BarHeight));
 
 	// Docking order is the tab order
@@ -1833,8 +1823,8 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 		ImGui::TextColored(ImGuiTheme::WarningColor, "Paused");
 	}
 
-	ImGui::DragInt("Agents per batch", &Spawner.batchCount, 0.2f, 1, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, 0.5f, 120.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::DragInt("Agents per batch", &Spawner.batchCount, 0.2f, 1, ASpawnerWaypoint::MaxBatchCount, "%d", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, ASpawnerWaypoint::MinEditableSpawnDelay, ASpawnerWaypoint::MaxEditableSpawnDelay, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip("Seconds between batches.");
 
 	// Each agent rolls its own traits and speed from the profile when it spawns (ASpawnerWaypoint::SpawnAgent)
@@ -1845,7 +1835,7 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 		}
 		SetPersonalityTooltip(nullptr);
 		if (!bPersonalityProfilesFound) {
-			PersonalityProfiles = FindPersonalityProfiles();	// The game's content doesn't change while it runs
+			PersonalityProfiles = UCrowdPersonalityProfile::FindAll();	// The game's content doesn't change while it runs
 			bPersonalityProfilesFound = true;
 		}
 		for (UCrowdPersonalityProfile* Profile : PersonalityProfiles) {
@@ -1876,7 +1866,7 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 			ImGui::TextUnformatted(AxisLabels[Index]);
 			ImGui::SameLine();
 			ImGui::SetNextItemWidth(-FLT_MIN);
-			bAreaChanged |= ImGui::DragFloat("##Size", AreaSizes[Index], 0.05f, 0.f, 50.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			bAreaChanged |= ImGui::DragFloat("##Size", AreaSizes[Index], 0.05f, 0.f, ASpawnerWaypoint::MaxSpawnAreaSize, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::PopID();
 		}
 		ImGui::EndTable();
@@ -2111,18 +2101,225 @@ void UImGuiSystem::DrawSimulationBar() {
 	if (ImGui::Begin(SimulationWindowName, nullptr, BarFlags)) {
 		// Rounded frame around the button, as docked windows themselves are square
 		if (ImGui::BeginChild("##SimulationFrame", ImVec2(0.f, 0.f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) {
-			// Pausing freezes the whole game world; the camera, gizmo and layout editing keep working
+			UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
+			const bool bScrubbing = Replay && Replay->IsScrubbing();
+
+			// Pausing freezes the whole game world; the camera, gizmo and layout editing keep working.
+			// While the timeline shows the past, Run resumes from that moment.
 			const bool bPaused = Simulation->IsPaused();
-			if (ImGuiTheme::AccentButton(bPaused ? ICON_FA_PLAY "  Run Simulation" : ICON_FA_PAUSE "  Pause Simulation")) {
-				Simulation->SetPaused(!bPaused);
+			const char* PlayLabel = bScrubbing ? ICON_FA_PLAY "  Run from Here###Run" : bPaused ? ICON_FA_PLAY "  Run Simulation###Run" : ICON_FA_PAUSE "  Pause Simulation###Run";
+			if (ImGuiTheme::AccentButton(PlayLabel)) {
+				if (bScrubbing) {
+					bReplayFailed = !Replay->PlayFromHead(ReplayMessage);
+				} else {
+					Simulation->SetPaused(!bPaused);
+				}
+			}
+			if (bScrubbing) {
+				ImGui::SetItemTooltip("Runs the simulation on from this moment.\nWhat was recorded after it is dropped.");
 			}
 			ImGui::SameLine();
 			if (ImGui::Button(ICON_FA_ROTATE_RIGHT "  Restart Simulation")) {
-				RestartSimulation(*Simulation);
+				// Restart first goes back to the end, which may delete or make again objects shown in the past
+				if (bScrubbing) {
+					ReleaseSelection();
+				}
+				LayoutSimulation::Restart(*Simulation);
+				ReplayMessage.Reset();
+			}
+
+			if (Replay) {
+				ImGui::SameLine();
+				ImGui::BeginDisabled(!bScrubbing);
+				if (ImGui::Button(ICON_FA_FORWARD_FAST "  Live")) {
+					ReleaseSelection();
+					bReplayFailed = !Replay->ReturnToLive(ReplayMessage);
+				}
+				ImGui::EndDisabled();
+				ImGui::SetItemTooltip("Back to the end of the recording (still paused)");
+
+				ImGui::SameLine();
+				if (bScrubbing) {
+					ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_CLOCK_ROTATE_LEFT "  Viewing the past");
+				} else if (!bPaused) {
+					ImGui::TextColored(ImGuiTheme::FailureColor, ICON_FA_CIRCLE);
+					ImGui::SameLine();
+					ImGui::TextUnformatted("Recording");
+				} else {
+					ImGui::TextDisabled("Paused: click the timeline to look back");
+				}
+
+				const FString Warning = bScrubbing ? Replay->GetSeekWarning() : FString();
+				if (!Warning.IsEmpty()) {
+					ImGui::SameLine();
+					ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION);
+					ImGui::SetItemTooltip("%s", TCHAR_TO_UTF8(*Warning));
+				}
+				if (!ReplayMessage.IsEmpty()) {
+					ImGui::SameLine();
+					ImGui::PushStyleColor(ImGuiCol_Text, bReplayFailed ? ImGuiTheme::FailureColor : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+					ImGui::TextUnformatted(TCHAR_TO_UTF8(*ReplayMessage));
+					ImGui::PopStyleColor();
+				}
+
+				DrawReplayTimeline(*Replay);
 			}
 		}
 		ImGui::EndChild();
 	}
+	ImGui::End();
+}
+
+void UImGuiSystem::DrawReplayTimeline(UCrowdReplaySubsystem& Replay) {
+	const ImGuiStyle& Style = ImGui::GetStyle();
+	const double Start = Replay.GetStartTime();
+	const double End = Replay.GetEndTime();
+	const double Head = Replay.GetHeadTime();
+	const double Span = FMath::Max(End - Start, 0.001);
+
+	const FString Readout = FormatReplayTime(Head) + TEXT(" / ") + FormatReplayTime(End);
+	const float ReadoutWidth = ImGui::CalcTextSize("0:00:00.0 / 0:00:00.0").x;
+	const float Width = FMath::Max(ImGui::GetContentRegionAvail().x - ReadoutWidth - Style.ItemSpacing.x, 50.f);
+	const float Height = ImGui::GetFrameHeight();
+
+	const ImVec2 Min = ImGui::GetCursorScreenPos();
+	const ImVec2 Max(Min.x + Width, Min.y + Height);
+	auto TimeToX = [&](double Time) { return Min.x + float((Time - Start) / Span) * Width; };
+	auto XToTime = [&](float X) { return Start + FMath::Clamp((X - Min.x) / Width, 0.f, 1.f) * Span; };
+
+	// Clicking or dragging shows that moment (and pauses); letting go also rebuilds the cumulative heatmap for it
+	ImGui::InvisibleButton("##ReplayTimeline", ImVec2(Width, Height));
+	const bool bHovered = ImGui::IsItemHovered();
+	if (ImGui::IsItemActivated()) {
+		ReleaseSelection();
+	}
+	if (ImGui::IsItemActive() && End > Start) {
+		const double Time = XToTime(ImGui::GetIO().MousePos.x);
+		if (!Replay.IsScrubbing() || Time != Head) {
+			Replay.Seek(Time);
+		}
+	}
+	if (ImGui::IsItemDeactivated()) {
+		Replay.SettleSeek();
+	}
+
+	ImDrawList* DrawList = ImGui::GetWindowDrawList();
+	const float Rounding = Style.FrameRounding;
+	DrawList->AddRectFilled(Min, Max, ImGui::GetColorU32(ImGuiCol_FrameBg), Rounding);
+	const float HeadX = TimeToX(Replay.GetHeadTime());
+	DrawList->AddRectFilled(Min, ImVec2(HeadX, Max.y), ImGui::GetColorU32(ImGuiCol_SliderGrab, 0.35f), Rounding);
+
+	// Ticks with labels, spaced at least MinTickSpacing apart
+	constexpr float MinTickSpacing = 70.f;
+	static constexpr double Steps[] = { 1.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0 };
+	double Step = Steps[UE_ARRAY_COUNT(Steps) - 1];
+	for (const double Candidate : Steps) {
+		if (Candidate / Span * Width >= MinTickSpacing) {
+			Step = Candidate;
+			break;
+		}
+	}
+	const ImU32 TickColor = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+	for (double Time = FMath::CeilToDouble(Start / Step) * Step; Time <= End; Time += Step) {
+		const float X = TimeToX(Time);
+		DrawList->AddLine(ImVec2(X, Max.y - Height * 0.3f), ImVec2(X, Max.y), TickColor);
+		const FTCHARToUTF8 Label(*FormatReplayTime(Time, false));
+		if (X + ImGui::CalcTextSize(Label.Get()).x + 4.f < Max.x) {
+			DrawList->AddText(ImVec2(X + 3.f, Min.y + (Height - ImGui::GetTextLineHeight()) * 0.5f), TickColor, Label.Get());
+		}
+	}
+
+	// The head: a line with a handle on top
+	const ImU32 HeadColor = ImGui::GetColorU32(Replay.IsScrubbing() ? ImGuiTheme::WarningColor : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+	DrawList->AddLine(ImVec2(HeadX, Min.y), ImVec2(HeadX, Max.y), HeadColor, 2.f);
+	DrawList->AddTriangleFilled(ImVec2(HeadX - 5.f, Min.y), ImVec2(HeadX + 5.f, Min.y), ImVec2(HeadX, Min.y + 6.f), HeadColor);
+
+	if (bHovered && !ImGui::IsItemActive()) {
+		const float MouseX = ImGui::GetIO().MousePos.x;
+		DrawList->AddLine(ImVec2(MouseX, Min.y), ImVec2(MouseX, Max.y), ImGui::GetColorU32(ImGuiCol_Text, 0.4f));
+		ImGui::SetTooltip("%s\nClick to see the simulation at this moment", TCHAR_TO_UTF8(*FormatReplayTime(XToTime(MouseX))));
+	}
+
+	ImGui::SameLine();
+	ImGui::AlignTextToFramePadding();
+	ImGui::TextUnformatted(TCHAR_TO_UTF8(*Readout));
+}
+
+void UImGuiSystem::ReleaseSelection() {
+	if (ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
+		HideGizmoIfOnPlacedObject(*Layout);
+	}
+	SelectedActors.Reset();
+}
+
+void UImGuiSystem::DrawReplayWindow() {
+	if (!bShowReplayWindow) {
+		return;
+	}
+	UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
+	if (!Replay) {
+		bShowReplayWindow = false;
+		return;
+	}
+	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	ImGui::SetNextWindowSize(ImVec2(400.f, 0.f), ImGuiCond_Appearing);
+	if (!ImGui::Begin(ReplayWindowName, &bShowReplayWindow, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse)) {
+		ImGui::End();
+		return;
+	}
+
+	if (bSavedReplaysDirty) {
+		SavedReplays = UCrowdReplaySubsystem::FindSavedReplays();
+		bSavedReplaysDirty = false;
+	}
+
+	ImGui::InputText("Name", ReplayNameBuffer, UE_ARRAY_COUNT(ReplayNameBuffer));
+	const FString ReplayName = UCrowdReplaySubsystem::CleanReplayName(UTF8_TO_TCHAR(ReplayNameBuffer));
+	const bool bExists = SavedReplays.Contains(ReplayName);
+
+	ImGui::BeginDisabled(ReplayName.IsEmpty());
+	if (ImGui::Button(bExists ? "Overwrite" : "Save")) {
+		bReplayFailed = !Replay->SaveToFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
+		bSavedReplaysDirty = true;
+	}
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("Saves everything recorded so far: the crowd, the layout's changes and the gate counts");
+
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!bExists);
+	if (ImGui::Button("Load")) {
+		// The replay's layout replaces the placed objects: let go of the gizmo and selection first
+		ReleaseSelection();
+		bReplayFailed = !Replay->LoadFromFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
+	}
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("Replaces the current run with the replay, shown paused at its end.\nRun from Here carries on from any moment of it.");
+
+	ImGui::SameLine();
+	if (ImGui::Button("Refresh")) {
+		bSavedReplaysDirty = true;
+	}
+
+	if (ImGui::BeginListBox("##SavedReplays", ImVec2(-FLT_MIN, 5.f * ImGui::GetTextLineHeightWithSpacing()))) {
+		for (const FString& Saved : SavedReplays) {
+			if (ImGui::Selectable(TCHAR_TO_UTF8(*Saved), Saved == ReplayName)) {
+				FCStringAnsi::Strncpy(ReplayNameBuffer, TCHAR_TO_UTF8(*Saved), UE_ARRAY_COUNT(ReplayNameBuffer));
+			}
+		}
+		ImGui::EndListBox();
+	}
+
+	if (!ReplayMessage.IsEmpty()) {
+		ImGui::PushStyleColor(ImGuiCol_Text, bReplayFailed ? ImGuiTheme::FailureColor : ImGuiTheme::SuccessColor);
+		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*ReplayMessage));
+		ImGui::PopStyleColor();
+	}
+	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+	ImGui::TextWrapped("Recorded: %s of simulation", TCHAR_TO_UTF8(*FormatReplayTime(Replay->GetEndTime() - Replay->GetStartTime())));
+	ImGui::TextWrapped("Folder: %s", TCHAR_TO_UTF8(*UCrowdReplaySubsystem::GetReplayDirectory()));
+	ImGui::TextWrapped("A replay doesn't include imported model files: load it where the same models are in the palette.");
+	ImGui::PopStyleColor();
+
 	ImGui::End();
 }
 

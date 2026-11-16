@@ -1,6 +1,7 @@
 #include "LayoutObjectState.h"
 #include "BaseWaypoint.h"
 #include "CrowdPersonalityProfile.h"
+#include "CrowdReplayTypes.h"
 #include "ThroughputTrigger.h"
 
 namespace {
@@ -101,6 +102,31 @@ void FLayoutObjectState::ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const {
 	Spawner.spawnWidth = SpawnWidth;
 	Spawner.personality = Cast<UCrowdPersonalityProfile>(Personality.TryLoad());
 	Spawner.controllers = Steps;
+}
+
+void FLayoutObjectState::Serialize(FArchive& Ar) {
+	FString PersonalityPath = Personality.ToString();
+	Ar << Transform << WaypointName;
+	ReplayArchive::SerializeArray(Ar, WaypointSets, sizeof(int32));
+	Ar << PlaneSize << BatchCount << SpawnDelay << SpawnLength << SpawnWidth << PersonalityPath;
+
+	TArray<FControllerEntryPaths> StepPaths;
+	if (Ar.IsSaving()) {
+		for (const FControllerEntry& Step : Steps) {
+			StepPaths.Add(FControllerEntryPaths::FromEntry(Step));
+		}
+	}
+	ReplayArchive::SerializeSteps(Ar, StepPaths);
+	if (Ar.IsLoading() && !Ar.IsError()) {
+		Personality = FSoftObjectPath(PersonalityPath);
+		Steps.Reset();
+		for (const FControllerEntryPaths& Step : StepPaths) {
+			FControllerEntry Entry;
+			if (Step.ToEntry(Entry)) {
+				Steps.Add(MoveTemp(Entry));
+			}
+		}
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {

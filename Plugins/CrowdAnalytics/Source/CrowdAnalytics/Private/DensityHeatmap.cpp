@@ -147,32 +147,6 @@ void ADensityHeatmap::Sample(float DeltaTime)
 
 	FMemory::Memzero(Counts.GetData(), Counts.Num() * sizeof(float));
 
-	// Split each agent across the 4 nearest cells so the map doesn't jump as agents cross cell borders
-	auto Splat = [this](const FVector& Location)
-	{
-		float GX, GY;
-		if (!LocalToGrid(Location, GX, GY))
-		{
-			return;
-		}
-
-		const int32 X0 = FMath::FloorToInt(GX);
-		const int32 Y0 = FMath::FloorToInt(GY);
-		const float TX = GX - X0;
-		const float TY = GY - Y0;
-
-		auto Add = [this](int32 X, int32 Y, float Weight)
-		{
-			X = FMath::Clamp(X, 0, GridX - 1);
-			Y = FMath::Clamp(Y, 0, GridY - 1);
-			Counts[Y * GridX + X] += Weight;
-		};
-		Add(X0,     Y0,     (1.f - TX) * (1.f - TY));
-		Add(X0 + 1, Y0,     TX         * (1.f - TY));
-		Add(X0,     Y0 + 1, (1.f - TX) * TY);
-		Add(X0 + 1, Y0 + 1, TX         * TY);
-	};
-
 	// Actor agents
 	UClass* CountedClass = AgentClass ? AgentClass.Get() : APawn::StaticClass();
 	for (TActorIterator<APawn> It(GetWorld(), CountedClass); It; ++It)
@@ -180,7 +154,7 @@ void ADensityHeatmap::Sample(float DeltaTime)
 		const APawn* Agent = *It;
 		if (!Agent->IsPlayerControlled())
 		{
-			Splat(Agent->GetActorLocation());
+			SplatToCounts(Agent->GetActorLocation());
 		}
 	}
 
@@ -195,29 +169,84 @@ void ADensityHeatmap::Sample(float DeltaTime)
 		Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 
 		FMassExecutionContext Context = EntityManager.CreateExecutionContext(0.f);
-		Query.ForEachEntityChunk(Context, [&Splat](FMassExecutionContext& ChunkContext)
+		Query.ForEachEntityChunk(Context, [this](FMassExecutionContext& ChunkContext)
 		{
 			const TConstArrayView<FTransformFragment> Transforms = ChunkContext.GetFragmentView<FTransformFragment>();
 			for (int32 i = 0; i < ChunkContext.GetNumEntities(); ++i)
 			{
-				Splat(Transforms[i].GetTransform().GetLocation());
+				SplatToCounts(Transforms[i].GetTransform().GetLocation());
 			}
 		});
 	}
 
 	const float Alpha = SmoothingTime > 0.f ? 1.f - FMath::Exp(-DeltaTime / SmoothingTime) : 1.f;
 	SampledTime += DeltaTime;
-	PeakDensity = 0.f;
 
 	for (int32 i = 0; i < Counts.Num(); ++i)
 	{
 		const float Density = Counts[i] / CellAreaM2;
 		LiveDensity[i] += (Density - LiveDensity[i]) * Alpha;
 		DensityTimeSum[i] += Density * DeltaTime;
-
-		PeakDensity = FMath::Max(PeakDensity, GetShownDensity(i));
 	}
 
+	RefreshDisplay();
+}
+
+void ADensityHeatmap::SplatToCounts(const FVector& Location)
+{
+	// Split each agent across the 4 nearest cells so the map doesn't jump as agents cross cell borders
+	float GX, GY;
+	if (!LocalToGrid(Location, GX, GY))
+	{
+		return;
+	}
+
+	const int32 X0 = FMath::FloorToInt(GX);
+	const int32 Y0 = FMath::FloorToInt(GY);
+	const float TX = GX - X0;
+	const float TY = GY - Y0;
+
+	auto Add = [this](int32 X, int32 Y, float Weight)
+	{
+		X = FMath::Clamp(X, 0, GridX - 1);
+		Y = FMath::Clamp(Y, 0, GridY - 1);
+		Counts[Y * GridX + X] += Weight;
+	};
+	Add(X0,     Y0,     (1.f - TX) * (1.f - TY));
+	Add(X0 + 1, Y0,     TX         * (1.f - TY));
+	Add(X0,     Y0 + 1, (1.f - TX) * TY);
+	Add(X0 + 1, Y0 + 1, TX         * TY);
+}
+
+void ADensityHeatmap::AddRecordedSample(TConstArrayView<FVector> Positions, double Dt)
+{
+	if (Counts.IsEmpty())
+	{
+		return;
+	}
+
+	FMemory::Memzero(Counts.GetData(), Counts.Num() * sizeof(float));
+	for (const FVector& Location : Positions)
+	{
+		SplatToCounts(Location);
+	}
+
+	SampledTime += Dt;
+	for (int32 i = 0; i < Counts.Num(); ++i)
+	{
+		const float Density = Counts[i] / CellAreaM2;
+		LiveDensity[i] = Density;
+		DensityTimeSum[i] += Density * Dt;
+	}
+}
+
+void ADensityHeatmap::RefreshDisplay()
+{
+	PeakDensity = 0.f;
+	for (int32 i = 0; i < Counts.Num(); ++i)
+	{
+		PeakDensity = FMath::Max(PeakDensity, GetShownDensity(i));
+	}
 	UploadTexture();
 }
 
@@ -255,6 +284,17 @@ float ADensityHeatmap::GetShownDensity(int32 Cell) const
 	return SampledTime > 0.0 ? float(DensityTimeSum[Cell] / SampledTime) : 0.f;
 }
 
+TCHAR ADensityHeatmap::GetFruinLevel(float Density)
+{
+	// Fruin walkway LOS thresholds in people/m^2
+	if (Density < 0.31f) return TEXT('A');
+	if (Density < 0.43f) return TEXT('B');
+	if (Density < 0.72f) return TEXT('C');
+	if (Density < 1.08f) return TEXT('D');
+	if (Density < 2.17f) return TEXT('E');
+	return TEXT('F');
+}
+
 FColor ADensityHeatmap::DensityToColor(float Value) const
 {
 	if (Value < EmptyDensity)
@@ -264,13 +304,15 @@ FColor ADensityHeatmap::DensityToColor(float Value) const
 
 	if (ColorScale == EHeatmapColorScale::FruinLOS)
 	{
-		// Fruin walkway LOS thresholds in people/m^2
-		if (Value < 0.31f) return FColor(  0, 170,  60, 110); // A
-		if (Value < 0.43f) return FColor(120, 200,  40, 140); // B
-		if (Value < 0.72f) return FColor(240, 220,   0, 170); // C
-		if (Value < 1.08f) return FColor(255, 140,   0, 190); // D
-		if (Value < 2.17f) return FColor(230,  30,  20, 210); // E
-		return                    FColor(150,   0, 120, 230); // F
+		switch (GetFruinLevel(Value))
+		{
+		case TEXT('A'): return FColor(  0, 170,  60, 110);
+		case TEXT('B'): return FColor(120, 200,  40, 140);
+		case TEXT('C'): return FColor(240, 220,   0, 170);
+		case TEXT('D'): return FColor(255, 140,   0, 190);
+		case TEXT('E'): return FColor(230,  30,  20, 210);
+		default:        return FColor(150,   0, 120, 230); // F
+		}
 	}
 
 	static const FLinearColor Stops[] = {

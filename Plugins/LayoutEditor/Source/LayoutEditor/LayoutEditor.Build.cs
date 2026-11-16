@@ -14,8 +14,9 @@ public class LayoutEditor : ModuleRules
 		});
 
 		// Our feature plugins: the layout places waypoints, spawners (CrowdSim) and throughput gates (CrowdAnalytics), sizes
-		// the runtime heatmap, shows audio debug (CrowdAudio) and hosts the station map hooks (StationMap)
-		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap" });
+		// the runtime heatmap, shows audio debug (CrowdAudio), hosts the station map hooks (StationMap), records the layout
+		// for the replay timeline and draws it (CrowdReplay)
+		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap", "CrowdReplay" });
 
 		// The floorplan picture on the floor (ProceduralMeshComponent: AFloorplanUnderlay's quad)
 		PrivateDependencyModuleNames.Add("ProceduralMeshComponent");

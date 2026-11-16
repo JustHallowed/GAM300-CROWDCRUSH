@@ -3,6 +3,7 @@
 #include "LayoutSaveLoad.h"
 
 #include "CrowdPersonalityProfile.h"
+#include "CrowdReplaySubsystem.h"
 #include "Engine/World.h"
 #include "FolderUtils.h"
 #include "GameFramework/Actor.h"
@@ -42,39 +43,20 @@ namespace {
 		return FPaths::IsUnderDirectory(ModelPath, ModelDir) && FPaths::FileExists(ModelPath) ? ModelPath : FString();
 	}
 
+	// The conversion itself is FControllerEntryPaths (CrowdSim), shared with replay files
 	FLayoutSaveStep ToSaveStep(const FControllerEntry& Entry) {
+		const FControllerEntryPaths Paths = FControllerEntryPaths::FromEntry(Entry);
 		FLayoutSaveStep Step;
-		Step.StepType = Entry.Fragment.GetScriptStruct() ? Entry.Fragment.GetScriptStruct()->GetPathName() : FString();
-		Step.TargetClass = Entry.ActorClass ? Entry.ActorClass->GetPathName() : FString();
-		Step.Mode = StaticEnum<EControllerNameMode>()->GetNameStringByValue(int64(Entry.Mode));
-		Step.Target = Entry.Name;
+		Step.StepType = Paths.StepType;
+		Step.TargetClass = Paths.TargetClass;
+		Step.Mode = Paths.Mode;
+		Step.Target = Paths.Name;
 		return Step;
-	}
-
-	/** A type path from a layout file with the [CoreRedirects] struct or class redirects applied. LoadObject/LoadClass only
-	 *  follow package redirects, and files saved before the plugin migration name /Script/Gam300.* types. */
-	FString RedirectedTypePath(const FString& Path, const ECoreRedirectFlags Type) {
-		return FCoreRedirects::GetRedirectedName(Type, FCoreRedirectObjectName(Path)).ToString();
 	}
 
 	/** The step, or false if its step struct isn't one (e.g. renamed since, or a hand-edited file); such steps are left out. */
 	bool FromSaveStep(const FLayoutSaveStep& Step, FControllerEntry& OutEntry) {
-		const UScriptStruct* StepStruct = Step.StepType.IsEmpty() ? nullptr
-			: LoadObject<UScriptStruct>(nullptr, *RedirectedTypePath(Step.StepType, ECoreRedirectFlags::Type_Struct));
-		if (!StepStruct || !StepStruct->IsChildOf(FControllerBaseFragment::StaticStruct()) || StepStruct == FControllerBaseFragment::StaticStruct()) {
-			UE_LOG(LogLayoutSaveLoad, Warning, TEXT("Spawner step %s isn't a step type, left out"), *Step.StepType);
-			return false;
-		}
-		OutEntry.Fragment.InitializeAsScriptStruct(StepStruct);
-		OutEntry.ActorClass = Step.TargetClass.IsEmpty() ? nullptr
-			: LoadClass<ABaseWaypoint>(nullptr, *RedirectedTypePath(Step.TargetClass, ECoreRedirectFlags::Type_Class));
-		if (!Step.TargetClass.IsEmpty() && !OutEntry.ActorClass) {
-			UE_LOG(LogLayoutSaveLoad, Warning, TEXT("Spawner step target class %s isn't a waypoint class, the step is kept without its target"), *Step.TargetClass);
-		}
-		const int64 Mode = StaticEnum<EControllerNameMode>()->GetValueByNameString(Step.Mode);
-		OutEntry.Mode = Mode == INDEX_NONE ? EControllerNameMode::NAME : EControllerNameMode(Mode);
-		OutEntry.Name = Step.Target;
-		return true;
+		return FControllerEntryPaths{ Step.StepType, Step.TargetClass, Step.Mode, Step.Target }.ToEntry(OutEntry);
 	}
 
 	/** Name of the floorplan picture in the reference folder when it has no file to copy (made in memory, e.g. by the tests) */
@@ -614,6 +596,10 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 	// Clear undo after loading a layout, so undo will not bring back old changes from previous layout
 	if (ULayoutUndoRedoSystem* Undo = UWorld::GetSubsystem<ULayoutUndoRedoSystem>(Layout.GetWorld())) {
 		Undo->ClearHistory();
+	}
+	// A new layout is a new run: the crowd replay starts again from it
+	if (UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(Layout.GetWorld())) {
+		Replay->ResetRecording();
 	}
 
 	// The floorplan picture under the walls (or none: this layout's, not the one shown before), and which walls it made
