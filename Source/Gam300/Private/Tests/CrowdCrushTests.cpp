@@ -6,6 +6,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Algo/Count.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/ArrowComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -28,8 +29,10 @@
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "FloorplanImage.h"
+#include "FloorplanUnderlay.h"
 #include "FolderUtils.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
@@ -4170,11 +4173,46 @@ namespace CrowdCrushTests {
 		return Area;
 	}
 
-	/** True if a wall's footprint contains Point (metres; Z ignored). */
+	/** Walls at least MinLength metres long (their longer side). */
+	int32 CountLongWalls(const TArray<FWallBox>& Walls, double MinLength) {
+		return int32(Algo::CountIf(Walls, [MinLength](const FWallBox& Wall) { return FMath::Max(Wall.Size.X, Wall.Size.Y) >= MinLength; }));
+	}
+
+	/** True if a wall's footprint contains Point (metres; Z ignored), taking each wall's yaw into account. */
 	bool AnyWallAt(const TArray<FWallBox>& Walls, const FVector2D& Point) {
 		return Walls.ContainsByPredicate([&Point](const FWallBox& Wall) {
-			return FMath::Abs(Point.X - Wall.BottomCentre.X) <= Wall.Size.X * 0.5 && FMath::Abs(Point.Y - Wall.BottomCentre.Y) <= Wall.Size.Y * 0.5;
+			double Sin, Cos;
+			FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Wall.Yaw));
+			const FVector2D Offset = Point - FVector2D(Wall.BottomCentre.X, Wall.BottomCentre.Y);
+			const double AlongX = Offset.X * Cos + Offset.Y * Sin;
+			const double AlongY = -Offset.X * Sin + Offset.Y * Cos;
+			return FMath::Abs(AlongX) <= Wall.Size.X * 0.5 && FMath::Abs(AlongY) <= Wall.Size.Y * 0.5;
 		});
+	}
+
+	/**
+	 * A room drawn turned by AngleDegrees (a world yaw), centred in a Size x Size picture: a black frame Thickness px thick
+	 * around a HalfLength x HalfWidth (half sizes along its own X and Y, in px) rectangle. Pixel centres are placed on
+	 * world axes the way the importer reads them (top of the picture +X, right +Y).
+	 */
+	FGrayImage TurnedRoomImage(int32 Size, double AngleDegrees, double HalfLength, double HalfWidth, double Thickness) {
+		FGrayImage Image = WhiteImage(Size, Size);
+		double Sin, Cos;
+		FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(AngleDegrees));
+		for (int32 Y = 0; Y < Size; ++Y) {
+			for (int32 X = 0; X < Size; ++X) {
+				const double WorldX = Size * 0.5 - (Y + 0.5);
+				const double WorldY = (X + 0.5) - Size * 0.5;
+				const double Along = FMath::Abs(WorldX * Cos + WorldY * Sin);
+				const double Across = FMath::Abs(-WorldX * Sin + WorldY * Cos);
+				const bool bInside = Along <= HalfLength && Across <= HalfWidth;
+				const bool bInRoom = Along <= HalfLength - Thickness && Across <= HalfWidth - Thickness;
+				if (bInside && !bInRoom) {
+					Image.Pixels[Y * Size + X] = 0;
+				}
+			}
+		}
+		return Image;
 	}
 }
 
@@ -4247,6 +4285,24 @@ bool FCrowdCrushSiteImportGridOps::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("Wall not thicker"), Gaps.IsSolid(5, 9) || Gaps.IsSolid(5, 12));
 	TestTrue(TEXT("Edge wall not shrunk"), Gaps.IsSolid(0, 0) && Gaps.IsSolid(59, 1));
 	TestTrue(TEXT("Wall ends not grown"), Gaps.IsSolid(41, 10) && !Gaps.IsSolid(42, 10));
+
+	// Partial one-cell layers along a wall's edges go; the wall, a thin line meeting it and a wall's own end stay
+	FOccupancyGrid Layers(40, 30);
+	Layers.FillRect({ 0, 10, 40, 4 });		// wall, rows 10-13
+	Layers.FillRect({ 5, 9, 6, 1 });		// partial layer on top
+	Layers.FillRect({ 20, 14, 10, 1 });		// and underneath
+	Layers.FillRect({ 15, 0, 1, 9 });		// a thin line ending on top of the wall (rows 0-8, a gap at row 9)
+	Layers.FillRect({ 35, 14, 1, 10 });		// a thin line hanging from the wall's underside
+	Layers.FillRect({ 0, 20, 8, 3 });		// a separate short wall
+	const int64 Before = Layers.CountSolid();
+	SiteImport::TrimEdgeLayers(Layers);
+	TestFalse(TEXT("Layer on top trimmed"), Layers.IsSolid(7, 9));
+	TestFalse(TEXT("Layer underneath trimmed"), Layers.IsSolid(25, 14));
+	TestTrue(TEXT("Wall kept"), Layers.IsSolid(0, 10) && Layers.IsSolid(39, 13));
+	TestTrue(TEXT("Thin line kept"), Layers.IsSolid(15, 0) && Layers.IsSolid(15, 8));
+	TestTrue(TEXT("Hanging line kept where it meets the wall"), Layers.IsSolid(35, 14) && Layers.IsSolid(35, 23));
+	TestTrue(TEXT("Short wall kept"), Layers.IsSolid(0, 20) && Layers.IsSolid(7, 22));
+	TestEqual(TEXT("Only the two layers"), Before - Layers.CountSolid(), int64(6 + 10));
 
 	// Downsampling keeps a single cell (thin walls aren't lost), with partial blocks at the end
 	FOccupancyGrid Fine(10, 10);
@@ -4376,7 +4432,7 @@ bool FCrowdCrushSiteImportGenerate::RunTest(const FString& Parameters) {
 	};
 
 	FString Message;
-	FFloorplanSettings& Settings = Importer->GetSettings();
+	FFloorplanSettings Settings = Importer->GetSettings();
 	TestFalse(TEXT("Nothing to generate from"), Importer->Generate(Message));
 	TestEqual(TEXT("Nothing placed"), Layout->GetPlacedObjectCount(), 0);
 
@@ -4405,6 +4461,7 @@ bool FCrowdCrushSiteImportGenerate::RunTest(const FString& Parameters) {
 
 	// Generating again replaces them, in one step
 	Settings.WallHeight = 2.0;
+	Importer->SetSettings(Settings);
 	TestTrue(TEXT("Generates again"), Importer->Generate(Message));
 	TestEqual(TEXT("Replaced, not added"), Layout->GetPlacedObjectCount(), NumWalls);
 	TestEqual(TEXT("Same number of walls"), Importer->GetGeneratedCount(), NumWalls);
@@ -4425,6 +4482,7 @@ bool FCrowdCrushSiteImportGenerate::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Undo"), UndoRedoSystem->Undo().bApplied);
 	TestTrue(TEXT("Redo"), UndoRedoSystem->Redo().bApplied);
 	Settings.WallHeight = 4.0;
+	Importer->SetSettings(Settings);
 	TestTrue(TEXT("Generates after undo/redo"), Importer->Generate(Message));
 	TestEqual(TEXT("Still one set"), Layout->GetPlacedObjectCount(), NumWalls);
 	TestEqual(TEXT("The new one"), GeneratedHeight(), 4.0, 1e-3);
@@ -4454,6 +4512,7 @@ bool FCrowdCrushSiteImportGenerate::RunTest(const FString& Parameters) {
 
 	// A plan kilometres wide (wrong scale) is refused before anything changes
 	Settings.MetresPerPixel = 25.0;	// 200 px = 5 km
+	Importer->SetSettings(Settings);
 	TestFalse(TEXT("Huge plan refused"), Importer->Generate(Message));
 	TestTrue(TEXT("Says to check the scale"), Message.Contains(TEXT("scale")));
 	TestEqual(TEXT("Huge plan: nothing changed"), Layout->GetPlacedObjectCount(), NumWalls + 1);
@@ -4467,8 +4526,223 @@ bool FCrowdCrushSiteImportGenerate::RunTest(const FString& Parameters) {
 	Settings.MetresPerPixel = 0.1;
 	Settings.MinMarkSize = 0.0;
 	Settings.MaxGapWidth = 0.0;
+	Importer->SetSettings(Settings);
 	TestFalse(TEXT("Too many walls refused"), Importer->Generate(Message));
 	TestEqual(TEXT("Too many: nothing changed"), Layout->GetPlacedObjectCount(), NumWalls + 1);
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportWallAngle, "CrowdCrush.SiteImport.Floorplan.WallAngle", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportWallAngle::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::AnyWallAt;
+	// A 15 x 22 m room (half sizes 150 and 220 px at 5 cm), 50 cm walls, drawn turned by 12 degrees
+	constexpr double Angle = 12.0;
+	const FGrayImage Turned = CrowdCrushTests::TurnedRoomImage(600, Angle, 150.0, 220.0, 10.0);
+	const double Found = SiteImport::FindWallAngle(Turned, 128, false);
+	TestEqual(TEXT("Finds the room's angle"), Found, Angle, 0.3);
+	TestEqual(TEXT("Same the other way round"), SiteImport::FindWallAngle(CrowdCrushTests::TurnedRoomImage(600, -20.0, 150.0, 220.0, 10.0), 128, false), -20.0, 0.3);
+	TestEqual(TEXT("A straight room: 0"), SiteImport::FindWallAngle(CrowdCrushTests::RoomImage(400, 200, 8, 40), 128, false), 0.0, 1e-9);
+	TestEqual(TEXT("Blank paper: 0"), SiteImport::FindWallAngle(CrowdCrushTests::WhiteImage(100, 100), 128, false), 0.0, 1e-9);
+
+	// Built straight, the turned walls are staircases of many small walls; built at the angle, one long wall per side (and a few
+	// small pieces at the corners, where the turned edges meet)
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	const FFloorplanResult Staircase = SiteImport::BuildWallsFromImage(Turned, Settings);
+	Settings.WallAngle = Angle;
+	const FFloorplanResult Straightened = SiteImport::BuildWallsFromImage(Turned, Settings);
+	TestTrue(TEXT("Straight build: a staircase"), Staircase.Walls.Num() > 40);
+	TestTrue(TEXT("At the angle: a few walls"), Straightened.Walls.Num() <= 12);
+	TestTrue(TEXT("One straight wall the length of each side"), CrowdCrushTests::CountLongWalls(Straightened.Walls, 14.0) == 4);
+	TestFalse(TEXT("They're turned by the angle"), Straightened.Walls.ContainsByPredicate([](const FWallBox& Wall) { return !FMath::IsNearlyEqual(Wall.Yaw, Angle); }));
+	const double DrawnArea = (300.0 * 440.0 - 280.0 * 420.0) * 0.05 * 0.05;
+	// Grown by half a cell before turning (so thin lines survive), the walls come out about a cell thicker than drawn
+	const double Area = CrowdCrushTests::WallArea(Straightened.Walls);
+	TestTrue(TEXT("They cover the drawn walls, a little thicker"), Area >= DrawnArea * 0.95 && Area <= DrawnArea * 1.35);
+
+	// Where the walls are: the middle of the room's +X side, 7.25 m out along its own X, and the free middle
+	double Sin, Cos;
+	FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Angle));
+	TestTrue(TEXT("Wall on the room's turned side"), AnyWallAt(Straightened.Walls, FVector2D(7.25 * Cos, 7.25 * Sin)));
+	TestFalse(TEXT("Middle free"), AnyWallAt(Straightened.Walls, FVector2D(0.0, 0.0)));
+	TestFalse(TEXT("Outside free"), AnyWallAt(Straightened.Walls, FVector2D(9.0 * Cos, 9.0 * Sin)));
+
+	// A plan drawn in thin lines (1 and 2 px, under half the 10 cm cell) still gives its walls at an angle: one long wall per side,
+	// and a few small pieces where they meet
+	for (const double LineWidth : { 1.0, 2.0 }) {
+		const FGrayImage Lines = CrowdCrushTests::TurnedRoomImage(600, Angle, 150.0, 220.0, LineWidth);
+		const FFloorplanResult Thin = SiteImport::BuildWallsFromImage(Lines, Settings);
+		const FString Width = FString::Printf(TEXT("%.0f px lines: "), LineWidth);
+		TestTrue(Width + TEXT("a few walls"), Thin.Walls.Num() >= 4 && Thin.Walls.Num() <= 16);
+		TestEqual(Width + TEXT("one straight wall along each side"), CrowdCrushTests::CountLongWalls(Thin.Walls, 14.0), 4);
+		const double Edge = (150.0 - LineWidth * 0.5) * 0.05;	// the middle of the +X side, along the room's own X
+		const double Side = (220.0 - LineWidth * 0.5) * 0.05;	// and of the +Y side, along its own Y
+		TestTrue(Width + TEXT("wall on the +X side"), AnyWallAt(Thin.Walls, FVector2D(Edge * Cos, Edge * Sin)));
+		TestTrue(Width + TEXT("wall on the +Y side"), AnyWallAt(Thin.Walls, FVector2D(-Side * Sin, Side * Cos)));
+		TestFalse(Width + TEXT("middle free"), AnyWallAt(Thin.Walls, FVector2D(0.0, 0.0)));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportShrinkPng, "CrowdCrush.SiteImport.Floorplan.ShrinkAndPng", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportShrinkPng::RunTest(const FString& Parameters) {
+	// 10 x 4, left half black: shrunk to at most 4 wide is 4 x 2 (blocks of 3, the last one partial), averaged
+	FGrayImage Image = CrowdCrushTests::WhiteImage(10, 4);
+	CrowdCrushTests::PaintRect(Image, { 0, 0, 5, 4 }, 0);
+	const FGrayImage Small = SiteImport::ShrinkImage(Image, 4);
+	TestEqual(TEXT("Shrunk width"), Small.Width, 4);
+	TestEqual(TEXT("Shrunk height"), Small.Height, 2);
+	TestEqual(TEXT("Black block"), int32(Small.Get(0, 0)), 0);
+	TestEqual(TEXT("Mixed block averaged"), int32(Small.Get(1, 0)), 85);	// 2 black, 1 white column
+	TestEqual(TEXT("White block"), int32(Small.Get(2, 1)), 255);
+	TestEqual(TEXT("Small enough: unchanged"), SiteImport::ShrinkImage(Image, 10).Pixels, Image.Pixels);
+
+	// Written as a PNG and read back: the same picture
+	CrowdCrushTests::FTempLayoutFiles Temp;
+	const FString Path = Temp.Directory / TEXT("Picture/Plan.png");
+	FString Error;
+	if (!TestTrue(TEXT("PNG written"), SiteImport::SaveGrayImageAsPng(Image, Path, Error))) return false;
+	FGrayImage ReadBack;
+	TestTrue(TEXT("PNG read back"), SiteImport::LoadGrayImage(Path, ReadBack, Error));
+	TestEqual(TEXT("Same size"), FIntPoint(ReadBack.Width, ReadBack.Height), FIntPoint(10, 4));
+	TestEqual(TEXT("Same pixels"), ReadBack.Pixels, Image.Pixels);
+	TestFalse(TEXT("No picture: nothing written"), SiteImport::SaveGrayImageAsPng(FGrayImage(), Path, Error));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportUnderlay, "CrowdCrush.SiteImport.UnderlayAndScale", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportUnderlay::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	TestNull(TEXT("No picture: nothing on the floor"), Importer->GetUnderlay());
+
+	// 200 x 100 px at 5 cm: a 10 x 5 m picture on the floor (X along its height)
+	FFloorplanSettings Scaled;
+	Scaled.MetresPerPixel = 0.05;
+	Importer->SetSettings(Scaled);
+	Importer->SetFloorplan(CrowdCrushTests::RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	AFloorplanUnderlay* Underlay = Importer->GetUnderlay();
+	if (!TestNotNull(TEXT("Picture on the floor"), Underlay)) return false;
+	TestTrue(TEXT("Its size"), Underlay->GetPlanSize().Equals(FVector2D(5.0, 10.0), 1e-9));
+	UTexture2D* Texture = Underlay->GetTexture();
+	if (!TestNotNull(TEXT("Has its texture"), Texture)) return false;
+	TestEqual(TEXT("Texture is the picture's size"), FIntPoint(Texture->GetSizeX(), Texture->GetSizeY()), FIntPoint(200, 100));
+	TestFalse(TEXT("Doesn't collide (clicks, navmesh)"), Underlay->GetActorEnableCollision());
+	TestTrue(TEXT("Not a layout object"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->FindObject(Underlay) == INDEX_NONE);
+
+	Importer->SetPictureOpacity(0.3f);
+	TestEqual(TEXT("Opacity passed on"), Underlay->GetOpacity(), 0.3f);
+	Importer->SetShowPicture(false);
+	TestTrue(TEXT("Hidden"), Underlay->IsHidden());
+	Importer->SetShowPicture(true);
+	TestFalse(TEXT("Shown again"), Underlay->IsHidden());
+
+	// Measuring: 5 m on the floor is 100 px at 5 cm; calling those 100 px 20 m makes it 20 cm per pixel
+	TestEqual(TEXT("Pixels between two points"), Importer->GetPixelsBetween(FVector(0, 0, 0), FVector(300, 400, 50)), 100.0, 1e-9);
+	TestTrue(TEXT("Scale from a measurement"), Importer->SetScaleFromMeasurement(100.0, 20.0));
+	TestEqual(TEXT("New scale"), Importer->GetSettings().MetresPerPixel, 0.2, 1e-12);
+	TestTrue(TEXT("The picture follows"), Underlay->GetPlanSize().Equals(FVector2D(20.0, 40.0), 1e-9));
+	TestFalse(TEXT("Nothing measured: refused"), Importer->SetScaleFromMeasurement(0.0, 20.0));
+	TestFalse(TEXT("Out of range: refused"), Importer->SetScaleFromMeasurement(1.0, 1000.0));
+	TestEqual(TEXT("Refused: scale kept"), Importer->GetSettings().MetresPerPixel, 0.2, 1e-12);
+
+	Importer->ClearFloorplan();
+	TestFalse(TEXT("Picture forgotten"), Importer->HasFloorplan());
+	TestNull(TEXT("Nothing on the floor"), Importer->GetUnderlay());
+	TestFalse(TEXT("The actor is gone"), IsValid(Underlay));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportSaveLoad, "CrowdCrush.SiteImport.SaveAndLoadWithLayout", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportSaveLoad::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTempLayoutFiles Files;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+
+	// A picture made in memory (no file to copy), walls from it, and one wall placed by hand
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	Settings.WallHeight = 2.5;
+	Settings.MinMarkSize = 0.7;
+	Importer->SetSettings(Settings);
+	Importer->SetPictureOpacity(0.3f);
+	Importer->SetFloorplan(CrowdCrushTests::RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	FString Message;
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	const int32 NumWalls = Importer->GetGeneratedCount();
+	Layout->SpawnObject(Layout->GetWallType(), FVector(0, 0, 0));
+
+	const FString Name = Files.Reserve(TEXT("FloorplanTest"));
+	TestTrue(TEXT("Saved"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("Says the picture is saved"), Message.Contains(TEXT("floorplan picture")));
+	const FString ReferenceDir = FLayoutSaveLoad::GetReferenceDirectoryForFile(FLayoutSaveLoad::GetLayoutFilePath(Name));
+	TestTrue(TEXT("Picture written next to the layout"), FPaths::FileExists(ReferenceDir / TEXT("Floorplan.png")));
+	FString Json;
+	FFileHelper::LoadFileToString(Json, *FLayoutSaveLoad::GetLayoutFilePath(Name));
+	FLayoutSaveFile SavedFile;
+	if (!TestTrue(TEXT("File reads back"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &SavedFile))) return false;
+	TestEqual(TEXT("Picture in the file"), SavedFile.Floorplan.File, FString(TEXT("Floorplan.png")));
+	TestEqual(TEXT("Settings in the file"), SavedFile.Floorplan.Settings.WallHeight, 2.5);
+	TestEqual(TEXT("Generated walls marked"), int32(Algo::CountIf(SavedFile.Objects, [](const FLayoutSaveObject& Object) { return Object.bFromFloorplan; })), NumWalls);
+
+	// Changed or gone before loading: loading brings it all back
+	Importer->ClearFloorplan();
+	Importer->SetSettings(FFloorplanSettings());
+	Importer->SetPictureOpacity(1.f);
+	TestTrue(TEXT("Loaded"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Picture back"), Importer->HasFloorplan());
+	TestEqual(TEXT("Its size"), Importer->GetFloorplanSize(), FIntPoint(200, 100));
+	TestNotNull(TEXT("On the floor"), Importer->GetUnderlay());
+	TestEqual(TEXT("Scale back"), Importer->GetSettings().MetresPerPixel, 0.05, 1e-12);
+	TestEqual(TEXT("Wall height back"), Importer->GetSettings().WallHeight, 2.5, 1e-12);
+	TestEqual(TEXT("Ignore marks back"), Importer->GetSettings().MinMarkSize, 0.7, 1e-12);
+	TestEqual(TEXT("Opacity back"), Importer->GetPictureOpacity(), 0.3f);
+	TestEqual(TEXT("Loaded generated walls still count as generated"), Importer->GetGeneratedCount(), NumWalls);
+	TestTrue(TEXT("Generates after loading"), Importer->Generate(Message));
+	TestEqual(TEXT("Replaced, the hand-placed wall kept"), Layout->GetPlacedObjectCount(), NumWalls + 1);
+
+	// Loaded from its own copy and saved again: kept as it is. Saved under another name: copied there
+	TestTrue(TEXT("Saved again"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("Still there"), FPaths::FileExists(ReferenceDir / TEXT("Floorplan.png")));
+	const FString OtherName = Files.Reserve(TEXT("FloorplanCopy"));
+	TestTrue(TEXT("Saved as another layout"), FLayoutSaveLoad::Save(*Layout, OtherName, Message));
+	const FString OtherReferenceDir = FLayoutSaveLoad::GetReferenceDirectoryForFile(FLayoutSaveLoad::GetLayoutFilePath(OtherName));
+	TestTrue(TEXT("Copied to the other layout"), FPaths::FileExists(OtherReferenceDir / TEXT("Floorplan.png")));
+
+	// Without a picture: the layout saves none and its reference folder goes; loading it takes the picture away
+	Importer->ClearFloorplan();
+	TestTrue(TEXT("Saved without a picture"), FLayoutSaveLoad::Save(*Layout, OtherName, Message));
+	TestFalse(TEXT("Reference folder removed"), FPaths::DirectoryExists(OtherReferenceDir));
+	TestTrue(TEXT("Loaded the one with a picture"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Picture shown"), Importer->HasFloorplan());
+	TestTrue(TEXT("Loaded the one without"), FLayoutSaveLoad::Load(*Layout, OtherName, Message));
+	TestFalse(TEXT("Picture taken away"), Importer->HasFloorplan());
+
+	// A picture missing from the folder: the layout still loads, and says so
+	IFileManager::Get().Delete(*(ReferenceDir / TEXT("Floorplan.png")));
+	TestTrue(TEXT("Loads without its picture"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Says it's missing"), Message.Contains(TEXT("missing")));
+	TestFalse(TEXT("No picture"), Importer->HasFloorplan());
+
+	// A picture that's there but can't be read: the layout loads without it, and saving again keeps the file
+	const FString BrokenPicture = ReferenceDir / TEXT("Floorplan.png");
+	FFileHelper::SaveStringToFile(TEXT("not a picture"), *BrokenPicture);
+	TestTrue(TEXT("Loads with a broken picture"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Says it couldn't be read"), Message.Contains(TEXT("couldn't be read")));
+	TestFalse(TEXT("Nothing shown"), Importer->HasFloorplan());
+	TestTrue(TEXT("Saved again"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("The broken picture is kept"), FPaths::FileExists(BrokenPicture));
+	FFileHelper::LoadFileToString(Json, *FLayoutSaveLoad::GetLayoutFilePath(Name));
+	FJsonObjectConverter::JsonObjectStringToUStruct(Json, &SavedFile);
+	TestEqual(TEXT("And still named in the file"), SavedFile.Floorplan.File, FString(TEXT("Floorplan.png")));
+	// Remove forgets it: the next save drops it
+	Importer->ClearFloorplan();
+	TestTrue(TEXT("Saved after Remove"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestFalse(TEXT("Picture gone"), FPaths::FileExists(BrokenPicture));
 	return true;
 }
 

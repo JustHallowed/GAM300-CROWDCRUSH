@@ -191,6 +191,18 @@ private:
 	void OpenSiteImportWindow();
 	void DrawSiteImportWindow();
 
+	/** While measuring the scale on the floorplan picture, takes the world clicks: returns true if it did. Called by HandleWorldInput */
+	bool HandleScaleMeasureClick();
+
+	/** The point on the floorplan picture's plane under the mouse. False if the mouse ray doesn't go down to it */
+	bool GetFloorPointUnderMouse(FVector& OutPoint) const;
+
+	/** Draws the line being measured over the 3D view */
+	void DrawScaleMeasurement() const;
+
+	/** Where a point in the world appears in ImGui's coordinates. False if it isn't in front of the camera */
+	bool ProjectToImGui(const FVector& WorldLocation, FVector2D& OutPoint) const;
+
 	/** Asks before quitting, since anything not saved is lost. Opened from Exit in the top bar. */
 	void DrawExitPopup();
 
@@ -391,4 +403,10 @@ private:
 	/** Import Floorplan panel: the result of the last open, Generate or Clear (the settings are USiteImportSubsystem's) */
 	FString SiteImportMessage;
 	bool bSiteImportFailed = false;
+
+	/** Measuring the scale on the picture: waiting for clicks, the points clicked so far (2 when done), and the result */
+	bool bMeasuringScale = false;
+	TArray<FVector, TInlineAllocator<2>> MeasurePoints;
+	double MeasuredPixels = 0.0;
+	double MeasuredMetres = 10.0;
 };

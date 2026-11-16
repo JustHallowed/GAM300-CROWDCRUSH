@@ -2,6 +2,7 @@
 
 #include "Engine/World.h"
 #include "FileDialogs.h"
+#include "FloorplanUnderlay.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutUndoRedoSystem.h"
 #include "Misc/Paths.h"
@@ -32,15 +33,115 @@ bool USiteImportSubsystem::LoadFloorplan(const FString& Path, FString& OutError)
 	if (!SiteImport::LoadGrayImage(Path, Image, OutError)) {
 		return false;
 	}
-	SetFloorplan(MoveTemp(Image), FPaths::GetCleanFilename(Path));
+	SetFloorplan(MoveTemp(Image), FPaths::GetCleanFilename(Path), FPaths::ConvertRelativePathToFull(Path));
 	UE_LOG(LogSiteImport, Log, TEXT("Floorplan %s: %d x %d px, automatic threshold %d"), *Path, Floorplan.Width, Floorplan.Height, AutomaticThreshold);
 	return true;
 }
 
-void USiteImportSubsystem::SetFloorplan(FGrayImage&& Image, const FString& DisplayName) {
+void USiteImportSubsystem::SetFloorplan(FGrayImage&& Image, const FString& DisplayName, const FString& InSourceFile) {
 	Floorplan = MoveTemp(Image);
 	FloorplanName = DisplayName;
+	SourceFile = InSourceFile;
 	AutomaticThreshold = SiteImport::FindThreshold(Floorplan);
+	RebuildUnderlay();
+}
+
+void USiteImportSubsystem::ClearFloorplan() {
+	Floorplan = FGrayImage();
+	FloorplanName.Reset();
+	SourceFile.Reset();
+	AutomaticThreshold = 0;
+	RebuildUnderlay();
+}
+
+void USiteImportSubsystem::KeepUnreadablePicture(const FString& Path) {
+	ClearFloorplan();
+	FloorplanName = FPaths::GetCleanFilename(Path);
+	SourceFile = Path;
+}
+
+void USiteImportSubsystem::SetSettings(const FFloorplanSettings& NewSettings) {
+	Settings = NewSettings;
+	Settings.Sanitize();
+	UpdateUnderlay();
+}
+
+double USiteImportSubsystem::DetectWallAngle() const {
+	const uint8 Threshold = Settings.Threshold < 0 ? AutomaticThreshold : uint8(FMath::Clamp(Settings.Threshold, 0, 255));
+	return SiteImport::FindWallAngle(Floorplan, Threshold, Settings.bInvert);
+}
+
+void USiteImportSubsystem::SetShowPicture(bool bShow) {
+	bShowPicture = bShow;
+	UpdateUnderlay();
+}
+
+void USiteImportSubsystem::SetPictureOpacity(float Opacity) {
+	PictureOpacity = FMath::Clamp(Opacity, 0.f, 1.f);
+	UpdateUnderlay();
+}
+
+void USiteImportSubsystem::RebuildUnderlay() {
+	UWorld* World = GetWorld();
+	if (!HasFloorplan() || !World) {
+		if (IsValid(Underlay)) {
+			Underlay->Destroy();
+		}
+		Underlay = nullptr;
+		return;
+	}
+	if (!IsValid(Underlay)) {
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.ObjectFlags |= RF_Transient;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Underlay = World->SpawnActor<AFloorplanUnderlay>(SpawnParams);
+		if (!Underlay) {
+			return;
+		}
+	}
+	Underlay->SetPicture(Floorplan);
+	UpdateUnderlay();
+}
+
+void USiteImportSubsystem::UpdateUnderlay() {
+	if (!IsValid(Underlay)) {
+		return;
+	}
+	Underlay->SetPlanSize(GetPlanSizeMetres());
+	if (Underlay->GetOpacity() != PictureOpacity) {
+		Underlay->SetOpacity(PictureOpacity);
+	}
+	if (Underlay->IsHidden() == bShowPicture) {
+		Underlay->SetActorHiddenInGame(!bShowPicture);
+	}
+}
+
+double USiteImportSubsystem::GetPixelsBetween(const FVector& From, const FVector& To) const {
+	return FVector::Dist2D(From, To) / 100.0 / SiteImport::ClampMetresPerPixel(Settings.MetresPerPixel);
+}
+
+bool USiteImportSubsystem::SetScaleFromMeasurement(double Pixels, double Metres) {
+	if (Pixels <= 0.0 || Metres <= 0.0) {
+		return false;
+	}
+	const double MetresPerPixel = Metres / Pixels;
+	if (MetresPerPixel < MinMetresPerPixel || MetresPerPixel > MaxMetresPerPixel) {
+		return false;
+	}
+	FFloorplanSettings Measured = Settings;
+	Measured.MetresPerPixel = MetresPerPixel;
+	SetSettings(Measured);
+	return true;
+}
+
+void USiteImportSubsystem::MarkGenerated(TConstArrayView<AActor*> Walls) {
+	if (ULayoutUndoRedoSystem* UndoRedo = GetUndoRedo()) {
+		for (AActor* Wall : Walls) {
+			if (Wall) {
+				GeneratedIds.Add(UndoRedo->GetObjectId(*Wall));
+			}
+		}
+	}
 }
 
 bool USiteImportSubsystem::Generate(FString& OutMessage) {
@@ -89,7 +190,7 @@ bool USiteImportSubsystem::Generate(FString& OutMessage) {
 	TArray<AActor*> Placed;
 	Placed.Reserve(Result.Walls.Num());
 	for (const FWallBox& Wall : Result.Walls) {
-		if (AActor* Actor = Layout->SpawnObject(WallType, Wall.BottomCentre * 100.0, 0.f, Wall.Size / DefaultSize)) {
+		if (AActor* Actor = Layout->SpawnObject(WallType, Wall.BottomCentre * 100.0, float(Wall.Yaw), Wall.Size / DefaultSize)) {
 			Placed.Add(Actor);
 		}
 	}

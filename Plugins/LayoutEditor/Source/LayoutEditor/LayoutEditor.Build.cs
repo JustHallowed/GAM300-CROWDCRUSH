@@ -17,6 +17,9 @@ public class LayoutEditor : ModuleRules
 		// the runtime heatmap, shows audio debug (CrowdAudio) and hosts the station map hooks (StationMap)
 		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap" });
 
+		// The floorplan picture on the floor (ProceduralMeshComponent: AFloorplanUnderlay's quad)
+		PrivateDependencyModuleNames.Add("ProceduralMeshComponent");
+
 		// Layout and project files (Json, JsonUtilities), the Mass config scan (AssetRegistry), the runtime navmesh
 		// (NavigationSystem). Runtime model import (UModelImportSubsystem): glTFRuntime loads the models, Slate for the
 		// drag-and-drop target on the game viewport and the file dialogs' parent window, HTTP only for URL-decoding file

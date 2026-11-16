@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "OccupancyGrid.h"
+#include "FloorplanImage.generated.h"
 
 /** A greyscale picture, row by row from the top-left; 0 is black, 255 white. */
 struct SITEIMPORT_API FGrayImage {
@@ -13,31 +14,59 @@ struct SITEIMPORT_API FGrayImage {
 	uint8 Get(int32 X, int32 Y) const { return Pixels[Y * Width + X]; }
 };
 
-/** How a floorplan image is turned into walls. Lengths are in metres. */
+/**
+ * How a floorplan image is turned into walls. Lengths are in metres. Reflected so a layout file can store it as it is
+ * (FLayoutSaveFloorplan); BuildWallsFromImage uses a Sanitize()d copy, so values read from a file or typed in the UI are safe.
+ */
+USTRUCT()
 struct SITEIMPORT_API FFloorplanSettings {
+	GENERATED_BODY()
+
 	/** Size of one image pixel in the real station. The plan's scale: e.g. a 138 m platform drawn 2760 px long is 0.05 */
+	UPROPERTY()
 	double MetresPerPixel = 0.05;
 
 	/** Pixels this dark or darker are walls (0-255). Negative: chosen from the image (Otsu's method) */
+	UPROPERTY()
 	int32 Threshold = -1;
 
 	/** Walls are drawn light on a dark background */
+	UPROPERTY()
 	bool bInvert = false;
 
 	/** Dark marks smaller than this on both sides are dropped: text, door numbers, symbols, specks */
+	UPROPERTY()
 	double MinMarkSize = 0.5;
 
 	/**
 	 * Gaps in walls up to this wide are filled (e.g. walls drawn as two lines). Keep it below the narrowest doorway.
 	 * Rounded down to a whole number of grid cells, two at a time: FFloorplanResult::GapWidthFilled is what was used
 	 */
+	UPROPERTY()
 	double MaxGapWidth = 0.2;
 
 	/** Grid the walls are built on: cells are at least this big, and a whole number of pixels. Coarser: fewer, blockier walls */
+	UPROPERTY()
 	double CellSize = 0.1;
 
+	/**
+	 * Direction the walls run in, in degrees (a yaw: X towards Y), within ±45. The walls are built on a grid turned by this
+	 * much, so a plan drawn at an angle gives straight walls instead of staircases. FindWallAngle measures it
+	 */
+	UPROPERTY()
+	double WallAngle = 0.0;
+
 	/** Height of the walls made */
+	UPROPERTY()
 	double WallHeight = 3.0;
+
+	/**
+	 * Clamps every field into a range the conversion can't overflow on or misread: scale 0.1 mm - 100 m per pixel, threshold
+	 * -1 (automatic) - 255, lengths 0 - 100 m (walls at least 5 cm tall), angle ±45 degrees.
+	 */
+	void Sanitize();
+
+	bool operator==(const FFloorplanSettings& Other) const = default;
 };
 
 /** One wall to place: a box standing on the ground. All in metres, world axes (X, Y; Z up). */
@@ -45,8 +74,11 @@ struct SITEIMPORT_API FWallBox {
 	/** Middle of the bottom face */
 	FVector BottomCentre = FVector::ZeroVector;
 
-	/** Length along X, width along Y, height */
+	/** Length along its own X, width along its own Y, height */
 	FVector Size = FVector::ZeroVector;
+
+	/** Turn about Z, in degrees (FFloorplanSettings::WallAngle): its own X is the world X turned by this */
+	double Yaw = 0.0;
 };
 
 /** What BuildWallsFromImage made, and figures for the UI. */
@@ -72,9 +104,9 @@ struct SITEIMPORT_API FFloorplanResult {
 
 namespace SiteImport {
 	/** Largest image accepted, in pixels: 100 megapixels (about 10000 x 10000). */
-	constexpr int64 MaxImagePixels = 100'000'000;
+	constexpr int64 MaxImagePixels = 100000000;	// no digit separators: UnrealHeaderTool can't read them
 
-	/** MetresPerPixel as BuildWallsFromImage uses it: clamped to 0.1 mm .. 100 m. */
+	/** MetresPerPixel as BuildWallsFromImage uses it (FFloorplanSettings::Sanitize): clamped to 0.1 mm .. 100 m. */
 	SITEIMPORT_API double ClampMetresPerPixel(double MetresPerPixel);
 
 	/** Size of the whole picture in the station at that scale, in metres: X along the world X axis (image height), Y along Y (width). */
@@ -110,8 +142,27 @@ namespace SiteImport {
 	/**
 	 * Turns a floorplan picture into walls: threshold, drop small marks, coarsen to the cell size, close small gaps, then
 	 * cover the walls with boxes. The plan is centred on the world origin with the top of the image towards +X and its
-	 * right towards +Y, which is the picture as seen from above (not mirrored). Stops once there are more than MaxWalls
+	 * right towards +Y, which is the picture as seen from above (not mirrored). With a WallAngle the grid is turned by it
+	 * (the walls are grown by half a cell first, then a turned cell is solid when more than half of it is wall: straight
+	 * edges on a picture drawn at an angle, thin lines kept, walls about a cell thicker)
+	 * about the plan's centre and the walls come back turned (FWallBox::Yaw). Stops once there are more than MaxWalls
 	 * (see FFloorplanResult::bTooManyWalls), so a noisy picture doesn't build millions first.
 	 */
 	SITEIMPORT_API FFloorplanResult BuildWallsFromImage(const FGrayImage& Image, const FFloorplanSettings& Settings, int32 MaxWalls = MAX_int32 - 1);
+
+	/**
+	 * The direction most walls run in, as a yaw in degrees within [-45, 45): the angle at which the walls (pixels that
+	 * ThresholdImage makes solid) line up best with a turned grid. Walls at right angles to each other count the same.
+	 * 0 when nothing is clearly better, e.g. on a blank picture. Fills FFloorplanSettings::WallAngle
+	 */
+	SITEIMPORT_API double FindWallAngle(const FGrayImage& Image, uint8 Threshold, bool bInvert);
+
+	/**
+	 * A copy no bigger than MaxSize on its longer side, each pixel the average of the block it replaces (the picture as
+	 * shown under the walls: a texture that size is enough to see by and stays in GPU limits). Smaller images are copied
+	 */
+	SITEIMPORT_API FGrayImage ShrinkImage(const FGrayImage& Image, int32 MaxSize);
+
+	/** Writes the picture as a greyscale PNG at Path (its folder is created). The floorplan saved with a layout, when there's no file to copy */
+	SITEIMPORT_API bool SaveGrayImageAsPng(const FGrayImage& Image, const FString& Path, FString& OutError);
 }

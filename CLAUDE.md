@@ -49,7 +49,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 96 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 100 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
@@ -109,9 +109,10 @@ Details: [Docs/StationMap.md](Docs/StationMap.md).
 ## Floorplan import (site import)
 
 Details and the phase plan (image → DXF → phone scans → point clouds): [Docs/SiteImport.md](Docs/SiteImport.md).
-- File → **Import floorplan...**: a PNG/JPG/BMP floorplan becomes ordinary **Wall** objects (centred on the origin, top of the picture towards +X), so they're edited, undone, saved as a station like hand-placed ones. Settings: metres per pixel (typed), threshold (automatic: Otsu), invert, ignore marks, close gaps, grid cell, wall height.
+- File → **Import floorplan...**: a PNG/JPG/BMP floorplan becomes ordinary **Wall** objects (centred on the origin, top of the picture towards +X), so they're edited, undone, saved as a station like hand-placed ones. The picture lies on the floor under them (`AFloorplanUnderlay`; opacity, show/hide). Scale: typed, or **Measure on the picture** (click two ends, type the length). Wall angle (detected when the picture is opened; or typed, or *Detect*) gives straight walls from a plan drawn at an angle (the turned test plan: 961 staircase walls at 0°, 55 at its angle). Settings: threshold (automatic: Otsu), invert, ignore marks, close gaps, grid cell, wall height.
 - Conversion in the **SiteImport** plugin (`OccupancyGrid.h`, `FloorplanImage.h`; no UI); placing in `USiteImportSubsystem` (LayoutEditor), panel in `ImGuiSiteImport.cpp`. Generate (also a replace) and Clear are one undo step each; generated walls are tracked by undo id, so ones brought back by Ctrl+Z are replaced too, hand-placed walls never. Refused before anything changes: over 10000 walls, a plan over 2 km.
-- Only Phase 1 so far: the picture itself isn't shown or saved, PDF must be exported to PNG, DWG converted to DXF (Phase 3). Not yet tried on a real station plan or in the `.exe`.
+- Saved with the layout: the picture in `<name>_Reference/` next to the `.json` (like `_Models`), the settings in `Floorplan`, generated walls flagged `bFromFloorplan`, so a reopened station shows its picture and generating again replaces its walls.
+- Phases 1–2 done: PDF must be exported to PNG, DWG/DXF come in Phase 3. Not yet tried on a real station plan or in the `.exe` (the underlay uses the engine material `/Engine/EngineMaterials/Widget3DPassThrough_Translucent`, loaded by `ConstructorHelpers`: check it's cooked).
 
 ## Level geometry and navmesh
 
@@ -139,7 +140,7 @@ Open items for the `.exe`:
 1. Hands-on test of a packaged build: menu → projects, placing walls, agents routing, save/load, model import (glTFRuntime plugin loads), audio, Exit.
 2. Check the Mytaverse gizmo pack's licence allows shipping.
 3. `BP_CCPawn` and `UImGuiSystem` both handle left-click — check gizmo drags don't also change the selection.
-4. Assets loaded only by string path at runtime (`M_DensityHeatmap` fallback, `M_SelectionOutline`) aren't guaranteed to be cooked — keep hard references or add the folder to `DirectoriesToAlwaysCook`.
+4. Assets loaded only by string path at runtime (`M_DensityHeatmap` fallback, `M_SelectionOutline`) aren't guaranteed to be cooked — keep hard references or add the folder to `DirectoriesToAlwaysCook`. The floorplan underlay's `/Engine/EngineMaterials/Widget3DPassThrough_Translucent` (a `ConstructorHelpers` reference, like the layout editor's engine shapes) needs the same check.
 5. SQLite's file layer can't open the map database read-only, so an install the user can't write to copies it (about 210 MB) to `Saved/OsmData` on first start. In Shipping that is under `%LOCALAPPDATA%`; a Development `.exe` in a read-only folder (e.g. Program Files) has `Saved` next to it, so the copy, and the map, may fail there. To check.
 
 ## Known problems
@@ -164,4 +165,4 @@ Open items for the `.exe`:
 | Layout editor | Place/move/scale/save objects, level objects editable, model import, start menu with projects |
 | Standalone `.exe` | Last packaged before the merges; needs a new build and hands-on test |
 | Station map (OSM) | Menu tab → street map of all of Singapore (no World Partition, loaded in tiles from eight region files, zoom to 15 km) with its 238 stations → click a station with a layout (Punggol → `MRTStation`), and back. OSM credit shown. Clicking into a station from the map and the `.exe` untested |
-| Floorplan import | Phase 1 of 6: floorplan picture → Wall objects (File → Import floorplan). Next: picture underlay + measured scale, DXF, LiDAR scans |
+| Floorplan import | Phases 1–2 of 6: floorplan picture → Wall objects (File → Import floorplan), picture on the floor, measured scale, wall angle, saved with the layout. Next: DXF, LiDAR scans |

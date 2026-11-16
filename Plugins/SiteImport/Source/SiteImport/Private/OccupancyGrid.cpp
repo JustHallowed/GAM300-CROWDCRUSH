@@ -145,6 +145,57 @@ namespace SiteImport {
 		return Removed;
 	}
 
+	int32 TrimEdgeLayers(FOccupancyGrid& Grid) {
+		if (Grid.IsEmpty()) {
+			return 0;
+		}
+		int32 Cleared = 0;
+		TArray<int32> ToClear;
+		// Rows, then columns. Each pass decides on the grid as it was before it, then clears
+		for (const bool bRows : { true, false }) {
+			const int32 NumLines = bRows ? Grid.GetHeight() : Grid.GetWidth();
+			const int32 Length = bRows ? Grid.GetWidth() : Grid.GetHeight();
+			auto IsSolidAt = [&Grid, bRows](int32 Line, int32 Along) {
+				return bRows ? Grid.IsSolid(Along, Line) : Grid.IsSolid(Line, Along);	// False outside the grid
+			};
+			ToClear.Reset();
+			for (int32 Line = 0; Line < NumLines; ++Line) {
+				for (int32 Start = 0; Start < Length; ++Start) {
+					if (!IsSolidAt(Line, Start) || IsSolidAt(Line, Start - 1)) {
+						continue;	// Not the start of a run
+					}
+					int32 End = Start;
+					while (IsSolidAt(Line, End + 1)) ++End;
+					for (const int32 Side : { -1, 1 }) {
+						// Every cell beside the run on this side solid, nothing on the other side
+						bool bLiesOnWall = true;
+						for (int32 Along = Start; Along <= End && bLiesOnWall; ++Along) {
+							bLiesOnWall = IsSolidAt(Line + Side, Along) && !IsSolidAt(Line - Side, Along);
+						}
+						// ...and that wall reaches past at least one of its ends: it's a partial layer, not the wall's own edge
+						if (bLiesOnWall && (IsSolidAt(Line + Side, Start - 1) || IsSolidAt(Line + Side, End + 1))) {
+							for (int32 Along = Start; Along <= End; ++Along) {
+								ToClear.Add(bRows ? Grid.Index(Along, Line) : Grid.Index(Line, Along));
+							}
+							break;
+						}
+					}
+				}
+			}
+			for (const int32 Cell : ToClear) {
+				Grid.GetCells()[Cell] = 0;
+			}
+			Cleared += ToClear.Num();
+		}
+		return Cleared;
+	}
+
+	void Grow(FOccupancyGrid& Grid, int32 Radius) {
+		if (Radius > 0 && !Grid.IsEmpty()) {
+			SquarePass(Grid, Radius, false);
+		}
+	}
+
 	void CloseGaps(FOccupancyGrid& Grid, int32 Radius) {
 		if (Radius <= 0 || Grid.IsEmpty()) {
 			return;

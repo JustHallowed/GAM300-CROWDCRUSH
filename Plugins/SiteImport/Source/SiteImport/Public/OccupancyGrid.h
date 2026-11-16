@@ -69,6 +69,18 @@ namespace SiteImport {
 	 */
 	SITEIMPORT_API void CloseGaps(FOccupancyGrid& Grid, int32 Radius);
 
+	/** Grows the solid cells by a square of Radius cells (a dilation): walls get 2 * Radius cells thicker. Radius <= 0 does nothing. */
+	SITEIMPORT_API void Grow(FOccupancyGrid& Grid, int32 Radius);
+
+	/**
+	 * Clears partial one-cell layers on wall edges: a run of solid cells along a row (or column) that lies on a wall, every
+	 * cell beside it on one side solid and nothing on the other, where that wall reaches past at least one end of the run.
+	 * A wall seen on a turned grid has an edge that falls part-way into a row of cells, so that row is solid in some places
+	 * and not others, and every piece would split the wall when it's covered with boxes. Wall ends, T-junctions and thin
+	 * lines keep their cells (a thin line keeps its solid core). Returns the cells cleared.
+	 */
+	SITEIMPORT_API int32 TrimEdgeLayers(FOccupancyGrid& Grid);
+
 	/**
 	 * A coarser grid: each Factor x Factor block of cells becomes one cell, solid if any cell in it is, so thin walls
 	 * aren't lost. The last row/column of blocks may be partial. Factor <= 1 returns a copy.
