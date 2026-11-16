@@ -19,10 +19,10 @@ public class CrowdSim : ModuleRules
 			"ZoneGraph",
 		});
 
-		// Only the .cpp files: movement and representation fragments, actor and signal subsystems, Detour (the navmesh query
+		// Only the .cpp files: movement, LOD and representation fragments, actor and signal subsystems, Detour (the navmesh query
 		// filter that keeps routes out of zones closed to them)
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MassMovement", "MassRepresentation", "MassActors", "MassSignals", "Navmesh"
+			"MassMovement", "MassRepresentation", "MassActors", "MassSignals", "MassLOD", "Navmesh"
 		});
 	}
 }

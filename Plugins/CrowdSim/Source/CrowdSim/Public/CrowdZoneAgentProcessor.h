@@ -13,10 +13,13 @@
  *   (which caps steering) doesn't cap it, and an agent standing on the belt still moves.
  * - Alternating zones: the agents going through each are counted and those that came out of it end their claims there
  *   (CountAgents), so a zone only switches once it's really empty, not just once nobody's route claims it any more.
+ * - Zones with a Max inside (a gantry: 1): everyone in each is counted (CountAgents), and an agent near the mouth of a full
+ *   one that its route goes into (or near its queue) queues: instead of the engine's move it walks to its place in the
+ *   single-file queue at its own walking speed and stands there until it's let in (AskToWalkOn, FCrowdZoneGate).
  *
  * Runs after the engine's movement and before UCrowdCollisionProcessor and UCrowdGroundProcessor, so agents carried into
  * each other are still pushed apart and kept on the navmesh (its height on an escalator's slope). Does nothing in a level
- * without belts or alternating zones.
+ * without belts, alternating zones or zones with a Max inside.
  */
 UCLASS()
 class CROWDSIM_API UCrowdZoneAgentProcessor : public UMassProcessor {

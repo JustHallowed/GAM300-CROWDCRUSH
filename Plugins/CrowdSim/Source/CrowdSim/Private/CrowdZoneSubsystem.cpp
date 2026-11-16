@@ -137,17 +137,25 @@ void UCrowdZoneSubsystem::ApplyChanges() {
 			continue;
 		}
 		Build(*Zone);
+		// Its Max inside turned off: nobody waits for it any more. Kept otherwise, so its queue stands still while its lanes
+		// are rebuilt (an alternating gantry turning)
+		if (Zone->BuiltSettings.MaxAgentsInside <= 0) {
+			FScopeLock Lock(&FlowLock);
+			Zone->Gate.Reset();
+		}
 		const FZoneGraphStorage* Storage{ GetStorage(ZoneId) };
 		UE_LOG(LogCrowdZones, Log, TEXT("Zone %d built: %d lanes (%s, direction %d), %.0f cm wide, %d line points, belt %.0f cm/s"), ZoneId,
 			Storage ? Storage->Lanes.Num() : 0, *UEnum::GetValueAsString(Zone->BuiltSettings.Flow), Zone->BuiltDirection, Zone->BuiltWidth,
 			Zone->BuiltCentreLine.Num(), Zone->BuiltSettings.BeltCmPerSecond);
 	}
 	ChangedZones.Reset();
-	NumBeltZones = NumCountedZones = 0;
+	NumBeltZones = NumCountedZones = NumGatedZones = 0;
 	for (const TPair<int32, FCrowdZone>& Zone : Zones) {
 		if (Zone.Value.bRemoved) continue;
+		const bool bGated{ Zone.Value.BuiltSettings.MaxAgentsInside > 0 };
 		if (Zone.Value.BuiltSettings.BeltCmPerSecond > 0.f) ++NumBeltZones;
-		if (CrowdZoneFlow::CountsAgentsInside(Zone.Value.BuiltSettings.Flow)) ++NumCountedZones;
+		if (bGated) ++NumGatedZones;
+		if (bGated || CrowdZoneFlow::CountsAgentsInside(Zone.Value.BuiltSettings.Flow)) ++NumCountedZones;
 	}
 
 	// Their StateTrees only tick when signalled
@@ -164,20 +172,20 @@ void UCrowdZoneSubsystem::ApplyChanges() {
 void UCrowdZoneSubsystem::ReportStuck(FMassEntityHandle Agent, const FVector& Location) {
 	// The zones it was going through and is at (in, or in front of an end), and one it stands in: not every zone nearby
 	// (the down escalator next to the up one it was queuing for)
-	const TArray<FCrowdLaneKey> OnLanes{ LaneClaims.LanesOf(Agent) };
+	TOptional<TArray<FCrowdLaneKey>> OnLanes;
 	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
 	TArray<int32> StuckZones;
 	TArray<FCrowdLaneKey> StuckLanes;
 	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
 		const FCrowdZone& Zone{ Pair.Value };
 		if (Zone.bRemoved) continue;
-		const bool bRouted{ OnLanes.ContainsByPredicate([&Pair](const FCrowdLaneKey& Lane) { return Lane.ZoneId == Pair.Key; }) };
+		const bool bRouted{ FindOwnLane(OnLanes, Agent, Pair.Key) != nullptr };
 		const bool bAtIt{ bRouted
 			? CrowdLaneRouting::IsAtZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location, Tuning.Stuck.StuckNearZone, Tuning.Layout.FloorTolerance)
 			: CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location, Tuning.Layout.FloorTolerance) };
 		if (!bAtIt) continue;
 		StuckZones.Add(Pair.Key);
-		for (const FCrowdLaneKey& Lane : OnLanes) if (Lane.ZoneId == Pair.Key) StuckLanes.Add(Lane);
+		for (const FCrowdLaneKey& Lane : *OnLanes) if (Lane.ZoneId == Pair.Key) StuckLanes.Add(Lane);
 	}
 	if (StuckZones.IsEmpty()) return;
 	UE_LOG(LogCrowdZones, Verbose, TEXT("Agent %s stuck at %d zone(s): avoids them for %.0f s"), *Agent.DebugGetDescription(), StuckZones.Num(),
@@ -193,6 +201,24 @@ TArray<int32> UCrowdZoneSubsystem::GetAvoidedZones(FMassEntityHandle Agent) cons
 
 void UCrowdZoneSubsystem::ClaimLanes(FMassEntityHandle Agent, TConstArrayView<FCrowdLaneClaim> Claims) {
 	LaneClaims.Claim(Agent, Claims, GetWorld()->GetTimeSeconds());
+	// A new route that no longer goes into a zone it waited at: out of that queue (held there, it would never get away)
+	TArray<int32, TInlineAllocator<4>> Through;
+	for (const FCrowdLaneClaim& Claim : Claims) Through.AddUnique(Claim.Lane.ZoneId);
+	LeaveGates(Agent, Through);
+}
+
+void UCrowdZoneSubsystem::ReleaseLanes(FMassEntityHandle Agent) {
+	LaneClaims.Release(Agent);
+	ReplanAgents.Remove(Agent);
+	LeaveGates(Agent, {});
+}
+
+void UCrowdZoneSubsystem::LeaveGates(FMassEntityHandle Agent, TConstArrayView<int32> Keep) {
+	if (NumGatedZones == 0) return;
+	FScopeLock Lock(&FlowLock);
+	for (TPair<int32, FCrowdZone>& Pair : Zones) {
+		if (Pair.Value.BuiltSettings.MaxAgentsInside > 0 && !Keep.Contains(Pair.Key)) Pair.Value.Gate.Leave(Agent);
+	}
 }
 
 int32 UCrowdZoneSubsystem::GetLaneLoad(int32 ZoneId, int32 LaneIndex, FMassEntityHandle Except) const {
@@ -323,10 +349,27 @@ ECrowdZoneAccess UCrowdZoneSubsystem::CheckAccess(int32 ZoneId, int32 Direction,
 
 void UCrowdZoneSubsystem::CountAgents(TConstArrayView<FCrowdZoneAgentSample> Agents) {
 	FScopeLock Lock(&FlowLock);
-	const double FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
+	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	const double FloorTolerance{ Tuning.Layout.FloorTolerance };
+	const double Now{ GetWorld()->GetTimeSeconds() };
 	for (TPair<int32, FCrowdZone>& Pair : Zones) {
 		FCrowdZone& Zone{ Pair.Value };
 		Zone.AgentsInside = 0;
+		// A Max inside counts everyone in it, standing or walking, whichever way (the box from above first: most agents are
+		// nowhere near)
+		if (!Zone.bRemoved && Zone.BuiltSettings.MaxAgentsInside > 0) {
+			FBox2D Around(ForceInit);
+			for (const FVector& Point : Zone.BuiltCentreLine) Around += FVector2D(Point);
+			Around = Around.ExpandBy(Zone.BuiltWidth * 0.5);
+			TArray<FMassEntityHandle> InZone;
+			for (const FCrowdZoneAgentSample& Agent : Agents) {
+				if (Around.IsInside(FVector2D(Agent.Location))
+					&& CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Agent.Location, FloorTolerance)) {
+					InZone.Add(Agent.Entity);
+				}
+			}
+			Zone.Gate.Update(InZone, Zone.BuiltSettings.MaxAgentsInside, Now, Tuning.Gates);
+		}
 		if (Zone.bRemoved || !CrowdZoneFlow::CountsAgentsInside(Zone.BuiltSettings.Flow)) {
 			Zone.SeenInside.Reset();
 			continue;
@@ -354,6 +397,157 @@ void UCrowdZoneSubsystem::CountAgents(TConstArrayView<FCrowdZoneAgentSample> Age
 	}
 }
 
+const FCrowdLaneKey* UCrowdZoneSubsystem::FindOwnLane(TOptional<TArray<FCrowdLaneKey>>& Lanes, FMassEntityHandle Agent, int32 ZoneId) const {
+	if (!Lanes) Lanes = LaneClaims.LanesOf(Agent);
+	return Lanes->FindByPredicate([ZoneId](const FCrowdLaneKey& Lane) { return Lane.ZoneId == ZoneId; });
+}
+
+int32 UCrowdZoneSubsystem::FindGateAhead(FMassEntityHandle Agent, const FVector& Location, double MaxBefore, double MaxBeside, double MaxDepth,
+	int32& OutDirection, FCrowdMouthOffset& OutOffset) const {
+	const double FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
+	const auto IsGated = [](const FCrowdZone& Zone) {
+		return !Zone.bRemoved && Zone.BuiltSettings.MaxAgentsInside > 0 && Zone.BuiltCentreLine.Num() >= 2;
+	};
+	// Let into one and in it: it takes its place there, and held at the next one's mouth, two such zones end to end could
+	// wait on each other. Only if it was let in: one the crowd pushed into the gantry beside its own isn't let off its queue
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		if (IsGated(Pair.Value) && Pair.Value.Gate.IsAdmitted(Agent)
+			&& CrowdLaneRouting::IsInZone(Pair.Value.BuiltCentreLine, Pair.Value.BuiltWidth, Location, FloorTolerance)) {
+			return INDEX_NONE;
+		}
+	}
+	TOptional<TArray<FCrowdLaneKey>> AgentLanes;	// Looked up once it's near a gated zone
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (!IsGated(Zone)) continue;
+		const TArray<FVector>& Line{ Zone.BuiltCentreLine };
+		// Before the mouth: from as far as its queue reaches
+		const double Before{ MaxBefore + Zone.Gate.GetQueueDepth() };
+		const double Near{ Zone.BuiltWidth * 0.5 + Before + MaxBeside + MaxDepth };
+		if (FVector::Dist2D(Location, Line[0]) > Near && FVector::Dist2D(Location, Line.Last()) > Near) continue;
+		// The way it goes in: its route's lane here, or the way it queued (its claims are dropped while the lanes are
+		// rebuilt). An agent with neither isn't going in
+		const FZoneGraphStorage* Storage{ GetStorage(Pair.Key) };
+		const FCrowdLaneKey* Own{ Storage ? FindOwnLane(AgentLanes, Agent, Pair.Key) : nullptr };
+		int32 Direction{ Own ? CrowdLaneRouting::LaneWayAlong(*Storage, Own->LaneIndex, Line) : 0 };
+		if (Direction == 0) Direction = Zone.Gate.GetQueuedDirection(Agent).Get(0);
+		// In front of that mouth (or just inside it), not beside the zone part way along nor past its other end
+		FCrowdMouthOffset Offset;
+		if (Direction == 0 || !CrowdLaneRouting::OffsetFromMouth(Line, Direction, Location, FloorTolerance, Offset)) continue;
+		if (Offset.Along < -Before || Offset.Along > MaxDepth || Offset.Beside > Zone.BuiltWidth * 0.5 + MaxBeside) continue;
+		OutDirection = Direction;
+		OutOffset = Offset;
+		return Pair.Key;
+	}
+	return INDEX_NONE;
+}
+
+bool UCrowdZoneSubsystem::AskToWalkOn(FMassEntityHandle Agent, const FVector& Location, float PersonalSpace, float Speed, FVector& OutPlace,
+	FVector& OutInward) {
+	if (NumGatedZones == 0) return true;
+	FScopeLock Lock(&FlowLock);
+	const FCrowdGateTuning& Tuning{ UCrowdLaneSettings::Get().Gates };
+	int32 Direction{};
+	FCrowdMouthOffset Offset;
+	// Asks from AskDistance behind the back of the queue (or before the mouth), as far to either side of the zone's line, and
+	// from up to HoldDistance inside (pushed in)
+	const int32 ZoneId{ FindGateAhead(Agent, Location, Tuning.AskDistance, Tuning.AskDistance, Tuning.HoldDistance, Direction, Offset) };
+	FCrowdZone* Zone{ ZoneId != INDEX_NONE ? Zones.Find(ZoneId) : nullptr };
+	double PlaceAlong{};
+	if (!Zone || Zone->Gate.AskToEnter(Agent, Zone->BuiltSettings.MaxAgentsInside, GetWorld()->GetTimeSeconds(),
+		FCrowdGateAsk{ Offset.Along, Direction, PersonalSpace, Speed }, Tuning, PlaceAlong)) {
+		return true;
+	}
+	// Its place in the queue: on the zone's line, before the mouth it goes in by; in a zone with lanes both ways, in the
+	// middle of its keep-left half, out of the way of those coming out
+	const FVector Left{ Offset.Inward.Y, -Offset.Inward.X, 0. };
+	const double Aside{ CrowdZoneFlow::HasLanesBothWays(Zone->BuiltSettings.Flow) ? Zone->BuiltWidth * 0.25 : 0. };
+	OutPlace = Offset.Mouth + Offset.Inward * PlaceAlong + Left * Aside;
+	OutPlace.Z = Location.Z;
+	OutInward = Offset.Inward;
+	return false;
+}
+
+bool UCrowdZoneSubsystem::IsQueuedAtGate(FMassEntityHandle Agent, const FVector& Location, float Patience) const {
+	if (NumGatedZones == 0) return false;
+	FScopeLock Lock(&FlowLock);
+	const FCrowdGateTuning& Tuning{ UCrowdLaneSettings::Get().Gates };
+	int32 Direction{};
+	FCrowdMouthOffset Offset;
+	const int32 ZoneId{ FindGateAhead(Agent, Location, Tuning.QueueReach, Tuning.QueueReach, Tuning.HoldDistance, Direction, Offset) };
+	const FCrowdZone* Zone{ ZoneId != INDEX_NONE ? Zones.Find(ZoneId) : nullptr };
+	if (!Zone || Zone->Gate.IsAdmitted(Agent) || Zone->Gate.IsJammed(GetWorld()->GetTimeSeconds(), Tuning.GiveUpAfter(Patience))) return false;
+	return Zone->Gate.IsQueued(Agent) || Zone->Gate.IsFull(Zone->BuiltSettings.MaxAgentsInside);
+}
+
+bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed) {
+	if (NumGatedZones < 2) return false;
+	FScopeLock Lock(&FlowLock);
+	const UCrowdLaneSettings& Settings{ UCrowdLaneSettings::Get() };
+	const FCrowdGateTuning& Tuning{ Settings.Gates };
+	const double Now{ GetWorld()->GetTimeSeconds() };
+	int32 Direction{};
+	FCrowdMouthOffset Offset;
+	const int32 HereId{ FindGateAhead(Agent, Location, Tuning.QueueReach, Tuning.QueueReach, Tuning.HoldDistance, Direction, Offset) };
+	const FCrowdZone* Here{ HereId != INDEX_NONE ? Zones.Find(HereId) : nullptr };
+	if (!Here || Here->Gate.IsAdmitted(Agent)) return false;
+	const int32 MaxHere{ Here->BuiltSettings.MaxAgentsInside };
+	if (!Here->Gate.IsQueued(Agent) && !Here->Gate.IsFull(MaxHere)) return false;
+	// It already chose to leave this one (or got stuck at it), and its route came back through it all the same (the way round
+	// too long): it waits here, keeping its place
+	const TArray<int32> Avoided{ GetAvoidedZones(Agent) };
+	if (Avoided.Contains(HereId)) return false;
+
+	// At least the slowest pace a lane claim assumes (an agent whose speed isn't set yet)
+	const double Pace{ FMath::Max(double(Speed), double(Settings.LaneChoice.MinClaimSpeed)) };
+	// How long it takes to get through a zone from Mouth: the walk there, and the wait for the Ahead before it (a turn not
+	// measured yet taking as long as its own walk through the zone)
+	const auto TimeThrough = [&](const FCrowdZone& Zone, const FVector& Mouth, int32 Ahead) {
+		const double WalkThrough{ CrowdLaneRouting::Length(Zone.BuiltCentreLine) / Pace };
+		return Zone.Gate.EstimateWait(Ahead, Zone.BuiltSettings.MaxAgentsInside, WalkThrough) + FVector::Dist2D(Location, Mouth) / Pace;
+	};
+	const double StayCost{ TimeThrough(*Here, Offset.Mouth, Here->Gate.CountAhead(Agent)) };
+
+	// The other gantries of the bank (beside this one's mouth, no further than the zone's width ahead or behind), open its way
+	// (zones it already avoids aren't asked)
+	const double MinAlignment{ FMath::Cos(FMath::DegreesToRadians(double(Tuning.SwitchMaxAngle))) };
+	TArray<TPair<int32, double>, TInlineAllocator<8>> Others;
+	int32 BestId{ INDEX_NONE };
+	double BestCost{ StayCost };
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Pair.Key == HereId || Zone.bRemoved || Zone.BuiltSettings.MaxAgentsInside <= 0 || Avoided.Contains(Pair.Key)) continue;
+		int32 Way{};
+		FVector Mouth;
+		if (!CrowdLaneRouting::FindBankMouth(Zone.BuiltCentreLine, Offset.Inward, Offset.Mouth, Location, MinAlignment, Tuning.SwitchReach,
+			Here->BuiltWidth, Settings.Layout.FloorTolerance, Way, Mouth)) {
+			continue;
+		}
+		if (CheckAccess(Pair.Key, Way, Agent, false, Now, /*bRecord*/ false) != ECrowdZoneAccess::Allowed) continue;
+		// Before it there: its queue, and those on their way to it (their routes' claims on it, beyond the agents in it), so
+		// the queue's agents don't all go to the one gantry that looked empty
+		const int32 Heading{ LaneClaims.ZoneLoad(Pair.Key, Now, Agent) - Zone.Gate.GetLoad() };
+		const double Cost{ TimeThrough(Zone, Mouth, FMath::Max(Zone.Gate.CountAhead(Agent), Heading)) };
+		Others.Emplace(Pair.Key, Cost);
+		if (Cost < BestCost) {
+			BestCost = Cost;
+			BestId = Pair.Key;
+		}
+	}
+	if (BestId == INDEX_NONE || StayCost - BestCost < Tuning.SwitchSaving(Patience)) return false;
+
+	// Its next routes go round this one and the others no quicker than that one, so they take it through that one. It
+	// leaves this queue only once its new route doesn't come through here (ClaimLanes)
+	TArray<int32, TInlineAllocator<8>> Avoid{ HereId };
+	for (const TPair<int32, double>& Other : Others) {
+		if (Other.Key != BestId && Other.Value >= BestCost) Avoid.Add(Other.Key);
+	}
+	UE_LOG(LogCrowdZones, Verbose, TEXT("Agent %s chooses zone %d (%.0f s) over zone %d's queue (%.0f s)"), *Agent.DebugGetDescription(), BestId,
+		BestCost, HereId, StayCost);
+	StuckMemory.Avoid(Agent, Avoid, Now, Now + Settings.Stuck.StuckMemorySeconds);
+	return true;
+}
+
 void UCrowdZoneSubsystem::SwitchAlternatingZones() {
 	FScopeLock Lock(&FlowLock);
 	for (TPair<int32, FCrowdZone>& Zone : Zones) {
@@ -378,8 +572,7 @@ bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutV
 		// Its route's lane here: the way it's going through the zone (claims are dropped when the zone is rebuilt, so the
 		// index is this build's)
 		if (Storage && Agent.IsSet()) {
-			if (!AgentLanes) AgentLanes = LaneClaims.LanesOf(Agent);
-			const FCrowdLaneKey* Own{ AgentLanes->FindByPredicate([&Pair](const FCrowdLaneKey& Lane) { return Lane.ZoneId == Pair.Key; }) };
+			const FCrowdLaneKey* Own{ FindOwnLane(AgentLanes, Agent, Pair.Key) };
 			if (Own && CrowdLaneRouting::LaneDirectionAt(*Storage, Own->LaneIndex, Location, LaneDirection)) {
 				OutVelocity = LaneDirection * Zone.BuiltSettings.BeltCmPerSecond;
 				return true;

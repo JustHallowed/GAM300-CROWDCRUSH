@@ -5,9 +5,11 @@
 #include "CrowdLaneClaims.h"
 
 /**
- * Where agents got stuck in a lane zone (hybrid navigation, UCrowdZoneSubsystem::ReportStuck, from Walk To Destination's
- * stuck check): for a while, an agent's routes go round those zones where the way round isn't much longer, and take other
- * lanes than the ones it was on, so its retry doesn't plan it straight back into the same jam. How long it remembers is
+ * The lane zones each agent avoids for a while (hybrid navigation): where it got stuck (UCrowdZoneSubsystem::ReportStuck,
+ * from Walk To Destination's stuck check), and the gantries it left a queue at for a quicker one (ChooseOtherGate). Its
+ * routes go round those zones where the way round isn't much longer (FCrowdStuckTuning::MaxStuckDetour; further, through
+ * them after all), and take other lanes than the ones it got stuck on, so it doesn't plan straight back into the same jam
+ * or queue. How long it remembers is
  * passed in (FCrowdStuckTuning, from UCrowdLaneSettings' Stuck section). Needs no world: the time is passed in. Game
  * thread only (routes are planned there).
  */
@@ -23,6 +25,10 @@ public:
 	// Agent got stuck in these zones, on these lanes (replacing what it remembered), and remembers it until Until (world
 	// seconds); nothing if Zones is empty. Entries ended by Now are dropped
 	void Remember(FMassEntityHandle Agent, TArray<int32> Zones, TArray<FCrowdLaneKey> Lanes, double Now, double Until);
+
+	// Agent avoids these zones too, until Until at the least (what it remembered, lanes and all, is kept); nothing if Zones is
+	// empty
+	void Avoid(FMassEntityHandle Agent, TConstArrayView<int32> Zones, double Now, double Until);
 
 	// What Agent remembers, null if nothing or it has ended by Now
 	const FEntry* Find(FMassEntityHandle Agent, double Now) const;

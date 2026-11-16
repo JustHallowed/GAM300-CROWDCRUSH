@@ -42,7 +42,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -85,7 +86,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -128,7 +130,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -171,7 +174,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -214,7 +218,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -257,7 +262,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -300,7 +306,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -343,7 +350,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -386,7 +394,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -429,7 +438,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -472,7 +482,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -515,7 +526,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Barrier",
@@ -558,7 +570,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Barrier",
@@ -601,7 +614,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -644,7 +658,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Floor",
@@ -687,7 +702,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Barrier",
@@ -730,7 +746,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -773,7 +790,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Box",
@@ -816,7 +834,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Spawner",
@@ -872,7 +891,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Waypoint",
@@ -915,7 +935,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Spawner",
@@ -971,7 +992,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Waypoint",
@@ -1014,7 +1036,8 @@
 			"laneCount": -1,
 			"flowMandatory": -1,
 			"beltSpeed": -1,
-			"maxHoldSeconds": -1
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1
 		},
 		{
 			"type": "Lane Zone",
@@ -1057,7 +1080,8 @@
 			"laneCount": 1,
 			"flowMandatory": 1,
 			"beltSpeed": 0,
-			"maxHoldSeconds": 10
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1
 		},
 		{
 			"type": "Lane Zone",
@@ -1100,7 +1124,8 @@
 			"laneCount": 1,
 			"flowMandatory": 1,
 			"beltSpeed": 0,
-			"maxHoldSeconds": 10
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1
 		},
 		{
 			"type": "Lane Zone",
@@ -1143,7 +1168,8 @@
 			"laneCount": 1,
 			"flowMandatory": 1,
 			"beltSpeed": 0,
-			"maxHoldSeconds": 10
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1
 		},
 		{
 			"type": "Lane Zone",
@@ -1186,7 +1212,8 @@
 			"laneCount": 1,
 			"flowMandatory": 1,
 			"beltSpeed": 0,
-			"maxHoldSeconds": 10
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1
 		},
 		{
 			"type": "Lane Zone",
@@ -1229,7 +1256,8 @@
 			"laneCount": 1,
 			"flowMandatory": 1,
 			"beltSpeed": 0,
-			"maxHoldSeconds": 10
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1
 		},
 		{
 			"type": "Lane Zone",
@@ -1272,7 +1300,8 @@
 			"laneCount": 1,
 			"flowMandatory": 1,
 			"beltSpeed": 0,
-			"maxHoldSeconds": 10
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1
 		},
 		{
 			"type": "Lane Zone",
@@ -1284,9 +1313,9 @@
 			},
 			"rotation":
 			{
-				"pitch": 16.219235167873617,
-				"yaw": 0.33036044542666432,
-				"roll": -0.45586846991324131
+				"pitch": 16.219235167873645,
+				"yaw": 0.33036044542666448,
+				"roll": -0.45586846991324143
 			},
 			"scale":
 			{
@@ -1314,8 +1343,9 @@
 			"laneFlow": "TwoWay",
 			"laneCount": 4,
 			"flowMandatory": 1,
-			"beltSpeed": 2,
-			"maxHoldSeconds": 10
+			"beltSpeed": 1,
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 0
 		},
 		{
 			"type": "Lane Zone",
@@ -1327,9 +1357,9 @@
 			},
 			"rotation":
 			{
-				"pitch": 24.859063446304312,
-				"yaw": 88.642424336830047,
-				"roll": -2.1369729676734472
+				"pitch": 24.859063446304368,
+				"yaw": 88.64242433683016,
+				"roll": -2.1369729676734437
 			},
 			"scale":
 			{
@@ -1357,8 +1387,9 @@
 			"laneFlow": "TwoWay",
 			"laneCount": 2,
 			"flowMandatory": 1,
-			"beltSpeed": 2,
-			"maxHoldSeconds": 10
+			"beltSpeed": 1,
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 0
 		}
 	],
 	"models": []

@@ -66,10 +66,8 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 	Data.PathDestination = Crowd.Destination;
 	Data.PathNavVersion = Context.GetExternalData(WaypointsHandle).GetNavVersion();
 
-	// The speed Set Walk Speed put on the move target (the movement default if nothing did)
 	FMassMoveTargetFragment& MoveTarget{ Context.GetExternalData(MoveTargetHandle) };
-	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
-	const float Speed{ MoveTarget.DesiredSpeed.Get() > 0.f ? MoveTarget.DesiredSpeed.Get() : Movement.DefaultDesiredSpeed };
+	const float Speed{ GetWalkSpeed(Context) };
 
 	// How it goes through lane zones, from its personality (Defiance: whether it goes against a zone's flow)
 	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, UCrowdLaneSettings::Get().Flow) };
@@ -121,6 +119,11 @@ EStateTreeRunStatus FWalkToDestinationTask::ArriveInCrowd(FStateTreeExecutionCon
 	return EStateTreeRunStatus::Succeeded;
 }
 
+float FWalkToDestinationTask::GetWalkSpeed(FStateTreeExecutionContext& Context) const {
+	const float Desired{ Context.GetExternalData(MoveTargetHandle).DesiredSpeed.Get() };
+	return Desired > 0.f ? Desired : Context.GetExternalData(MovementParamsHandle).DefaultDesiredSpeed;
+}
+
 EStateTreeRunStatus FWalkToDestinationTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
 	if (!Context.GetExternalData(CrowdHandle).TargetWaypoint.IsValid()) return EStateTreeRunStatus::Failed;
 	if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
@@ -157,16 +160,30 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	}
 
 	// Barely moving (agents in the way, or pinned against a wall). Close to the waypoint it's as far as the crowd lets it
-	// go: arrived. Further away and for a few checks in a row, fail: Retry waits, then it finds a new path
+	// go: arrived. Further away and for a few checks in a row, fail: Retry waits, then it finds a new path. Queuing for a
+	// full zone with a Max inside (a gantry taken) isn't stuck: it's waiting its turn
+	const FMassEntityHandle Agent{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
 	if (Context.GetWorld()->GetTimeSeconds() >= Data.NextProgressCheckTime) {
-		switch (DecideProgress(float(FVector::Dist2D(Location, Data.ProgressLocation)),
-			Crowd.bArrivedInCrowd || TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination), Data.StuckChecks)) {
-			case EWalkProgress::ArrivedInCrowd: return ArriveInCrowd(Context);
-			case EWalkProgress::Stuck:
-				// Its next routes avoid the jam it's in (a zone, its lane), so it doesn't plan straight back into it
-				if (Zones) Zones->ReportStuck(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity(), Location);
-				return EStateTreeRunStatus::Failed;
-			case EWalkProgress::KeepWalking: break;
+		if (Zones && Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience)) {
+			// Waiting its turn: its stuck count starts afresh once it walks on
+			Data.StuckChecks = 0;
+			// Another gantry it gets through sooner, by more than its patience lets it ignore: it goes there
+			if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context))) {
+				if (!RequestPath(Context)) return EStateTreeRunStatus::Failed;
+				StartProgressCheck(Context, /*bNewPath*/ true);
+				return EStateTreeRunStatus::Running;
+			}
+		}
+		else {
+			switch (DecideProgress(float(FVector::Dist2D(Location, Data.ProgressLocation)),
+				Crowd.bArrivedInCrowd || TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination), Data.StuckChecks)) {
+				case EWalkProgress::ArrivedInCrowd: return ArriveInCrowd(Context);
+				case EWalkProgress::Stuck:
+					// Its next routes avoid the jam it's in (a zone, its lane), so it doesn't plan straight back into it
+					if (Zones) Zones->ReportStuck(Agent, Location);
+					return EStateTreeRunStatus::Failed;
+				case EWalkProgress::KeepWalking: break;
+			}
 		}
 		StartProgressCheck(Context, /*bNewPath*/ false);
 	}

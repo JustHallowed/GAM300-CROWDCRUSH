@@ -249,6 +249,41 @@ namespace CrowdLaneRouting {
 		return true;
 	}
 
+	int32 LaneWayAlong(const FZoneGraphStorage& Storage, int32 LaneIndex, TConstArrayView<FVector> CentreLine) {
+		if (!Storage.Lanes.IsValidIndex(LaneIndex) || CentreLine.Num() < 2) return 0;
+		const FZoneLaneData& Lane{ Storage.Lanes[LaneIndex] };
+		if (Lane.GetNumPoints() < 2) return 0;
+		const FVector LaneWay{ Storage.LanePoints[Lane.PointsEnd - 1] - Storage.LanePoints[Lane.PointsBegin] };
+		return FVector::DotProduct(LaneWay, CentreLine.Last() - CentreLine[0]) >= 0. ? 1 : -1;
+	}
+
+	bool OffsetFromMouth(TConstArrayView<FVector> CentreLine, int32 Direction, const FVector& Point, double FloorTolerance, FCrowdMouthOffset& OutOffset) {
+		if (CentreLine.Num() < 2) return false;
+		const int32 Last{ CentreLine.Num() - 1 };
+		const FVector& Mouth{ Direction >= 0 ? CentreLine[0] : CentreLine[Last] };
+		const FVector& Next{ Direction >= 0 ? CentreLine[1] : CentreLine[Last - 1] };
+		const FVector Inward{ (Next - Mouth).GetSafeNormal2D() };
+		if (Inward.IsNearlyZero() || FMath::Abs(Point.Z - Mouth.Z) > FloorTolerance) return false;
+		const FVector Offset{ Point.X - Mouth.X, Point.Y - Mouth.Y, 0. };
+		OutOffset.Along = FVector::DotProduct(Offset, Inward);
+		OutOffset.Beside = FMath::Abs(FVector::CrossProduct(Inward, Offset).Z);
+		OutOffset.Inward = Inward;
+		OutOffset.Mouth = Mouth;
+		return true;
+	}
+
+	bool FindBankMouth(TConstArrayView<FVector> CentreLine, const FVector& Inward, const FVector& HereMouth, const FVector& Location,
+		double MinAlignment, double Reach, double MaxStagger, double FloorTolerance, int32& OutWay, FVector& OutMouth) {
+		if (CentreLine.Num() < 2) return false;
+		const double Alignment{ FVector::DotProduct((CentreLine.Last() - CentreLine[0]).GetSafeNormal2D(), Inward) };
+		if (FMath::Abs(Alignment) < MinAlignment) return false;
+		OutWay = Alignment > 0. ? 1 : -1;
+		OutMouth = OutWay > 0 ? CentreLine[0] : CentreLine.Last();
+		const double Stagger{ FVector::DotProduct(FVector(OutMouth.X - HereMouth.X, OutMouth.Y - HereMouth.Y, 0.), Inward) };
+		return FMath::Abs(Stagger) <= MaxStagger && FVector::Dist2D(Location, OutMouth) <= Reach
+			&& FMath::Abs(OutMouth.Z - Location.Z) <= FloorTolerance;
+	}
+
 	FVector StretchRight(const FZoneGraphStorage& Storage, const FCrowdLaneCrossing& Crossing, bool bAtExit) {
 		if (!Storage.Lanes.IsValidIndex(Crossing.LaneIndex)) return FVector::RightVector;
 		return SegmentRight(Storage, Storage.Lanes[Crossing.LaneIndex], bAtExit ? Crossing.ExitSegment : Crossing.EntrySegment);

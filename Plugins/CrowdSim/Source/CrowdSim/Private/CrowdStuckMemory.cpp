@@ -9,6 +9,17 @@ void FCrowdStuckMemory::Remember(FMassEntityHandle Agent, TArray<int32> Zones, T
 	Entries.Add(Agent, { MoveTemp(Zones), MoveTemp(Lanes), Until });
 }
 
+void FCrowdStuckMemory::Avoid(FMassEntityHandle Agent, TConstArrayView<int32> Zones, double Now, double Until) {
+	if (!Agent.IsValid() || Zones.IsEmpty()) return;
+	FEntry* Entry{ Entries.Find(Agent) };
+	if (!Entry || Entry->Until <= Now) {
+		Remember(Agent, TArray<int32>(Zones), {}, Now, Until);
+		return;
+	}
+	for (const int32 Zone : Zones) Entry->Zones.AddUnique(Zone);
+	Entry->Until = FMath::Max(Entry->Until, Until);
+}
+
 const FCrowdStuckMemory::FEntry* FCrowdStuckMemory::Find(FMassEntityHandle Agent, double Now) const {
 	const FEntry* Entry{ Agent.IsValid() ? Entries.Find(Agent) : nullptr };
 	return Entry && Entry->Until > Now ? Entry : nullptr;

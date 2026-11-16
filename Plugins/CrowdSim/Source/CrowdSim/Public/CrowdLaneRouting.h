@@ -51,6 +51,15 @@ struct FCrowdZoneRun {
 	int32 Direction{};
 };
 
+// Where a point is from the mouth of a zone (the end it goes in by; CrowdLaneRouting::OffsetFromMouth): how far in, along
+// the zone's end stretch (negative before the mouth), how far off its line, the way in (flat, unit), and the mouth's middle
+struct FCrowdMouthOffset {
+	double Along{};
+	double Beside{};
+	FVector Inward{ FVector::ForwardVector };
+	FVector Mouth{ FVector::ZeroVector };
+};
+
 /**
  * The geometry of hybrid routes, needing no world: where a path runs along a zone, which of its lanes go the path's way,
  * lane stretches as path corridor portals, where agents wait beside a zone. UCrowdZoneSubsystem puts it together with the
@@ -100,6 +109,22 @@ namespace CrowdLaneRouting {
 
 	// The way one lane goes at the point of it nearest Point (3D, unit). False if there's no such lane
 	CROWDSIM_API bool LaneDirectionAt(const FZoneGraphStorage& Storage, int32 LaneIndex, const FVector& Point, FVector& OutDirection);
+
+	// Which way a lane runs along its zone's line: +1 along it, -1 against; 0 if there's no such lane
+	CROWDSIM_API int32 LaneWayAlong(const FZoneGraphStorage& Storage, int32 LaneIndex, TConstArrayView<FVector> CentreLine);
+
+	// Where Point is from the end of a zone it would go in by going Direction (+1 along its line: its first point). False if
+	// Point isn't on that mouth's floor (within FloorTolerance cm)
+	CROWDSIM_API bool OffsetFromMouth(TConstArrayView<FVector> CentreLine, int32 Direction, const FVector& Point, double FloorTolerance,
+		FCrowdMouthOffset& OutOffset);
+
+	// Whether a zone (its line) is another way in beside the mouth HereMouth that an agent at Location goes in by along Inward
+	// (the next gantry of a bank): it runs within MinAlignment (a cosine) of Inward, and its mouth that way is beside
+	// HereMouth (no further along the way in, or back from it, than MaxStagger cm: not a zone ahead or behind, end to end),
+	// within Reach (cm) of Location and on its floor (FloorTolerance cm). OutWay: which way along its line that is (+1 along
+	// it); OutMouth: that mouth
+	CROWDSIM_API bool FindBankMouth(TConstArrayView<FVector> CentreLine, const FVector& Inward, const FVector& HereMouth, const FVector& Location,
+		double MinAlignment, double Reach, double MaxStagger, double FloorTolerance, int32& OutWay, FVector& OutMouth);
 
 	// The way across the lane (its right, unit) where a crossing joins it (or leaves it, bAtExit)
 	CROWDSIM_API FVector StretchRight(const FZoneGraphStorage& Storage, const FCrowdLaneCrossing& Crossing, bool bAtExit);

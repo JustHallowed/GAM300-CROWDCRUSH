@@ -15,7 +15,7 @@ enum class ECrowdLaneFlow : uint8 {
 	Alternating,
 };
 
-// How a corridor zone works: its flow, and a moving walkway or escalator
+// How a corridor zone works: its flow and lanes, a moving walkway or escalator, and how many agents it takes at a time
 USTRUCT()
 struct FCrowdZoneSettings {
 	GENERATED_BODY()
@@ -42,6 +42,10 @@ struct FCrowdZoneSettings {
 	// Alternating only: how long (s) it keeps taking agents its current way once others are waiting for the other way
 	UPROPERTY()
 	float MaxHoldSeconds{ 10.f };
+
+	// How many agents may be in it at a time (a gantry: 1); others wait at its mouth (FCrowdZoneGate). 0: no limit
+	UPROPERTY()
+	int32 MaxAgentsInside{ 0 };
 
 	bool operator==(const FCrowdZoneSettings&) const = default;
 };

@@ -94,6 +94,9 @@ struct CROWDSIM_API FWalkToDestinationTask : public FMassStateTreeTaskBase {
 private:
 	bool IsAtDestination(FStateTreeExecutionContext& Context) const;
 
+	// The agent's walking speed: what Set Walk Speed put on its move target, or the movement default if nothing did
+	float GetWalkSpeed(FStateTreeExecutionContext& Context) const;
+
 	// Asks for a path from where the agent stands to its destination and starts it walking. False if there's none
 	bool RequestPath(FStateTreeExecutionContext& Context) const;
 

@@ -41,6 +41,9 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Belts", meta = (ShowOnlyInnerProperties))
 	FCrowdBeltTuning Belts;
 
+	UPROPERTY(Config, EditAnywhere, Category = "Max Inside", meta = (ShowOnlyInnerProperties))
+	FCrowdGateTuning Gates;
+
 	UPROPERTY(Config, EditAnywhere, Category = "Waiting", meta = (ShowOnlyInnerProperties))
 	FCrowdWaitTuning Waiting;
 

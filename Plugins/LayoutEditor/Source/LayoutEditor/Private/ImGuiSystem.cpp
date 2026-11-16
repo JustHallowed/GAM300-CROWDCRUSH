@@ -1813,6 +1813,17 @@ void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
 		Zone.SetSettings(ECrowdLaneFlow(Flow), bMandatory, BeltSpeed, MaxHold);
 	}
 
+	// How many agents may be in it at once (a gantry: 1); 0 for no limit
+	int32 MaxInside = Zone.MaxAgentsInside;
+	if (ImGui::InputInt("Max inside", &MaxInside)) Zone.SetMaxAgentsInside(MaxInside);
+	ImGui::SetItemTooltip("How many agents may be in the zone at a time (a gantry: 1).\n"
+		"Agents going in queue in single file before its mouth while it's full; the one at the front goes in next.\n"
+		"0: no limit.");
+	if (Zone.MaxAgentsInside == 0) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("(no limit)");
+	}
+
 	if (CrowdZoneFlow::IsDirectional(Chosen)) {
 		if (ImGui::Button("Flip direction")) {
 			// The lanes go along the arrow: turning the zone round turns them. About its own up axis, so a zone tilted onto

@@ -211,6 +211,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			SaveObject.LaneCount = Zone->LaneCount;
 			SaveObject.BeltSpeed = Zone->BeltSpeed;
 			SaveObject.MaxHoldSeconds = Zone->MaxHoldSeconds;
+			SaveObject.MaxAgentsInside = Zone->MaxAgentsInside;
 		}
 		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
 			SaveObject.WaypointName = Waypoint->GetWaypointName();
@@ -465,6 +466,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&NewActor)) {
 				const int64 Flow = SaveObject.LaneFlow.IsEmpty() ? INDEX_NONE : StaticEnum<ECrowdLaneFlow>()->GetValueByNameString(SaveObject.LaneFlow);
 				if (SaveObject.LaneCount >= 0) Zone->SetLaneCount(SaveObject.LaneCount);
+				if (SaveObject.MaxAgentsInside >= 0) Zone->SetMaxAgentsInside(SaveObject.MaxAgentsInside);
 				Zone->SetSettings(Flow == INDEX_NONE ? Zone->Flow : ECrowdLaneFlow(Flow),
 					SaveObject.FlowMandatory >= 0 ? SaveObject.FlowMandatory != 0 : Zone->bFlowMandatory,
 					SaveObject.BeltSpeed >= 0.f ? SaveObject.BeltSpeed : Zone->BeltSpeed,

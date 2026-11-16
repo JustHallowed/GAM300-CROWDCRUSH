@@ -85,6 +85,7 @@ struct CROWDSIM_API FCrowdLaneChoiceTuning {
 
 	// A lane claim lasts the walk to and along the lane at the agent's speed, but at least as slow as this, so a stopped
 	// agent's claim still ends. An alternating zone's claims always assume this pace (a crowd is slower than agents' own)
+	// Also the slowest pace agents walk up a gantry queue at, and that a queuing agent judging another gantry assumes
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "CentimetersPerSecond"))
 	float MinClaimSpeed{ 50.f };
 };
@@ -118,6 +119,80 @@ struct CROWDSIM_API FCrowdFlowTuning {
 	// back (and stuck, then try the same again)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
 	float MaxBeltShareAgainst{ 0.75f };
+};
+
+// Zones with a Max inside (a gantry: 1): where agents queue to go in, how long a place or a spot in the queue lasts
+// (FCrowdZoneGate). The spacing in the queue, how fast agents walk up it and how long they wait come from each agent's
+// personality (personal space, walking speed, Patience)
+USTRUCT()
+struct CROWDSIM_API FCrowdGateTuning {
+	GENERATED_BODY()
+
+	// The front of a zone's queue stands this far before its mouth (where the first one waits; the others line up behind,
+	// each its own personal space plus the one ahead's apart). Also how far into the zone an agent not let in (pushed in) is
+	// still sent back out to its place
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float HoldDistance{ 100.f };
+
+	// Agents whose route goes into a zone join its queue this close to the back of the queue (or to the mouth, with nobody
+	// queued), along the zone or to the side of the line
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float AskDistance{ 300.f };
+
+	// Agents this close to the back of a full zone's queue (or its mouth) on their way into it are queuing for it: their walk
+	// doesn't count them as stuck (they'd give up and go round)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float QueueReach{ 600.f };
+
+	// An agent let in keeps its place for as long as it takes to walk to the mouth at its own walking speed, plus this; not
+	// in by then (it went another way), it gives it back
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.1", Units = "Seconds"))
+	float AdmitSeconds{ 3.f };
+
+	// A queued agent that hasn't asked to go in for this long has left the queue (queued agents ask every frame)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.05", Units = "Seconds"))
+	float AskLapseSeconds{ 0.5f };
+
+	// How long a queue that hasn't moved (nobody let in or come out: someone stands in the zone, or anything else keeps it
+	// from emptying) is waited for before an agent gives up and goes round another way: the least patient (personality
+	// Patience 0) after the first, the most patient (1) after the second. Longer than a slow queue's wait for one agent to go
+	// through
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "Seconds"))
+	FFloatInterval GiveUpSeconds{ 15.f, 60.f };
+
+	// How much each new measure of the time between letting queued agents in counts (0..1; the rest is the gate's earlier
+	// estimate). An agent judging whether another gantry is quicker estimates its wait with it (FCrowdZoneGate::EstimateWait)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.01", ClampMax = "1"))
+	float ServiceSmoothing{ 0.3f };
+
+	// A queuing agent goes to another zone with a Max inside (the next gantry) if it gets through it this much sooner (its
+	// expected wait here against its walk there plus the wait there): the least patient (personality Patience 0) for the
+	// first, the most patient (1) for the second. Judged at its walk's progress checks (once a second)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	FFloatInterval SwitchSavingSeconds{ 3.f, 20.f };
+
+	// Only zones whose mouth is this close to the queuing agent, ...
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float SwitchReach{ 1500.f };
+
+	// ... and that run within this angle of the way it goes in (the gantries of one bank), are other ways in
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "90", Units = "Degrees"))
+	float SwitchMaxAngle{ 30.f };
+
+	// How much sooner an agent with this Patience (0..1) must get through another gantry to go there
+	double SwitchSaving(float Patience) const {
+		const double Least{ FMath::Min(SwitchSavingSeconds.Min, SwitchSavingSeconds.Max) };
+		const double Most{ FMath::Max(SwitchSavingSeconds.Min, SwitchSavingSeconds.Max) };
+		return FMath::Lerp(Least, Most, double(FMath::Clamp(Patience, 0.f, 1.f)));
+	}
+
+	// How long an agent with this Patience (0..1) waits for a queue that doesn't move (at least a second, whatever the
+	// settings' two ends)
+	double GiveUpAfter(float Patience) const {
+		const double Least{ FMath::Max(1., double(FMath::Min(GiveUpSeconds.Min, GiveUpSeconds.Max))) };
+		const double Most{ FMath::Max(Least, double(FMath::Max(GiveUpSeconds.Min, GiveUpSeconds.Max))) };
+		return FMath::Lerp(Least, Most, double(FMath::Clamp(Patience, 0.f, 1.f)));
+	}
 };
 
 // Escalators and travelators

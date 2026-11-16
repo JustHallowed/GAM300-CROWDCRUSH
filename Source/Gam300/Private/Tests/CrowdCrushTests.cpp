@@ -452,6 +452,11 @@ bool FCrowdCrushLayoutLaneZones::RunTest(const FString& Parameters) {
 
 	// Its settings: the zone subsystem takes the belt in cm/s
 	TestTrue(TEXT("Flow mandatory by default"), Placed->GetSettings().bFlowMandatory);
+	TestEqual(TEXT("No Max inside by default"), Placed->GetSettings().MaxAgentsInside, 0);
+	Placed->SetMaxAgentsInside(1);
+	TestEqual(TEXT("Max inside 1 (a gantry)"), Placed->GetSettings().MaxAgentsInside, 1);
+	Placed->SetMaxAgentsInside(-3);
+	TestEqual(TEXT("Below 0: no limit"), Placed->MaxAgentsInside, 0);
 	Placed->SetSettings(ECrowdLaneFlow::Alternating, false, 0.75f, 15.f);
 	const FCrowdZoneSettings Settings = Placed->GetSettings();
 	TestTrue(TEXT("Alternating, not mandatory, 75 cm/s belt, 15 s hold"), Settings.Flow == ECrowdLaneFlow::Alternating && !Settings.bFlowMandatory
@@ -1637,16 +1642,17 @@ bool FCrowdCrushUndoLaneZone::RunTest(const FString& Parameters) {
 
 	// Panel edits of the selected zone (as the Lane Zone panel makes them)
 	Zone->SetLaneCount(3);
+	Zone->SetMaxAgentsInside(1);
 	Zone->SetSettings(ECrowdLaneFlow::Alternating, false, 0.5f, 20.f);
 	CrowdCrushTests::SettleUndo(*UndoRedoSystem, Selected);
 	TestEqual(TEXT("A settings change is a step"), UndoRedoSystem->GetUndoStepCount(), StepsBefore + 1);
 	TestTrue(TEXT("Undo the settings"), UndoRedoSystem->Undo().bApplied);
 	TestTrue(TEXT("Settings back"), Zone->Flow == ECrowdLaneFlow::TwoWay && Zone->bFlowMandatory && Zone->LaneCount == 0
-		&& Zone->BeltSpeed == 0.f && Zone->MaxHoldSeconds == GetDefault<ACrowdLaneZone>()->MaxHoldSeconds);
+		&& Zone->BeltSpeed == 0.f && Zone->MaxHoldSeconds == GetDefault<ACrowdLaneZone>()->MaxHoldSeconds && Zone->MaxAgentsInside == 0);
 	TestTrue(TEXT("Redo the settings"), UndoRedoSystem->Redo().bApplied);
 	auto HasEdits = [](const ACrowdLaneZone& Edited) {
 		return Edited.Flow == ECrowdLaneFlow::Alternating && !Edited.bFlowMandatory && Edited.LaneCount == 3
-			&& Edited.BeltSpeed == 0.5f && Edited.MaxHoldSeconds == 20.f;
+			&& Edited.BeltSpeed == 0.5f && Edited.MaxHoldSeconds == 20.f && Edited.MaxAgentsInside == 1;
 	};
 	TestTrue(TEXT("Edited settings again"), HasEdits(*Zone));
 
@@ -2846,6 +2852,298 @@ bool FCrowdCrushZonesLaneSpreading::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Second zone: after the first"), CrowdLaneRouting::ClaimSeconds(4000., 500., 2000., 100.f, 50.f), 65., 1e-6);
 	TestEqual(TEXT("A standing agent's claim still ends"), CrowdLaneRouting::ClaimSeconds(0., 0., 1000., 0.f, 50.f),
 		1000. / 50., 1e-6);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesGate, "CrowdCrush.Zones.Gate", CC_TEST_FLAGS)
+bool FCrowdCrushZonesGate::RunTest(const FString& Parameters) {
+	// A zone that takes one agent at a time (a gantry): the first at its mouth goes in, the others queue in single file in
+	// the order they came, spaced by their personal spaces, and the front one goes in next
+	const FCrowdGateTuning Tuning;
+	const double Hold = Tuning.HoldDistance;
+	const float R = 30.f, Speed = 100.f;
+	const auto At = [&](double Along) { return FCrowdGateAsk{ Along, 1, R, Speed }; };
+	const FMassEntityHandle A(1, 1), B(2, 1), C(3, 1), D(4, 1);
+	double Place = 0.;
+	FCrowdZoneGate Gate;
+	TestTrue(TEXT("No limit: always in"), Gate.AskToEnter(A, 0, 0., At(-50.), Tuning, Place) && Gate.AskToEnter(B, 0, 0., At(-50.), Tuning, Place));
+	Gate.Reset();
+	TestTrue(TEXT("Empty: the first goes in at once"), Gate.AskToEnter(A, 1, 0., At(-250.), Tuning, Place));
+	TestTrue(TEXT("... and is full with it"), Gate.IsFull(1) && Gate.IsAdmitted(A));
+	TestFalse(TEXT("The next waits"), Gate.AskToEnter(B, 1, 0.1, At(-250.), Tuning, Place));
+	TestTrue(TEXT("... at the front of the queue, HoldDistance before the mouth, the way it goes in"), FMath::IsNearlyEqual(Place, -Hold)
+		&& Gate.GetQueuedDirection(B).Get(0) == 1);
+	TestTrue(TEXT("Come from the side, nearer the mouth: still behind B (it came later), by both personal spaces"),
+		!Gate.AskToEnter(C, 1, 0.2, At(-50.), Tuning, Place) && FMath::IsNearlyEqual(Place, -Hold - 2. * R));
+	TestTrue(TEXT("... the queue reaching to the back of C"), FMath::IsNearlyEqual(Gate.GetQueueDepth(), Hold + 3. * R));
+	TestTrue(TEXT("B pushed into the zone: keeps its place"), !Gate.AskToEnter(B, 1, 0.2, At(20.), Tuning, Place) && FMath::IsNearlyEqual(Place, -Hold));
+	Gate.Update({ A }, 1, 0.3, Tuning);
+	TestTrue(TEXT("A inside: B still waits"), !Gate.AskToEnter(B, 1, 0.3, At(-150.), Tuning, Place) && Gate.IsQueued(B));
+	Gate.AskToEnter(C, 1, 0.3, At(-50.), Tuning, Place);
+	Gate.Update({}, 1, 0.4, Tuning);
+	TestTrue(TEXT("A through: the front of the queue (B) goes in, C moves up"), Gate.IsAdmitted(B) && !Gate.IsAdmitted(C)
+		&& Gate.AskToEnter(B, 1, 0.4, At(-150.), Tuning, Place) && !Gate.AskToEnter(C, 1, 0.4, At(-50.), Tuning, Place)
+		&& FMath::IsNearlyEqual(Place, -Hold));
+	// Let in, B keeps its place for its walk to the mouth at its speed plus AdmitSeconds; not in by then (it went another way),
+	// it's given back (to C, still asking)
+	const double GaveBack = 0.4 + 150. / Speed + Tuning.AdmitSeconds;
+	Gate.AskToEnter(C, 1, GaveBack - 0.1, At(-50.), Tuning, Place);
+	Gate.AskToEnter(D, 1, GaveBack - 0.1, At(-200.), Tuning, Place);
+	Gate.Update({}, 1, GaveBack - 0.1, Tuning);
+	TestTrue(TEXT("B walking there: keeps its place"), Gate.IsAdmitted(B) && !Gate.IsAdmitted(C));
+	Gate.AskToEnter(C, 1, GaveBack + 0.1, At(-50.), Tuning, Place);
+	Gate.AskToEnter(D, 1, GaveBack + 0.1, At(-200.), Tuning, Place);
+	Gate.Update({}, 1, GaveBack + 0.1, Tuning);
+	TestTrue(TEXT("B never got in: C goes in"), !Gate.IsAdmitted(B) && Gate.IsAdmitted(C));
+	TestTrue(TEXT("B asking again (someone was in its way): keeps its turn, ahead of D who joined after it"),
+		!Gate.AskToEnter(B, 1, GaveBack + 0.2, At(-60.), Tuning, Place) && FMath::IsNearlyEqual(Place, -Hold));
+	Gate.Leave(B);
+	Gate.Leave(D);
+	// An agent that stops asking leaves the queue
+	Gate.Update({ C }, 1, 10., Tuning);
+	TestFalse(TEXT("A asks while C is in"), Gate.AskToEnter(A, 1, 10., At(-Hold), Tuning, Place));
+	Gate.Update({ C }, 1, 10. + Tuning.AskLapseSeconds + 0.1, Tuning);
+	TestTrue(TEXT("A stopped asking: out of the queue"), !Gate.IsQueued(A) && FMath::IsNearlyEqual(Gate.GetQueueDepth(), 0.));
+	// Two at a time
+	Gate.Reset();
+	TestTrue(TEXT("Max 2: two go in"), Gate.AskToEnter(A, 2, 0., At(-Hold), Tuning, Place) && Gate.AskToEnter(B, 2, 0., At(-Hold), Tuning, Place)
+		&& !Gate.AskToEnter(C, 2, 0., At(-Hold), Tuning, Place));
+	// Someone standing in it counts, whether or not it was let in; nobody comes out, so after a while its queue is jammed:
+	// the sooner, the less patient the agent
+	Gate.Reset();
+	Gate.Update({ C }, 1, 100., Tuning);
+	TestFalse(TEXT("Someone standing in it: full"), Gate.AskToEnter(A, 1, 100., At(-Hold), Tuning, Place));
+	const double Impatient = Tuning.GiveUpAfter(0.f), Patient = Tuning.GiveUpAfter(1.f);
+	TestTrue(TEXT("The patient wait longer"), Patient > Impatient);
+	TestFalse(TEXT("Waiting a while: not jammed yet"), Gate.IsJammed(100. + Impatient - 1., Impatient));
+	TestTrue(TEXT("Waiting longer than an impatient agent's patience: jammed for it"), Gate.IsJammed(100. + Impatient + 1., Impatient));
+	TestFalse(TEXT("... not yet for a patient one"), Gate.IsJammed(100. + Impatient + 1., Patient));
+	// In it near the mouth without being let in (pushed in by the crowd): not "in already", it queues
+	Gate.Update({ C, D }, 1, 200., Tuning);
+	TestTrue(TEXT("Pushed in without being let in: queued, its place before the mouth"), !Gate.AskToEnter(D, 1, 200., At(40.), Tuning, Place)
+		&& FMath::IsNearlyEqual(Place, -Hold));
+	// Alone at the mouth of an otherwise empty one, pushed in: it doesn't keep itself out
+	Gate.Reset();
+	Gate.Update({ D }, 1, 300., Tuning);
+	TestFalse(TEXT("Pushed in, the gate thinking it full with it: queued"), Gate.AskToEnter(D, 1, 300., At(30.), Tuning, Place));
+	Gate.Update({ D }, 1, 300.1, Tuning);
+	TestTrue(TEXT("... then let in (a queued agent in it doesn't count)"), Gate.IsAdmitted(D));
+
+	// Where a point is from a mouth
+	const TArray<FVector> Line{ FVector(0., 0., 0.), FVector(1000., 0., 0.) };
+	FCrowdMouthOffset Offset;
+	TestTrue(TEXT("From the first point's mouth"), CrowdLaneRouting::OffsetFromMouth(Line, 1, FVector(-80., 30., 0.), 50., Offset)
+		&& FMath::IsNearlyEqual(Offset.Along, -80.) && FMath::IsNearlyEqual(Offset.Beside, 30.) && Offset.Mouth.Equals(Line[0]));
+	TestTrue(TEXT("From the last point's mouth, going against the line"), CrowdLaneRouting::OffsetFromMouth(Line, -1, FVector(1100., -40., 0.), 50., Offset)
+		&& FMath::IsNearlyEqual(Offset.Along, -100.) && FMath::IsNearlyEqual(Offset.Beside, 40.) && Offset.Inward.Equals(FVector(-1., 0., 0.)));
+	TestFalse(TEXT("Another floor"), CrowdLaneRouting::OffsetFromMouth(Line, 1, FVector(-80., 0., 300.), 50., Offset));
+
+	// In the zone subsystem: agents whose route goes into a one-at-a-time zone queue at its mouth while it's taken
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdZoneSubsystem* Zones = TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>();
+	if (!TestNotNull(TEXT("Zone subsystem"), Zones)) return false;
+	FCrowdZoneSettings Gantry;
+	Gantry.Flow = ECrowdLaneFlow::OneWay;
+	Gantry.MaxAgentsInside = 1;
+	const int32 Zone = Zones->AddCorridor(Line, 300.f, Gantry);
+	Zones->ApplyChanges();
+	TestTrue(TEXT("Has a gate"), Zones->HasGates() && Zones->WantsAgentLocations());
+	const auto Route = [&](FMassEntityHandle Agent) { Zones->ClaimLanes(Agent, { FCrowdLaneClaim{ FCrowdLaneKey{ Zone, 0 }, 1e6 } }); };
+	const FMassEntityHandle F(6, 1), G(7, 1);
+	Route(A);
+	Route(B);
+	Route(F);
+	Route(G);
+	FVector QueuePlace, Inward;
+	const FVector AtMouth(-80., 0., 0.), Inside(500., 0., 0.), PastExit(1080., 0., 0.);
+	TestTrue(TEXT("A at the mouth: goes in"), Zones->AskToWalkOn(A, AtMouth, R, Speed, QueuePlace, Inward));
+	const FVector OffLine(-Hold - 30., 20., 0.);
+	TestFalse(TEXT("B at the mouth too: queues"), Zones->AskToWalkOn(B, OffLine, R, Speed, QueuePlace, Inward));
+	TestTrue(TEXT("... its place at the front, on the zone's line before the mouth"), QueuePlace.Equals(FVector(-Hold, 0., 0.)));
+	TestTrue(TEXT("... and queuing (not stuck)"), Zones->IsQueuedAtGate(B, OffLine, 0.5f));
+	// (The test world's clock doesn't run: everyone joins at once, so the queue's order is who is nearer the mouth)
+	TestTrue(TEXT("F come from the side, behind B: its place behind B"), !Zones->AskToWalkOn(F, FVector(-200., 120., 0.), R, Speed, QueuePlace, Inward)
+		&& QueuePlace.Equals(FVector(-Hold - 2. * R, 0., 0.)));
+	const double BackOfQueue = Hold + 3. * R;
+	TestTrue(TEXT("Well behind the back of the queue: not queuing yet"),
+		Zones->AskToWalkOn(G, FVector(-BackOfQueue - Tuning.AskDistance - 50., 0., 0.), R, Speed, QueuePlace, Inward));
+	TestFalse(TEXT("Near the back of the queue: joins it"), Zones->AskToWalkOn(G, FVector(-BackOfQueue - Tuning.AskDistance + 50., 0., 0.), R, Speed, QueuePlace, Inward));
+	Zones->ReleaseLanes(F);
+	Zones->ReleaseLanes(G);
+	TestTrue(TEXT("Pushed into the zone: its place is still before the mouth"), !Zones->AskToWalkOn(B, FVector(30., 0., 0.), R, Speed, QueuePlace, Inward)
+		&& QueuePlace.Equals(FVector(-Hold, 0., 0.)));
+	TestTrue(TEXT("Well off to the side of the mouth: not queuing"), Zones->AskToWalkOn(B, FVector(-50., 150. + Tuning.AskDistance + 50., 0.), R, Speed, QueuePlace, Inward));
+	Zones->CountAgents({ { A, Inside, true } });
+	TestFalse(TEXT("A in it: B still queued"), Zones->AskToWalkOn(B, AtMouth, R, Speed, QueuePlace, Inward));
+
+	// The zone's lanes rebuilt (an alternating gantry turning drops the claims): B keeps its place
+	Zones->UpdateCorridor(Zone, Line, 301.f, Gantry);
+	Zones->ApplyChanges();
+	TestTrue(TEXT("Rebuilt, claims gone: B still queued at its place"), !Zones->AskToWalkOn(B, AtMouth, R, Speed, QueuePlace, Inward)
+		&& QueuePlace.Equals(FVector(-Hold, 0., 0.)));
+	Route(A);
+	Route(B);
+	Zones->CountAgents({ { A, PastExit, true } });
+	TestTrue(TEXT("A through: B goes in"), Zones->AskToWalkOn(B, AtMouth, R, Speed, QueuePlace, Inward));
+
+	// Queued, then giving up on the zone (its walk failed, stuck; or a new route round it): no longer queued there
+	Zones->ClaimLanes(C, { FCrowdLaneClaim{ FCrowdLaneKey{ Zone, 0 }, 1e6 } });
+	TestFalse(TEXT("B let in: C queued"), Zones->AskToWalkOn(C, AtMouth, R, Speed, QueuePlace, Inward));
+	Zones->ReleaseLanes(C);
+	TestTrue(TEXT("C's walk ended: out of the queue"), Zones->AskToWalkOn(C, AtMouth, R, Speed, QueuePlace, Inward) && !Zones->IsQueuedAtGate(C, AtMouth, 0.5f));
+	Zones->ClaimLanes(C, { FCrowdLaneClaim{ FCrowdLaneKey{ Zone, 0 }, 1e6 } });
+	TestFalse(TEXT("C routed through it again: queued"), Zones->AskToWalkOn(C, AtMouth, R, Speed, QueuePlace, Inward));
+	Zones->ClaimLanes(C, {});
+	TestTrue(TEXT("C's new route goes elsewhere: not queued"), Zones->AskToWalkOn(C, AtMouth, R, Speed, QueuePlace, Inward));
+	TestTrue(TEXT("Past the exit (its route came through): not queued"), Zones->AskToWalkOn(A, PastExit, R, Speed, QueuePlace, Inward));
+	TestTrue(TEXT("No route through it: not queued"), Zones->AskToWalkOn(C, AtMouth, R, Speed, QueuePlace, Inward));
+
+	// Let into the gantry before this one (end to end) and standing in it: never held (two such zones would wait on each
+	// other). Pushed into it without being let in: still queued
+	const TArray<FVector> NextLine{ FVector(-1000., 0., 0.), FVector(-100., 0., 0.) };
+	const int32 Next = Zones->AddCorridor(NextLine, 300.f, Gantry);
+	Zones->ApplyChanges();
+	Zones->ClaimLanes(C, { FCrowdLaneClaim{ FCrowdLaneKey{ Next, 0 }, 1e6 }, FCrowdLaneClaim{ FCrowdLaneKey{ Zone, 0 }, 1e6 } });
+	TestTrue(TEXT("C at the next gantry's mouth: goes in"), Zones->AskToWalkOn(C, FVector(-1080., 0., 0.), R, Speed, QueuePlace, Inward));
+	const FVector InNextNearMouth(-150., 0., 0.);
+	Zones->CountAgents({ { B, Inside, true }, { C, InNextNearMouth, true } });
+	TestTrue(TEXT("Let into the next gantry, at this one's mouth: not held"), Zones->AskToWalkOn(C, InNextNearMouth, R, Speed, QueuePlace, Inward));
+	Route(A);
+	TestFalse(TEXT("Pushed into the next gantry without being let in: still queued"), Zones->AskToWalkOn(A, InNextNearMouth, R, Speed, QueuePlace, Inward));
+
+	// Max inside turned off: nobody waits, and the queue is forgotten
+	Zones->CountAgents({ { B, Inside, true } });
+	TestFalse(TEXT("B in it: A queued"), Zones->AskToWalkOn(A, AtMouth, R, Speed, QueuePlace, Inward));
+	FCrowdZoneSettings NoLimit = Gantry;
+	NoLimit.MaxAgentsInside = 0;
+	Zones->UpdateCorridor(Zone, Line, 301.f, NoLimit);
+	Zones->UpdateCorridor(Next, NextLine, 300.f, NoLimit);
+	Zones->ApplyChanges();
+	TestFalse(TEXT("No limit: no gates"), Zones->HasGates());
+	Zones->UpdateCorridor(Zone, Line, 301.f, Gantry);
+	Zones->ApplyChanges();
+	Route(A);
+	Route(B);
+	Zones->CountAgents({ { B, Inside, true } });
+	TestTrue(TEXT("Limit back on: the queue starts afresh, A at its front"), !Zones->AskToWalkOn(A, FVector(-40., 0., 0.), R, Speed, QueuePlace, Inward)
+		&& QueuePlace.Equals(FVector(-Hold, 0., 0.)));
+
+	// Side by side (MRTStation: gantries half a metre apart, mouths staggered): an agent queued for this gantry, pushed into
+	// the mouth of the one beside it, stays in this one's queue, its place behind A
+	const FMassEntityHandle E(5, 1);
+	const TArray<FVector> BesideLine{ FVector(15., 350., 0.), FVector(1015., 350., 0.) };
+	Zones->AddCorridor(BesideLine, 300.f, Gantry);
+	Zones->ApplyChanges();
+	Route(E);
+	TestFalse(TEXT("Side by side: E queued for this gantry"), Zones->AskToWalkOn(E, FVector(-150., 200., 0.), R, Speed, QueuePlace, Inward));
+	const FVector InBesideMouth(30., 220., 0.);
+	TestTrue(TEXT("... pushed into the next gantry's mouth"), CrowdLaneRouting::IsInZone(BesideLine, 300.f, InBesideMouth, 50.));
+	TestTrue(TEXT("... still queued for its own, its place behind A"), !Zones->AskToWalkOn(E, InBesideMouth, R, Speed, QueuePlace, Inward)
+		&& QueuePlace.Equals(FVector(-Hold - 2. * R, 0., 0.)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesGateSwitch, "CrowdCrush.Zones.GateSwitch", CC_TEST_FLAGS)
+bool FCrowdCrushZonesGateSwitch::RunTest(const FString& Parameters) {
+	// How long a queue takes: the turns before an agent, each as long as the gate measured between letting queued agents in
+	const FCrowdGateTuning Tuning;
+	const float R = 30.f, Speed = 100.f;
+	const auto At = [&](double Along) { return FCrowdGateAsk{ Along, 1, R, Speed }; };
+	const FMassEntityHandle A(1, 1), B(2, 1), C(3, 1), D(4, 1);
+	double Place = 0.;
+	FCrowdZoneGate Gate;
+	Gate.AskToEnter(A, 1, 0., At(-100.), Tuning, Place);
+	Gate.AskToEnter(B, 1, 0.1, At(-100.), Tuning, Place);
+	Gate.AskToEnter(C, 1, 0.2, At(-160.), Tuning, Place);
+	TestTrue(TEXT("Who is ahead"), Gate.CountAhead(B) == 0 && Gate.CountAhead(C) == 1 && Gate.CountAhead(D) == 2);
+	TestEqual(TEXT("Nothing measured: each turn the fallback (A in it, B ahead: two turns)"), Gate.EstimateWait(1, 1, 10.), 20., 1e-6);
+	TestEqual(TEXT("Room for two: half as long"), Gate.EstimateWait(1, 2, 10.), 5., 1e-6);
+	const auto Ask = [&](double Now) {
+		Gate.AskToEnter(B, 1, Now, At(-100.), Tuning, Place);
+		Gate.AskToEnter(C, 1, Now, At(-160.), Tuning, Place);
+	};
+	Ask(0.5);
+	Gate.Update({ A }, 1, 0.5, Tuning);
+	Ask(1.);
+	Gate.Update({}, 1, 1., Tuning);
+	TestTrue(TEXT("A through: B in"), Gate.IsAdmitted(B));
+	Ask(1.5);
+	Gate.Update({ B }, 1, 1.5, Tuning);
+	Ask(4.);
+	Gate.Update({}, 1, 4., Tuning);
+	TestTrue(TEXT("B through: C in"), Gate.IsAdmitted(C));
+	TestEqual(TEXT("Measured: a turn took 3 s (B let in at 1 s, C at 4 s), not the fallback"), Gate.EstimateWait(0, 1, 10.), 3., 1e-6);
+	// The queue emptying (one let in, the one behind it gone elsewhere), then idle a long while: not measured as a turn
+	const FMassEntityHandle E(5, 1), F(6, 1), G(7, 1);
+	Gate.AskToEnter(D, 1, 4.5, At(-100.), Tuning, Place);
+	Gate.AskToEnter(E, 1, 4.5, At(-160.), Tuning, Place);
+	Gate.Update({ C }, 1, 4.5, Tuning);
+	Gate.AskToEnter(D, 1, 5., At(-100.), Tuning, Place);
+	Gate.AskToEnter(E, 1, 5., At(-160.), Tuning, Place);
+	Gate.Update({}, 1, 5., Tuning);
+	TestTrue(TEXT("C through: D in, E waiting"), Gate.IsAdmitted(D) && Gate.IsQueued(E));
+	Gate.Leave(E);
+	Gate.Update({ D }, 1, 5.5, Tuning);
+	Gate.Update({}, 1, 60., Tuning);
+	TestTrue(TEXT("Idle: F straight in"), Gate.AskToEnter(F, 1, 60., At(-100.), Tuning, Place));
+	Gate.AskToEnter(G, 1, 60., At(-160.), Tuning, Place);
+	Gate.Update({ F }, 1, 60.2, Tuning);
+	Gate.AskToEnter(G, 1, 60.5, At(-100.), Tuning, Place);
+	Gate.Update({}, 1, 60.5, Tuning);
+	TestTrue(TEXT("F through: G in"), Gate.IsAdmitted(G));
+	TestEqual(TEXT("... the idle minute not taken for a turn"), Gate.EstimateWait(0, 1, 10.), 3., 1e-6);
+
+	// Two gantries side by side: an agent queuing at the full one goes to the free one if it gets through sooner by more than
+	// its patience lets it ignore
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdZoneSubsystem* Zones = TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>();
+	if (!TestNotNull(TEXT("Zone subsystem"), Zones)) return false;
+	FCrowdZoneSettings Gantry;
+	Gantry.Flow = ECrowdLaneFlow::OneWay;
+	Gantry.MaxAgentsInside = 1;
+	const TArray<FVector> LineA{ FVector(0., 0., 0.), FVector(1000., 0., 0.) };
+	const TArray<FVector> LineB{ FVector(0., 400., 0.), FVector(1000., 400., 0.) };
+	const int32 ZoneA = Zones->AddCorridor(LineA, 300.f, Gantry);
+	const int32 ZoneB = Zones->AddCorridor(LineB, 300.f, Gantry);
+	Zones->ApplyChanges();
+	const auto Route = [&](FMassEntityHandle Agent) { Zones->ClaimLanes(Agent, { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneA, 0 }, 1e6 } }); };
+	const FMassEntityHandle In(10, 1), First(11, 1), Impatient(12, 1), Patient(13, 1), Later(14, 1);
+	FVector QueuePlace, Inward;
+	Zones->CountAgents({ { In, FVector(500., 0., 0.), true } });
+	Route(First);
+	Route(Impatient);
+	TestFalse(TEXT("A taken: First queues"), Zones->AskToWalkOn(First, FVector(-150., 0., 0.), R, Speed, QueuePlace, Inward));
+	TestFalse(TEXT("Impatient queues behind it"), Zones->AskToWalkOn(Impatient, FVector(-200., 0., 0.), R, Speed, QueuePlace, Inward));
+	// Here: two turns of a 10 s walk through (nothing measured yet) and 2 s to the mouth, 22 s; at B: 4.5 s' walk, nobody
+	// there. 17.5 s sooner: more than the least patient's 3 s, less than the most patient's 20 s
+	TestTrue(TEXT("Impatient: goes to the free gantry"), Zones->ChooseOtherGate(Impatient, FVector(-200., 0., 0.), 0.f, Speed));
+	const TArray<int32> Avoided = Zones->GetAvoidedZones(Impatient);
+	TestTrue(TEXT("... its next route goes round A, not B"), Avoided.Contains(ZoneA) && !Avoided.Contains(ZoneB));
+	// Its new route goes through B: it leaves A's queue
+	Zones->ClaimLanes(Impatient, { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneB, 0 }, 1e6 } });
+	Route(Patient);
+	TestTrue(TEXT("Impatient left A's queue: Patient takes its place, behind First"),
+		!Zones->AskToWalkOn(Patient, FVector(-200., 0., 0.), R, Speed, QueuePlace, Inward) && QueuePlace.Equals(FVector(-Tuning.HoldDistance - 2. * R, 0., 0.)));
+	TestFalse(TEXT("Patient: stays (17.5 s isn't worth it to it)"), Zones->ChooseOtherGate(Patient, FVector(-200., 0., 0.), 1.f, Speed));
+	TestTrue(TEXT("... and avoids nothing"), Zones->GetAvoidedZones(Patient).IsEmpty());
+	// Impatient on its way to B counts as queued there: B is one turn (10 s) slower for the next, 7.5 s sooner than staying.
+	// Not enough for one wanting 10 s (Patience 0.41), who would have gone had B still looked empty (17.5 s)
+	const FMassEntityHandle Second(15, 1);
+	Zones->ReleaseLanes(Patient);
+	Route(Second);
+	TestFalse(TEXT("Second queues"), Zones->AskToWalkOn(Second, FVector(-250., 0., 0.), R, Speed, QueuePlace, Inward));
+	TestFalse(TEXT("Others heading to B count: Second stays"), Zones->ChooseOtherGate(Second, FVector(-200., 0., 0.), 0.41f, Speed));
+	// Gated zones not beside this one's mouth aren't other ways in: one end to end ahead of it, one across its way
+	Zones->AddCorridor({ FVector(1100., 0., 0.), FVector(2100., 0., 0.) }, 300.f, Gantry);
+	Zones->AddCorridor({ FVector(-100., -300., 0.), FVector(-100., -1300., 0.) }, 300.f, Gantry);
+	Zones->ApplyChanges();
+
+	// The free gantry one-way against its way: not a way in for it
+	Zones->UpdateCorridor(ZoneB, { LineB[1], LineB[0] }, 300.f, Gantry);
+	Zones->ApplyChanges();
+	Route(Later);
+	TestFalse(TEXT("Later queues"), Zones->AskToWalkOn(Later, FVector(-250., 0., 0.), R, Speed, QueuePlace, Inward));
+	TestFalse(TEXT("B one-way the other way, and the empty zones not beside this mouth (end to end ahead, across): stays"), Zones->ChooseOtherGate(Later, FVector(-250., 0., 0.), 0.f, Speed));
 	return true;
 }
 

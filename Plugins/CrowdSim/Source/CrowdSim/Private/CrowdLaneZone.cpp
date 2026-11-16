@@ -62,6 +62,7 @@ FCrowdZoneSettings ACrowdLaneZone::GetSettings() const {
 	Settings.bFlowMandatory = bFlowMandatory;
 	Settings.BeltCmPerSecond = BeltSpeed * 100.f;
 	Settings.MaxHoldSeconds = MaxHoldSeconds;
+	Settings.MaxAgentsInside = MaxAgentsInside;
 	return Settings;
 }
 
@@ -77,6 +78,11 @@ void ACrowdLaneZone::SetSettings(ECrowdLaneFlow InFlow, bool bInFlowMandatory, f
 
 void ACrowdLaneZone::SetLaneCount(int32 InLaneCount) {
 	LaneCount = FMath::Clamp(InLaneCount, 0, MaxLaneCountLimit);
+	StillTime = 0.f;
+}
+
+void ACrowdLaneZone::SetMaxAgentsInside(int32 InMaxAgentsInside) {
+	MaxAgentsInside = FMath::Clamp(InMaxAgentsInside, 0, MaxAgentsInsideLimit);
 	StillTime = 0.f;
 }
 

@@ -48,6 +48,7 @@ public:
 	static constexpr float MinHoldLimit{ 1.f };	// s
 	static constexpr float MaxHoldLimit{ 120.f };	// s
 	static constexpr int32 MaxLaneCountLimit{ 12 };
+	static constexpr int32 MaxAgentsInsideLimit{ 100 };
 
 	// Its settings as the zone subsystem takes them (belt speed in cm/s)
 	FCrowdZoneSettings GetSettings() const;
@@ -58,6 +59,9 @@ public:
 
 	// Changes how many lanes it has (0: as many as fit its width), clamped to MaxLaneCountLimit; its lanes are rebuilt
 	void SetLaneCount(int32 InLaneCount);
+
+	// Changes how many agents may be in it at a time (0: no limit), clamped to MaxAgentsInsideLimit
+	void SetMaxAgentsInside(int32 InMaxAgentsInside);
 
 	// How many lanes it gets: LaneCount, or as many as fit its width (when it's 0, or it's more than fit)
 	int32 GetEffectiveLaneCount() const;
@@ -93,6 +97,10 @@ public:
 	// Alternating only: how long it keeps letting agents in its current way once others are waiting for the other way
 	UPROPERTY(EditAnywhere, Category = "Lane Zone", meta = (ClampMin = "1.0", ClampMax = "120.0", Units = "Seconds", EditCondition = "Flow == ECrowdLaneFlow::Alternating"))
 	float MaxHoldSeconds{ 10.f };
+
+	// How many agents may be in it at a time (a gantry: 1); the others wait at its mouth. 0: no limit
+	UPROPERTY(EditAnywhere, Category = "Lane Zone", meta = (ClampMin = "0", ClampMax = "100"))
+	int32 MaxAgentsInside{ 0 };
 
 protected:
 	// Makes its zone in UCrowdZoneSubsystem

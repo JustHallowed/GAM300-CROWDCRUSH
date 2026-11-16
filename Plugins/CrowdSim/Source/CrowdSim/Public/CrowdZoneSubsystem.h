@@ -10,6 +10,7 @@
 #include "CrowdZoneWaiters.h"
 #include "CrowdLaneRouting.h"
 #include "CrowdZoneFlow.h"
+#include "CrowdZoneGate.h"
 #include "CrowdZoneSubsystem.generated.h"
 
 class AZoneGraphData;
@@ -43,6 +44,8 @@ struct FCrowdZone {
 	// Every agent past its entrances last frame, moving or not: one that has gone from there went through, and its claims
 	// here end
 	TSet<FMassEntityHandle> SeenInside;
+	// Who's in it and who waits at its mouth, with a Max inside (BuiltSettings.MaxAgentsInside). Under FlowLock
+	FCrowdZoneGate Gate;
 
 	// Removed: its actors go at the next build, with its lanes
 	bool bRemoved{ false };
@@ -191,12 +194,44 @@ public:
 	// otherwise hold the zone up for nobody). Allowed if there's no such zone
 	ECrowdZoneAccess CheckAccess(int32 ZoneId, int32 Direction, FMassEntityHandle Agent, bool bRouteEndsInZone, double Now, bool bRecord = true);
 
-	// Whether UCrowdZoneAgentProcessor should hand CountAgents the agents' locations (there are alternating zones)
+	// Whether UCrowdZoneAgentProcessor should hand CountAgents the agents' locations (there are alternating zones, or zones
+	// with a Max inside)
 	bool WantsAgentLocations() const { return NumCountedZones > 0; }
 
 	// Looks at this frame's agents in each alternating zone: counts those going through it (AgentsInside), and ends the
-	// claims there of those that have come out of it
+	// claims there of those that have come out of it. In each zone with a Max inside: who's in it, so its gate lets the
+	// agents waiting at its mouth in as it empties (FCrowdZoneGate::Update)
 	void CountAgents(TConstArrayView<FCrowdZoneAgentSample> Agents);
+
+	// Whether any built zone has a Max inside
+	bool HasGates() const { return NumGatedZones > 0; }
+
+	// Asks for Agent at Location to walk on (UCrowdZoneAgentProcessor, every frame): not a query, it joins a gate's queue or
+	// is let in (FCrowdZoneGate::AskToEnter). False while it's near the mouth or the queue of a zone with a Max inside that
+	// its route goes into (within FCrowdGateTuning::AskDistance), and the zone is full or others are waiting: OutPlace is
+	// then its place in the queue, which it walks to, and OutInward the way into the zone there (it's never let nearer the
+	// mouth than its place). PersonalSpace and Speed: its own (the queue's spacing, and how long a place let in is kept). An agent let into a zone with a Max inside and standing in it is never
+	// held (it takes a place there: held, two such zones could wait on each other). Only agents routed along the zone's
+	// lanes queue; ones walking the navmesh through it (against its flow, or wandering) don't, but count in its load while in
+	// it
+	bool AskToWalkOn(FMassEntityHandle Agent, const FVector& Location, float PersonalSpace, float Speed, FVector& OutPlace, FVector& OutInward);
+
+	// Whether Agent at Location is queuing for a zone with a Max inside: its route goes into it, it's within
+	// FCrowdGateTuning::QueueReach of the back of its queue (or its mouth), the zone is full or Agent waits to be let in,
+	// and the queue hasn't stood still for longer than Agent's Patience (0..1) lets it wait (FCrowdGateTuning::GiveUpAfter).
+	// Walk To Destination doesn't count such an agent's lack of progress as stuck
+	bool IsQueuedAtGate(FMassEntityHandle Agent, const FVector& Location, float Patience) const;
+
+	// Whether Agent at Location, queuing for a full zone with a Max inside (a gantry taken), is better off at another one
+	// nearby (the next gantry of the bank: its mouth within FCrowdGateTuning::SwitchReach, running within SwitchMaxAngle of
+	// this one, open its way): one it gets through sooner (its walk there at Speed plus the wait there, against its wait
+	// here; FCrowdZoneGate::EstimateWait; agents on their way to the other one count as queued there) by more than its
+	// Patience (0..1) lets it ignore (SwitchSaving). If so it avoids this zone, and any others no quicker than that one, for
+	// its next routes (FCrowdStuckMemory::Avoid; GetAvoidedZones), so planning again takes it through that one; it leaves
+	// this queue once its new route doesn't come through here (ClaimLanes), and keeps its place if it does (the way round
+	// too long). False straight away for a zone it already left. Walk To Destination asks at its progress checks (once a
+	// second) while it queues: no path is searched unless it goes
+	bool ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed);
 
 	// Whether Agent's route has to be planned again because a zone it goes through changed (an alternating zone turned),
 	// and forgets it (FWalkToDestinationTask asks while walking)
@@ -243,7 +278,7 @@ public:
 	// goes through, it avoids those for a while (FCrowdStuckMemory: round them where that isn't much further, other lanes)
 	void ReportStuck(FMassEntityHandle Agent, const FVector& Location);
 
-	// The zones Agent avoids for now (ReportStuck), empty if none (tests, debugging)
+	// The zones Agent avoids for now (ReportStuck, ChooseOtherGate), empty if none
 	TArray<int32> GetAvoidedZones(FMassEntityHandle Agent) const;
 
 	// Agent's route takes these lanes, in place of its earlier claims (BuildRoute does this for the routes it plans)
@@ -256,11 +291,9 @@ public:
 	void StopWaiting(FMassEntityHandle Agent) { Waiters.Remove(Agent); }
 
 
-	// Drops Agent's lane claims (its walk ended; its next walk plans a new route anyway)
-	void ReleaseLanes(FMassEntityHandle Agent) {
-		LaneClaims.Release(Agent);
-		ReplanAgents.Remove(Agent);
-	}
+	// Drops Agent's lane claims (its walk ended; its next walk plans a new route anyway), and it leaves every gate it waited
+	// at or was let into (a zone with a Max inside)
+	void ReleaseLanes(FMassEntityHandle Agent);
 
 private:
 	// A lane profile with these lanes, made once and added to the ZoneGraph settings. Invalid if the settings can't take it
@@ -314,9 +347,26 @@ private:
 	// tasks that their declared dependencies keep on the game thread today; the lock keeps that from mattering
 	mutable FCriticalSection FlowLock;
 
-	// How many built zones have a belt, how many need the agents in them counted (CrowdZoneFlow::CountsAgentsInside)
+	// How many built zones have a belt, how many need the agents in them counted (CrowdZoneFlow::CountsAgentsInside, or a
+	// Max inside), how many have a Max inside
 	int32 NumBeltZones{};
 	int32 NumCountedZones{};
+	int32 NumGatedZones{};
+
+	// The zone with a Max inside at whose mouth or queue Agent at Location is, on its way in: up to MaxBefore cm behind the
+	// back of its queue (or before the mouth, with nobody queued), no further than half its width plus MaxBeside off its
+	// line, or up to MaxDepth inside it (pushed in). On its way in: by its route's lane there, or, queued at it already, the
+	// way it queued (a rebuild drops its claims until it plans again). OutDirection: the way it goes in; OutOffset: where it
+	// is from that mouth. INDEX_NONE if none, or if Agent was let into a zone with a Max inside and stands in it. Under
+	// FlowLock
+	int32 FindGateAhead(FMassEntityHandle Agent, const FVector& Location, double MaxBefore, double MaxBeside, double MaxDepth,
+		int32& OutDirection, FCrowdMouthOffset& OutOffset) const;
+
+	// Agent leaves the gates of zones with a Max inside except those in Keep (its new route's zones)
+	void LeaveGates(FMassEntityHandle Agent, TConstArrayView<int32> Keep);
+
+	// Agent's route's lane in a zone, from its claims (looked up once into Lanes, for a loop over zones); null if none
+	const FCrowdLaneKey* FindOwnLane(TOptional<TArray<FCrowdLaneKey>>& Lanes, FMassEntityHandle Agent, int32 ZoneId) const;
 
 #if WITH_EDITOR
 	// Crowd Lanes settings edited while playing (editor only: the .exe has no settings page): every zone is rebuilt with
@@ -329,7 +379,8 @@ private:
 	// alternating zone turning only re-plans the agents whose routes go through it (ReplanAgents)
 	bool bRoutesChanged{ false };
 
-	// Where agents got stuck (ReportStuck). A zone's lanes go when it's rebuilt or removed, as its claims do
+	// The zones agents avoid for a while: where they got stuck (ReportStuck), gantries left for quicker ones
+	// (ChooseOtherGate). A zone's lanes go when it's rebuilt or removed, as its claims do
 	FCrowdStuckMemory StuckMemory;
 
 	// The agents waiting for zones closed to them: asked again for them every WaiterAskInterval (Tick), planned

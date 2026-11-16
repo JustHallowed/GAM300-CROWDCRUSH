@@ -71,6 +71,7 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 		bChanged |= SetIfDifferent(LaneCount, Zone->LaneCount);
 		bChanged |= SetIfDifferent(BeltSpeed, Zone->BeltSpeed);
 		bChanged |= SetIfDifferent(MaxHoldSeconds, Zone->MaxHoldSeconds);
+		bChanged |= SetIfDifferent(MaxAgentsInside, Zone->MaxAgentsInside);
 	}
 	return bChanged;
 }
@@ -123,6 +124,9 @@ void FLayoutObjectState::ApplyLaneZoneSettings(ACrowdLaneZone& Zone) const {
 	if (Zone.LaneCount != LaneCount) {
 		Zone.SetLaneCount(LaneCount);
 	}
+	if (Zone.MaxAgentsInside != MaxAgentsInside) {
+		Zone.SetMaxAgentsInside(MaxAgentsInside);
+	}
 	if (Zone.Flow != LaneFlow || Zone.bFlowMandatory != bFlowMandatory || Zone.BeltSpeed != BeltSpeed || Zone.MaxHoldSeconds != MaxHoldSeconds) {
 		Zone.SetSettings(LaneFlow, bFlowMandatory, BeltSpeed, MaxHoldSeconds);
 	}
@@ -134,5 +138,6 @@ bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 		&& WaypointSets == Other.WaypointSets && PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
 		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
-		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds;
+		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
+		&& MaxAgentsInside == Other.MaxAgentsInside;
 }

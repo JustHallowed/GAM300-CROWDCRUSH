@@ -142,6 +142,9 @@ ECrowdRouteResult UCrowdZoneSubsystem::BuildRoute(const ANavigationData& NavData
 	// It waits: an agent that only asked (it might have gone against the flow) now counts as waiting there. It waits beside
 	// the zone's mouth, out of the way of those coming out: standing in front of it, the waiting crowd jammed it
 	const auto Wait = [&](const FRouteAttempt& Route) {
+		// Not going into any zone now: out of the queues it was in (an alternating gantry that turned would otherwise let it
+		// in the closed way, by the way it queued)
+		LeaveGates(Agent.Entity, {});
 		if (Route.bOnlyAsked) CheckAccess(Route.ClosedZone, Route.ClosedRun.Direction, Agent.Entity, false, Now);
 		// It keeps asking while it waits (FCrowdZoneWaiters), and plans again when the zone turns: for as long as it takes to
 		// walk to its spot (at the slowest pace a claim assumes; it doesn't ask on the way), and WaiterRegistrationSeconds more
@@ -179,7 +182,10 @@ ECrowdRouteResult UCrowdZoneSubsystem::BuildRoute(const ANavigationData& NavData
 			ClaimLanes(Agent.Entity, Route.Taken);
 			return ECrowdRouteResult::Planned;
 		}
-		if (Route.ClosedZone == INDEX_NONE) return ECrowdRouteResult::NoRoute;
+		if (Route.ClosedZone == INDEX_NONE) {
+			LeaveGates(Agent.Entity, {});
+			return ECrowdRouteResult::NoRoute;
+		}
 
 		// The way round it, or through it against its flow (where the zone and the agent allow it)
 		TArray<int32> LeftOut{ Closed };
