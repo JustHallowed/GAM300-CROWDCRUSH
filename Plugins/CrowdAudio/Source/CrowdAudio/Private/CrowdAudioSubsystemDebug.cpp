@@ -126,9 +126,13 @@ void UCrowdAudioSubsystem::DrawDebugReadouts(const UCrowdAudioSettings& Settings
 		const int32 NumHorizontal{ ProbeDistances.Num() - 1 };
 		const FString CeilingText{ MeasuredSpace.bCeiling
 			? FString::Printf(TEXT("ceiling %.1f m"), ProbeDistances[NumHorizontal] / 100.f) : FString(TEXT("no ceiling")) };
-		Space = FString::Printf(TEXT("Space reverb  hits %d/%d, %s%s  ->  enclosure %.2f, size %.1f m (%.0f%% small..large)  ->  decay %.1f s, wet %.2f"),
+		const FString Reflections{ AppliedReverb.bEarlyReflections
+			? FString::Printf(TEXT("reflections %.2f after %.0f ms"), AppliedReverb.ReflectionsGain, AppliedReverb.ReflectionsDelay * 1000.f)
+			: FString(TEXT("no reflections")) };
+		Space = FString::Printf(TEXT("Space reverb  hits %d/%d, %s%s  ->  enclosure %.2f, size %.1f m (%.0f%% small..large), nearest wall %.1f m  ->  decay %.1f s, wet %.2f, gain %.2f, HF ratio %.2f, density %.2f, diffusion %.2f, %s"),
 			MeasuredSpace.HorizontalHits, NumHorizontal, *CeilingText, bProbeFromFloor ? TEXT(", probing from the floor below") : TEXT(""),
-			SmoothedSpace.Enclosure, GetSpaceSize(), AppliedReverb.SizeAlpha * 100.f, AppliedReverb.DecayTime, AppliedReverb.Wet);
+			SmoothedSpace.Enclosure, GetSpaceSize(), AppliedReverb.SizeAlpha * 100.f, GetSpaceNearestWall(), AppliedReverb.DecayTime, AppliedReverb.Wet,
+			AppliedReverb.Gain, AppliedReverb.DecayHFRatio, AppliedReverb.Density, AppliedReverb.Diffusion, *Reflections);
 	}
 	// So a debug override isn't mistaken for the project tuning
 	if (SpaceOverride.bOverrideTuning) Space += TEXT("  [tuning overridden]");

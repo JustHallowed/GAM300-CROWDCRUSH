@@ -2456,8 +2456,18 @@ void UImGuiSystem::DrawCrowdAudioWindow() {
 		const CrowdAudio::FReverbTarget& Applied = Audio->GetAppliedReverb();
 		ImGui::Text("Rays: %d/%d hit, %s%s", Measured.HorizontalHits, InUse.HorizontalRays,
 			Measured.bCeiling ? "ceiling" : "no ceiling", Audio->IsProbingFromFloor() ? ", from the floor below" : "");
-		ImGui::Text("Space: enclosure %.2f, size %.1f m", Audio->GetSpaceEnclosure(), Audio->GetSpaceSize());
+		ImGui::Text("Space: enclosure %.2f, size %.1f m, nearest wall %.1f m", Audio->GetSpaceEnclosure(), Audio->GetSpaceSize(), Audio->GetSpaceNearestWall());
 		ImGui::Text("Reverb: decay %.2f s, wet %.2f%s", Applied.DecayTime, Applied.Wet, Audio->IsReverbActive() ? "" : " (not active)");
+		ImGui::Text("Tone: HF ratio %.2f, density %.2f, diffusion %.2f", Applied.DecayHFRatio, Applied.Density, Applied.Diffusion);
+		if (Applied.bEarlyReflections) {
+			ImGui::Text("Reflections: gain %.2f after %.0f ms", Applied.ReflectionsGain, Applied.ReflectionsDelay * 1000.f);
+		}
+		else {
+			ImGui::TextDisabled("Reflections: off");
+		}
+		if (InUse.SizeToDecayCurve || InUse.EnclosureToWetCurve) {
+			ImGui::TextDisabled("Curves from Project Settings in use:%s%s", InUse.SizeToDecayCurve ? " size -> decay" : "", InUse.EnclosureToWetCurve ? " enclosure -> wet" : "");
+		}
 	}
 	else {
 		ImGui::TextDisabled("Space reverb is off");
@@ -2502,6 +2512,22 @@ void UImGuiSystem::DrawCrowdAudioWindow() {
 	bChanged |= ImGui::SliderFloat("Reverb gain", &Tuning.Gain, 0.f, 1.f, "%.2f");
 	ImGui::SetItemTooltip("Level of the reverb effect itself (UReverbEffect Gain). Engine default 0.32, ours 1.");
 
+	bChanged |= ImGui::SliderFloat("Open-air decay cut", &Tuning.OpenDecayEnclosure, 0.f, 1.f, "%.2f");
+	ImGui::SetItemTooltip("Below this enclosure the tail shortens towards the small-room decay, reaching it in the open. 0 = off.");
+
+	bChanged |= ImGui::DragFloatRange2("HF ratio small / big", &Tuning.SmallDecayHFRatio, &Tuning.LargeDecayHFRatio, 0.01f, 0.1f, 2.f, "%.2f", "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("How fast the highs of the tail die away in a small room / a big hall. Lower = darker.");
+
+	bChanged |= ImGui::DragFloatRange2("Density open / enclosed", &Tuning.OpenDensity, &Tuning.EnclosedDensity, 0.01f, 0.f, 1.f, "%.2f", "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	bChanged |= ImGui::DragFloatRange2("Diffusion open / enclosed", &Tuning.OpenDiffusion, &Tuning.EnclosedDiffusion, 0.01f, 0.f, 1.f, "%.2f", "%.2f", ImGuiSliderFlags_AlwaysClamp);
+
+	bChanged |= ImGui::Checkbox("Early reflections", &Tuning.bEarlyReflections);
+	ImGui::SetItemTooltip("The first echo off the nearest wall, delayed by the way there and back.");
+	ImGui::BeginDisabled(!Tuning.bEarlyReflections);
+	bChanged |= ImGui::SliderFloat("Reflections max gain", &Tuning.ReflectionsMaxGain, 0.f, 3.16f, "%.2f");
+	bChanged |= ImGui::SliderFloat("Reflections max delay", &Tuning.ReflectionsMaxDelay, 0.f, 0.3f, "%.3f s");
+	ImGui::EndDisabled();
+
 	bChanged |= ImGui::DragFloatRange2("Decay small / big", &Tuning.MinDecay, &Tuning.MaxDecay, 0.05f, 0.1f, 20.f, "%.1f s", "%.1f s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip("Reverb tail of a small room / a big hall.");
 
@@ -2519,6 +2545,14 @@ void UImGuiSystem::DrawCrowdAudioWindow() {
 
 	bChanged |= ImGui::SliderInt("Horizontal rays", &Tuning.HorizontalRays, 4, 64);
 	bChanged |= ImGui::SliderInt("Rays per frame", &Tuning.RaysPerTick, 1, 65);
+
+	bChanged |= ImGui::SliderFloat("Open-sky enclosure", &Tuning.OpenSkyEnclosure, 0.f, 1.f, "%.2f");
+	ImGui::SetItemTooltip("Without a ceiling, walls on half the sides or fewer count as this fraction of enclosed.");
+	bChanged |= ImGui::SliderFloat("Max camera height", &Tuning.MaxListenerHeight, 0.f, 20.f, "%.1f m");
+	ImGui::SetItemTooltip("A camera higher above the floor probes from ear height above the floor below it.");
+	bChanged |= ImGui::SliderFloat("Ear height", &Tuning.EarHeight, 0.f, 5.f, "%.1f m");
+	bChanged |= ImGui::SliderFloat("Reverb fade", &Tuning.ReverbFadeTime, 0.f, 2.f, "%.2f s");
+	ImGui::SetItemTooltip("Crossfade each time the reverb changes.");
 
 	ImGui::EndDisabled();
 

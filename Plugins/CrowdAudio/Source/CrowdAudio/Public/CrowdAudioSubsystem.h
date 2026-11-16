@@ -54,6 +54,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Crowd Audio")
 	float GetSpaceSize() const { return SmoothedSpace.Size / 100.f; }
 
+	/** Smoothed distance (m) from the listener to the nearest wall (the probe radius in the open). 0 while space reverb is off. */
+	float GetSpaceNearestWall() const { return SmoothedSpace.NearestWall / 100.f; }
+
 	/** The space-reverb tuning from the project settings (Project Settings -> Crowd Audio -> Space Reverb), clamped. */
 	static CrowdAudio::FSpaceTuning GetProjectSpaceTuning();
 	/** The tuning in use: the debug override's if it overrides, otherwise the project's. */
@@ -132,13 +135,13 @@ private:
 	/** Rays ignore the player's pawn and the actors it owns (the gizmo). */
 	FCollisionQueryParams MakeProbeQuery() const;
 	/** Distance (cm) of a ray's hit, CrowdAudio::ProbeNoHit, or CrowdAudio::ProbeStartedInside. */
-	float TraceProbeRay(const FVector& Start, const FVector& End, const FCollisionQueryParams& Query) const;
+	float TraceProbeRay(const FVector& Start, const FVector& End, const FCollisionQueryParams& Query, ECollisionChannel Channel) const;
 	/** How far below the listener (cm) the floor is, negative if none was found. */
-	float FindFloorDistance(const FVector& Listener, const FCollisionQueryParams& Query) const;
+	float FindFloorDistance(const FVector& Listener, const FCollisionQueryParams& Query, ECollisionChannel Channel) const;
 	/** Moves SmoothedSpace towards MeasuredSpace. */
 	void SmoothSpace(const CrowdAudio::FSpaceTuning& Tuning, float DeltaTime);
-	/** Activates Target with the effect level Gain, unless it was applied recently (CrowdAudio::ShouldApplyReverb). */
-	void ApplyReverb(const CrowdAudio::FReverbTarget& Target, float Gain);
+	/** Activates Target with the tuning's priority and fade, unless it was applied recently (CrowdAudio::ShouldApplyReverb). */
+	void ApplyReverb(const CrowdAudio::FReverbTarget& Target, const CrowdAudio::FSpaceTuning& Tuning);
 	void DeactivateReverb();
 	/** Space reverb switched off: the reverb goes, and the next measurement starts from scratch. */
 	void ResetSpace();
@@ -203,14 +206,13 @@ private:
 	bool bSpaceInitialised{};
 
 	// Two effects used in turn: the engine only re-reads a reverb when it is handed a different object or wet level,
-	// so a decay change on the same object would never be heard. New settings always go into the inactive one.
+	// so a change on the same object would never be heard. New settings always go into the inactive one.
 	UPROPERTY(Transient)
 	TObjectPtr<UReverbEffect> ReverbEffects[2];
 
 	int32 ActiveReverbEffect{};
 	bool bReverbActive{};
 	CrowdAudio::FReverbTarget AppliedReverb;
-	float AppliedGain{};
 	float SecondsSinceReverbApplied{};
 
 	CrowdAudio::FSpaceOverride SpaceOverride;

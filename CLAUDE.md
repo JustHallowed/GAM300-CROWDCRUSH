@@ -107,9 +107,9 @@ Details: [Docs/CrowdReplay.md](Docs/CrowdReplay.md). A custom recorder, not Unre
 ## Crowd audio
 
 Details: [Docs/CrowdAudio.md](Docs/CrowdAudio.md). Nothing is placed in levels: it starts in every Game/PIE world.
-- A 2D ambience loop (`/Game/Audio/CrowdAudio`) whose loudness follows the agents near the camera (`UCrowdAudioProcessor` scores them, `UCrowdAudioSubsystem` plays it; steep power curve, so a handful of agents is near silent), plus up to 8 spatialised footstep voices on the nearest walking agents (`/Game/Audio/Footstep`), plus a world-wide space reverb measured with Visibility traces around the camera (open floor ≈ no reverb; walls add it).
+- A 2D ambience loop (`/Game/Audio/CrowdAudio`) whose loudness follows the agents near the camera (`UCrowdAudioProcessor` scores them, `UCrowdAudioSubsystem` plays it; steep power curve, so a handful of agents is near silent), plus up to 8 spatialised footstep voices on the nearest walking agents (`/Game/Audio/Footstep`), plus a world-wide space reverb measured with traces around the camera (open floor ≈ no reverb; walls add it): room size sets the tail and its darkness, enclosure the level, density and diffusion, the nearest wall the early reflections; optional curves for size → decay and enclosure → wet.
 - Settings: Project Settings → Game → Crowd Audio (`DefaultGame.ini`, ships in the `.exe`), deliberately not in the layout editor. Debug (not Shipping): View → Crowd audio reverb, console `crowd.audio.debug 1`. `/Game/Audio` is always cooked.
-- Heard in PIE; not yet checked in the `.exe`.
+- Heard in PIE; not yet checked in the `.exe`. The reverb's tone, early reflections, curves and open-air decay cut (2026-11-17) are built and unit-tested but not yet heard.
 
 ## Station map (OSM)
 

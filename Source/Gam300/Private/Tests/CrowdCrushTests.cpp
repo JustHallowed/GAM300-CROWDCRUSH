@@ -29,6 +29,8 @@
 #include "WalkToDestinationTask.h"
 #include "CrowdAudioSettings.h"
 #include "CrowdAudioSpace.h"
+#include "CrowdAudioSubsystem.h"
+#include "Curves/RichCurve.h"
 #include "CrowdAudioVoices.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
@@ -3246,6 +3248,9 @@ bool FCrowdCrushAudioSpaceProbeGeometry::RunTest(const FString& Parameters) {
 		.Equals(FVector(100., 200., 1000. - CrowdAudio::MaxListenerHeight - 1. + CrowdAudio::EarHeight), 1e-3));
 	TestTrue(TEXT("High camera: ear height above the floor"),
 		CrowdAudio::ProbeOrigin(Camera, 800.f).Equals(FVector(100., 200., 200. + CrowdAudio::EarHeight)));
+	// Heights from the settings
+	TestTrue(TEXT("Raised limit: from the camera"), CrowdAudio::ProbeOrigin(Camera, 800.f, 900.f, 100.f).Equals(Camera));
+	TestTrue(TEXT("Own ear height above the floor"), CrowdAudio::ProbeOrigin(Camera, 800.f, 500.f, 100.f).Equals(FVector(100., 200., 300.)));
 	return true;
 }
 
@@ -3260,6 +3265,7 @@ bool FCrowdCrushAudioSpaceSummary::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Closed: fully enclosed"), Probe.Enclosure, 1.f);
 	TestEqual(TEXT("Closed: every ray hit"), Probe.HorizontalHits, 4);
 	TestTrue(TEXT("Closed: ceiling found"), Probe.bCeiling);
+	TestEqual(TEXT("Closed: nearest wall"), Probe.NearestWall, 400.f);
 
 	// Walls on every side but no ceiling (a station built in the layout editor): still fully enclosed
 	TestEqual(TEXT("Walls all round, no ceiling: enclosed"), CrowdAudio::SummariseProbe(Closed, -1.f, Max).Enclosure, 1.f);
@@ -3278,6 +3284,10 @@ bool FCrowdCrushAudioSpaceSummary::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Half with a ceiling: enclosure"), Probe.Enclosure, 0.5f);
 	TestEqual(TEXT("Half: median between a hit and a miss"), Probe.Size, 1750.f);
 	TestEqual(TEXT("Half: two hits"), Probe.HorizontalHits, 2);
+	TestEqual(TEXT("Half: nearest wall is a hit, not the median"), Probe.NearestWall, 500.f);
+	// The open-sky penalty from the settings
+	TestEqual(TEXT("Half, no ceiling, own open-sky value"), CrowdAudio::SummariseProbe(Half, -1.f, Max, 0.8f).Enclosure, 0.5f * 0.8f);
+	TestEqual(TEXT("Open sky 1: no penalty"), CrowdAudio::SummariseProbe(Half, -1.f, Max, 1.f).Enclosure, 0.5f);
 
 	// Nothing hit: open air, size at the probe distance, also with a ceiling
 	const TArray<float> Open{ -1.f, -1.f, -1.f, -1.f };
@@ -3285,6 +3295,7 @@ bool FCrowdCrushAudioSpaceSummary::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Open: size is the probe distance"), Probe.Size, Max);
 	TestEqual(TEXT("Open: not enclosed"), Probe.Enclosure, 0.f);
 	TestFalse(TEXT("Open: no ceiling"), Probe.bCeiling);
+	TestEqual(TEXT("Open: nearest wall is the probe distance"), Probe.NearestWall, Max);
 	TestEqual(TEXT("Only a ceiling: not enclosed"), CrowdAudio::SummariseProbe(Open, 300.f, Max).Enclosure, 0.f);
 
 	const TArray<float> AtMax{ Max, Max, Max, Max };
@@ -3298,6 +3309,7 @@ bool FCrowdCrushAudioSpaceSummary::RunTest(const FString& Parameters) {
 	// The median ignores a pillar next to the camera and the open ends of a corridor
 	const TArray<float> Pillar{ 100.f, 800.f, 800.f, 800.f, 800.f };
 	TestEqual(TEXT("Pillar doesn't shrink the room"), CrowdAudio::SummariseProbe(Pillar, 300.f, Max).Size, 800.f);
+	TestEqual(TEXT("Pillar is the nearest wall"), CrowdAudio::SummariseProbe(Pillar, 300.f, Max).NearestWall, 100.f);
 	// A 3 m wide corridor along X: a ray at angle a from the corridor hits a wall at 150 / |sin a|, along it nothing
 	TArray<float> Corridor;
 	for (int32 Ray = 0; Ray < 16; ++Ray) {
@@ -3310,27 +3322,42 @@ bool FCrowdCrushAudioSpaceSummary::RunTest(const FString& Parameters) {
 	Probe = CrowdAudio::SummariseProbe(TConstArrayView<float>(), 300.f, Max);
 	TestEqual(TEXT("No rays: not enclosed"), Probe.Enclosure, 0.f);
 	TestEqual(TEXT("No rays: size is the probe distance"), Probe.Size, Max);
+	TestEqual(TEXT("No rays: nearest wall is the probe distance"), Probe.NearestWall, Max);
 	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushAudioSpaceMapping, "CrowdCrush.Audio.SpaceMapping", CC_TEST_FLAGS)
 bool FCrowdCrushAudioSpaceMapping::RunTest(const FString& Parameters) {
+	const auto MakeTuning = [](float SmallSize, float LargeSize, float ProbeRadius, float MinDecay, float MaxDecay, float MaxWet) {
+		CrowdAudio::FSpaceTuning Tuning;
+		Tuning.SmallSize = SmallSize;
+		Tuning.LargeSize = LargeSize;
+		Tuning.ProbeRadius = ProbeRadius;
+		Tuning.MinDecay = MinDecay;
+		Tuning.MaxDecay = MaxDecay;
+		Tuning.MaxWet = MaxWet;
+		return Tuning;
+	};
+	const auto MakeMapping = [&MakeTuning](float SmallSize, float LargeSize, float ProbeRadius, float MinDecay, float MaxDecay, float MaxWet) {
+		return CrowdAudio::MakeSpaceMapping(MakeTuning(SmallSize, LargeSize, ProbeRadius, MinDecay, MaxDecay, MaxWet));
+	};
+
 	// From the settings: metres to cm, sizes capped at the probe radius
-	CrowdAudio::FSpaceMapping Mapping = CrowdAudio::MakeSpaceMapping(3.f, 20.f, 30.f, 0.5f, 4.5f, 0.5f);
+	CrowdAudio::FSpaceMapping Mapping = MakeMapping(3.f, 20.f, 30.f, 0.5f, 4.5f, 0.5f);
 	TestEqual(TEXT("Small size in cm"), Mapping.SmallSize, 300.f);
 	TestEqual(TEXT("Large size in cm"), Mapping.LargeSize, 2000.f);
-	TestEqual(TEXT("Large size capped at the probe radius"), CrowdAudio::MakeSpaceMapping(3.f, 50.f, 30.f, 0.5f, 4.5f, 0.5f).LargeSize, 3000.f);
+	TestEqual(TEXT("Large size capped at the probe radius"), MakeMapping(3.f, 50.f, 30.f, 0.5f, 4.5f, 0.5f).LargeSize, 3000.f);
 
 	// Pairs given the wrong way round (settings aren't cross-checked) are sorted
-	const CrowdAudio::FSpaceMapping Reversed = CrowdAudio::MakeSpaceMapping(20.f, 3.f, 30.f, 4.5f, 0.5f, 0.5f);
+	const CrowdAudio::FSpaceMapping Reversed = MakeMapping(20.f, 3.f, 30.f, 4.5f, 0.5f, 0.5f);
 	TestEqual(TEXT("Reversed sizes sorted"), Reversed.SmallSize, 300.f);
 	TestEqual(TEXT("Reversed sizes sorted (large)"), Reversed.LargeSize, 2000.f);
 	TestEqual(TEXT("Reversed decays sorted"), Reversed.MinDecay, 0.5f);
 	TestEqual(TEXT("Reversed decays sorted (max)"), Reversed.MaxDecay, 4.5f);
-	TestEqual(TEXT("Wet clamped to 1"), CrowdAudio::MakeSpaceMapping(3.f, 20.f, 30.f, 0.5f, 4.5f, 2.f).MaxWet, 1.f);
+	TestEqual(TEXT("Wet clamped to 1"), MakeMapping(3.f, 20.f, 30.f, 0.5f, 4.5f, 2.f).MaxWet, 1.f);
 
 	// A small size beyond the probe radius can't be measured: both sizes end up at the radius
-	const CrowdAudio::FSpaceMapping BeyondProbe = CrowdAudio::MakeSpaceMapping(40.f, 50.f, 30.f, 0.5f, 4.5f, 0.5f);
+	const CrowdAudio::FSpaceMapping BeyondProbe = MakeMapping(40.f, 50.f, 30.f, 0.5f, 4.5f, 0.5f);
 	TestEqual(TEXT("Small beyond the probe: capped"), BeyondProbe.SmallSize, 3000.f);
 	TestEqual(TEXT("Large beyond the probe: capped"), BeyondProbe.LargeSize, 3000.f);
 
@@ -3361,6 +3388,84 @@ bool FCrowdCrushAudioSpaceMapping::RunTest(const FString& Parameters) {
 	Mapping = BeyondProbe;
 	TestEqual(TEXT("Degenerate mapping: below is small"), Map(1000.f, 1.f).SizeAlpha, 0.f);
 	TestEqual(TEXT("Degenerate mapping: at the size is large"), Map(3000.f, 1.f).SizeAlpha, 1.f);
+
+	// Open air measures as the biggest room, but has no tail: below the threshold the tail shortens to the minimum
+	CrowdAudio::FSpaceTuning Tuning = MakeTuning(3.f, 20.f, 30.f, 0.5f, 4.5f, 0.5f);
+	TestEqual(TEXT("No open-air cut: open air keeps the longest tail"), CrowdAudio::MapToReverb(CrowdAudio::FSpaceProbe{ 3000.f }, CrowdAudio::MakeSpaceMapping(Tuning)).DecayTime, 4.5f);
+	Tuning.OpenDecayEnclosure = 0.5f;
+	Mapping = CrowdAudio::MakeSpaceMapping(Tuning);
+	TestEqual(TEXT("Open air: shortest tail"), Map(3000.f, 0.f).DecayTime, 0.5f);
+	TestEqual(TEXT("Half way to the threshold: middle tail"), Map(3000.f, 0.25f).DecayTime, 2.5f);
+	TestEqual(TEXT("At the threshold: full tail"), Map(3000.f, 0.5f).DecayTime, 4.5f);
+	TestEqual(TEXT("Enclosed hall: full tail"), Map(3000.f, 1.f).DecayTime, 4.5f);
+	TestEqual(TEXT("Small room in the open: still the shortest tail"), Map(200.f, 0.f).DecayTime, 0.5f);
+
+	// Tone: darker in a big hall, thinner in the open
+	Tuning.Gain = 0.7f;
+	Tuning.SmallDecayHFRatio = 0.9f;
+	Tuning.LargeDecayHFRatio = 0.5f;
+	Tuning.OpenDensity = 0.2f;
+	Tuning.EnclosedDensity = 1.f;
+	Tuning.OpenDiffusion = 0.4f;
+	Tuning.EnclosedDiffusion = 0.8f;
+	Mapping = CrowdAudio::MakeSpaceMapping(Tuning);
+	TestEqual(TEXT("Gain passed on"), Map(1000.f, 1.f).Gain, 0.7f);
+	TestEqual(TEXT("Small room: its HF ratio"), Map(200.f, 1.f).DecayHFRatio, 0.9f);
+	TestEqual(TEXT("Big hall: its HF ratio"), Map(5000.f, 1.f).DecayHFRatio, 0.5f);
+	TestEqual(TEXT("Half way: middle HF ratio"), Map(1150.f, 1.f).DecayHFRatio, 0.7f);
+	TestEqual(TEXT("Open: its density"), Map(1000.f, 0.f).Density, 0.2f);
+	TestEqual(TEXT("Enclosed: its density"), Map(1000.f, 1.f).Density, 1.f);
+	TestEqual(TEXT("Half enclosed: middle diffusion"), Map(1000.f, 0.5f).Diffusion, 0.6f);
+
+	// Early reflections: off by default; on, the level follows the enclosure and the delay the nearest wall
+	TestFalse(TEXT("Reflections off"), Map(1000.f, 1.f).bEarlyReflections);
+	TestEqual(TEXT("Reflections off: no gain"), Map(1000.f, 1.f).ReflectionsGain, 0.f);
+	Tuning.bEarlyReflections = true;
+	Tuning.ReflectionsMaxGain = 0.4f;
+	Tuning.ReflectionsMaxDelay = 0.1f;
+	Mapping = CrowdAudio::MakeSpaceMapping(Tuning);
+	CrowdAudio::FSpaceProbe Wall;
+	Wall.Size = 1000.f;
+	Wall.Enclosure = 0.5f;
+	Wall.NearestWall = 343.f;
+	CrowdAudio::FReverbTarget Reflected = CrowdAudio::MapToReverb(Wall, Mapping);
+	TestTrue(TEXT("Reflections on"), Reflected.bEarlyReflections);
+	TestEqual(TEXT("Reflections level follows the enclosure"), Reflected.ReflectionsGain, 0.2f);
+	TestEqual(TEXT("Wall 3.43 m away: there and back in 20 ms"), Reflected.ReflectionsDelay, 0.02f, 1e-5f);
+	Wall.NearestWall = 3000.f;
+	TestEqual(TEXT("Far wall: delay capped"), CrowdAudio::MapToReverb(Wall, Mapping).ReflectionsDelay, 0.1f);
+	Wall.NearestWall = -1.f;
+	TestEqual(TEXT("Negative distance: no delay"), CrowdAudio::MapToReverb(Wall, Mapping).ReflectionsDelay, 0.f);
+
+	// Curves replace the straight lines; a curve without keys doesn't
+	Tuning = MakeTuning(3.f, 20.f, 30.f, 0.5f, 4.5f, 0.5f);
+	const FRichCurve NoKeys;
+	Tuning.SizeToDecayCurve = &NoKeys;
+	Tuning.EnclosureToWetCurve = &NoKeys;
+	Mapping = CrowdAudio::MakeSpaceMapping(Tuning);
+	TestEqual(TEXT("Curve without keys: the straight line"), Map(1150.f, 1.f).DecayTime, 2.5f);
+	TestEqual(TEXT("Wet curve without keys: max wet x enclosure"), Map(1000.f, 0.5f).Wet, 0.25f);
+	FRichCurve DecayCurve;
+	DecayCurve.AddKey(0.f, 1.f);
+	DecayCurve.AddKey(30.f, 7.f);
+	FRichCurve WetCurve;
+	WetCurve.AddKey(0.f, 0.f);
+	WetCurve.AddKey(1.f, 0.8f);
+	Tuning.SizeToDecayCurve = &DecayCurve;
+	Tuning.EnclosureToWetCurve = &WetCurve;
+	Mapping = CrowdAudio::MakeSpaceMapping(Tuning);
+	TestEqual(TEXT("Decay curve: by size in metres"), Map(1500.f, 1.f).DecayTime, 4.f, 1e-4f);
+	TestEqual(TEXT("Wet curve: by enclosure"), Map(1000.f, 0.5f).Wet, 0.4f, 1e-4f);
+	DecayCurve.Reset();
+	DecayCurve.AddKey(0.f, 50.f);
+	WetCurve.Reset();
+	WetCurve.AddKey(0.f, 3.f);
+	TestEqual(TEXT("Decay curve out of range: clamped"), Map(1500.f, 1.f).DecayTime, 20.f);
+	TestEqual(TEXT("Wet curve out of range: clamped"), Map(1000.f, 0.5f).Wet, 1.f);
+	// The open-air cut applies to a curve too, down to the minimum decay
+	Tuning.OpenDecayEnclosure = 0.5f;
+	Mapping = CrowdAudio::MakeSpaceMapping(Tuning);
+	TestEqual(TEXT("Decay curve in the open: the minimum decay"), Map(1500.f, 0.f).DecayTime, 0.5f);
 	return true;
 }
 
@@ -3381,6 +3486,22 @@ bool FCrowdCrushAudioReverbThrottle::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("Tiny change: not worth a crossfade"), CrowdAudio::ShouldApplyReverb(true, 1.f, Applied, Tiny));
 	TestFalse(TEXT("Unchanged: wait for the refresh"), CrowdAudio::ShouldApplyReverb(true, 0.5f * CrowdAudio::ReverbRefreshInterval, Applied, Applied));
 	TestTrue(TEXT("Unchanged: refreshed in case the device dropped it"), CrowdAudio::ShouldApplyReverb(true, CrowdAudio::ReverbRefreshInterval, Applied, Applied));
+
+	// Every field that reaches the effect counts as a change, the ones that move delay lines only in coarse steps
+	const auto ChangeApplies = [&Applied](TFunctionRef<void(CrowdAudio::FReverbTarget&)> Change) {
+		CrowdAudio::FReverbTarget Target = Applied;
+		Change(Target);
+		return CrowdAudio::ShouldApplyReverb(true, CrowdAudio::ReverbUpdateInterval, Applied, Target);
+	};
+	TestTrue(TEXT("Gain changed"), ChangeApplies([](CrowdAudio::FReverbTarget& Target) { Target.Gain -= 0.1f; }));
+	TestTrue(TEXT("HF ratio changed"), ChangeApplies([](CrowdAudio::FReverbTarget& Target) { Target.DecayHFRatio -= 0.1f; }));
+	TestTrue(TEXT("Density changed"), ChangeApplies([](CrowdAudio::FReverbTarget& Target) { Target.Density -= 0.2f; }));
+	TestFalse(TEXT("Small density change: no crossfade"), ChangeApplies([](CrowdAudio::FReverbTarget& Target) { Target.Density -= 0.05f; }));
+	TestTrue(TEXT("Diffusion changed"), ChangeApplies([](CrowdAudio::FReverbTarget& Target) { Target.Diffusion -= 0.2f; }));
+	TestTrue(TEXT("Reflections switched on"), ChangeApplies([](CrowdAudio::FReverbTarget& Target) { Target.bEarlyReflections = true; }));
+	TestTrue(TEXT("Reflections gain changed"), ChangeApplies([](CrowdAudio::FReverbTarget& Target) { Target.ReflectionsGain += 0.1f; }));
+	TestTrue(TEXT("Reflections delay changed"), ChangeApplies([](CrowdAudio::FReverbTarget& Target) { Target.ReflectionsDelay += 0.02f; }));
+	TestFalse(TEXT("Small delay change: no crossfade"), ChangeApplies([](CrowdAudio::FReverbTarget& Target) { Target.ReflectionsDelay += 0.005f; }));
 	return true;
 }
 
@@ -3396,6 +3517,18 @@ bool FCrowdCrushAudioSpaceTuningClamp::RunTest(const FString& Parameters) {
 	Bad.MaxWet = 2.f;
 	Bad.AttackTime = -1.f;
 	Bad.Gain = -0.5f;
+	Bad.OpenDecayEnclosure = 2.f;
+	Bad.SmallDecayHFRatio = 0.f;
+	Bad.LargeDecayHFRatio = 5.f;
+	Bad.OpenDensity = -1.f;
+	Bad.EnclosedDiffusion = 2.f;
+	Bad.ReflectionsMaxGain = 10.f;
+	Bad.ReflectionsMaxDelay = 1.f;
+	Bad.ReverbPriority = -1.f;
+	Bad.ReverbFadeTime = -1.f;
+	Bad.OpenSkyEnclosure = 2.f;
+	Bad.MaxListenerHeight = -1.f;
+	Bad.EarHeight = -1.f;
 	const CrowdAudio::FSpaceTuning Clamped = CrowdAudio::ClampSpaceTuning(Bad);
 	TestEqual(TEXT("At least one horizontal ray"), Clamped.HorizontalRays, 1);
 	TestEqual(TEXT("At least one ray per frame"), Clamped.RaysPerTick, 1);
@@ -3405,6 +3538,17 @@ bool FCrowdCrushAudioSpaceTuningClamp::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Wet at most 1"), Clamped.MaxWet, 1.f);
 	TestEqual(TEXT("Smoothing not negative"), Clamped.AttackTime, 0.f);
 	TestEqual(TEXT("Gain not negative"), Clamped.Gain, 0.f);
+	TestEqual(TEXT("Open-air cut at most 1"), Clamped.OpenDecayEnclosure, 1.f);
+	TestEqual(TEXT("HF ratio at least 0.1"), Clamped.SmallDecayHFRatio, CrowdAudio::MinDecayHFRatio);
+	TestEqual(TEXT("HF ratio at most 2"), Clamped.LargeDecayHFRatio, CrowdAudio::MaxDecayHFRatio);
+	TestEqual(TEXT("Density not negative"), Clamped.OpenDensity, 0.f);
+	TestEqual(TEXT("Diffusion at most 1"), Clamped.EnclosedDiffusion, 1.f);
+	TestEqual(TEXT("Reflections gain within the effect's range"), Clamped.ReflectionsMaxGain, CrowdAudio::MaxReflectionsGain);
+	TestEqual(TEXT("Reflections delay within the effect's range"), Clamped.ReflectionsMaxDelay, CrowdAudio::MaxReflectionsDelay);
+	TestEqual(TEXT("Priority not negative"), Clamped.ReverbPriority, 0.f);
+	TestEqual(TEXT("Fade not negative"), Clamped.ReverbFadeTime, 0.f);
+	TestEqual(TEXT("Open sky at most 1"), Clamped.OpenSkyEnclosure, 1.f);
+	TestEqual(TEXT("Heights not negative"), Clamped.MaxListenerHeight + Clamped.EarHeight, 0.f);
 
 	Bad.HorizontalRays = 1000;
 	Bad.RaysPerTick = 1000;
@@ -3452,6 +3596,18 @@ bool FCrowdCrushAudioSettingsDefaults::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Space small size below large size and probe radius"),
 		Settings->SpaceSmallSize < FMath::Min(Settings->SpaceLargeSize, Settings->SpaceProbeRadius));	TestTrue(TEXT("Space decay ordered and positive"), Settings->SpaceMinDecay > 0.f && Settings->SpaceMinDecay <= Settings->SpaceMaxDecay);
 	TestTrue(TEXT("Space wet 0-1"), Settings->SpaceMaxWet >= 0.f && Settings->SpaceMaxWet <= 1.f);
+	TestTrue(TEXT("Space reverb gain 0-1"), Settings->SpaceReverbGain >= 0.f && Settings->SpaceReverbGain <= 1.f);
+	TestTrue(TEXT("Space HF ratios 0.1-2"), FMath::Min(Settings->SpaceSmallDecayHFRatio, Settings->SpaceLargeDecayHFRatio) >= CrowdAudio::MinDecayHFRatio
+		&& FMath::Max(Settings->SpaceSmallDecayHFRatio, Settings->SpaceLargeDecayHFRatio) <= CrowdAudio::MaxDecayHFRatio);
+	TestTrue(TEXT("Space reflections within the effect's range"), Settings->SpaceReflectionsMaxGain >= 0.f && Settings->SpaceReflectionsMaxGain <= CrowdAudio::MaxReflectionsGain
+		&& Settings->SpaceReflectionsMaxDelay >= 0.f && Settings->SpaceReflectionsMaxDelay <= CrowdAudio::MaxReflectionsDelay);
+	// An ear above the height limit would lift the probe of a camera just over the limit instead of lowering it
+	TestTrue(TEXT("Space ear height not above the camera height limit"), Settings->SpaceEarHeight <= Settings->SpaceMaxListenerHeight);
+	// The project tuning is what the reverb code reads: the settings, already within the clamped ranges
+	const CrowdAudio::FSpaceTuning ProjectTuning = UCrowdAudioSubsystem::GetProjectSpaceTuning();
+	TestEqual(TEXT("Project tuning: gain from the settings"), ProjectTuning.Gain, Settings->SpaceReverbGain);
+	TestEqual(TEXT("Project tuning: early reflections from the settings"), ProjectTuning.bEarlyReflections, Settings->bSpaceEarlyReflections);
+	TestEqual(TEXT("Project tuning: trace channel from the settings"), int32(ProjectTuning.TraceChannel.GetValue()), int32(Settings->SpaceTraceChannel.GetValue()));
 
 	// The voices stay inert until there is something to play in the current mode. A fresh object, so the project
 	// settings aren't touched; the sound is never loaded (HasDiscreteSound only checks that a path is set).

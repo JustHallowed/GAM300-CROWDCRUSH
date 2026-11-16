@@ -2,6 +2,8 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "Engine/EngineTypes.h"
+#include "Curves/CurveFloat.h"
 #include "CrowdAudioSettings.generated.h"
 
 class USoundAttenuation;
@@ -204,6 +206,88 @@ public:
 
 	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "0.0", Units = "s"))
 	float SpaceReleaseTime = 2.f;
+
+	// Level of the reverb effect itself (the engine's default 0.32 is barely audible on a crowd bed). How much is heard
+	// also follows SpaceMaxWet and the enclosure.
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SpaceReverbGain = 1.f;
+
+	// Below this enclosure (0-1) the tail shortens towards SpaceMinDecay, reaching it in the open: open air measures
+	// as the biggest room there is, but has no tail. 0 = off (the tail follows the size alone).
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SpaceOpenDecayEnclosure = 0.5f;
+
+	// Optional: reverb tail (Y, s) by room size (X, median wall distance in m), instead of the straight line from
+	// SpaceMinDecay at SpaceSmallSize to SpaceMaxDecay at SpaceLargeSize. Used when it has keys. An External Curve
+	// asset must be in a folder that is always cooked (/Game/Audio) to reach the .exe.
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb")
+	FRuntimeFloatCurve SpaceSizeToDecayCurve;
+
+	// Optional: reverb volume (Y, 0-1) by enclosure (X, 0 = open air, 1 = walls all around), instead of
+	// SpaceMaxWet x enclosure. Used when it has keys.
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb")
+	FRuntimeFloatCurve SpaceEnclosureToWetCurve;
+
+	// How fast the high frequencies of the tail die away compared to the low ones, in a small room / a big hall
+	// (lower = darker; the engine's default is 0.83)
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Tone", meta = (ClampMin = "0.1", ClampMax = "2.0"))
+	float SpaceSmallDecayHFRatio = 0.83f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Tone", meta = (ClampMin = "0.1", ClampMax = "2.0"))
+	float SpaceLargeDecayHFRatio = 0.5f;
+
+	// Density of the tail (how closely its echoes follow each other) in the open / with walls all around
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Tone", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SpaceOpenDensity = 0.6f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Tone", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SpaceEnclosedDensity = 1.f;
+
+	// Diffusion of the tail (how smeared its echoes are) in the open / with walls all around
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Tone", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SpaceOpenDiffusion = 0.6f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Tone", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SpaceEnclosedDiffusion = 1.f;
+
+	// Early reflections: the first echo off the nearest wall, delayed by the way there and back, so a small room
+	// sounds tight. Off = the engine's default (tail only).
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Early Reflections")
+	bool bSpaceEarlyReflections = true;
+
+	// Level of the early reflections with walls all around; less the fewer sides have walls
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Early Reflections", meta = (ClampMin = "0.0", ClampMax = "3.16", EditCondition = "bSpaceEarlyReflections"))
+	float SpaceReflectionsMaxGain = 0.3f;
+
+	// Longest delay (s) of the early reflections, however far the nearest wall is
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Early Reflections", meta = (ClampMin = "0.0", ClampMax = "0.3", Units = "s", EditCondition = "bSpaceEarlyReflections"))
+	float SpaceReflectionsMaxDelay = 0.1f;
+
+	// What the rays collide with. Visibility: level geometry and layout-editor walls, not the crowd.
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Advanced")
+	TEnumAsByte<ECollisionChannel> SpaceTraceChannel = ECC_Visibility;
+
+	// Priority of the reverb: it wins over an Audio Volume reverb of a lower priority (their default is 0), and a
+	// volume of this priority or more overrides it
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Advanced", meta = (ClampMin = "0.0"))
+	float SpaceReverbPriority = 1.f;
+
+	// Crossfade (s) each time the reverb changes
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Advanced", meta = (ClampMin = "0.0", Units = "s"))
+	float SpaceReverbFadeTime = 0.3f;
+
+	// With no ceiling above the camera, walls on half the sides or fewer count as this fraction of an enclosed
+	// space; the penalty fades out with walls on every side (the layout editor has no ceilings). 1 = no penalty.
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Advanced", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SpaceOpenSkyEnclosure = 0.35f;
+
+	// A camera higher than this (m) above the floor probes from SpaceEarHeight above the floor below it instead, so
+	// the top-down editing view hears the station and not open air
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Advanced", meta = (ClampMin = "0.0", Units = "m"))
+	float SpaceMaxListenerHeight = 2.5f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Crowd Audio|Space Reverb|Advanced", meta = (ClampMin = "0.0", Units = "m"))
+	float SpaceEarHeight = 1.7f;
 
 	/** True if the discrete voices have something to play in the current mode. */
 	bool HasDiscreteSound() const;
