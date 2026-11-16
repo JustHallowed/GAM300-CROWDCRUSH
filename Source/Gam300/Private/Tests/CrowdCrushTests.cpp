@@ -29,11 +29,14 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "FloorplanImage.h"
 #include "FolderUtils.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
+#include "IImageWrapperModule.h"
+#include "ImageCore.h"
 #include "ImGuiTheme.h"
 #include "JsonObjectConverter.h"
 #include "LayoutClipboard.h"
@@ -53,10 +56,13 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
+#include "Modules/ModuleManager.h"
+#include "OccupancyGrid.h"
 #include "OsmMapActor.h"
 #include "ProceduralMeshComponent.h"
 #include "ProjectFiles.h"
 #include "Sound/SoundBase.h"
+#include "SiteImportSubsystem.h"
 #include "SpawnerWaypoint.h"
 #include "StationMapSettings.h"
 #include "Waypoint.h"
@@ -4095,6 +4101,374 @@ bool FCrowdCrushThemeFonts::RunTest(const FString& Parameters) {
 	// U+F04B is ICON_FA_PLAY, on the Run Simulation button
 	TestTrue(TEXT("Icons merged into the default font"), Atlas.Fonts[0]->IsGlyphInFont(0xF04B));
 	TestTrue(TEXT("Icons merged into the heading font"), Heading->IsGlyphInFont(0xF04B));
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Site import (SiteImport plugin, USiteImportSubsystem): floorplan pictures to walls
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace CrowdCrushTests {
+	/** Every solid cell of Grid is in exactly one of Rects, and Rects cover no free cell. */
+	bool RectsCoverExactly(const FOccupancyGrid& Grid, const TArray<FGridRect>& Rects) {
+		TArray<int32> Covered;
+		Covered.SetNumZeroed(Grid.GetWidth() * Grid.GetHeight());
+		for (const FGridRect& Rect : Rects) {
+			if (Rect.Width <= 0 || Rect.Height <= 0) return false;
+			for (int32 Y = Rect.Y; Y < Rect.Y + Rect.Height; ++Y) {
+				for (int32 X = Rect.X; X < Rect.X + Rect.Width; ++X) {
+					if (!Grid.IsSolid(X, Y)) return false;
+					++Covered[Grid.Index(X, Y)];
+				}
+			}
+		}
+		for (int32 Y = 0; Y < Grid.GetHeight(); ++Y) {
+			for (int32 X = 0; X < Grid.GetWidth(); ++X) {
+				if (Covered[Grid.Index(X, Y)] != (Grid.IsSolid(X, Y) ? 1 : 0)) return false;
+			}
+		}
+		return true;
+	}
+
+	/** A floorplan picture of Width x Height white pixels. */
+	FGrayImage WhiteImage(int32 Width, int32 Height) {
+		FGrayImage Image;
+		Image.Width = Width;
+		Image.Height = Height;
+		Image.Pixels.Init(255, Width * Height);
+		return Image;
+	}
+
+	void PaintRect(FGrayImage& Image, const FGridRect& Rect, uint8 Value) {
+		for (int32 Y = Rect.Y; Y < Rect.Y + Rect.Height; ++Y) {
+			for (int32 X = Rect.X; X < Rect.X + Rect.Width; ++X) {
+				Image.Pixels[Y * Image.Width + X] = Value;
+			}
+		}
+	}
+
+	/**
+	 * A room as drawn on a plan: a black frame Thickness px thick round the whole picture, with a doorway DoorWidth px wide
+	 * in the middle of the bottom wall.
+	 */
+	FGrayImage RoomImage(int32 Width, int32 Height, int32 Thickness, int32 DoorWidth) {
+		FGrayImage Image = WhiteImage(Width, Height);
+		PaintRect(Image, { 0, 0, Width, Thickness }, 0);
+		PaintRect(Image, { 0, Height - Thickness, Width, Thickness }, 0);
+		PaintRect(Image, { 0, 0, Thickness, Height }, 0);
+		PaintRect(Image, { Width - Thickness, 0, Thickness, Height }, 0);
+		PaintRect(Image, { (Width - DoorWidth) / 2, Height - Thickness, DoorWidth, Thickness }, 255);
+		return Image;
+	}
+
+	/** Floor area of the walls, in m². */
+	double WallArea(const TArray<FWallBox>& Walls) {
+		double Area = 0.0;
+		for (const FWallBox& Wall : Walls) {
+			Area += Wall.Size.X * Wall.Size.Y;
+		}
+		return Area;
+	}
+
+	/** True if a wall's footprint contains Point (metres; Z ignored). */
+	bool AnyWallAt(const TArray<FWallBox>& Walls, const FVector2D& Point) {
+		return Walls.ContainsByPredicate([&Point](const FWallBox& Wall) {
+			return FMath::Abs(Point.X - Wall.BottomCentre.X) <= Wall.Size.X * 0.5 && FMath::Abs(Point.Y - Wall.BottomCentre.Y) <= Wall.Size.Y * 0.5;
+		});
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportRects, "CrowdCrush.SiteImport.Grid.Rects", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportRects::RunTest(const FString& Parameters) {
+	TestEqual(TEXT("Empty grid: no rects"), SiteImport::ExtractRects(FOccupancyGrid()).Num(), 0);
+	TestEqual(TEXT("All free: no rects"), SiteImport::ExtractRects(FOccupancyGrid(10, 10)).Num(), 0);
+
+	// A straight wall is one rect
+	FOccupancyGrid Straight(12, 6);
+	Straight.FillRect({ 1, 2, 8, 2 });
+	const TArray<FGridRect> StraightRects = SiteImport::ExtractRects(Straight);
+	TestEqual(TEXT("Straight wall: one rect"), StraightRects.Num(), 1);
+	TestTrue(TEXT("Straight wall: exactly covered"), CrowdCrushTests::RectsCoverExactly(Straight, StraightRects));
+
+	// A vertical wall too, whichever way it's grown
+	FOccupancyGrid Vertical(6, 20);
+	Vertical.FillRect({ 2, 1, 2, 18 });
+	TestEqual(TEXT("Vertical wall: one rect"), SiteImport::ExtractRects(Vertical).Num(), 1);
+
+	// An L and a T are a couple each
+	FOccupancyGrid Shapes(30, 30);
+	Shapes.FillRect({ 0, 0, 10, 2 });
+	Shapes.FillRect({ 0, 0, 2, 10 });
+	Shapes.FillRect({ 15, 15, 12, 2 });
+	Shapes.FillRect({ 20, 15, 2, 12 });
+	const TArray<FGridRect> ShapeRects = SiteImport::ExtractRects(Shapes);
+	TestTrue(TEXT("L and T: at most 4 rects"), ShapeRects.Num() <= 4);
+	TestTrue(TEXT("L and T: exactly covered"), CrowdCrushTests::RectsCoverExactly(Shapes, ShapeRects));
+
+	// Noise: whatever the shapes, every solid cell exactly once
+	FOccupancyGrid Noise(40, 30);
+	FRandomStream Random(1234);
+	for (int32 Y = 0; Y < Noise.GetHeight(); ++Y) {
+		for (int32 X = 0; X < Noise.GetWidth(); ++X) {
+			Noise.SetSolid(X, Y, Random.FRand() < 0.4f);
+		}
+	}
+	const TArray<FGridRect> NoiseRects = SiteImport::ExtractRects(Noise);
+	TestTrue(TEXT("Noise: exactly covered"), CrowdCrushTests::RectsCoverExactly(Noise, NoiseRects));
+
+	// A limit stops it early, one past the limit so the caller can tell
+	TestTrue(TEXT("Noise makes more than 10 rects"), NoiseRects.Num() > 10);
+	TestEqual(TEXT("Stops after MaxRects + 1"), SiteImport::ExtractRects(Noise, 10).Num(), 11);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportGridOps, "CrowdCrush.SiteImport.Grid.MarksGapsDownsample", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportGridOps::RunTest(const FString& Parameters) {
+	// Small marks go; long ones (walls, thin dimension lines) stay
+	FOccupancyGrid Marks(50, 50);
+	Marks.FillRect({ 5, 5, 40, 2 });	// wall
+	Marks.FillRect({ 30, 30, 3, 3 });	// a letter
+	Marks.FillRect({ 45, 10, 1, 20 });	// a thin line
+	Marks.SetSolid(10, 40, true);		// a speck
+	TestEqual(TEXT("Two small marks removed"), SiteImport::RemoveSmallMarks(Marks, 5), 2);
+	TestEqual(TEXT("Wall and line kept"), Marks.CountSolid(), int64(40 * 2 + 20));
+	TestFalse(TEXT("Letter gone"), Marks.IsSolid(31, 31));
+	TestEqual(TEXT("MinExtent 1 does nothing"), SiteImport::RemoveSmallMarks(Marks, 1), 0);
+
+	// Closing fills a 2-cell gap, keeps an 8-cell doorway, doesn't thicken walls or shrink one on the edge
+	FOccupancyGrid Gaps(60, 30);
+	Gaps.FillRect({ 0, 10, 20, 2 });
+	Gaps.FillRect({ 22, 10, 20, 2 });	// gap at 20, 21
+	Gaps.FillRect({ 50, 10, 10, 2 });	// doorway 42..49
+	Gaps.FillRect({ 0, 0, 60, 2 });		// along the top edge
+	SiteImport::CloseGaps(Gaps, 1);
+	TestTrue(TEXT("Gap filled"), Gaps.IsSolid(20, 10) && Gaps.IsSolid(21, 11));
+	TestFalse(TEXT("Doorway open"), Gaps.IsSolid(45, 10) || Gaps.IsSolid(43, 11));
+	TestFalse(TEXT("Wall not thicker"), Gaps.IsSolid(5, 9) || Gaps.IsSolid(5, 12));
+	TestTrue(TEXT("Edge wall not shrunk"), Gaps.IsSolid(0, 0) && Gaps.IsSolid(59, 1));
+	TestTrue(TEXT("Wall ends not grown"), Gaps.IsSolid(41, 10) && !Gaps.IsSolid(42, 10));
+
+	// Downsampling keeps a single cell (thin walls aren't lost), with partial blocks at the end
+	FOccupancyGrid Fine(10, 10);
+	Fine.SetSolid(9, 9, true);
+	const FOccupancyGrid Coarse = SiteImport::Downsample(Fine, 4);
+	TestEqual(TEXT("Coarse width"), Coarse.GetWidth(), 3);
+	TestEqual(TEXT("Coarse height"), Coarse.GetHeight(), 3);
+	TestTrue(TEXT("The cell survives"), Coarse.IsSolid(2, 2));
+	TestEqual(TEXT("Only that one"), Coarse.CountSolid(), int64(1));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportFloorplan, "CrowdCrush.SiteImport.Floorplan.BuildWalls", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportFloorplan::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::AnyWallAt;
+	// 400 x 200 px at 5 cm: a 20 m (Y) x 10 m (X) room, 40 cm walls, a 2 m doorway at the bottom
+	FGrayImage Image = CrowdCrushTests::RoomImage(400, 200, 8, 40);
+	CrowdCrushTests::PaintRect(Image, { 40, 40, 20, 20 }, 0);	// a 1 m pillar near the top-left corner
+	CrowdCrushTests::PaintRect(Image, { 100, 100, 5, 5 }, 40);	// a 25 cm letter, dark grey
+
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	const FFloorplanResult Result = SiteImport::BuildWallsFromImage(Image, Settings);
+	TestTrue(TEXT("Automatic threshold between the letter and the paper"), Result.Threshold >= 40 && Result.Threshold < 255);
+	TestEqual(TEXT("The letter is ignored"), Result.MarksRemoved, 1);
+	TestTrue(TEXT("Plan size"), Result.PlanSizeMetres.Equals(FVector2D(10.0, 20.0), 1e-6));
+	TestEqual(TEXT("Grid at 10 cm"), Result.CellSize, 0.1, 1e-9);
+	TestTrue(TEXT("A few walls, not one per cell"), Result.Walls.Num() >= 5 && Result.Walls.Num() <= 8);
+
+	// Frame (minus doorway) plus pillar, in m²
+	const double ExpectedArea = ((400.0 * 200.0 - 384.0 * 184.0) - 40.0 * 8.0 + 20.0 * 20.0) * 0.05 * 0.05;
+	TestEqual(TEXT("Walls cover the drawn walls"), CrowdCrushTests::WallArea(Result.Walls), ExpectedArea, 0.01);
+	TestFalse(TEXT("Walls stand on the ground, 3 m tall"), Result.Walls.ContainsByPredicate([](const FWallBox& Wall) {
+		return Wall.BottomCentre.Z != 0.0 || !FMath::IsNearlyEqual(Wall.Size.Z, 3.0);
+	}));
+
+	// Orientation: the top of the picture is +X, its right +Y, centred on the origin
+	TestTrue(TEXT("Top wall at +X"), AnyWallAt(Result.Walls, FVector2D(4.8, 0.0)));
+	TestFalse(TEXT("Doorway open at -X"), AnyWallAt(Result.Walls, FVector2D(-4.8, 0.0)));
+	TestTrue(TEXT("Wall beside the doorway"), AnyWallAt(Result.Walls, FVector2D(-4.8, 1.5)));
+	TestTrue(TEXT("Pillar top-left: +X, -Y"), AnyWallAt(Result.Walls, FVector2D(2.5, -7.5)));
+	TestFalse(TEXT("Not mirrored"), AnyWallAt(Result.Walls, FVector2D(2.5, 7.5)));
+	TestFalse(TEXT("Middle of the room is free"), AnyWallAt(Result.Walls, FVector2D(0.0, 0.0)));
+
+	// The same drawn light on dark, with Invert
+	FGrayImage Negative = Image;
+	for (uint8& Pixel : Negative.Pixels) Pixel = 255 - Pixel;
+	FFloorplanSettings Inverted = Settings;
+	Inverted.bInvert = true;
+	Inverted.Threshold = 128;
+	TestEqual(TEXT("Inverted: same walls"), CrowdCrushTests::WallArea(SiteImport::BuildWallsFromImage(Negative, Inverted).Walls), ExpectedArea, 0.01);
+
+	// A coarser grid: the room still has its doorway
+	FFloorplanSettings Coarse = Settings;
+	Coarse.CellSize = 0.4;
+	const FFloorplanResult CoarseResult = SiteImport::BuildWallsFromImage(Image, Coarse);
+	TestEqual(TEXT("Coarse grid cell"), CoarseResult.CellSize, 0.4, 1e-9);
+	TestFalse(TEXT("Coarse: doorway still open"), AnyWallAt(CoarseResult.Walls, FVector2D(-4.8, 0.0)));
+
+	TestEqual(TEXT("Blank paper: no walls"), SiteImport::BuildWallsFromImage(CrowdCrushTests::WhiteImage(50, 50), Settings).Walls.Num(), 0);
+	TestEqual(TEXT("No image: no walls"), SiteImport::BuildWallsFromImage(FGrayImage(), Settings).Walls.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDecode, "CrowdCrush.SiteImport.Floorplan.Decode", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDecode::RunTest(const FString& Parameters) {
+	TestTrue(TEXT("PNG is an image"), SiteImport::IsFloorplanImageFile(TEXT("C:/Plans/Punggol.PNG")));
+	TestTrue(TEXT("JPEG is an image"), SiteImport::IsFloorplanImageFile(TEXT("plan.jpeg")));
+	TestFalse(TEXT("PDF isn't"), SiteImport::IsFloorplanImageFile(TEXT("plan.pdf")));
+	FString CheckError;
+	TestTrue(TEXT("PNG passes the check"), SiteImport::CheckFloorplanFile(TEXT("plan.png"), CheckError));
+	TestFalse(TEXT("PDF: told to export"), SiteImport::CheckFloorplanFile(TEXT("plan.pdf"), CheckError) || !CheckError.Contains(TEXT("PNG")));
+	CheckError.Reset();
+	TestFalse(TEXT("DWG: told what to do"), SiteImport::CheckFloorplanFile(TEXT("plan.dwg"), CheckError) || CheckError.IsEmpty());
+	FGrayImage NotLoaded;
+	TestFalse(TEXT("LoadGrayImage checks first"), SiteImport::LoadGrayImage(TEXT("C:/does/not/exist.pdf"), NotLoaded, CheckError) || !CheckError.Contains(TEXT("PDF")));
+
+	// 8 x 4 colour picture: left half black, right half white, one transparent pixel (paper)
+	FImage Source(8, 4, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+	TArrayView64<FColor> Colors = Source.AsBGRA8();
+	for (int32 Y = 0; Y < 4; ++Y) {
+		for (int32 X = 0; X < 8; ++X) {
+			Colors[Y * 8 + X] = X < 4 ? FColor(0, 0, 0, 255) : FColor(255, 255, 255, 255);
+		}
+	}
+	Colors[1 * 8 + 1] = FColor(0, 0, 0, 0);
+	IImageWrapperModule& ImageWrapper = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+	TArray64<uint8> Png;
+	if (!TestTrue(TEXT("Test PNG encoded"), ImageWrapper.CompressImage(Png, EImageFormat::PNG, Source))) return false;
+
+	FGrayImage Decoded;
+	FString Error;
+	if (!TestTrue(TEXT("PNG decodes"), SiteImport::DecodeGrayImage(Png, Decoded, Error))) return false;
+	TestEqual(TEXT("Width"), Decoded.Width, 8);
+	TestEqual(TEXT("Height"), Decoded.Height, 4);
+	TestEqual(TEXT("Black stays black"), int32(Decoded.Get(0, 0)), 0);
+	TestEqual(TEXT("White stays white"), int32(Decoded.Get(7, 3)), 255);
+	TestEqual(TEXT("Transparent is paper"), int32(Decoded.Get(1, 1)), 255);
+	const int32 Threshold = SiteImport::FindThreshold(Decoded);
+	TestTrue(TEXT("Black-and-white threshold in the middle"), Threshold > 64 && Threshold < 192);
+
+	TArray64<uint8> Garbage;
+	Garbage.Init(0x5A, 64);
+	TestFalse(TEXT("Garbage doesn't decode"), SiteImport::DecodeGrayImage(Garbage, Decoded, Error));
+	TestFalse(TEXT("With a reason"), Error.IsEmpty());
+	TestFalse(TEXT("Empty doesn't decode"), SiteImport::DecodeGrayImage(TArray64<uint8>(), Decoded, Error));
+	TestTrue(TEXT("Failed decode leaves no image"), Decoded.IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportGenerate, "CrowdCrush.SiteImport.GenerateAndUndo", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportGenerate::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	const int32 Wall = Layout->GetWallType();
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+
+
+	// Height of the first generated wall, or -1 if there's none
+	auto GeneratedHeight = [Importer]() {
+		const TArray<AActor*> Generated = Importer->GetGeneratedActors();
+		return Generated.IsEmpty() ? -1.0 : ULayoutEditorSystem::GetBlockSize(*CastChecked<AStaticMeshActor>(Generated[0])).Z;
+	};
+
+	FString Message;
+	FFloorplanSettings& Settings = Importer->GetSettings();
+	TestFalse(TEXT("Nothing to generate from"), Importer->Generate(Message));
+	TestEqual(TEXT("Nothing placed"), Layout->GetPlacedObjectCount(), 0);
+
+	// 10 x 5 m room at 5 cm per pixel
+	Importer->SetFloorplan(CrowdCrushTests::RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	TestTrue(TEXT("Has a floorplan"), Importer->HasFloorplan());
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	const TArray<AActor*> First = Importer->GetGeneratedActors();
+	const int32 NumWalls = First.Num();
+	if (!TestTrue(TEXT("Some walls"), NumWalls > 0)) return false;
+	TestEqual(TEXT("Every generated wall is in the layout"), Layout->GetPlacedObjectCount(), NumWalls);
+	TestEqual(TEXT("Count matches the list"), Importer->GetGeneratedCount(), NumWalls);
+	double Area = 0.0;
+	bool bAllWalls = true;
+	for (AActor* Actor : First) {
+		bAllWalls &= Layout->GetObjects()[Layout->FindObject(Actor)].TypeIndex == Wall;
+		const FVector Size = ULayoutEditorSystem::GetBlockSize(*CastChecked<AStaticMeshActor>(Actor));
+		Area += Size.X * Size.Y;
+		bAllWalls &= FMath::IsNearlyEqual(Size.Z, 3.0, 1e-3);
+	}
+	TestTrue(TEXT("Placed as 3 m Walls"), bAllWalls);
+	const double ExpectedArea = ((200.0 * 100.0 - 184.0 * 84.0) - 40.0 * 8.0) * 0.05 * 0.05;
+	TestEqual(TEXT("Placed walls have the plan's sizes"), Area, ExpectedArea, 0.01);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Generating is one undo step"), UndoRedoSystem->GetUndoStepCount(), 1);
+
+	// Generating again replaces them, in one step
+	Settings.WallHeight = 2.0;
+	TestTrue(TEXT("Generates again"), Importer->Generate(Message));
+	TestEqual(TEXT("Replaced, not added"), Layout->GetPlacedObjectCount(), NumWalls);
+	TestEqual(TEXT("Same number of walls"), Importer->GetGeneratedCount(), NumWalls);
+	TestEqual(TEXT("New height"), GeneratedHeight(), 2.0, 1e-3);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Replacing is one step"), UndoRedoSystem->GetUndoStepCount(), 2);
+
+	// One Ctrl+Z brings the first walls back, still known as generated (new actors, same undo ids); redo the second again
+	TestTrue(TEXT("Undo replace"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("Old walls back, new ones gone"), Layout->GetPlacedObjectCount(), NumWalls);
+	TestEqual(TEXT("Restored walls are tracked"), Importer->GetGeneratedCount(), NumWalls);
+	TestEqual(TEXT("They're the 3 m ones"), GeneratedHeight(), 3.0, 1e-3);
+	TestTrue(TEXT("Redo replace"), UndoRedoSystem->Redo().bApplied);
+	TestEqual(TEXT("Redone walls are tracked"), Importer->GetGeneratedCount(), NumWalls);
+	TestEqual(TEXT("They're the 2 m ones"), GeneratedHeight(), 2.0, 1e-3);
+
+	// Generate after undo and redo still replaces: one set, never two on top of each other
+	TestTrue(TEXT("Undo"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("Redo"), UndoRedoSystem->Redo().bApplied);
+	Settings.WallHeight = 4.0;
+	TestTrue(TEXT("Generates after undo/redo"), Importer->Generate(Message));
+	TestEqual(TEXT("Still one set"), Layout->GetPlacedObjectCount(), NumWalls);
+	TestEqual(TEXT("The new one"), GeneratedHeight(), 4.0, 1e-3);
+
+	// Clear is one step, and undoing it brings tracked walls back
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	const int32 StepsBeforeClear = UndoRedoSystem->GetUndoStepCount();
+	TestEqual(TEXT("Clear removes them all"), Importer->ClearGenerated(), NumWalls);
+	TestEqual(TEXT("None left"), Layout->GetPlacedObjectCount(), 0);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Clear is one step"), UndoRedoSystem->GetUndoStepCount(), StepsBeforeClear + 1);
+	TestTrue(TEXT("Undo clear"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("Cleared walls back and tracked"), Importer->GetGeneratedCount(), NumWalls);
+
+	// Clearing the undo history (removing a model, loading a layout) keeps them tracked: the next Generate still replaces them
+	UndoRedoSystem->ClearHistory();
+	TestEqual(TEXT("Still tracked after ClearHistory"), Importer->GetGeneratedCount(), NumWalls);
+	TestTrue(TEXT("Generates after ClearHistory"), Importer->Generate(Message));
+	TestEqual(TEXT("After ClearHistory: still one set"), Layout->GetPlacedObjectCount(), NumWalls);
+
+	// A hand-placed wall isn't generated: Generate leaves it alone
+	AActor* HandPlaced = Layout->SpawnObject(Wall, FVector::ZeroVector);
+	UndoRedoSystem->RecordPlaced(HandPlaced);
+	TestTrue(TEXT("Generates with a hand-placed wall"), Importer->Generate(Message));
+	TestEqual(TEXT("Hand-placed wall kept"), Layout->GetPlacedObjectCount(), NumWalls + 1);
+	TestTrue(TEXT("It's the same actor"), IsValid(HandPlaced) && Layout->FindObject(HandPlaced) != INDEX_NONE);
+
+	// A plan kilometres wide (wrong scale) is refused before anything changes
+	Settings.MetresPerPixel = 25.0;	// 200 px = 5 km
+	TestFalse(TEXT("Huge plan refused"), Importer->Generate(Message));
+	TestTrue(TEXT("Says to check the scale"), Message.Contains(TEXT("scale")));
+	TestEqual(TEXT("Huge plan: nothing changed"), Layout->GetPlacedObjectCount(), NumWalls + 1);
+
+	// A setting that would make tens of thousands of walls is refused, placing and removing nothing
+	FGrayImage Checkerboard = CrowdCrushTests::WhiteImage(300, 300);
+	for (int32 Y = 0; Y < 300; ++Y) {
+		for (int32 X = (Y % 2); X < 300; X += 2) Checkerboard.Pixels[Y * 300 + X] = 0;
+	}
+	Importer->SetFloorplan(MoveTemp(Checkerboard), TEXT("Noise.png"));
+	Settings.MetresPerPixel = 0.1;
+	Settings.MinMarkSize = 0.0;
+	Settings.MaxGapWidth = 0.0;
+	TestFalse(TEXT("Too many walls refused"), Importer->Generate(Message));
+	TestEqual(TEXT("Too many: nothing changed"), Layout->GetPlacedObjectCount(), NumWalls + 1);
 	return true;
 }
 

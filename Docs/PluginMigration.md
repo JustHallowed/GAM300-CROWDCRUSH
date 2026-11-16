@@ -32,16 +32,17 @@ during the move:
 The code already falls into groups that only depend on each other in one direction:
 
 ```
-CrowdAudio    CrowdAnalytics    CrowdSim    StationMap
-     ↑              ↑              ↑            ↑
-     └──────────────┴── LayoutEditor ───────────┘
+CrowdAudio    CrowdAnalytics    CrowdSim    StationMap    SiteImport
+     ↑              ↑              ↑            ↑            ↑
+     └──────────────┴── LayoutEditor ───────────┴────────────┘
 
-Gam300 (game module: tests) depends on all five
+Gam300 (game module: tests) depends on all six (SiteImport added 2026-11-16)
 ```
 
 LayoutEditor depends on all four others: it places throughput gates (`LayoutEditorSystem`, `LayoutSaveLoad`,
 `ImGuiSystem` include `ThroughputTrigger`), creates the runtime heatmap, shows audio debug (`ImGuiSystem` includes
-`CrowdAudioSubsystem`) and hosts the station map hooks. The four others depend on nothing of ours.
+`CrowdAudioSubsystem`) and hosts the station map hooks. The four others depend on nothing of ours. SiteImport (2026-11-16,
+not part of the migration) is a fifth such plugin: LayoutEditor places the walls it makes.
 
 | Plugin | Files (from `Source/Gam300`) | Depends on (our plugins; engine modules: see its `Build.cs`) |
 |---|---|---|

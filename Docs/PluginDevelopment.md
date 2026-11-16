@@ -18,6 +18,7 @@ Plugins/
   CrowdAnalytics/  density heatmap, throughput gate
   CrowdAudio/      crowd ambience, footsteps, space reverb
   StationMap/      OSM street map, station markers, station browser
+  SiteImport/      floorplans (later LiDAR scans) to walls: occupancy grid, wall boxes; no UI
   LayoutEditor/    layout editor, save/load, projects + start menu, model import, ImGui panels,
                    runtime navmesh/heatmap subsystems
   ImGui/, glTFRuntime/   third-party, don't edit
@@ -38,14 +39,14 @@ Plugins/<Name>/
 **Dependencies go one way:**
 
 ```
-CrowdAudio    CrowdAnalytics    CrowdSim    StationMap
-     ↑              ↑              ↑            ↑
-     └──────────────┴── LayoutEditor ───────────┘
+CrowdAudio    CrowdAnalytics    CrowdSim    StationMap    SiteImport
+     ↑              ↑              ↑            ↑            ↑
+     └──────────────┴── LayoutEditor ───────────┴────────────┘
 
-Gam300 (tests) depends on all five
+Gam300 (tests) depends on all six
 ```
 
-LayoutEditor may include any of the other four. Those four include nothing of ours — not LayoutEditor, not each
+LayoutEditor may include any of the other five. Those five include nothing of ours — not LayoutEditor, not each
 other. Unreal refuses circular module dependencies, so a wrong include fails the build.
 
 ## Changing an existing feature
@@ -53,7 +54,7 @@ other. Unreal refuses circular module dependencies, so a wrong include fails the
 ### Which plugin?
 
 Put code where its feature lives, not where it's convenient. Ask "would this still make sense if LayoutEditor
-didn't exist?" — if yes, it belongs in one of the lower four. Examples:
+didn't exist?" — if yes, it belongs in one of the lower five. Examples:
 
 | Change | Plugin |
 |---|---|
@@ -98,7 +99,7 @@ build).
 
 ### Using another of our plugins
 
-Only in the direction of the arrows above (in practice: LayoutEditor using one of the other four).
+Only in the direction of the arrows above (in practice: LayoutEditor using one of the other five).
 
 1. `#include` its public header in a `.cpp` if you can, not in a public header.
 2. Add its module to `PrivateDependencyModuleNames` in your `Build.cs` (`PublicDependencyModuleNames` only if
@@ -133,7 +134,7 @@ The tests stay in `Source/Gam300/Private/Tests/CrowdCrushTests.cpp`, named `Crow
 
 ## Making a new plugin
 
-When a feature fits none of the five, give it its own plugin (e.g. a future *CrowdReplay* or *Evacuation*).
+When a feature fits none of the six, give it its own plugin (e.g. a future *CrowdReplay* or *Evacuation*).
 Decide its place in the diagram first: what it needs, and who will need it.
 
 ### 1. Files
@@ -202,6 +203,8 @@ Mass processors, subsystems and settings classes register themselves; the module
 - `Gam300.uproject` → `"Plugins"`: add `{ "Name": "CrowdReplay", "Enabled": true }`. The file is shared: tell the
   team, and after merges check that list (git has merged two entries into one object with duplicate `"Name"` keys
   before, which stops UBT).
+  - Optional for a plugin another of ours lists in its `.uplugin`: project plugins are enabled by default, and the
+    dependency enables it too. SiteImport is enabled this way (LayoutEditor lists it), so `Gam300.uproject` wasn't changed.
 - `Source/Gam300/Gam300.Build.cs`: add `"CrowdReplay"` to the plugin list if the tests cover it.
 - If LayoutEditor gets UI for it: add it to `LayoutEditor.Build.cs` and `LayoutEditor.uplugin`.
 

@@ -2,11 +2,11 @@
 
 ## Project
 
-Crowd simulation of Singapore MRT stations, built in Unreal Engine 5.8 (C++ in five project plugins plus the game module `Gam300`). MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, runtime gizmos for placing/moving walls.
+Crowd simulation of Singapore MRT stations, built in Unreal Engine 5.8 (C++ in six project plugins plus the game module `Gam300`). MVP scope: AI agents, nav mesh, waypoints, density heatmap, throughput gate, runtime gizmos for placing/moving walls.
 
 **Target: a standalone packaged `.exe`.** Users edit the station layout and run the crowd simulation inside the running game. Anything that only works in the editor (editor-only modules, editor utilities, placing actors by hand, `WITH_EDITOR` paths) doesn't count as done; runtime features must work in a Development/Shipping `.exe`.
 
-Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEditor.md](Docs/LayoutEditor.md), [Docs/CrowdAudio.md](Docs/CrowdAudio.md), [Docs/StationMap.md](Docs/StationMap.md), [Docs/PluginDevelopment.md](Docs/PluginDevelopment.md), [Docs/PluginMigration.md](Docs/PluginMigration.md). Keep them up to date along with this file.
+Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEditor.md](Docs/LayoutEditor.md), [Docs/CrowdAudio.md](Docs/CrowdAudio.md), [Docs/StationMap.md](Docs/StationMap.md), [Docs/SiteImport.md](Docs/SiteImport.md), [Docs/PluginDevelopment.md](Docs/PluginDevelopment.md), [Docs/PluginMigration.md](Docs/PluginMigration.md). Keep them up to date along with this file.
 
 ### Levels
 
@@ -21,15 +21,15 @@ Detailed notes per area: [Docs/MassCrowd.md](Docs/MassCrowd.md), [Docs/LayoutEdi
 
 ## Code organisation: one plugin per feature
 
-The C++ lives in five project plugins in `Plugins/` (moved out of `Source/Gam300` on 2026-11-01): **CrowdSim** (agents, spawners and steps, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **StationMap** (OSM station map), **LayoutEditor** (layout editor, save/load, projects and start menu, model import, ImGui panels, the runtime navmesh/heatmap subsystems). `Gam300` is a thin game module with the automation tests. Dependencies only go one way: LayoutEditor → the other four; those four depend on nothing of ours, not even each other. How to change a plugin or make a new one: **[Docs/PluginDevelopment.md](Docs/PluginDevelopment.md)**; how the move was done and the redirects: [Docs/PluginMigration.md](Docs/PluginMigration.md).
+The C++ lives in six project plugins in `Plugins/` (moved out of `Source/Gam300` on 2026-11-01; SiteImport added 2026-11-16): **CrowdSim** (agents, spawners and steps, waypoints, crowd settings, play/pause), **CrowdAnalytics** (heatmap, throughput), **CrowdAudio**, **StationMap** (OSM station map), **SiteImport** (floorplans → walls; no UI), **LayoutEditor** (layout editor, save/load, projects and start menu, model import, ImGui panels, the runtime navmesh/heatmap subsystems). `Gam300` is a thin game module with the automation tests. Dependencies only go one way: LayoutEditor → the other five; those five depend on nothing of ours, not even each other. How to change a plugin or make a new one: **[Docs/PluginDevelopment.md](Docs/PluginDevelopment.md)**; how the move was done and the redirects: [Docs/PluginMigration.md](Docs/PluginMigration.md).
 
 Adding code:
 - New code goes in its plugin's `Public`/`Private` with that plugin's `<MODULE>_API` macro (`CROWDSIM_API`, `LAYOUTEDITOR_API`, ...). A plain struct or free function used from another module (e.g. the tests) needs the macro too.
-- A new engine module goes in that plugin's `Build.cs` (and its engine/project plugin in the `.uplugin` `"Plugins"`). CrowdSim, CrowdAnalytics, CrowdAudio and StationMap include no header of LayoutEditor or of each other. If one of them really needs another, add it to its `Build.cs` and `.uplugin`, check it can't create a cycle, and update the diagram in the migration doc.
+- A new engine module goes in that plugin's `Build.cs` (and its engine/project plugin in the `.uplugin` `"Plugins"`). CrowdSim, CrowdAnalytics, CrowdAudio, StationMap and SiteImport include no header of LayoutEditor or of each other. If one of them really needs another, add it to its `Build.cs` and `.uplugin`, check it can't create a cycle, and update the diagram in the migration doc.
 - Moving or renaming a reflected type needs a `CoreRedirects` entry in `DefaultEngine.ini`; a moved `UDeveloperSettings` class also needs its config section renamed. `LoadObject`/`LoadClass` on a saved type path don't follow class/struct redirects: run the path through `FCoreRedirects::GetRedirectedName` (as `FromSaveStep` does).
 - No new hard-coded `/Game/...` asset paths in C++ — use a `UPROPERTY` on the actor or a settings class. Existing ones are listed in the migration doc.
 - A new plugin or module needs a full build with the editor closed; Live Coding can't load it.
-- A new feature that fits none of the five gets its own plugin; add it to the doc's target layout.
+- A new feature that fits none of the six gets its own plugin; add it to the doc's target layout.
 
 ## Feature review (required after every feature)
 
@@ -49,7 +49,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 91 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 96 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
@@ -106,6 +106,13 @@ Details: [Docs/StationMap.md](Docs/StationMap.md).
 - Back: File → **Back to Map** (asks first) or **M**, only in the station opened from the map (`UStationBrowserSubsystem`). The map has a **Back to menu** button.
 - Hooks in shared code: `UMainMenuWidget::AddStationMapButton` (the button is made in C++, so `WBP_MainMenu` is unchanged), in `UImGuiSystem` the map skip plus Back to Map, and in `UProjectSystem` the binding of `UStationBrowserSubsystem::OpenStationHandler` (how a click on the map opens a station) and `NotifyStationReopening` in Revert to team layout. The `.db` files (`Content/OsmData`) are staged as loose files (`DirectoriesToAlwaysStageAsNonUFS`).
 
+## Floorplan import (site import)
+
+Details and the phase plan (image → DXF → phone scans → point clouds): [Docs/SiteImport.md](Docs/SiteImport.md).
+- File → **Import floorplan...**: a PNG/JPG/BMP floorplan becomes ordinary **Wall** objects (centred on the origin, top of the picture towards +X), so they're edited, undone, saved as a station like hand-placed ones. Settings: metres per pixel (typed), threshold (automatic: Otsu), invert, ignore marks, close gaps, grid cell, wall height.
+- Conversion in the **SiteImport** plugin (`OccupancyGrid.h`, `FloorplanImage.h`; no UI); placing in `USiteImportSubsystem` (LayoutEditor), panel in `ImGuiSiteImport.cpp`. Generate (also a replace) and Clear are one undo step each; generated walls are tracked by undo id, so ones brought back by Ctrl+Z are replaced too, hand-placed walls never. Refused before anything changes: over 10000 walls, a plan over 2 km.
+- Only Phase 1 so far: the picture itself isn't shown or saved, PDF must be exported to PNG, DWG converted to DXF (Phase 3). Not yet tried on a real station plan or in the `.exe`.
+
 ## Level geometry and navmesh
 
 - **Box meshes whose bottom sits below the floor are hollow to Recast**: it generates an unreachable navmesh island inside them. Tick **Fill Collision Underneath for Navmesh** on box-built geometry (done in `Prototype1`; not in `testCrowd`). Layout-editor shapes get it automatically; imported models don't.
@@ -157,3 +164,4 @@ Open items for the `.exe`:
 | Layout editor | Place/move/scale/save objects, level objects editable, model import, start menu with projects |
 | Standalone `.exe` | Last packaged before the merges; needs a new build and hands-on test |
 | Station map (OSM) | Menu tab → street map of all of Singapore (no World Partition, loaded in tiles from eight region files, zoom to 15 km) with its 238 stations → click a station with a layout (Punggol → `MRTStation`), and back. OSM credit shown. Clicking into a station from the map and the `.exe` untested |
+| Floorplan import | Phase 1 of 6: floorplan picture → Wall objects (File → Import floorplan). Next: picture underlay + measured scale, DXF, LiDAR scans |

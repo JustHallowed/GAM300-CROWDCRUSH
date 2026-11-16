@@ -659,6 +659,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawObjectsWindow(*Layout);
 	DrawSimulationBar();
 	DrawSaveLoadWindow(*Layout);
+	DrawSiteImportWindow();
 	DrawPerformanceWindow();
 	DrawExitPopup();
 	DrawProjectPopups();
@@ -859,6 +860,9 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	}
 	if (ImGui::MenuItem(ICON_FA_FOLDER_OPEN "  Save As / Load...")) {
 		OpenSaveLoadWindow();
+	}
+	if (ImGui::MenuItem(ICON_FA_FILE_IMPORT "  Import floorplan...")) {
+		OpenSiteImportWindow();
 	}
 	// A station saved in the .exe keeps the user's copy: this goes back to the team's layout
 	if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to team layout")) {

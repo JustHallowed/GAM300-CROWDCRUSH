@@ -7,9 +7,10 @@ public class LayoutEditor : ModuleRules
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		// Used by the public headers: the ImGui theme (ImGui), the menu widgets (UMG, SlateCore), the Mass config list in
-		// the crowd settings panel (MassEntity, MassSpawner: UMassEntityConfigAsset, MassNavigation: avoidance parameters)
+		// the crowd settings panel (MassEntity, MassSpawner: UMassEntityConfigAsset, MassNavigation: avoidance parameters),
+		// the floorplan settings and picture USiteImportSubsystem keeps (SiteImport: FFloorplanSettings, FGrayImage)
 		PublicDependencyModuleNames.AddRange(new string[] {
-			"Core", "CoreUObject", "Engine", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation"
+			"Core", "CoreUObject", "Engine", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation", "SiteImport"
 		});
 
 		// Our feature plugins: the layout places waypoints, spawners (CrowdSim) and throughput gates (CrowdAnalytics), sizes

@@ -181,6 +181,9 @@ public:
 	int32 GetWaypointType() const { return WaypointTypeIndex; }
 	int32 GetSpawnerType() const { return SpawnerTypeIndex; }
 
+	/** The Wall type (what generated floorplan walls are placed as), or INDEX_NONE. */
+	int32 GetWallType() const { return WallTypeIndex; }
+
 	/** Smallest width, length or height a block can be given, in metres. */
 	static constexpr double MinBlockSize = 0.05;
 
@@ -243,6 +246,7 @@ private:
 	TArray<int32> NextIdPerType;
 
 	int32 LevelObjectTypeIndex = INDEX_NONE;
+	int32 WallTypeIndex = INDEX_NONE;
 	int32 WaypointTypeIndex = INDEX_NONE;
 	int32 GateTypeIndex = INDEX_NONE;
 	int32 SpawnerTypeIndex = INDEX_NONE;

@@ -187,6 +187,10 @@ private:
 	/** "Save / Load" dialog (opened from the top bar): save under a new name or load a saved layout. */
 	void DrawSaveLoadWindow(ULayoutEditorSystem& Layout);
 
+	/** File > Import floorplan: picks a floorplan image and turns it into walls (USiteImportSubsystem). In ImGuiSiteImport.cpp */
+	void OpenSiteImportWindow();
+	void DrawSiteImportWindow();
+
 	/** Asks before quitting, since anything not saved is lost. Opened from Exit in the top bar. */
 	void DrawExitPopup();
 
@@ -269,6 +273,7 @@ private:
 	bool bShowPerformanceWindow = false;
 	bool bShowDemoWindow = false;
 	bool bShowCrowdAudioWindow = false;
+	bool bShowSiteImportWindow = false;
 
 	/** View > Reset Layout: put every panel back in its default place on the next frame. */
 	bool bResetDockLayout = false;
@@ -382,4 +387,8 @@ private:
 	FString SaveLoadMessage;
 	bool bSaveLoadFailed = false;
 	double SaveLoadMessageTime = 0.0;
+
+	/** Import Floorplan panel: the result of the last open, Generate or Clear (the settings are USiteImportSubsystem's) */
+	FString SiteImportMessage;
+	bool bSiteImportFailed = false;
 };
