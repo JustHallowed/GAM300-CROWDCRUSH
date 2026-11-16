@@ -15,8 +15,9 @@
  * - Alternating zones: the agents going through each are counted and those that came out of it end their claims there
  *   (CountAgents), so a zone only switches once it's really empty, not just once nobody's route claims it any more.
  * - Zones with a Max inside (a gantry: 1): everyone in each is counted (CountAgents), and an agent near the mouth of a full
- *   one that its route goes into (or near its queue) queues: instead of the engine's move it walks to its place in the
- *   single-file queue at its own walking speed and stands there until it's let in (AskToWalkOn, FCrowdZoneGate).
+ *   one that its route goes into (or near its queue) joins its queue and keeps its place by asking every frame
+ *   (AskToWalkOn, FCrowdZoneGate); it's never let past its place towards the mouth. Its StateTree does the queuing (Queue
+ *   At Gate: walking to its place, stepping up): agents that joined, whose place moved or that were let in are signalled.
  *
  * Runs after the engine's movement and before UCrowdCollisionProcessor and UCrowdGroundProcessor, so agents carried into
  * each other are still pushed apart and kept on the navmesh (its height on an escalator's slope). Does nothing in a level
@@ -42,6 +43,8 @@ protected:
 private:
 	FMassEntityQuery EntityQuery;
 
-	// Who is where this frame, for CountAgents: kept between frames so it isn't allocated again every frame
+	// Who is where this frame, for CountAgents, and the agents to wake for their queues: kept between frames so they aren't
+	// allocated again every frame
 	TArray<FCrowdZoneAgentSample> Samples;
+	TArray<FMassEntityHandle> ToWake;
 };

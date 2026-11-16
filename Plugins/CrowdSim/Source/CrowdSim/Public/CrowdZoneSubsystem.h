@@ -220,12 +220,25 @@ public:
 	// Asks for Agent at Location to walk on (UCrowdZoneAgentProcessor, every frame): not a query, it joins a gate's queue or
 	// is let in (FCrowdZoneGate::AskToEnter). False while it's near the mouth or the queue of a zone with a Max inside that
 	// its route goes into (within FCrowdGateTuning::AskDistance), and the zone is full or others are waiting: OutPlace is
-	// then its place in the queue, which it walks to, and OutInward the way into the zone there (it's never let nearer the
-	// mouth than its place). PersonalSpace and Speed: its own (the queue's spacing, and how long a place let in is kept). An agent let into a zone with a Max inside and standing in it is never
-	// held (it takes a place there: held, two such zones could wait on each other). Only agents routed along the zone's
-	// lanes queue; ones walking the navmesh through it (against its flow, or wandering) don't, but count in its load while in
-	// it
-	bool AskToWalkOn(FMassEntityHandle Agent, const FVector& Location, float PersonalSpace, float Speed, FVector& OutPlace, FVector& OutInward);
+	// then its place in the queue, and OutInward the way into the zone there: it's never let nearer the mouth than its place
+	// (its StateTree's Queue At Gate walks it there and up the queue). PersonalSpace, Speed, Patience and Pace: its own (its
+	// spacing and gap, how long a place let in is kept, whether it cuts in). An agent let into a zone with a Max inside and
+	// standing in it is never held (it takes a place there: held, two such zones could wait on each other). Only agents
+	// routed along the zone's lanes queue; ones walking the navmesh through it (against its flow, or wandering) don't, but
+	// count in its load while in it
+	bool AskToWalkOn(FMassEntityHandle Agent, const FVector& Location, float PersonalSpace, float Speed, FVector& OutPlace, FVector& OutInward,
+		float Patience = 0.5f, float Pace = 0.5f);
+
+	// Whether Agent waits in the queue of a zone with a Max inside (Queued At Gate)
+	bool IsQueued(FMassEntityHandle Agent) const;
+
+	// Agent's place in the queue it waits in (at height Z) and the way into that zone there; false if it waits in none
+	// (let in, left, never queued). Read by its StateTree's Queue At Gate
+	bool GetQueuePlace(FMassEntityHandle Agent, double Z, FVector& OutPlace, FVector& OutInward) const;
+
+	// The agents whose StateTrees should look at their queue now (they joined one, their place moved, or they were let in),
+	// added to Out; UCrowdZoneAgentProcessor signals them
+	void TakeAgentsToWake(TArray<FMassEntityHandle>& Out);
 
 	// Whether Agent at Location is queuing for a zone with a Max inside: its route goes into it, it's within
 	// FCrowdGateTuning::QueueReach of the back of its queue (or its mouth), the zone is full or Agent waits to be let in,
@@ -373,6 +386,9 @@ private:
 	int32 FindGateAhead(FMassEntityHandle Agent, const FVector& Location, double MaxBefore, double MaxBeside, double MaxDepth,
 		int32& OutDirection, FCrowdMouthOffset& OutOffset) const;
 
+	// A queued agent's place in the world: Spot from Mouth (the mouth it goes in by), at height Z
+	static FVector PlaceInWorld(const FCrowdZone& Zone, const FCrowdMouthOffset& Mouth, const FCrowdQueueSpot& Spot, double Z);
+
 	// Agent leaves the gates of zones with a Max inside except those in Keep (its new route's zones)
 	void LeaveGates(FMassEntityHandle Agent, TConstArrayView<int32> Keep);
 
@@ -430,6 +446,6 @@ private:
 	FCrowdLaneClaims LaneClaims;
 
 	// CountAgents' working lists, kept between frames so it allocates nothing once warmed up
-	TArray<FMassEntityHandle> CountScratchInside;
+	TArray<FCrowdGateOccupant> CountScratchInside;
 	TSet<FMassEntityHandle> CountScratchSeen;
 };

@@ -36,6 +36,10 @@ struct FWalkToDestinationInstanceData {
 	// Progress checks in a row that found it had barely moved (see FWalkToDestinationTask::DecideProgress)
 	UPROPERTY()
 	int32 StuckChecks{ 0 };
+
+	// Entered before its refused route's pause was over (FCrowdAgentFragment::NextRouteAttempt): it waits that out first
+	UPROPERTY()
+	bool bWaitingToPlan{ false };
 };
 
 // What a progress check decides about a walking agent
@@ -52,6 +56,10 @@ enum class EWalkProgress : uint8 { KeepWalking, ArrivedInCrowd, Stuck };
  * - Stuck detection: every ProgressCheckInterval it checks the agent got somewhere. Barely moving for StuckChecksNeeded
  *   checks in a row near the waypoint (the crowd there in the way) counts as arrived; further away it fails, so Retry
  *   pauses and a new path is found. Several checks, so slow dense flow (a queue at a gate) isn't taken for stuck.
+ * - A refused route (no path, a zone closed to it) is planned again only after a pause (FCrowdWaitTuning::
+ *   RouteRetryByPatience): entered sooner than that, however the StateTree got back here, it waits the rest out first. So
+ *   a refused agent plans at most once a pause, even if a state meant to make it wait doesn't (a per-frame loop of failing
+ *   routes was the worst cost in a profile, 2026-11-17).
  * Ticks only when the agent's StateTree is signalled (path done, waypoint moved, navmesh rebuilt, progress check due).
  */
 USTRUCT(meta = (DisplayName = "Walk To Destination"))
@@ -99,6 +107,10 @@ private:
 
 	// Asks for a path from where the agent stands to its destination and starts it walking. False if there's none
 	bool RequestPath(FStateTreeExecutionContext& Context) const;
+
+	// RequestPath, unless its last refusal's pause isn't over (then it waits for it: Running, bWaitingToPlan). A refusal
+	// starts a new pause. Running (walking or waiting), or Failed
+	EStateTreeRunStatus PlanOrWait(FStateTreeExecutionContext& Context) const;
 
 	// Remembers where the agent is and schedules the next progress check. bNewPath: also forget earlier stuck checks
 	void StartProgressCheck(FStateTreeExecutionContext& Context, bool bNewPath) const;

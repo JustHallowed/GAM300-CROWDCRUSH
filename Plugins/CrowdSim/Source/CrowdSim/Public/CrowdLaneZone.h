@@ -70,6 +70,10 @@ public:
 	// The settings its lanes were last built with (differ from GetSettings until a change settles and it rebuilds)
 	const FCrowdZoneSettings& GetBuiltSettings() const { return BuiltSettings; }
 
+	// How deep (cm) an agent let in (with a Max inside) goes before the next one is let in: Crowd Lanes' DefaultPassDepth.
+	// A subclass that knows its own (a gantry: its paddles) gives that
+	virtual float GetPassDepth() const;
+
 	// Whether its flow is part of what it is (an escalator: one-way), not a setting: SetSettings leaves it, and the layout
 	// editor doesn't offer it (nor turning the zone round to flip it)
 	virtual bool IsFlowFixed() const { return false; }

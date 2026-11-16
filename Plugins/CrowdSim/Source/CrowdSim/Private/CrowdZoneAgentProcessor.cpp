@@ -3,19 +3,14 @@
 #include "CrowdZoneSubsystem.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdSettingsSubsystem.h"
-#include "NavigationSystem.h"
 #include "MassCommonFragments.h"
 #include "MassCommonTypes.h"
 #include "MassExecutionContext.h"
-#include "MassLODFragments.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
 #include "MassNavMeshNavigationFragments.h"
-
-namespace {
-	// The longest frame UMassApplyMovementProcessor moves agents by (it caps the frame time at this)
-	constexpr float EngineMaxMoveTime{ 0.1f };
-}
+#include "MassSignalSubsystem.h"
+#include "MassStateTreeTypes.h"
 
 UCrowdZoneAgentProcessor::UCrowdZoneAgentProcessor() : EntityQuery(*this) {
 	// Reads and writes the zone subsystem, which lives on the game thread
@@ -42,18 +37,13 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 	const bool bGates{ Zones->HasGates() };
 	if (!bBelts && !bCount && !bGates) return;
 	const float DeltaTime{ ExecutionContext.GetDeltaTimeSeconds() };
-	// The frame time the engine's movement moves agents by (it caps it): queued agents' moves are taken back and made by it
-	const float MoveTime{ FMath::Min(DeltaTime, EngineMaxMoveTime) };
 	// Slower than this an agent is standing (lingering, nudged about where it waits), not going through a zone
 	const double MinMovingSpeedSquared{ FMath::Square(double(UCrowdLaneSettings::Get().Flow.MinMovingSpeed)) };
 	Samples.Reset();
 	// The body radius of agents whose personality doesn't set one (as UCrowdCollisionProcessor), m to cm
 	const UCrowdSettingsSubsystem* CrowdSettings{ ExecutionContext.GetWorld()->GetSubsystem<UCrowdSettingsSubsystem>() };
 	const float DefaultBodyRadius{ (CrowdSettings ? CrowdSettings->GetSettings() : FCrowdSettings()).PersonalSpace * 100.f };
-	// Queued agents walk to their place in the queue on the navmesh, and at least this fast (the slowest pace a lane claim
-	// assumes)
-	const UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(ExecutionContext.GetWorld()) };
-	const ANavigationData* NavData{ NavSys ? NavSys->GetDefaultNavDataInstance() : nullptr };
+	// The slowest pace a lane claim assumes: an agent's speed, as the gate takes it, is never lower
 	const float MinQueueSpeed{ UCrowdLaneSettings::Get().LaneChoice.MinClaimSpeed };
 
 	EntityQuery.ForEachEntityChunk(ExecutionContext, [&](FMassExecutionContext& ChunkContext) {
@@ -62,46 +52,31 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 		const auto MoveTargets{ ChunkContext.GetMutableFragmentView<FMassMoveTargetFragment>() };
 		const auto ShortPaths{ ChunkContext.GetMutableFragmentView<FMassNavMeshShortPathFragment>() };
 		const auto Crowd{ ChunkContext.GetFragmentView<FCrowdAgentFragment>() };
-		// The engine's movement (UMassApplyMovementProcessor) moves only code-driven agents in LOD, by Velocity * Min(dt, 0.1 s)
-		const bool bEngineMoved{ ChunkContext.DoesArchetypeHaveTag<FMassCodeDrivenMovementTag>() && !ChunkContext.DoesArchetypeHaveTag<FMassOffLODTag>() };
 
 		for (int32 i{}; i < ChunkContext.GetNumEntities(); ++i) {
 			FTransform& Transform{ Transforms[i].GetMutableTransform() };
 			const bool bMoving{ !Velocities.IsEmpty() && Velocities[i].Value.SizeSquared2D() > MinMovingSpeedSquared };
 			if (bCount) Samples.Add({ ChunkContext.GetEntity(i), Transform.GetLocation(), bMoving });
 
-			// Queuing for a zone with a Max inside (a gantry taken): it goes to its place in the queue, and stands there until
-			// it's let in or the queue moves up. Its path and move target are left alone, so it walks on along them once let in
+			// At a zone with a Max inside (a gantry taken): it joins the queue, or keeps its place in it, by asking every frame
+			// (FCrowdZoneGate::AskToEnter). How it queues (walking to its place, stepping up) is its StateTree's Queue At Gate,
+			// woken below; here it's only kept from going past its place towards the mouth (between its StateTree noticing and
+			// its queue walk, its walk along its route would take it in)
 			const float PersonalSpace{ Crowd[i].Personality.GetPersonalSpace(DefaultBodyRadius) };
-			// Its own speed; without a profile its move target's (never so slow it stands pinned where it is)
+			// Its own speed; without a profile its move target's (never so slow its place let in lapses before it gets there)
 			const float Speed{ FMath::Max(Crowd[i].Personality.WalkSpeed > 0.f ? Crowd[i].Personality.WalkSpeed
 				: (MoveTargets.IsEmpty() ? 0.f : MoveTargets[i].DesiredSpeed.Get()), MinQueueSpeed) };
 			FVector Place, Inward;
-			if (bGates && !Zones->AskToWalkOn(ChunkContext.GetEntity(i), Transform.GetLocation(), PersonalSpace, Speed, Place, Inward)) {
-				// Where it was before the engine's move this frame: none for agents it doesn't move
-				const FVector Velocity{ bEngineMoved && !Velocities.IsEmpty() ? Velocities[i].Value : FVector::ZeroVector };
-				const FVector Before{ Transform.GetLocation() - FVector(Velocity.X, Velocity.Y, 0.) * MoveTime };
-				FVector Hit;
-				if (!NavData || !NavData->Raycast(Before, Place, Hit, NavData->GetDefaultQueryFilter())) {
-					// A clear walk to it on the navmesh: instead of the engine's move this frame (taken back), it walks there
-					// at its own speed
-					const FVector ToPlace{ Place.X - Before.X, Place.Y - Before.Y, 0. };
-					const FVector Step{ ToPlace.GetClampedToMaxSize(double(Speed) * MoveTime) };
-					Transform.SetLocation(FVector(Before.X + Step.X, Before.Y + Step.Y, Transform.GetLocation().Z));
+			if (bGates && !Zones->AskToWalkOn(ChunkContext.GetEntity(i), Transform.GetLocation(), PersonalSpace, Speed, Place, Inward,
+				Crowd[i].Personality.Patience, Crowd[i].Personality.Pace)) {
+				// Past it: no further in, and back out no faster than it walks (its place can jump back by a metre when someone
+				// cuts in ahead, or it joined from beside the mouth: snapped back, it would jump; Queue At Gate walks it there)
+				const double Past{ FVector::DotProduct(FVector(Transform.GetLocation().X - Place.X, Transform.GetLocation().Y - Place.Y, 0.), Inward) };
+				if (Past > 0.) {
+					Transform.AddToTranslation(-Inward * FMath::Min(Past, double(Speed) * DeltaTime));
 					if (!Velocities.IsEmpty()) {
-						Velocities[i].Value = MoveTime > 0.f ? FVector(Step.X, Step.Y, 0.) / MoveTime : FVector::ZeroVector;
-					}
-				}
-				else {
-					// A barrier between (the next gantry's side, a pillar): its own path takes it round, but never nearer the
-					// mouth than its place
-					const double Past{ FVector::DotProduct(FVector(Transform.GetLocation().X - Place.X, Transform.GetLocation().Y - Place.Y, 0.), Inward) };
-					if (Past > 0.) {
-						Transform.AddToTranslation(-Inward * Past);
-						if (!Velocities.IsEmpty()) {
-							FVector& V{ Velocities[i].Value };
-							V -= Inward * FMath::Max(0., FVector::DotProduct(V, Inward));
-						}
+						FVector& V{ Velocities[i].Value };
+						V -= Inward * FMath::Max(0., FVector::DotProduct(V, Inward));
 					}
 				}
 				continue;
@@ -130,4 +105,16 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 		}
 	});
 	if (bCount) Zones->CountAgents(Samples);
+
+	// Agents that joined a queue, whose place in it moved, or that were let in: their StateTrees (which tick only when
+	// signalled) look at it now
+	if (bGates) {
+		ToWake.Reset();
+		Zones->TakeAgentsToWake(ToWake);
+		if (!ToWake.IsEmpty()) {
+			if (UMassSignalSubsystem* Signals{ ExecutionContext.GetWorld()->GetSubsystem<UMassSignalSubsystem>() }) {
+				Signals->SignalEntitiesDeferred(ExecutionContext, UE::Mass::Signals::StateTreeActivate, ToWake);
+			}
+		}
+	}
 }

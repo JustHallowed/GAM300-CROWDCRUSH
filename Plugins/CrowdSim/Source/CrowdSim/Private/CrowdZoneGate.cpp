@@ -2,7 +2,7 @@
 #include "CrowdLaneTuning.h"
 
 bool FCrowdZoneGate::AskToEnter(FMassEntityHandle Agent, int32 MaxInside, double Now, const FCrowdGateAsk& Ask, const FCrowdGateTuning& Tuning,
-	double& OutPlaceAlong) {
+	FCrowdQueueSpot& OutSpot) {
 	// In it without being let in (pushed in across the mouth): not "in already", or the crowd would push agent after agent
 	// through. It queues like the others
 	if (MaxInside <= 0 || Admitted.Contains(Agent)) return true;
@@ -15,27 +15,46 @@ bool FCrowdZoneGate::AskToEnter(FMassEntityHandle Agent, int32 MaxInside, double
 	if (Queue.IsEmpty()) LastMoved = Now;
 	FWaiting* Waiting{ Queue.Find(Agent) };
 	if (!Waiting) {
-		// At the back of the queue; one let in that didn't get in in time (someone in the way) keeps its turn
+		// In turn; one let in that didn't get in in time (someone in the way) keeps its turn
 		FLapsedTurn Turn{ Now, Now };
-		Lapsed.RemoveAndCopyValue(Agent, Turn);
-		Queue.Add(Agent, { Turn.FirstAsked, Now, Ask, 0. });
+		const bool bLapsedTurn{ Lapsed.RemoveAndCopyValue(Agent, Turn) };
+		Queue.Add(Agent, Join(Turn.FirstAsked, Now, bLapsedTurn, Ask, Tuning));
 		PlaceQueue(Tuning);
+		// Its StateTree takes it to its place (FQueueAtGateTask)
+		ToWake.AddUnique(Agent);
 		Waiting = Queue.Find(Agent);
 	}
 	Waiting->LastAsked = Now;
 	Waiting->Ask = Ask;
-	OutPlaceAlong = Waiting->PlaceAlong;
+	OutSpot.Along = Waiting->PlaceAlong;
+	OutSpot.Beside = Waiting->PlaceBeside;
 	return false;
 }
 
+bool FCrowdZoneGate::AskToEnter(FMassEntityHandle Agent, int32 MaxInside, double Now, const FCrowdGateAsk& Ask, const FCrowdGateTuning& Tuning,
+	double& OutPlaceAlong) {
+	FCrowdQueueSpot Spot;
+	const bool bIn{ AskToEnter(Agent, MaxInside, Now, Ask, Tuning, Spot) };
+	OutPlaceAlong = Spot.Along;
+	return bIn;
+}
+
 void FCrowdZoneGate::Update(TConstArrayView<FMassEntityHandle> InsideNow, int32 MaxInside, double Now, const FCrowdGateTuning& Tuning) {
+	TArray<FCrowdGateOccupant, TInlineAllocator<8>> Occupants;
+	for (const FMassEntityHandle Agent : InsideNow) Occupants.Add({ Agent, 0., 0. });
+	Update(Occupants, MaxInside, 0., Now, Tuning);
+}
+
+void FCrowdZoneGate::Update(TConstArrayView<FCrowdGateOccupant> InsideNow, int32 MaxInside, double PassDepth, double Now, const FCrowdGateTuning& Tuning) {
+	TSet<FMassEntityHandle> NowInside;
+	NowInside.Reserve(InsideNow.Num());
+	for (const FCrowdGateOccupant& Occupant : InsideNow) NowInside.Add(Occupant.Agent);
 	if (MaxInside <= 0) {
 		Reset();
-		Inside = TSet<FMassEntityHandle>(InsideNow);
+		Inside = MoveTemp(NowInside);
 		Load = Inside.Num();
 		return;
 	}
-	TSet<FMassEntityHandle> NowInside(InsideNow);
 	// Someone came out: the queue moves
 	for (const FMassEntityHandle Agent : Inside) {
 		if (!NowInside.Contains(Agent)) {
@@ -63,16 +82,25 @@ void FCrowdZoneGate::Update(TConstArrayView<FMassEntityHandle> InsideNow, int32 
 		if (Now - It.Value().LastAsked > Tuning.AskLapseSeconds) It.RemoveCurrent();
 	}
 	if (Queue.IsEmpty()) LastAdmittedWithQueue = 0.;
-	// Queued agents in it (pushed in) don't count: they walk back out to their place, and counted, one alone at the mouth of
-	// an empty gantry would keep itself from being let in
+	// Who takes up room: those in it, except queued ones (pushed in: they walk back out to their place, and counted, one
+	// alone at the mouth of an empty gantry would keep itself from being let in) and those let in that are PassDepth in
+	// (the next one follows them); and those let in that haven't got in yet
 	Load = 0;
-	for (const FMassEntityHandle Agent : Inside) {
-		if (!Queue.Contains(Agent)) ++Load;
+	for (const FCrowdGateOccupant& Occupant : InsideNow) {
+		if (Queue.Contains(Occupant.Agent)) continue;
+		const FAdmission* Admission{ Admitted.Find(Occupant.Agent) };
+		if (Admission && PassDepth > 0.) {
+			const double Depth{ Admission->Direction >= 0 ? Occupant.DepthForward : Occupant.DepthBackward };
+			// No deeper than half its length, so a short zone still makes room before its far end
+			const double Pass{ FMath::Min(PassDepth, 0.5 * (Occupant.DepthForward + Occupant.DepthBackward)) };
+			if (Depth >= Pass) continue;
+		}
+		++Load;
 	}
 	for (const TPair<FMassEntityHandle, FAdmission>& Admission : Admitted) {
 		if (!Inside.Contains(Admission.Key)) ++Load;
 	}
-	// The front of the queue (the first to join) while there's room
+	// The front of the queue (its turn first) while there's room
 	while (Load < MaxInside && !Queue.IsEmpty()) {
 		const FWaiting* Front{};
 		FMassEntityHandle First;
@@ -86,6 +114,8 @@ void FCrowdZoneGate::Update(TConstArrayView<FMassEntityHandle> InsideNow, int32 
 		const double Joined{ Front->FirstAsked };
 		Queue.Remove(First);
 		Admit(First, Ask, Joined, Now, Tuning);
+		// Its StateTree walks it in
+		ToWake.AddUnique(First);
 		// How long a turn takes, measured only between agents let in from a queue that never emptied (not the idle time)
 		if (LastAdmittedWithQueue > 0.) {
 			const double Turn{ Now - LastAdmittedWithQueue };
@@ -118,24 +148,73 @@ TOptional<int32> FCrowdZoneGate::GetQueuedDirection(FMassEntityHandle Agent) con
 	return Waiting ? TOptional<int32>(Waiting->Ask.Direction) : TOptional<int32>();
 }
 
+bool FCrowdZoneGate::GetPlace(FMassEntityHandle Agent, FCrowdQueueSpot& OutPlace) const {
+	const FWaiting* Waiting{ Queue.Find(Agent) };
+	if (!Waiting) return false;
+	OutPlace.Along = Waiting->PlaceAlong;
+	OutPlace.Beside = Waiting->PlaceBeside;
+	return true;
+}
+
+void FCrowdZoneGate::TakeAgentsToWake(TArray<FMassEntityHandle>& Out) {
+	Out.Append(ToWake);
+	ToWake.Reset();
+}
+
 void FCrowdZoneGate::Admit(FMassEntityHandle Agent, const FCrowdGateAsk& Ask, double Joined, double Now, const FCrowdGateTuning& Tuning) {
 	const double WalkThere{ FMath::Max(0., -Ask.Along) / FMath::Max(double(Ask.Speed), 1.) };
-	Admitted.Add(Agent, { Now + WalkThere + Tuning.AdmitSeconds, false, Joined });
+	Admitted.Add(Agent, { Now + WalkThere + Tuning.AdmitSeconds, false, Joined, Ask.Direction });
 	++Load;
 	LastMoved = Now;
 }
 
+FCrowdZoneGate::FWaiting FCrowdZoneGate::Join(double FirstAsked, double Now, bool bLapsedTurn, const FCrowdGateAsk& Ask,
+	const FCrowdGateTuning& Tuning) const {
+	FWaiting Waiting;
+	Waiting.FirstAsked = Waiting.Turn = FirstAsked;
+	Waiting.LastAsked = Now;
+	Waiting.Ask = Ask;
+	Waiting.JoinedAlong = Ask.Along;
+	// Its own lean and gap for this queue
+	FRandomStream Random{ CrowdRandom(Ask.Seed, GetTypeHash(FirstAsked)) };
+	Waiting.Sway = Random.FRandRange(-1., 1.);
+	Waiting.GapShare = Random.FRandRange(1. - Tuning.GapVariation, 1. + Tuning.GapVariation);
+	// Cutting in: the impatient and brisk only, and not one taking up a turn it had
+	const double Chance{ double(Tuning.CutChance) * (1. - FMath::Clamp(Ask.Patience, 0.f, 1.f)) * FMath::Clamp(Ask.Pace, 0.f, 1.f) };
+	if (bLapsedTurn || Queue.IsEmpty() || Random.FRand() >= Chance) return Waiting;
+	// Up to CutSeconds earlier, never before the front one's turn
+	double FrontTurn{ TNumericLimits<double>::Max() };
+	for (const TPair<FMassEntityHandle, FWaiting>& Other : Queue) FrontTurn = FMath::Min(FrontTurn, Other.Value.Turn);
+	const double Earlier{ FirstAsked - Random.FRandRange(Tuning.CutShare.Min, Tuning.CutShare.Max) * double(Tuning.CutSeconds) };
+	Waiting.Turn = FMath::Min(FirstAsked, FMath::Max(Earlier, FrontTurn + 0.001));
+	return Waiting;
+}
+
 void FCrowdZoneGate::PlaceQueue(const FCrowdGateTuning& Tuning) {
-	TArray<FWaiting*, TInlineAllocator<16>> InOrder;
-	for (TPair<FMassEntityHandle, FWaiting>& Waiting : Queue) InOrder.Add(&Waiting.Value);
-	InOrder.StableSort([](const FWaiting& A, const FWaiting& B) { return IsAhead(A, B); });
-	// The front one HoldDistance before the mouth, each other one behind the one ahead by both their personal spaces
+	TArray<TPair<FMassEntityHandle, FWaiting*>, TInlineAllocator<16>> InOrder;
+	for (TPair<FMassEntityHandle, FWaiting>& Waiting : Queue) InOrder.Emplace(Waiting.Key, &Waiting.Value);
+	InOrder.StableSort([](const TPair<FMassEntityHandle, FWaiting*>& A, const TPair<FMassEntityHandle, FWaiting*>& B) {
+		return IsAhead(*A.Value, *B.Value);
+	});
+	// The front one HoldDistance before the mouth, each other one behind the one ahead by both their personal spaces and
+	// its own gap; each to the side by its own lean, half towards the one ahead's, more the further back (a third at the
+	// front, all of it from the third back)
 	double Place{ -double(Tuning.HoldDistance) };
+	double Beside{};
 	const FWaiting* Ahead{};
-	for (FWaiting* Waiting : InOrder) {
-		if (Ahead) Place -= double(Ahead->Ask.PersonalSpace) + double(Waiting->Ask.PersonalSpace);
-		Waiting->PlaceAlong = Place;
-		Ahead = Waiting;
+	for (int32 i{}; i < InOrder.Num(); ++i) {
+		FWaiting& Waiting{ *InOrder[i].Value };
+		if (Ahead) {
+			const double Gap{ FMath::Max(0., CrowdTuning::ByTrait(Tuning.GapByPatience, Waiting.Ask.Patience) * Waiting.GapShare) };
+			Place -= double(Ahead->Ask.PersonalSpace) + double(Waiting.Ask.PersonalSpace) + Gap;
+		}
+		const double Own{ Waiting.Sway * double(Tuning.QueueSway) * FMath::Min(1., double(i + 1) / 3.) };
+		Beside = Ahead ? 0.5 * (Own + Beside) : Own;
+		// Moved (the queue moved up, or someone cut in ahead): it decides what to do about it
+		if (FMath::Abs(Waiting.PlaceAlong - Place) > 1. || FMath::Abs(Waiting.PlaceBeside - Beside) > 1.) ToWake.AddUnique(InOrder[i].Key);
+		Waiting.PlaceAlong = Place;
+		Waiting.PlaceBeside = Beside;
+		Ahead = &Waiting;
 	}
 	QueueDepth = Ahead ? -Place + double(Ahead->Ask.PersonalSpace) : 0.;
 }
@@ -149,7 +228,7 @@ void FCrowdZoneGate::Leave(FMassEntityHandle Agent) {
 }
 
 bool FCrowdZoneGate::IsAhead(const FWaiting& A, const FWaiting& B) {
-	return A.FirstAsked < B.FirstAsked || (A.FirstAsked == B.FirstAsked && A.Ask.Along > B.Ask.Along);
+	return A.Turn < B.Turn || (A.Turn == B.Turn && A.JoinedAlong > B.JoinedAlong);
 }
 
 void FCrowdZoneGate::Reset() {
@@ -158,6 +237,7 @@ void FCrowdZoneGate::Reset() {
 	Lapsed.Reset();
 	ServiceSeconds = LastAdmittedWithQueue = 0.;
 	Inside.Reset();
+	ToWake.Reset();
 	Load = 0;
 	QueueDepth = 0.;
 	LastMoved = 0.;

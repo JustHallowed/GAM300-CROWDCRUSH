@@ -53,7 +53,7 @@ void UBaseControllerProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, const FVector& End,
 	float AgentRadius, float AgentHeight, float DesiredSpeed,
 	FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget,
-	const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity) {
+	const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones) {
 
 	// Mirrors FMassNavMeshPathFollowTask::RequestPath, without needing a StateTree
 	const FNavAgentProperties AgentProps(AgentRadius, AgentHeight);
@@ -82,7 +82,7 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	UCrowdZoneSubsystem* Zones{ World.GetSubsystem<UCrowdZoneSubsystem>() };
 	const FCrowdRouteAgent RouteAgent{ AgentProps, DesiredSpeed, LanePreference, Entity };
 	FNavPathSharedPtr RoundPath;
-	const ECrowdRouteResult Route{ Zones && Zones->GetNumZones() > 0
+	const ECrowdRouteResult Route{ bThroughZones && Zones && Zones->GetNumZones() > 0
 		? Zones->BuildRoute(*NavData, RouteAgent, *CachedPath.NavPath, End, CorridorParams, *CachedPath.Corridor, RoundPath)
 		: ECrowdRouteResult::NoRoute };
 	// Its way is through a zone closed to it with no way round: no path for now (Walk To Destination fails, Retry waits)

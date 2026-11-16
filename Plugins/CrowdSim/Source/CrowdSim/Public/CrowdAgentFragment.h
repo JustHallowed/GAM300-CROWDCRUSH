@@ -34,6 +34,11 @@ struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment {
 	UPROPERTY()
 	bool bLastWalkFailed{ false };
 
+	// Its route was refused (a zone closed to it, no path): Walk To Destination doesn't plan again before this (world
+	// seconds), however soon the StateTree comes back to it (FCrowdWaitTuning::RouteRetryByPatience)
+	UPROPERTY()
+	double NextRouteAttempt{ 0. };
+
 	UPROPERTY()
 	int32 CrowdID{};
 

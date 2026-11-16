@@ -1,4 +1,5 @@
 #include "CrowdLaneZone.h"
+#include "CrowdLaneSettings.h"
 #include "CrowdZoneSubsystem.h"
 #include "Components/ArrowComponent.h"
 #include "Components/BoxComponent.h"
@@ -63,7 +64,12 @@ FCrowdZoneSettings ACrowdLaneZone::GetSettings() const {
 	Settings.BeltCmPerSecond = BeltSpeed * 100.f;
 	Settings.MaxHoldSeconds = MaxHoldSeconds;
 	Settings.MaxAgentsInside = MaxAgentsInside;
+	Settings.PassDepth = GetPassDepth();
 	return Settings;
+}
+
+float ACrowdLaneZone::GetPassDepth() const {
+	return UCrowdLaneSettings::Get().Gates.DefaultPassDepth;
 }
 
 void ACrowdLaneZone::SetSettings(ECrowdLaneFlow InFlow, bool bInFlowMandatory, float InBeltMetresPerSecond, float InMaxHoldSeconds) {

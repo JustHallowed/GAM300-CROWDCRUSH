@@ -4,6 +4,13 @@
 #include "Math/RandomStream.h"
 #include "CrowdLaneTuning.generated.h"
 
+namespace CrowdTuning {
+	// A range of a setting at a personality Trait (0..1): from its first end (trait 0) to its second (trait 1)
+	inline double ByTrait(const FFloatInterval& Range, float Trait) {
+		return FMath::Lerp(double(Range.Min), double(Range.Max), double(FMath::Clamp(Trait, 0.f, 1.f)));
+	}
+}
+
 /**
  * How lane zones work, in one struct per concern (hybrid navigation). UCrowdLaneSettings (Project Settings -> Game -> Crowd
  * Lanes) holds the values every zone uses; the zone subsystem, its route planning and the zone agent processor read them
@@ -123,7 +130,7 @@ struct CROWDSIM_API FCrowdFlowTuning {
 
 // Zones with a Max inside (a gantry: 1): where agents queue to go in, how long a place or a spot in the queue lasts
 // (FCrowdZoneGate). The spacing in the queue, how fast agents walk up it and how long they wait come from each agent's
-// personality (personal space, walking speed, Patience)
+// personality (personal space, walking speed, Patience, Pace): how it lines up, steps up and cuts in
 USTRUCT()
 struct CROWDSIM_API FCrowdGateTuning {
 	GENERATED_BODY()
@@ -179,6 +186,70 @@ struct CROWDSIM_API FCrowdGateTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "90", Units = "Degrees"))
 	float SwitchMaxAngle{ 30.f };
 
+	// How deep (cm) an agent let into a zone with a Max inside goes before the next one is let in, for a lane zone that
+	// doesn't say (ACrowdLaneZone::GetPassDepth; an object such as a gantry gives its own, its paddles). At most half the
+	// zone's length; 0: once it's out
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float DefaultPassDepth{ 100.f };
+
+	// How queues look and move (each agent its own, by its personality; ranges are at trait 0 → at trait 1). Set the ranges
+	// to 0 for a queue in single file on the zone's line, every agent stepping up at once (a machine's)
+
+	// How far to either side of the zone's line a queued agent stands, at most: each its own lean, half towards the one
+	// ahead's, the front one a third of it, all of it from the third back (a queue fans out)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float QueueSway{ 35.f };
+
+	// The gap a queued agent keeps behind the one ahead, on top of their personal spaces, by Patience: the impatient tailgate.
+	// Each agent's own share of it varies by GapVariation either way
+	UPROPERTY(EditAnywhere, meta = (Units = "Centimeters"))
+	FFloatInterval GapByPatience{ 5.f, 40.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float GapVariation{ 0.3f };
+
+	// How far ahead its place must have moved before a queued agent steps up to it, by Patience: the impatient close every
+	// small gap, the patient wait for a real one
+	UPROPERTY(EditAnywhere, meta = (Units = "Centimeters"))
+	FFloatInterval StepUpDistanceByPatience{ 15.f, 60.f };
+
+	// How long a queued agent takes to react before stepping up (s), by Pace; each time different by ReactionVariation
+	// either way
+	UPROPERTY(EditAnywhere, meta = (Units = "Seconds"))
+	FFloatInterval ReactionByPace{ 1.2f, 0.25f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float ReactionVariation{ 0.4f };
+
+	// How fast a queued agent steps up, as a share of its walking speed, by Pace (further off than StepUpWalkDistance, as
+	// when it joins at the back, it walks at its walking speed). The engine's movement slows it down as it arrives
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.05"))
+	FFloatInterval StepUpSpeedByPace{ 0.5f, 0.95f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float StepUpWalkDistance{ 150.f };
+
+	// A queued agent this close to its spot is there: it stands instead of walking to it
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float QueueArriveDistance{ 10.f };
+
+	// How often a queued agent looks whether its queue is jammed for its patience, or another gantry gets it through sooner
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.1", Units = "Seconds"))
+	float QueueLookSeconds{ 1.f };
+
+	// The chance a joining agent cuts in, for the least patient (Patience 0) and briskest (Pace 1); none for the patient or
+	// the slow (it's this times (1 - Patience) times Pace). One that does takes a turn up to CutSeconds earlier than it came,
+	// going ahead of those who joined in that time before it, never of the front one
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float CutChance{ 0.3f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float CutSeconds{ 6.f };
+
+	// A joining agent that cuts in takes a turn this share of CutSeconds earlier, picked per agent (its own random numbers)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	FFloatInterval CutShare{ 0.3f, 1.f };
+
 	// How much sooner an agent with this Patience (0..1) must get through another gantry to go there
 	double SwitchSaving(float Patience) const {
 		const double Least{ FMath::Min(SwitchSavingSeconds.Min, SwitchSavingSeconds.Max) };
@@ -226,6 +297,12 @@ struct CROWDSIM_API FCrowdWaitTuning {
 	// How far out (cm) beyond the zone's side an agent's waiting spot is, picked per agent in this range
 	UPROPERTY(EditAnywhere)
 	FFloatInterval WaitAside{ 50.f, 250.f };
+
+	// After its route was refused (a zone closed to it, no path), an agent doesn't plan again for this long (s), by Patience:
+	// Walk To Destination waits it out itself, whatever the StateTree does after the failure, so a refused agent plans at
+	// most once per pause, never every frame
+	UPROPERTY(EditAnywhere, meta = (Units = "Seconds"))
+	FFloatInterval RouteRetryByPatience{ 0.5f, 1.5f };
 
 	// How far round (cm, each axis) a waiting spot is looked for on the navmesh
 	UPROPERTY(EditAnywhere)

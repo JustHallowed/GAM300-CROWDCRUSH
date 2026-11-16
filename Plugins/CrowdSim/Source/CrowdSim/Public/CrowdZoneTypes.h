@@ -56,5 +56,10 @@ struct FCrowdZoneSettings {
 	UPROPERTY()
 	int32 MaxAgentsInside{ 0 };
 
+	// With a Max inside: how deep (cm) an agent let in goes before it makes room for the next one (FCrowdZoneGate::Update),
+	// the zone's own (ACrowdLaneZone::GetPassDepth: an object such as a gantry knows where its paddles are). 0: once it's out
+	UPROPERTY()
+	float PassDepth{ 0.f };
+
 	bool operator==(const FCrowdZoneSettings&) const = default;
 };

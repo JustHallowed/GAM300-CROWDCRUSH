@@ -20,6 +20,8 @@
 #include "CrowdGroundProcessor.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdEscalator.h"
+#include "QueueAtGateTask.h"
+#include "Algo/AllOf.h"
 #include "CrowdLaneZone.h"
 #include "PersonalityRollCondition.h"
 #include "CrowdPersonalityProfile.h"
@@ -112,6 +114,27 @@ namespace CrowdCrushTests {
 			GEngine->DestroyWorldContext(World);
 			World->DestroyWorld(false);
 		}
+	};
+
+	/** Gate settings with every agent queuing alike: single file on the zone's line, no gaps of their own, nobody cutting in */
+	FCrowdGateTuning SingleFileGates() {
+		FCrowdGateTuning Tuning;
+		Tuning.QueueSway = 0.f;
+		Tuning.GapByPatience = FFloatInterval(0.f, 0.f);
+		Tuning.GapVariation = 0.f;
+		Tuning.CutChance = 0.f;
+		return Tuning;
+	}
+
+	/** While it exists, the project's Crowd Lanes gate settings queue in single file (SingleFileGates), for tests of exact places */
+	struct FSingleFileGates {
+		FCrowdGateTuning Saved;
+		FSingleFileGates() {
+			UCrowdLaneSettings* Settings = GetMutableDefault<UCrowdLaneSettings>();
+			Saved = Settings->Gates;
+			Settings->Gates = SingleFileGates();
+		}
+		~FSingleFileGates() { GetMutableDefault<UCrowdLaneSettings>()->Gates = Saved; }
 	};
 
 	/**
@@ -3056,7 +3079,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesGate, "CrowdCrush.Zones.Gate", 
 bool FCrowdCrushZonesGate::RunTest(const FString& Parameters) {
 	// A zone that takes one agent at a time (a gantry): the first at its mouth goes in, the others queue in single file in
 	// the order they came, spaced by their personal spaces, and the front one goes in next
-	const FCrowdGateTuning Tuning;
+	const CrowdCrushTests::FSingleFileGates SingleFile;
+	const FCrowdGateTuning Tuning{ CrowdCrushTests::SingleFileGates() };
 	const double Hold = Tuning.HoldDistance;
 	const float R = 30.f, Speed = 100.f;
 	const auto At = [&](double Along) { return FCrowdGateAsk{ Along, 1, R, Speed }; };
@@ -3243,7 +3267,8 @@ bool FCrowdCrushZonesGate::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesGateSwitch, "CrowdCrush.Zones.GateSwitch", CC_TEST_FLAGS)
 bool FCrowdCrushZonesGateSwitch::RunTest(const FString& Parameters) {
 	// How long a queue takes: the turns before an agent, each as long as the gate measured between letting queued agents in
-	const FCrowdGateTuning Tuning;
+	const CrowdCrushTests::FSingleFileGates SingleFile;
+	const FCrowdGateTuning Tuning{ CrowdCrushTests::SingleFileGates() };
 	const float R = 30.f, Speed = 100.f;
 	const auto At = [&](double Along) { return FCrowdGateAsk{ Along, 1, R, Speed }; };
 	const FMassEntityHandle A(1, 1), B(2, 1), C(3, 1), D(4, 1);
@@ -5351,5 +5376,106 @@ bool FCrowdCrushThemeFonts::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Icons merged into the heading font"), Heading->IsGlyphInFont(0xF04B));
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZonesQueueNatural, "CrowdCrush.Zones.QueueNatural", CC_TEST_FLAGS)
+bool FCrowdCrushZonesQueueNatural::RunTest(const FString& Parameters) {
+	// A queue as people make one: each agent's own gap (the impatient tailgate) and lean to the side (a third of it at the
+	// front, fanning out further back), its turn when it came (the impatient and brisk may cut in, never ahead of the front)
+	const FCrowdGateTuning Tuning;
+	const float R = 30.f, Speed = 140.f;
+	const auto Ask = [&](double Along, float Patience, float Pace, uint32 Seed) {
+		return FCrowdGateAsk{ Along, 1, R, Speed, Patience, Pace, Seed };
+	};
+	FCrowdZoneGate Gate;
+	FCrowdQueueSpot Spot;
+	const FMassEntityHandle InIt(100, 1);
+	TestTrue(TEXT("The first goes in"), Gate.AskToEnter(InIt, 1, 0., Ask(-50., 0.5f, 0.5f, 1), Tuning, Spot));
+	TArray<FMassEntityHandle> Queued;
+	for (int32 i{}; i < 8; ++i) {
+		const FMassEntityHandle Agent(i + 1, 1);
+		Queued.Add(Agent);
+		// Patience from the most impatient to the most patient; nobody brisk enough to cut in (Pace 0)
+		Gate.AskToEnter(Agent, 1, 0.1 * (i + 1), Ask(-200., float(i) / 7.f, 0.f, 1000 + i), Tuning, Spot);
+	}
+	double MaxBeside{}, FrontBeside{};
+	double Previous{ 0. };
+	bool bSpacedRight{ true };
+	for (int32 i{}; i < Queued.Num(); ++i) {
+		FCrowdQueueSpot Place;
+		TestTrue(TEXT("Queued with a place"), Gate.GetPlace(Queued[i], Place));
+		TestEqual(TEXT("In the order they came"), Gate.CountAhead(Queued[i]), i);
+		if (i == 0) {
+			TestEqual(TEXT("The front one HoldDistance before the mouth"), Place.Along, -double(Tuning.HoldDistance), 1e-6);
+			FrontBeside = FMath::Abs(Place.Beside);
+		}
+		else {
+			// Both personal spaces, plus its own gap: within its patience's gap, varied either way
+			const double Gap{ Previous - Place.Along - 2. * R };
+			const double Kept{ CrowdTuning::ByTrait(Tuning.GapByPatience, float(i) / 7.f) };
+			bSpacedRight &= Gap >= Kept * (1. - Tuning.GapVariation) - 1e-6 && Gap <= Kept * (1. + Tuning.GapVariation) + 1e-6;
+		}
+		MaxBeside = FMath::Max(MaxBeside, FMath::Abs(Place.Beside));
+		Previous = Place.Along;
+	}
+	TestTrue(TEXT("Each behind the one ahead by both personal spaces and its own gap"), bSpacedRight);
+	TestTrue(TEXT("Never further aside than the sway"), MaxBeside <= Tuning.QueueSway + 1e-6);
+	TestTrue(TEXT("The front one a third of it at most"), FrontBeside <= Tuning.QueueSway / 3. + 1e-6);
+	TestTrue(TEXT("Not a straight line"), MaxBeside > 1.);
+	TArray<FMassEntityHandle> ToWake;
+	Gate.TakeAgentsToWake(ToWake);
+	TestTrue(TEXT("Every one that joined is woken"), Algo::AllOf(Queued, [&](FMassEntityHandle Agent) { return ToWake.Contains(Agent); }));
+
+	// Cutting in: the impatient and brisk only, never past the front one
+	FCrowdGateTuning Cutting{ Tuning };
+	Cutting.CutChance = 1.f;
+	Cutting.CutSeconds = 100.f;
+	const FMassEntityHandle Cutter(50, 1), Polite(51, 1);
+	Gate.AskToEnter(Cutter, 1, 2., Ask(-250., 0.f, 1.f, 7), Cutting, Spot);
+	TestEqual(TEXT("Impatient and brisk: cuts in, right behind the front one"), Gate.CountAhead(Cutter), 1);
+	Gate.AskToEnter(Polite, 1, 2.1, Ask(-250., 1.f, 1.f, 8), Cutting, Spot);
+	TestEqual(TEXT("Patient: takes its turn at the back"), Gate.CountAhead(Polite), Queued.Num() + 1);
+	ToWake.Reset();
+	Gate.TakeAgentsToWake(ToWake);
+	TestTrue(TEXT("Those it cut in ahead of are woken (their places moved back)"), ToWake.Contains(Queued.Last()) && !ToWake.Contains(Queued[0]));
+
+	// Its pass depth: the next one is let in once the one in it is that deep (not once it's out); a short zone, at its half
+	Gate.Reset();
+	const FMassEntityHandle A(1, 1), B(2, 1);
+	const FCrowdGateTuning Single{ CrowdCrushTests::SingleFileGates() };
+	TestTrue(TEXT("A in"), Gate.AskToEnter(A, 1, 0., Ask(-50., 0.5f, 0.5f, 1), Single, Spot));
+	Gate.AskToEnter(B, 1, 0.1, Ask(-150., 0.5f, 0.5f, 2), Single, Spot);
+	Gate.Update({ FCrowdGateOccupant{ A, 60., 940. } }, 1, 100., 0.2, Single);
+	TestTrue(TEXT("A short of the pass depth: B waits"), Gate.IsQueued(B));
+	Gate.AskToEnter(B, 1, 0.3, Ask(-150., 0.5f, 0.5f, 2), Single, Spot);
+	Gate.Update({ FCrowdGateOccupant{ A, 120., 880. } }, 1, 100., 0.3, Single);
+	TestTrue(TEXT("A past it: B let in, A still in the zone"), Gate.IsAdmitted(B));
+	Gate.Reset();
+	Gate.AskToEnter(A, 1, 0., Ask(-50., 0.5f, 0.5f, 1), Single, Spot);
+	Gate.AskToEnter(B, 1, 0.1, Ask(-150., 0.5f, 0.5f, 2), Single, Spot);
+	Gate.Update({ FCrowdGateOccupant{ A, 60., 60. } }, 1, 100., 0.2, Single);
+	TestTrue(TEXT("A 1.2 m zone: past its middle is past"), Gate.IsAdmitted(B));
+	Gate.Reset();
+	Gate.AskToEnter(A, 1, 0., Ask(-50., 0.5f, 0.5f, 1), Single, Spot);
+	Gate.AskToEnter(B, 1, 0.1, Ask(-150., 0.5f, 0.5f, 2), Single, Spot);
+	Gate.Update({ FCrowdGateOccupant{ A, 900., 100. } }, 1, 0., 0.2, Single);
+	TestTrue(TEXT("No pass depth: B waits until A is out"), Gate.IsQueued(B));
+
+	// The task's steps: it stays for a small gap, notices a bigger one, steps up after reacting, gives way at once
+	TestTrue(TEXT("A small gap: stays"), FQueueAtGateTask::DecideStep(10., 30., -1., 5.) == ECrowdQueueStep::Stay);
+	TestTrue(TEXT("A real gap: notices"), FQueueAtGateTask::DecideStep(80., 30., -1., 5.) == ECrowdQueueStep::Notice);
+	TestTrue(TEXT("... still reacting"), FQueueAtGateTask::DecideStep(80., 30., 5.5, 5.2) == ECrowdQueueStep::Reacting);
+	TestTrue(TEXT("... reacted: steps up"), FQueueAtGateTask::DecideStep(80., 30., 5.5, 5.5) == ECrowdQueueStep::StepUp);
+	TestTrue(TEXT("Its place behind it (someone cut in): gives way"), FQueueAtGateTask::DecideStep(-40., 30., -1., 5.) == ECrowdQueueStep::StepBack);
+	const double Slow{ FQueueAtGateTask::ReactionSeconds(Tuning, 0.f, 3, 0) }, Brisk{ FQueueAtGateTask::ReactionSeconds(Tuning, 1.f, 3, 0) };
+	TestTrue(TEXT("The brisk react sooner"), Brisk < Slow);
+	TestTrue(TEXT("Within its pace's reaction time, varied"), Slow <= Tuning.ReactionByPace.Min * (1. + Tuning.ReactionVariation) + 1e-6
+		&& Slow >= Tuning.ReactionByPace.Min * (1. - Tuning.ReactionVariation) - 1e-6);
+	TestTrue(TEXT("Different each time"), !FMath::IsNearlyEqual(FQueueAtGateTask::ReactionSeconds(Tuning, 0.5f, 3, 0), FQueueAtGateTask::ReactionSeconds(Tuning, 0.5f, 3, 1)));
+	TestEqual(TEXT("Far off: its walking speed"), double(FQueueAtGateTask::SpeedTo(Tuning, 0.5f, 140.f, 400.)), 140., 1e-3);
+	TestTrue(TEXT("Stepping up: slower, the slow the slowest"), FQueueAtGateTask::SpeedTo(Tuning, 0.f, 140.f, 60.) < FQueueAtGateTask::SpeedTo(Tuning, 1.f, 140.f, 60.)
+		&& FQueueAtGateTask::SpeedTo(Tuning, 1.f, 140.f, 60.) < 140.f);
+	return true;
+}
+
 
 #endif	// WITH_DEV_AUTOMATION_TESTS

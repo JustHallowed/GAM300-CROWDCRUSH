@@ -378,10 +378,12 @@ void UCrowdZoneSubsystem::CountAgents(TConstArrayView<FCrowdZoneAgentSample> Age
 			for (const FCrowdZoneAgentSample& Agent : Agents) {
 				if (CrowdZonesPerf::PassesBoundsReject(Zone, Agent.Location, 0., FloorTolerance)
 					&& CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Agent.Location, FloorTolerance)) {
-					CountScratchInside.Add(Agent.Entity);
+					// How deep in it is from either end, so the gate makes room once one let in is past its pass depth
+					CountScratchInside.Add({ Agent.Entity, CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, 1),
+						CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, -1) });
 				}
 			}
-			Zone.Gate.Update(CountScratchInside, Zone.BuiltSettings.MaxAgentsInside, Now, Tuning.Gates);
+			Zone.Gate.Update(CountScratchInside, Zone.BuiltSettings.MaxAgentsInside, Zone.BuiltSettings.PassDepth, Now, Tuning.Gates);
 		}
 		if (Zone.bRemoved || !CrowdZoneFlow::CountsAgentsInside(Zone.BuiltSettings.Flow)) {
 			Zone.SeenInside.Reset();
@@ -460,7 +462,7 @@ int32 UCrowdZoneSubsystem::FindGateAhead(FMassEntityHandle Agent, const FVector&
 }
 
 bool UCrowdZoneSubsystem::AskToWalkOn(FMassEntityHandle Agent, const FVector& Location, float PersonalSpace, float Speed, FVector& OutPlace,
-	FVector& OutInward) {
+	FVector& OutInward, float Patience, float Pace) {
 	if (NumGatedZones == 0) return true;
 	FScopeLock Lock(&FlowLock);
 	const FCrowdGateTuning& Tuning{ UCrowdLaneSettings::Get().Gates };
@@ -470,19 +472,60 @@ bool UCrowdZoneSubsystem::AskToWalkOn(FMassEntityHandle Agent, const FVector& Lo
 	// from up to HoldDistance inside (pushed in)
 	const int32 ZoneId{ FindGateAhead(Agent, Location, Tuning.AskDistance, Tuning.AskDistance, Tuning.HoldDistance, Direction, Offset) };
 	FCrowdZone* Zone{ ZoneId != INDEX_NONE ? Zones.Find(ZoneId) : nullptr };
-	double PlaceAlong{};
+	FCrowdQueueSpot Spot;
 	if (!Zone || Zone->Gate.AskToEnter(Agent, Zone->BuiltSettings.MaxAgentsInside, GetWorld()->GetTimeSeconds(),
-		FCrowdGateAsk{ Offset.Along, Direction, PersonalSpace, Speed }, Tuning, PlaceAlong)) {
+		FCrowdGateAsk{ Offset.Along, Direction, PersonalSpace, Speed, Patience, Pace, GetTypeHash(Agent) }, Tuning, Spot)) {
 		return true;
 	}
-	// Its place in the queue: on the zone's line, before the mouth it goes in by; in a zone with lanes both ways, in the
-	// middle of its keep-left half, out of the way of those coming out
-	const FVector Left{ Offset.Inward.Y, -Offset.Inward.X, 0. };
-	const double Aside{ CrowdZoneFlow::HasLanesBothWays(Zone->BuiltSettings.Flow) ? Zone->BuiltWidth * 0.25 : 0. };
-	OutPlace = Offset.Mouth + Offset.Inward * PlaceAlong + Left * Aside;
-	OutPlace.Z = Location.Z;
+	OutPlace = PlaceInWorld(*Zone, Offset, Spot, Location.Z);
 	OutInward = Offset.Inward;
 	return false;
+}
+
+FVector UCrowdZoneSubsystem::PlaceInWorld(const FCrowdZone& Zone, const FCrowdMouthOffset& Mouth, const FCrowdQueueSpot& Spot, double Z) {
+	// Before the mouth it goes in by, to the side of the zone's line by its own lean; in a zone with lanes both ways, in the
+	// middle of its keep-left half, out of the way of those coming out
+	const FVector Left{ Mouth.Inward.Y, -Mouth.Inward.X, 0. };
+	const double Aside{ CrowdZoneFlow::HasLanesBothWays(Zone.BuiltSettings.Flow) ? Zone.BuiltWidth * 0.25 : 0. };
+	FVector Place{ Mouth.Mouth + Mouth.Inward * Spot.Along + Left * (Aside + Spot.Beside) };
+	Place.Z = Z;
+	return Place;
+}
+
+bool UCrowdZoneSubsystem::IsQueued(FMassEntityHandle Agent) const {
+	if (NumGatedZones == 0) return false;
+	FScopeLock Lock(&FlowLock);
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		if (!Pair.Value.bRemoved && Pair.Value.BuiltSettings.MaxAgentsInside > 0 && Pair.Value.Gate.IsQueued(Agent)) return true;
+	}
+	return false;
+}
+
+bool UCrowdZoneSubsystem::GetQueuePlace(FMassEntityHandle Agent, double Z, FVector& OutPlace, FVector& OutInward) const {
+	if (NumGatedZones == 0) return false;
+	FScopeLock Lock(&FlowLock);
+	const double FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.bRemoved || Zone.BuiltSettings.MaxAgentsInside <= 0 || Zone.BuiltCentreLine.Num() < 2) continue;
+		FCrowdQueueSpot Spot;
+		if (!Zone.Gate.GetPlace(Agent, Spot)) continue;
+		// The mouth it goes in by, from the end of the zone's line it queued at
+		const int32 Direction{ Zone.Gate.GetQueuedDirection(Agent).Get(1) };
+		const FVector& End{ Direction >= 0 ? Zone.BuiltCentreLine[0] : Zone.BuiltCentreLine.Last() };
+		FCrowdMouthOffset Mouth;
+		if (!CrowdLaneRouting::OffsetFromMouth(Zone.BuiltCentreLine, Direction, End, FloorTolerance, Mouth)) continue;
+		OutPlace = PlaceInWorld(Zone, Mouth, Spot, Z);
+		OutInward = Mouth.Inward;
+		return true;
+	}
+	return false;
+}
+
+void UCrowdZoneSubsystem::TakeAgentsToWake(TArray<FMassEntityHandle>& Out) {
+	if (NumGatedZones == 0) return;
+	FScopeLock Lock(&FlowLock);
+	for (TPair<int32, FCrowdZone>& Pair : Zones) Pair.Value.Gate.TakeAgentsToWake(Out);
 }
 
 bool UCrowdZoneSubsystem::IsQueuedAtGate(FMassEntityHandle Agent, const FVector& Location, float Patience) const {
