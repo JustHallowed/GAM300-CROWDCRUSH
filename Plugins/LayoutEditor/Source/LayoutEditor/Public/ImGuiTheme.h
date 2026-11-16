@@ -13,6 +13,7 @@ namespace ImGuiTheme {
 	extern LAYOUTEDITOR_API const ImVec4 EndPointColor;		// Waypoint end point
 	extern LAYOUTEDITOR_API const ImVec4 ListBackgroundColor;	// Box around the crowd point list
 	extern LAYOUTEDITOR_API const ImU32 HighlightColor;		// Names drawn over selected objects
+	extern LAYOUTEDITOR_API const ImVec4 QueuePointColor;	// Queue waypoint
 
 	// Styles the current ImGui context: colours, sizes and fonts. Does nothing if it is already styled.s
 	LAYOUTEDITOR_API void ApplyOnce();

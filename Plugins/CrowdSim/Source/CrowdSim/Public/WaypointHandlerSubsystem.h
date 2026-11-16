@@ -5,6 +5,7 @@
 #include <string>
 #include <typeinfo>
 #include "CoreMinimal.h"
+#include "QueueWaypoint.h"
 #include "Mass/EntityHandle.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "WaypointHandlerSubsystem.generated.h"
@@ -151,6 +152,8 @@ public:
 	// Where agents walking to the waypoint aim for: its settled location moved onto the navmesh near it, or the settled
 	// location itself if there's no navmesh near it (the path request then fails and the agent tries again later)
 	FVector GetWalkDestination(const ABaseWaypoint& waypoint) const;
+
+	FVector GetQueueDestination(AQueueWaypoint& waypoint, FMassEntityHandle agent);
 
 	// Goes up by one after the navmesh has been rebuilt (a wall placed, moved or removed), at most every NavChangeInterval.
 	// A walking agent whose path is from an older version asks for a new one (FWalkToDestinationTask)

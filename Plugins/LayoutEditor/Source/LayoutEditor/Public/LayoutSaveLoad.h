@@ -72,6 +72,12 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	TArray<FLayoutSaveStep> Steps;	//Spawners only: the steps its agents go through
+
+	UPROPERTY()
+	float QueueSpacing = -1.f;	//Queue waypoints only: metres between queued agents. Negative keeps the default
+
+	UPROPERTY()
+	float QueueSpeed = -1.f;	//Queue waypoints only: seconds between agents let through. Negative keeps the default
 };
 
 /**

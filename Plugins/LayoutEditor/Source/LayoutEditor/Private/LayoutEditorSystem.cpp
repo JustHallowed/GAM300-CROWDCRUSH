@@ -4,6 +4,7 @@
 
 #include "Components/StaticMeshComponent.h"
 #include "SpawnerWaypoint.h"
+#include "QueueWaypoint.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -65,6 +66,8 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	static ConstructorHelpers::FClassFinder<AWaypoint> WaypointClass(TEXT("/Game/CustomBlueprints/waypointbp"));
 	// The same for spawners: an ASpawnerWaypoint showing its spawn area (spawnWidth x spawnLength) and direction
 	static ConstructorHelpers::FClassFinder<ASpawnerWaypoint> SpawnerClass(TEXT("/Game/CustomBlueprints/spawnerwaypointbp"));
+	// The queue waypoint
+	static ConstructorHelpers::FClassFinder<AQueueWaypoint> QueueClass(TEXT("/Game/CustomBlueprints/queuewaypointbp"));
 
 	//Unreal buildin cube, ccylinder shapes
 	AddObjectType(TEXT("Wall"), CubeMesh.Object, FVector(4.0, 0.2, 3.0));
@@ -75,6 +78,7 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	WaypointTypeIndex = AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
 	GateTypeIndex = AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass());
 	SpawnerTypeIndex = AddObjectType(TEXT("Spawner"), SpawnerClass.Class ? TSubclassOf<AActor>(SpawnerClass.Class) : TSubclassOf<AActor>(ASpawnerWaypoint::StaticClass()));
+	QueueTypeIndex = AddObjectType(TEXT("Queue Waypoint"), QueueClass.Class ? TSubclassOf<AActor>(QueueClass.Class) : TSubclassOf<AActor>(AQueueWaypoint::StaticClass()));
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();
@@ -120,6 +124,8 @@ void ULayoutEditorSystem::AddLevelActors(const ULevel& Level) {
 			AddObject(Actor, GateTypeIndex);
 		} else if (Actor->IsA<ASpawnerWaypoint>()) {
 			AddObject(Actor, SpawnerTypeIndex);
+		} else if (Actor->IsA<AQueueWaypoint>()) {
+			AddObject(Actor, QueueTypeIndex);
 		}
 	}
 
@@ -425,6 +431,11 @@ bool ULayoutEditorSystem::IsGateType(int32 TypeIndex) const {
 bool ULayoutEditorSystem::IsSpawnerType(int32 TypeIndex) const {
 	return ObjectTypes.IsValidIndex(TypeIndex) && ObjectTypes[TypeIndex].ActorClass
 		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<ASpawnerWaypoint>();
+}
+
+bool ULayoutEditorSystem::IsQueueType(int32 TypeIndex) const {
+	return ObjectTypes.IsValidIndex(TypeIndex) && ObjectTypes[TypeIndex].ActorClass
+		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<AQueueWaypoint>();
 }
 
 bool ULayoutEditorSystem::IsPlaceableType(int32 TypeIndex) const {

@@ -129,6 +129,17 @@ FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypo
 	return location;
 }
 
+FVector UWaypointHandlerSubsystem::GetQueueDestination(AQueueWaypoint& waypoint, FMassEntityHandle agent) {
+	const FVector location{ waypoint.GetQueueLocation(agent)};
+	const UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) };
+
+	FNavLocation onNavmesh;
+	if (navSys && navSys->ProjectPointToNavigation(location, onNavmesh, WaypointHandler::WalkDestinationExtent)) {
+		return onNavmesh.Location;
+	}
+	return location;
+}
+
 FString UWaypointHandlerSubsystem::RegisterWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& name) {
 	const FString typeKey{ GetTypeKey(waypointClass) };
 	auto& map{ waypointStore.FindOrAdd(typeKey) };
