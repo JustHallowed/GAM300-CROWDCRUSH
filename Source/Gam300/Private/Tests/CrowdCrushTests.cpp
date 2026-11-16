@@ -36,6 +36,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "FolderUtils.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
@@ -43,6 +44,7 @@
 #include "HAL/FileManager.h"
 #include "ImGuiTheme.h"
 #include "JsonObjectConverter.h"
+#include "LayoutAgentTools.h"
 #include "LayoutClipboard.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
@@ -54,11 +56,14 @@
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassNavigationFragments.h"
+#include "McpServer.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "ModelImportSubsystem.h"
 #include "OsmMapActor.h"
 #include "ProceduralMeshComponent.h"
@@ -4883,6 +4888,436 @@ bool FCrowdCrushReplaySubsystem::RunTest(const FString& Parameters) {
 	ULayoutReplaySubsystem* LayoutReplay = TestWorld.World->GetSubsystem<ULayoutReplaySubsystem>();
 	TestTrue(TEXT("The layout track is registered"), LayoutReplay && LayoutReplay->GetTrack());
 	TestFalse(TEXT("Not scrubbing at the start"), Replay->IsScrubbing());
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Layout agent (LayoutAgent plugin: the MCP server's protocol and tools, driven without HTTP)
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace LayoutAgentTests {
+	/** One JSON-RPC exchange: the HTTP status and the parsed response (null for an empty one, or no answer yet). */
+	struct FExchange {
+		int32 Status = 0;
+		TSharedPtr<FJsonObject> Response;
+	};
+
+	/** Sends Body; the exchange fills in when the server answers (at once, except for run_simulation) */
+	TSharedRef<FExchange> SendAsync(FMcpServer& Server, const FString& Body) {
+		TSharedRef<FExchange> Exchange = MakeShared<FExchange>();
+		Server.HandleMessage(Body, [Exchange](int32 Status, const FString& ResponseBody) {
+			Exchange->Status = Status;
+			FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ResponseBody), Exchange->Response);
+		});
+		return Exchange;
+	}
+
+	FExchange Send(FMcpServer& Server, const FString& Body) {
+		return *SendAsync(Server, Body);
+	}
+
+	FString ToolCallBody(const FString& Name, const FString& ArgsJson) {
+		return FString::Printf(TEXT("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s}}"), *Name, *ArgsJson);
+	}
+
+	/** A server for World with every tool */
+	TUniquePtr<FMcpServer> MakeServer(UWorld* World) {
+		TUniquePtr<FMcpServer> Server = MakeUnique<FMcpServer>([World]() { return World; });
+		LayoutAgentTools::RegisterAll(*Server);
+		return Server;
+	}
+
+	/** What a tools/call returned: whether it answered with a result, isError, and the tool's JSON (its last text item) or message. */
+	struct FToolCall {
+		bool bAnswered = false;
+		bool bIsError = false;
+		TSharedPtr<FJsonObject> Json;
+		FString Text;
+	};
+
+	FToolCall ReadToolCall(const FExchange& Exchange) {
+		FToolCall Call;
+		const TSharedPtr<FJsonObject>* Result = nullptr;
+		if (!Exchange.Response || !Exchange.Response->TryGetObjectField(TEXT("result"), Result)) {
+			return Call;
+		}
+		Call.bAnswered = true;
+		(*Result)->TryGetBoolField(TEXT("isError"), Call.bIsError);
+		for (const TSharedPtr<FJsonValue>& Item : (*Result)->GetArrayField(TEXT("content"))) {
+			if (Item->AsObject()->GetStringField(TEXT("type")) == TEXT("text")) {
+				Call.Text = Item->AsObject()->GetStringField(TEXT("text"));
+			}
+		}
+		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Call.Text), Call.Json);
+		return Call;
+	}
+
+	FToolCall CallTool(FMcpServer& Server, const FString& Name, const FString& ArgsJson = TEXT("{}")) {
+		return ReadToolCall(Send(Server, ToolCallBody(Name, ArgsJson)));
+	}
+
+	/** True if the call answered with an error result (a failed tool, not a protocol error or no answer) */
+	bool FailedWithError(const FToolCall& Call) {
+		return Call.bAnswered && Call.bIsError;
+	}
+
+	/** Answered without an error, with JSON */
+	bool Succeeded(const FToolCall& Call) {
+		return Call.bAnswered && !Call.bIsError && Call.Json;
+	}
+
+	FVector ReadVector(const FJsonObject& Json, const TCHAR* Field) {
+		const TArray<TSharedPtr<FJsonValue>>& Values = Json.GetArrayField(Field);
+		return FVector(Values[0]->AsNumber(), Values[1]->AsNumber(), Values.Num() > 2 ? Values[2]->AsNumber() : 0.0);
+	}
+
+	/** The object with this id or waypoint name in get_layout's list, or null */
+	TSharedPtr<FJsonObject> FindInLayout(FMcpServer& Server, const FString& Id) {
+		const FToolCall Layout = CallTool(Server, TEXT("get_layout"));
+		if (Layout.Json) {
+			for (const TSharedPtr<FJsonValue>& Object : Layout.Json->GetArrayField(TEXT("objects"))) {
+				if (Object->AsObject()->GetStringField(TEXT("id")) == Id || Object->AsObject()->GetStringField(TEXT("name")) == Id) {
+					return Object->AsObject();
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	/** The id of the Index-th object place_objects placed, or empty */
+	FString PlacedId(const FToolCall& Call, int32 Index) {
+		const TArray<TSharedPtr<FJsonValue>>* Placed = nullptr;
+		return Call.Json && Call.Json->TryGetArrayField(TEXT("placed"), Placed) && Placed->IsValidIndex(Index)
+			? (*Placed)[Index]->AsObject()->GetStringField(TEXT("id")) : FString();
+	}
+
+	/** The layout object whose list name is Id, or null */
+	const FLayoutObject* FindLayoutObject(const ULayoutEditorSystem& Layout, const FString& Id) {
+		return Layout.GetObjects().FindByPredicate([&Id](const FLayoutObject& Object) { return Object.Name == Id; });
+	}
+
+	/** The spawner registered under Name, or null */
+	ASpawnerWaypoint* FindSpawner(UWorld* World, const FString& Name) {
+		for (TActorIterator<ASpawnerWaypoint> It(World); It; ++It) {
+			if (It->GetWaypointName() == Name) {
+				return *It;
+			}
+		}
+		return nullptr;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentProtocol, "CrowdCrush.LayoutAgent.Protocol", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentProtocol::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FExchange Init = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}"));
+	TestEqual(TEXT("initialize answers 200"), Init.Status, 200);
+	if (!TestNotNull(TEXT("initialize has a response"), Init.Response.Get())) return false;
+	const TSharedPtr<FJsonObject> Result = Init.Response->GetObjectField(TEXT("result"));
+	TestEqual(TEXT("It speaks the client's version"), Result->GetStringField(TEXT("protocolVersion")), FString(TEXT("2025-06-18")));
+	TestTrue(TEXT("It offers tools"), Result->GetObjectField(TEXT("capabilities"))->HasField(TEXT("tools")));
+
+	const FExchange OldClient = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\"}}"));
+	if (!TestNotNull(TEXT("initialize with an unknown version has a response"), OldClient.Response.Get())) return false;
+	TestEqual(TEXT("An unknown version gets the newest"), OldClient.Response->GetObjectField(TEXT("result"))->GetStringField(TEXT("protocolVersion")),
+		FMcpServer::GetSupportedProtocolVersions()[0]);
+
+	const FExchange Notification = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
+	TestEqual(TEXT("A notification gets 202"), Notification.Status, 202);
+	TestNull(TEXT("... and no body"), Notification.Response.Get());
+
+	const FExchange List = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}"));
+	if (!TestNotNull(TEXT("tools/list has a response"), List.Response.Get())) return false;
+	TArray<FString> Names;
+	for (const TSharedPtr<FJsonValue>& Tool : List.Response->GetObjectField(TEXT("result"))->GetArrayField(TEXT("tools"))) {
+		Names.Add(Tool->AsObject()->GetStringField(TEXT("name")));
+		TestTrue(TEXT("Every tool has an object schema"), Tool->AsObject()->GetObjectField(TEXT("inputSchema"))->GetStringField(TEXT("type")) == TEXT("object"));
+	}
+	for (const TCHAR* Expected : { TEXT("get_layout"), TEXT("place_objects"), TEXT("update_objects"), TEXT("delete_objects"), TEXT("configure_spawner"),
+		TEXT("validate_layout"), TEXT("run_simulation"), TEXT("get_metrics"), TEXT("capture_view"), TEXT("save_layout"), TEXT("open_project") }) {
+		TestTrue(FString::Printf(TEXT("tools/list has %s"), Expected), Names.Contains(Expected));
+	}
+
+	const FExchange Unknown = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nope\"}"));
+	TestTrue(TEXT("An unknown method is JSON-RPC error -32601"), Unknown.Response && Unknown.Response->GetObjectField(TEXT("error"))->GetIntegerField(TEXT("code")) == -32601);
+	const FExchange NoMethod = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":5}"));
+	TestTrue(TEXT("A request without a method is JSON-RPC error -32600"), NoMethod.Response && NoMethod.Response->GetObjectField(TEXT("error"))->GetIntegerField(TEXT("code")) == -32600);
+	TestEqual(TEXT("A body that isn't JSON is a bad request"), Send(*Server, TEXT("not json")).Status, 400);
+	const FExchange UnknownTool = Send(*Server, ToolCallBody(TEXT("no_such_tool"), TEXT("{}")));
+	TestTrue(TEXT("An unknown tool is JSON-RPC error -32602"), UnknownTool.Response && UnknownTool.Response->GetObjectField(TEXT("error"))->GetIntegerField(TEXT("code")) == -32602);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentOrigin, "CrowdCrush.LayoutAgent.Origin", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentOrigin::RunTest(const FString& Parameters) {
+	TestTrue(TEXT("No Origin (an MCP client) is allowed"), FMcpServer::IsAllowedOrigin(FString()));
+	TestTrue(TEXT("localhost with a port"), FMcpServer::IsAllowedOrigin(TEXT("http://localhost:3000")));
+	TestTrue(TEXT("127.0.0.1"), FMcpServer::IsAllowedOrigin(TEXT("http://127.0.0.1")));
+	TestTrue(TEXT("[::1] with a port"), FMcpServer::IsAllowedOrigin(TEXT("http://[::1]:8100")));
+	TestFalse(TEXT("Another site is refused"), FMcpServer::IsAllowedOrigin(TEXT("https://evil.example")));
+	TestFalse(TEXT("A localhost look-alike is refused"), FMcpServer::IsAllowedOrigin(TEXT("http://localhost.evil.example")));
+	TestFalse(TEXT("The 'null' origin is refused"), FMcpServer::IsAllowedOrigin(TEXT("null")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentPlace, "CrowdCrush.LayoutAgent.PlaceAndRead", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentPlace::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[
+		{"type":"Wall","location":[2,3,0.5],"yaw":90,"size":[6,0.3,2.5]},
+		{"type":"Waypoint","location":[10,0],"name":"Exit_A","sets":["Exits"]},
+		{"type":"Throughput Gate","location":[5,5,0],"plane_size":[3,2]},
+		{"type":"Teleporter","location":[0,0]},
+		{"type":"Waypoint","location":[0,0],"size":[1,1,1]}
+	]})"));
+	if (!TestTrue(TEXT("Placing succeeds"), Succeeded(Placed))) return false;
+	TestEqual(TEXT("Three are placed"), Placed.Json->GetArrayField(TEXT("placed")).Num(), 3);
+	TestEqual(TEXT("The unknown type and the sized waypoint are errors"), Placed.Json->GetArrayField(TEXT("errors")).Num(), 2);
+	TestEqual(TEXT("... and the sized waypoint wasn't placed"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->GetPlacedObjectCount(), 3);
+
+	const TSharedPtr<FJsonObject> Wall = FindInLayout(*Server, PlacedId(Placed, 0));
+	if (TestNotNull(TEXT("The wall is in the layout"), Wall.Get())) {
+		TestTrue(TEXT("It stands on its location"), ReadVector(*Wall, TEXT("location")).Equals(FVector(2.0, 3.0, 0.5), 0.01));
+		TestTrue(TEXT("It has its size"), ReadVector(*Wall, TEXT("size")).Equals(FVector(6.0, 0.3, 2.5), 0.01));
+		TestEqual(TEXT("It has its yaw"), Wall->GetNumberField(TEXT("yaw")), 90.0, 0.01);
+		TestEqual(TEXT("It's a block"), Wall->GetStringField(TEXT("kind")), FString(TEXT("block")));
+	}
+	const TSharedPtr<FJsonObject> Waypoint = FindInLayout(*Server, TEXT("Exit_A"));	// Found by its waypoint name too
+	if (TestNotNull(TEXT("The waypoint is found by its name"), Waypoint.Get())) {
+		TestTrue(TEXT("It stands on the floor (z 0 when only x, y are given)"), ReadVector(*Waypoint, TEXT("location")).Equals(FVector(10.0, 0.0, 0.0), 0.01));
+		TestEqual(TEXT("It's in its set"), Waypoint->GetArrayField(TEXT("sets"))[0]->AsString(), FString(TEXT("Exits")));
+	}
+	const TSharedPtr<FJsonObject> Gate = FindInLayout(*Server, PlacedId(Placed, 2));
+	if (TestNotNull(TEXT("The gate is in the layout"), Gate.Get())) {
+		TestTrue(TEXT("The gate stands on the floor, its plane above it"), ReadVector(*Gate, TEXT("location")).Equals(FVector(5.0, 5.0, 0.0), 0.01));
+		TestEqual(TEXT("It has its plane size"), Gate->GetArrayField(TEXT("plane_size"))[0]->AsNumber(), 3.0, 0.01);
+	}
+
+	ULayoutUndoRedoSystem* Undo = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	TestEqual(TEXT("One undo step for the whole batch"), Undo->GetUndoStepCount(), 1);
+	TestTrue(TEXT("Nothing to place is an error"), FailedWithError(CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":"wall"})"))));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentUpdateUndo, "CrowdCrush.LayoutAgent.UpdateDeleteUndo", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentUpdateUndo::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Box","location":[1,1,2]},{"type":"Pillar","location":[4,4,0]}]})"));
+	const FString Box = PlacedId(Placed, 0);
+	const FString Pillar = PlacedId(Placed, 1);
+	if (!TestFalse(TEXT("Both are placed"), Box.IsEmpty() || Pillar.IsEmpty())) return false;
+
+	const FToolCall Updated = CallTool(*Server, TEXT("update_objects"),
+		FString::Printf(TEXT(R"({"objects":[{"id":"%s","location":[7,8],"size":[2,2,0.5]},{"id":"%s","yaw":45,"sets":["X"]},{"id":"Nobody"}]})"), *Box, *Pillar));
+	if (!TestTrue(TEXT("Updating succeeds"), Succeeded(Updated))) return false;
+	TestEqual(TEXT("The pillar's sets and the missing id are errors"), Updated.Json->GetArrayField(TEXT("errors")).Num(), 2);
+	TSharedPtr<FJsonObject> BoxJson = FindInLayout(*Server, Box);
+	if (!TestNotNull(TEXT("The box is still there"), BoxJson.Get())) return false;
+	TestTrue(TEXT("The box moved in x, y and kept its height"), ReadVector(*BoxJson, TEXT("location")).Equals(FVector(7.0, 8.0, 2.0), 0.01));
+	TestTrue(TEXT("The box was resized, standing on the same point"), ReadVector(*BoxJson, TEXT("size")).Equals(FVector(2.0, 2.0, 0.5), 0.01));
+	const TSharedPtr<FJsonObject> PillarJson = FindInLayout(*Server, Pillar);
+	TestTrue(TEXT("The pillar with an error didn't turn either"), PillarJson && FMath::IsNearlyZero(PillarJson->GetNumberField(TEXT("yaw")), 0.01));
+
+	TestFalse(TEXT("Undo works"), CallTool(*Server, TEXT("undo")).bIsError);
+	BoxJson = FindInLayout(*Server, Box);
+	if (!TestNotNull(TEXT("The box is there after undo"), BoxJson.Get())) return false;
+	TestTrue(TEXT("Undo puts the box back"), ReadVector(*BoxJson, TEXT("location")).Equals(FVector(1.0, 1.0, 2.0), 0.01));
+	TestTrue(TEXT("... at its old size"), ReadVector(*BoxJson, TEXT("size")).Equals(FVector(1.0, 1.0, 1.0), 0.01));
+	TestFalse(TEXT("Redo works"), CallTool(*Server, TEXT("redo")).bIsError);
+	BoxJson = FindInLayout(*Server, Box);
+	TestTrue(TEXT("Redo moves it again"), BoxJson && ReadVector(*BoxJson, TEXT("location")).Equals(FVector(7.0, 8.0, 2.0), 0.01));
+
+	const FToolCall Deleted = CallTool(*Server, TEXT("delete_objects"), FString::Printf(TEXT(R"({"ids":["%s"]})"), *Pillar));
+	if (!TestTrue(TEXT("Deleting succeeds"), Succeeded(Deleted))) return false;
+	TestEqual(TEXT("The pillar is deleted"), Deleted.Json->GetArrayField(TEXT("deleted")).Num(), 1);
+	TestNull(TEXT("It's gone from the layout"), FindInLayout(*Server, Pillar).Get());
+	const FToolCall Undone = CallTool(*Server, TEXT("undo"));
+	TestTrue(TEXT("Undo brings it back"), Succeeded(Undone) && Undone.Json->GetBoolField(TEXT("applied")) && Undone.Json->GetArrayField(TEXT("changed")).Num() == 1);
+
+	TestTrue(TEXT("ids and all together are refused"), FailedWithError(CallTool(*Server, TEXT("delete_objects"), FString::Printf(TEXT(R"({"ids":["%s"],"all":true})"), *Box))));
+	CallTool(*Server, TEXT("delete_objects"), TEXT(R"({"all":true})"));
+	TestEqual(TEXT("all deletes every placed object"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->GetPlacedObjectCount(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentChangeWithSelection, "CrowdCrush.LayoutAgent.ChangeWithSelection", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentChangeWithSelection::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+	ULayoutUndoRedoSystem* Undo = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Box","location":[0,0,0]},{"type":"Box","location":[5,0,0]}]})"));
+	const FLayoutObject* A = FindLayoutObject(*TestWorld.World->GetSubsystem<ULayoutEditorSystem>(), PlacedId(Placed, 0));
+	if (!TestNotNull(TEXT("Box A is placed"), A)) return false;
+	AActor* ActorA = A->Actor;
+	const CrowdCrushTests::FSelection SelectedA = { ActorA };
+
+	// The user moves the selected A and the agent moves B before A's move has settled: two steps, A's first
+	CrowdCrushTests::SettleUndo(*Undo, SelectedA);
+	const int32 StepsBefore = Undo->GetUndoStepCount();
+	ActorA->AddActorWorldOffset(FVector(100.0, 0.0, 0.0));
+	Undo->Update(SelectedA, false);
+	CallTool(*Server, TEXT("update_objects"), FString::Printf(TEXT(R"({"objects":[{"id":"%s","location":[5,3,0]}]})"), *PlacedId(Placed, 1)));
+	TestEqual(TEXT("The user's move and the agent's move are two steps"), Undo->GetUndoStepCount(), StepsBefore + 2);
+	CrowdCrushTests::SettleUndo(*Undo, SelectedA);
+	TestEqual(TEXT("... and the watcher doesn't record either again"), Undo->GetUndoStepCount(), StepsBefore + 2);
+
+	// The agent moves the selected A: one step, not recorded again by the watcher
+	CallTool(*Server, TEXT("update_objects"), FString::Printf(TEXT(R"({"objects":[{"id":"%s","location":[0,6,0]}]})"), *PlacedId(Placed, 0)));
+	CrowdCrushTests::SettleUndo(*Undo, SelectedA);
+	TestEqual(TEXT("An agent edit of a selected object is one step"), Undo->GetUndoStepCount(), StepsBefore + 3);
+	Undo->Undo();
+	TestTrue(TEXT("Undo puts it back where the user left it"), ActorA->GetActorLocation().Equals(FVector(100.0, 0.0, ActorA->GetActorLocation().Z), 1.0));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentSpawner, "CrowdCrush.LayoutAgent.ConfigureSpawner", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentSpawner::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[
+		{"type":"Spawner","location":[0,0],"name":"Entrance"},
+		{"type":"Waypoint","location":[10,0],"name":"Gantry_1","sets":["Gantries"]},
+		{"type":"Waypoint","location":[10,4],"name":"Gantry_2","sets":["Gantries"]},
+		{"type":"Waypoint","location":[20,0],"name":"Platform"}
+	]})"));
+	if (!TestTrue(TEXT("Placing succeeds"), Succeeded(Placed))) return false;
+	TestEqual(TEXT("All four are placed"), Placed.Json->GetArrayField(TEXT("placed")).Num(), 4);
+
+	const FToolCall Configured = CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","batch_count":3,"spawn_delay":2.5,
+		"spawn_area":[2,4],"steps":[{"type":"walk","mode":"SET","target":"Gantries"},{"type":"walk","target":"Platform"},{"type":"end"}]})"));
+	if (!TestTrue(TEXT("Configuring succeeds"), Succeeded(Configured))) return false;
+	TestEqual(TEXT("No problems: every target exists"), Configured.Json->GetArrayField(TEXT("problems")).Num(), 0);
+	TestEqual(TEXT("No warnings: it ends"), Configured.Json->GetArrayField(TEXT("warnings")).Num(), 0);
+
+	ASpawnerWaypoint* Spawner = FindSpawner(TestWorld.World, TEXT("Entrance"));
+	if (!TestNotNull(TEXT("The spawner is found by its name"), Spawner)) return false;
+	TestEqual(TEXT("Batch count"), Spawner->batchCount, 3);
+	TestEqual(TEXT("Spawn delay"), Spawner->spawnDelay, 2.5f);
+	TestEqual(TEXT("Spawn area length"), Spawner->spawnLength, 2.f);
+	TestEqual(TEXT("Spawn area width"), Spawner->spawnWidth, 4.f);
+	if (TestEqual(TEXT("Three steps"), Spawner->controllers.Num(), 3)) {
+		const FControllerEntryPaths First = FControllerEntryPaths::FromEntry(Spawner->controllers[0]);
+		TestEqual(TEXT("Step 1 walks"), First.StepType, FString(TEXT("/Script/CrowdSim.ControllerFloorFragment")));
+		TestEqual(TEXT("... to a set"), First.Mode, FString(TEXT("SET")));
+		TestEqual(TEXT("... of waypoints"), First.TargetClass, FString(TEXT("/Script/CrowdSim.Waypoint")));
+		TestEqual(TEXT("Step 2 targets by name"), FControllerEntryPaths::FromEntry(Spawner->controllers[1]).Mode, FString(TEXT("NAME")));
+		TestTrue(TEXT("Step 3 despawns"), Spawner->controllers[2].IsStep<FControllerEndFragment>());
+	}
+
+	// Undo and redo of the whole configuration (RecordChange)
+	ULayoutUndoRedoSystem* Undo = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	Undo->Undo();
+	TestEqual(TEXT("Undo puts the batch count back"), Spawner->batchCount, 1);
+	TestEqual(TEXT("... and the steps"), Spawner->controllers.Num(), 0);
+	Undo->Redo();
+	TestEqual(TEXT("Redo sets them again"), Spawner->controllers.Num(), 3);
+
+	const FToolCall Limits = CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","batch_count":100000,"spawn_delay":0.01,"spawn_area":[500,500]})"));
+	TestTrue(TEXT("Out-of-range settings are accepted"), Succeeded(Limits));
+	TestEqual(TEXT("... with the batch clamped to the editor's limit"), Spawner->batchCount, ASpawnerWaypoint::MaxBatchCount);
+	TestEqual(TEXT("... the delay too"), Spawner->spawnDelay, ASpawnerWaypoint::MinEditableSpawnDelay);
+	TestEqual(TEXT("... and the area"), Spawner->spawnLength, ASpawnerWaypoint::MaxSpawnAreaSize);
+
+	const FToolCall Missing = CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","steps":[{"type":"walk","target":"Nowhere"}]})"));
+	if (!TestTrue(TEXT("A target that doesn't exist yet is allowed"), Succeeded(Missing))) return false;
+	TestEqual(TEXT("... as a problem"), Missing.Json->GetArrayField(TEXT("problems")).Num(), 1);
+	TestEqual(TEXT("... and a warning (no end step)"), Missing.Json->GetArrayField(TEXT("warnings")).Num(), 1);
+
+	// get_layout's steps can be sent back as they are, including one without a target yet
+	Spawner->AddWalkStep();
+	const TSharedPtr<FJsonObject> SpawnerJson = FindInLayout(*Server, TEXT("Entrance"));
+	if (!TestNotNull(TEXT("The spawner is in the layout"), SpawnerJson.Get())) return false;
+	TSharedRef<FJsonObject> RoundTrip = MakeShared<FJsonObject>();
+	RoundTrip->SetStringField(TEXT("id"), TEXT("Entrance"));
+	RoundTrip->SetArrayField(TEXT("steps"), SpawnerJson->GetArrayField(TEXT("steps")));
+	FString RoundTripJson;
+	FJsonSerializer::Serialize(RoundTrip, TJsonWriterFactory<>::Create(&RoundTripJson));
+	TestTrue(TEXT("Steps round-trip"), Succeeded(CallTool(*Server, TEXT("configure_spawner"), RoundTripJson)));
+	TestEqual(TEXT("... unchanged"), Spawner->controllers.Num(), 2);
+
+	TestTrue(TEXT("A bad step type is refused"), FailedWithError(CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","steps":[{"type":"fly"}]})"))));
+	TestEqual(TEXT("... and changes nothing"), Spawner->controllers.Num(), 2);
+	TestTrue(TEXT("A waypoint isn't a spawner"), FailedWithError(CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Platform"})"))));
+	TestTrue(TEXT("An unknown personality is refused"), FailedWithError(CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","personality":"Nobody"})"))));
+
+	const FToolCall Validated = CallTool(*Server, TEXT("validate_layout"));
+	if (!TestTrue(TEXT("validate_layout runs"), Succeeded(Validated))) return false;
+	TestFalse(TEXT("... and finds problems (no navmesh, missing target)"), Validated.Json->GetBoolField(TEXT("ok")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentSimulation, "CrowdCrush.LayoutAgent.Simulation", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentSimulation::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+	CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Spawner","location":[0,0],"name":"Entrance"},{"type":"Throughput Gate","location":[5,0]}]})"));
+
+	const FToolCall Metrics = CallTool(*Server, TEXT("get_metrics"));
+	if (!TestTrue(TEXT("get_metrics answers"), Succeeded(Metrics))) return false;
+	TestEqual(TEXT("It lists the spawner"), Metrics.Json->GetArrayField(TEXT("spawners")).Num(), 1);
+	TestEqual(TEXT("... and the gate"), Metrics.Json->GetArrayField(TEXT("gates")).Num(), 1);
+	TestTrue(TEXT("... and the agents"), Metrics.Json->HasField(TEXT("agents")));
+
+	// The test world has no game mode, so the engine's game pause doesn't take: only the answer is checked
+	const FToolCall Paused = CallTool(*Server, TEXT("simulation"), TEXT(R"({"action":"pause"})"));
+	TestTrue(TEXT("pause answers with the pause state"), Succeeded(Paused) && Paused.Json->HasField(TEXT("paused")));
+	const FToolCall Played = CallTool(*Server, TEXT("simulation"), TEXT(R"({"action":"play"})"));
+	TestTrue(TEXT("play answers, not paused"), Succeeded(Played) && !Played.Json->GetBoolField(TEXT("paused")));
+	TestTrue(TEXT("An unknown action is refused"), FailedWithError(CallTool(*Server, TEXT("simulation"), TEXT(R"({"action":"rewind"})"))));
+	TestTrue(TEXT("A run without seconds is refused"), FailedWithError(CallTool(*Server, TEXT("run_simulation"))));
+	TestTrue(TEXT("A run too long is refused"), FailedWithError(CallTool(*Server, TEXT("run_simulation"), TEXT(R"({"seconds":100000})"))));
+
+	// A run answers later; a second one meanwhile is refused; stopping the server ends the first with an error
+	const TSharedRef<FExchange> Run = SendAsync(*Server, ToolCallBody(TEXT("run_simulation"), TEXT(R"({"seconds":30})")));
+	TestFalse(TEXT("A run doesn't answer at once"), ReadToolCall(*Run).bAnswered);
+	TestTrue(TEXT("A second run is refused"), FailedWithError(CallTool(*Server, TEXT("run_simulation"), TEXT(R"({"seconds":5})"))));
+	TestTrue(TEXT("... and so is restarting meanwhile"), FailedWithError(CallTool(*Server, TEXT("simulation"), TEXT(R"({"action":"restart"})"))));
+	LayoutAgentTools::CancelPendingCalls(TEXT("Test over."));
+	TestTrue(TEXT("Cancelling answers the run with an error"), FailedWithError(ReadToolCall(*Run)));
+	TestTrue(TEXT("A new run can start after"), !ReadToolCall(*SendAsync(*Server, ToolCallBody(TEXT("run_simulation"), TEXT(R"({"seconds":1})")))).bAnswered);
+	LayoutAgentTools::CancelPendingCalls(TEXT("Test over."));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentSave, "CrowdCrush.LayoutAgent.SaveAndLoad", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentSave::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	{
+		CrowdCrushTests::FTestWorld TestWorld;
+		TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+		CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Floor","location":[0,0,0],"size":[20,10,0.2]},{"type":"Waypoint","location":[3,0],"name":"Exit"}]})"));
+		TestTrue(TEXT("Saving without a name or open project fails"), FailedWithError(CallTool(*Server, TEXT("save_layout"))));
+		TestTrue(TEXT("Saving under a name works"), Succeeded(CallTool(*Server, TEXT("save_layout"), TEXT(R"({"name":"AgentLayout"})"))));
+		const FToolCall Listed = CallTool(*Server, TEXT("list_layouts"));
+		if (!TestTrue(TEXT("list_layouts answers"), Succeeded(Listed))) return false;
+		bool bListed = false;
+		for (const TSharedPtr<FJsonValue>& Name : Listed.Json->GetArrayField(TEXT("layouts"))) {
+			bListed |= Name->AsString() == TEXT("AgentLayout");
+		}
+		TestTrue(TEXT("It's listed"), bListed);
+	}
+
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+	TestTrue(TEXT("Loading it works"), Succeeded(CallTool(*Server, TEXT("load_layout"), TEXT(R"({"name":"AgentLayout"})"))));
+	TestEqual(TEXT("Both objects come back"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->GetPlacedObjectCount(), 2);
+	const TSharedPtr<FJsonObject> Waypoint = FindInLayout(*Server, TEXT("Exit"));
+	TestTrue(TEXT("The waypoint keeps its name and place"), Waypoint && ReadVector(*Waypoint, TEXT("location")).Equals(FVector(3.0, 0.0, 0.0), 0.01));
+	TestTrue(TEXT("An unknown layout fails"), FailedWithError(CallTool(*Server, TEXT("load_layout"), TEXT(R"({"name":"NoSuchLayout"})"))));
 	return true;
 }
 

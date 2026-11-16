@@ -443,6 +443,17 @@ FVector ULayoutEditorSystem::GetDefaultSize(int32 TypeIndex) const {
 	return GetMeshSize(*Type.Mesh) * Type.Scale.GetAbs() / 100.0;
 }
 
+double ULayoutEditorSystem::GetPivotHeightAboveBase(const AActor& Actor) {
+	if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
+		return Gate->GetPlaneHalfHeight() * Actor.GetActorScale3D().Z;
+	}
+	if (const AStaticMeshActor* Block = Cast<AStaticMeshActor>(&Actor)) {
+		const UStaticMesh* Mesh = Block->GetStaticMeshComponent() ? Block->GetStaticMeshComponent()->GetStaticMesh() : nullptr;
+		return Mesh ? GetPivotHeightAboveBottom(*Mesh, Actor.GetActorScale3D().Z) : 0.0;
+	}
+	return 0.0;
+}
+
 FVector ULayoutEditorSystem::GetBlockSize(const AStaticMeshActor& Block) {
 	const UStaticMesh* Mesh = Block.GetStaticMeshComponent() ? Block.GetStaticMeshComponent()->GetStaticMesh() : nullptr;
 	return Mesh ? GetMeshSize(*Mesh) * Block.GetActorScale3D().GetAbs() / 100.0 : FVector::ZeroVector;

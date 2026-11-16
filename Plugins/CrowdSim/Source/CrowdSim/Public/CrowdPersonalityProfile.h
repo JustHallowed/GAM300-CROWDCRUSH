@@ -89,4 +89,7 @@ public:
 	FCrowdPersonality Roll() const;
 
 	FString GetDisplayName() const;
+
+	// Every profile in the asset registry (loaded), sorted by display name: what a spawner's Personality can be set to
+	static TArray<TObjectPtr<UCrowdPersonalityProfile>> FindAll();
 };

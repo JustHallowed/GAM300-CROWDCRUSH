@@ -31,6 +31,7 @@
 #include "LayoutClipboard.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "LayoutSimulation.h"
 #include "LayoutUndoRedoSystem.h"
 #include "MainMenuGameMode.h"
 #include "Materials/MaterialInterface.h"
@@ -346,20 +347,6 @@ namespace {
 		return true;
 	}
 
-	// All personalities profiles, sorted by name
-	TArray<TObjectPtr<UCrowdPersonalityProfile>> FindPersonalityProfiles() {
-		TArray<FAssetData> Assets;
-		IAssetRegistry::GetChecked().GetAssetsByClass(UCrowdPersonalityProfile::StaticClass()->GetClassPathName(), Assets, true);
-		TArray<TObjectPtr<UCrowdPersonalityProfile>> Profiles;
-		for (const FAssetData& Asset : Assets) {
-			if (UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(Asset.GetAsset())) {
-				Profiles.Add(Profile);
-			}
-		}
-		Algo::SortBy(Profiles, [](const TObjectPtr<UCrowdPersonalityProfile>& Profile) { return Profile->GetDisplayName(); });
-		return Profiles;
-	}
-
 	/** Tooltip of a personality in the spawner's list: what it changes about the agents */
 	void SetPersonalityTooltip(const UCrowdPersonalityProfile* Profile) {
 		if (!Profile) {
@@ -527,33 +514,6 @@ namespace {
 		const double Rest = FMath::Fmod(Seconds, 60.0);
 		const FString SecondsText = bTenths ? FString::Printf(TEXT("%04.1f"), FMath::FloorToDouble(Rest * 10.0) / 10.0) : FString::Printf(TEXT("%02d"), int32(Rest));
 		return Hours > 0 ? FString::Printf(TEXT("%d:%02d:%s"), Hours, Minutes, *SecondsText) : FString::Printf(TEXT("%d:%s"), Minutes, *SecondsText);
-	}
-
-	/** Restart Simulation: a new crowd on the layout as it is now, and analytics from zero (CrowdSim can't reach CrowdAnalytics, so they're reset here). */
-	void RestartSimulation(UCrowdSimulationSubsystem& Simulation) {
-		UWorld* World = Simulation.GetWorld();
-		UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(World);
-		if (Replay) {
-			// Restart keeps the layout as it is: the latest one, not the past moment the timeline may be showing
-			FString Ignored;
-			Replay->ReturnToLive(Ignored);
-			// Out of scrubbing before Restart runs a frame to remove the agents (an unpaused frame while scrubbing would resume)
-			Replay->ResetRecording();
-		}
-		Simulation.Restart();
-
-		for (TActorIterator<ADensityHeatmap> It(World); It; ++It) {
-			It->ResetDensity();
-		}
-		TArray<AThroughputTrigger*> Gates;
-		AThroughputTrigger::GetTriggers(World, Gates);
-		for (AThroughputTrigger* Gate : Gates) {
-			Gate->ResetCounts();
-		}
-		// Again, so the new recording's first gate counts and heatmap are the reset ones, not the old run's
-		if (Replay) {
-			Replay->ResetRecording();
-		}
 	}
 }
 
@@ -1804,8 +1764,8 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 		ImGui::TextColored(ImGuiTheme::WarningColor, "Paused");
 	}
 
-	ImGui::DragInt("Agents per batch", &Spawner.batchCount, 0.2f, 1, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, 0.5f, 120.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::DragInt("Agents per batch", &Spawner.batchCount, 0.2f, 1, ASpawnerWaypoint::MaxBatchCount, "%d", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, ASpawnerWaypoint::MinEditableSpawnDelay, ASpawnerWaypoint::MaxEditableSpawnDelay, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip("Seconds between batches.");
 
 	// Each agent rolls its own traits and speed from the profile when it spawns (ASpawnerWaypoint::SpawnAgent)
@@ -1816,7 +1776,7 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 		}
 		SetPersonalityTooltip(nullptr);
 		if (!bPersonalityProfilesFound) {
-			PersonalityProfiles = FindPersonalityProfiles();	// The game's content doesn't change while it runs
+			PersonalityProfiles = UCrowdPersonalityProfile::FindAll();	// The game's content doesn't change while it runs
 			bPersonalityProfilesFound = true;
 		}
 		for (UCrowdPersonalityProfile* Profile : PersonalityProfiles) {
@@ -1847,7 +1807,7 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 			ImGui::TextUnformatted(AxisLabels[Index]);
 			ImGui::SameLine();
 			ImGui::SetNextItemWidth(-FLT_MIN);
-			bAreaChanged |= ImGui::DragFloat("##Size", AreaSizes[Index], 0.05f, 0.f, 50.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			bAreaChanged |= ImGui::DragFloat("##Size", AreaSizes[Index], 0.05f, 0.f, ASpawnerWaypoint::MaxSpawnAreaSize, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::PopID();
 		}
 		ImGui::EndTable();
@@ -2097,9 +2057,9 @@ void UImGuiSystem::DrawSimulationBar() {
 			if (ImGui::Button(ICON_FA_ROTATE_RIGHT "  Restart Simulation")) {
 				// Restart first goes back to the end, which may delete or make again objects shown in the past
 				if (bScrubbing) {
-					ReleaseSelectionForReplay();
+					ReleaseSelection();
 				}
-				RestartSimulation(*Simulation);
+				LayoutSimulation::Restart(*Simulation);
 				ReplayMessage.Reset();
 			}
 
@@ -2107,7 +2067,7 @@ void UImGuiSystem::DrawSimulationBar() {
 				ImGui::SameLine();
 				ImGui::BeginDisabled(!bScrubbing);
 				if (ImGui::Button(ICON_FA_FORWARD_FAST "  Live")) {
-					ReleaseSelectionForReplay();
+					ReleaseSelection();
 					bReplayFailed = !Replay->ReturnToLive(ReplayMessage);
 				}
 				ImGui::EndDisabled();
@@ -2166,7 +2126,7 @@ void UImGuiSystem::DrawReplayTimeline(UCrowdReplaySubsystem& Replay) {
 	ImGui::InvisibleButton("##ReplayTimeline", ImVec2(Width, Height));
 	const bool bHovered = ImGui::IsItemHovered();
 	if (ImGui::IsItemActivated()) {
-		ReleaseSelectionForReplay();
+		ReleaseSelection();
 	}
 	if (ImGui::IsItemActive() && End > Start) {
 		const double Time = XToTime(ImGui::GetIO().MousePos.x);
@@ -2220,7 +2180,7 @@ void UImGuiSystem::DrawReplayTimeline(UCrowdReplaySubsystem& Replay) {
 	ImGui::TextUnformatted(TCHAR_TO_UTF8(*Readout));
 }
 
-void UImGuiSystem::ReleaseSelectionForReplay() {
+void UImGuiSystem::ReleaseSelection() {
 	if (ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
 		HideGizmoIfOnPlacedObject(*Layout);
 	}
@@ -2264,7 +2224,7 @@ void UImGuiSystem::DrawReplayWindow() {
 	ImGui::BeginDisabled(!bExists);
 	if (ImGui::Button("Load")) {
 		// The replay's layout replaces the placed objects: let go of the gizmo and selection first
-		ReleaseSelectionForReplay();
+		ReleaseSelection();
 		bReplayFailed = !Replay->LoadFromFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
 	}
 	ImGui::EndDisabled();

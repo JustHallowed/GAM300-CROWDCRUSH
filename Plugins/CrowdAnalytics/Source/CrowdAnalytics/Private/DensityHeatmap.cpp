@@ -284,6 +284,17 @@ float ADensityHeatmap::GetShownDensity(int32 Cell) const
 	return SampledTime > 0.0 ? float(DensityTimeSum[Cell] / SampledTime) : 0.f;
 }
 
+TCHAR ADensityHeatmap::GetFruinLevel(float Density)
+{
+	// Fruin walkway LOS thresholds in people/m^2
+	if (Density < 0.31f) return TEXT('A');
+	if (Density < 0.43f) return TEXT('B');
+	if (Density < 0.72f) return TEXT('C');
+	if (Density < 1.08f) return TEXT('D');
+	if (Density < 2.17f) return TEXT('E');
+	return TEXT('F');
+}
+
 FColor ADensityHeatmap::DensityToColor(float Value) const
 {
 	if (Value < EmptyDensity)
@@ -293,13 +304,15 @@ FColor ADensityHeatmap::DensityToColor(float Value) const
 
 	if (ColorScale == EHeatmapColorScale::FruinLOS)
 	{
-		// Fruin walkway LOS thresholds in people/m^2
-		if (Value < 0.31f) return FColor(  0, 170,  60, 110); // A
-		if (Value < 0.43f) return FColor(120, 200,  40, 140); // B
-		if (Value < 0.72f) return FColor(240, 220,   0, 170); // C
-		if (Value < 1.08f) return FColor(255, 140,   0, 190); // D
-		if (Value < 2.17f) return FColor(230,  30,  20, 210); // E
-		return                    FColor(150,   0, 120, 230); // F
+		switch (GetFruinLevel(Value))
+		{
+		case TEXT('A'): return FColor(  0, 170,  60, 110);
+		case TEXT('B'): return FColor(120, 200,  40, 140);
+		case TEXT('C'): return FColor(240, 220,   0, 170);
+		case TEXT('D'): return FColor(255, 140,   0, 190);
+		case TEXT('E'): return FColor(230,  30,  20, 210);
+		default:        return FColor(150,   0, 120, 230); // F
+		}
 	}
 
 	static const FLinearColor Stops[] = {

@@ -15,9 +15,10 @@ public class CrowdSim : ModuleRules
 			"StateTreeModule", "NavCorridor", "NavigationSystem",
 		});
 
-		// Only the .cpp files: movement and representation fragments, actor and signal subsystems
+		// Only the .cpp files: movement and representation fragments, actor and signal subsystems, finding the personality
+		// profiles (AssetRegistry)
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MassMovement", "MassRepresentation", "MassActors", "MassSignals"
+			"MassMovement", "MassRepresentation", "MassActors", "MassSignals", "AssetRegistry"
 		});
 	}
 }

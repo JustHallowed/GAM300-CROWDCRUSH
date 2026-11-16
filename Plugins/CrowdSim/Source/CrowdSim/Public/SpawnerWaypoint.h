@@ -111,6 +111,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
 	float spawnDelayVariance = 0.f;
 
+	// What the layout editor and the layout agent let users set: bigger batches or shorter delays can swamp the game
+	static constexpr int32 MaxBatchCount = 100;
+	static constexpr float MinEditableSpawnDelay = 0.5f;	// s
+	static constexpr float MaxEditableSpawnDelay = 120.f;	// s
+	static constexpr float MaxSpawnAreaSize = 50.f;	// m, length or width
+
 	// Paused: no new batches (agents already out keep walking). Its timer stops too, so it carries on where it was
 	UPROPERTY(EditAnywhere, Category = "SpawnerConfig")
 	bool bSpawningPaused = false;

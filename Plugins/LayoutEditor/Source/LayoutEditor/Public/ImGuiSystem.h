@@ -36,6 +36,12 @@ public:
 	virtual TStatId GetStatId() const override;
 	virtual bool IsTickableWhenPaused() const override { return true; }	//The editor panels keep working while the simulation is paused
 
+	/**
+	 * Lets go of the gizmo and the selection. Call it before anything other than this UI deletes, re-creates or reloads
+	 * placed objects (a replay seek or load, code outside the editor), so the gizmo isn't left on a destroyed actor.
+	 */
+	void ReleaseSelection();
+
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
@@ -187,9 +193,6 @@ private:
 
 	/** "Replays" dialog (File > Save / Load Replay...): save the recording under a name, or load a saved one. */
 	void DrawReplayWindow();
-
-	/** Lets go of the gizmo and the selection: a replay seek or load may delete or make again any placed object. */
-	void ReleaseSelectionForReplay();
 
 	/** "Crowd & Ambient Settings" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
 	void DrawCrowdSettingsWindow();

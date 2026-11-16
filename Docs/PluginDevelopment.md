@@ -21,6 +21,7 @@ Plugins/
   CrowdReplay/     recording, replay timeline (scrub, run on from the past), replay files
   LayoutEditor/    layout editor, save/load, projects + start menu, model import, ImGui panels,
                    runtime navmesh/heatmap subsystems, the layout's replay track
+  LayoutAgent/     MCP server in the game: an AI agent builds and tests layouts (Docs/LayoutAgent.md)
   ImGui/, glTFRuntime/   third-party, don't edit
 Source/Gam300/     the game module: Gam300.cpp and the CrowdCrush.* automation tests only
 ```
@@ -44,11 +45,14 @@ CrowdAudio    CrowdAnalytics    CrowdSim    StationMap       base plugins: nothi
      │              └─ CrowdReplay ┘            │            CrowdReplay → CrowdSim, CrowdAnalytics
      │                      ↑                   │
      └─────────────── LayoutEditor ─────────────┘            LayoutEditor → all five
+                            ↑
+                       LayoutAgent                           LayoutAgent → LayoutEditor, CrowdSim, CrowdAnalytics, CrowdReplay
 
-Gam300 (tests) depends on all six
+Gam300 (tests) depends on all seven
 ```
 
-LayoutEditor may include any of the other five. CrowdReplay sits in between: it records and restores CrowdSim's
+LayoutAgent sits on top: it drives the layout editor for an AI agent, and nothing includes it except the tests.
+LayoutEditor may include any of the other five (not LayoutAgent). CrowdReplay sits in between: it records and restores CrowdSim's
 agents and CrowdAnalytics' heatmaps, so it includes those two, and LayoutEditor registers the layout's replay track
 with it. The four base plugins (CrowdAudio, CrowdAnalytics, CrowdSim, StationMap) include nothing of ours — not
 LayoutEditor, not CrowdReplay, not each other. Unreal refuses circular module dependencies, so a wrong include fails

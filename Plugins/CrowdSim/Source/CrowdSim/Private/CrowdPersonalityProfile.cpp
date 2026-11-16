@@ -1,4 +1,6 @@
 #include "CrowdPersonalityProfile.h"
+#include "Algo/Sort.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "UObject/PropertyTag.h"
 
 bool FCrowdFloatRange::SerializeFromMismatchedTag(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot) {
@@ -35,4 +37,17 @@ FString UCrowdPersonalityProfile::GetDisplayName() const {
 	FString Name{ GetName() };
 	Name.RemoveFromStart(TEXT("PP_"));
 	return Name;
+}
+
+TArray<TObjectPtr<UCrowdPersonalityProfile>> UCrowdPersonalityProfile::FindAll() {
+	TArray<FAssetData> Assets;
+	IAssetRegistry::GetChecked().GetAssetsByClass(StaticClass()->GetClassPathName(), Assets, true);
+	TArray<TObjectPtr<UCrowdPersonalityProfile>> Profiles;
+	for (const FAssetData& Asset : Assets) {
+		if (UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(Asset.GetAsset())) {
+			Profiles.Add(Profile);
+		}
+	}
+	Algo::SortBy(Profiles, [](const TObjectPtr<UCrowdPersonalityProfile>& Profile) { return Profile->GetDisplayName(); });
+	return Profiles;
 }

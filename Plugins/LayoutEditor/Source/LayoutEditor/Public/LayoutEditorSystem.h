@@ -187,6 +187,12 @@ public:
 	/** Size in metres (X = length, Y = width, Z = height) of a new object of a mesh type, or zero for other types. */
 	FVector GetDefaultSize(int32 TypeIndex) const;
 
+	/**
+	 * Height in cm of Actor's pivot above the point it stands on, as SpawnObject lifts it: a block's bottom, half a gate's
+	 * plane, zero for waypoints and spawners. Ignores pitch and roll.
+	 */
+	static double GetPivotHeightAboveBase(const AActor& Actor);
+
 	/** Size of a block in metres (its mesh's size times its scale), or zero if it has no mesh. */
 	static FVector GetBlockSize(const AStaticMeshActor& Block);
 

@@ -94,6 +94,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Heatmap")
 	float GetPeakDensity() const { return PeakDensity; }
 
+	// Fruin walkway level of service, 'A' (free) to 'F' (jammed), of a density in people/m^2 (the FruinLOS colours)
+	static TCHAR GetFruinLevel(float Density);
+
 	UFUNCTION(BlueprintCallable, Category = "Heatmap")
 	void ResetCumulative();
 

@@ -44,7 +44,8 @@ LayoutEditor depends on all four others: it places throughput gates (`LayoutEdit
 `CrowdAudioSubsystem`) and hosts the station map hooks. The four others depend on nothing of ours.
 
 Since 2026-11-15 there is a sixth plugin, **CrowdReplay** (the replay timeline), between them: CrowdReplay depends on
-CrowdSim and CrowdAnalytics, and LayoutEditor on CrowdReplay. The current diagram is in
+CrowdSim and CrowdAnalytics, and LayoutEditor on CrowdReplay. Since 2026-11-16 a seventh, **LayoutAgent** (an MCP
+server for AI agents, [LayoutAgent.md](LayoutAgent.md)), sits on top of LayoutEditor; nothing but the tests depends on it. The current diagram is in
 [PluginDevelopment.md](PluginDevelopment.md#where-the-code-is).
 
 | Plugin | Files (from `Source/Gam300`) | Depends on (our plugins; engine modules: see its `Build.cs`) |
