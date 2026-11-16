@@ -17,6 +17,52 @@ Built in phases, each pushed on its own:
 
 PDF floorplans: export the page as PNG. Built-in PDF and IFC (BIM) reading aren't planned.
 
+## Remaining phases
+
+Each one builds, passes the tests, gets the two-reviewer feature review (CLAUDE.md) and its doc update, and can be pushed on
+its own. A later phase isn't needed for an earlier one to work.
+
+### Phase 3: DXF (CAD floorplans)
+- `DxfSource` in SiteImport reads ASCII DXF (binary DXF is refused with a message):
+  - units from the header's `$INSUNITS` (mm, cm, m → metres);
+  - walls from `LINE` and `LWPOLYLINE`/`POLYLINE` (curved segments become straight chords), and `INSERT`s of blocks one level deep;
+  - text, dimensions, hatching and arcs (door swings) skipped.
+- The panel lists the drawing's **layers** with their entity counts; the user ticks the wall layers (e.g. `A-WALL`).
+- Parallel line pairs less than about 0.6 m apart (a wall drawn as two lines) become one thick wall. Walls keep their exact
+  positions and angles: rotated Wall objects, not a pixel grid.
+- The drawing is shown on the floor like the picture (rasterised into the underlay) and saved with the layout in `_Reference`.
+- **DWG:** the user converts it to DXF (free ODA File Converter, or Save As DXF in AutoCAD). Picking a `.dwg` says so
+  (`CheckFloorplanFile`). Reading DWG directly needs the paid ODA SDK, or LibreDWG, whose GPL licence would cover the `.exe`.
+- Tests: units, layer filter, polylines, block transforms, merging double lines.
+
+### Phase 4: Phone LiDAR scans (meshes) + PLY/OBJ
+- A `.glb` scan (Polycam, Scaniverse, 3D Scanner App) loads through the existing model import (`UModelImportSubsystem::ImportModel`)
+  and is shown as a model; its vertices come from the static mesh's CPU data (`bAllowCPUAccess` is already kept).
+- PLY (ASCII and binary little-endian) and OBJ (`v` lines) readers of our own. Options: which axis is up (phone apps are often
+  Y-up), unit scale.
+- `PointCloudSource`:
+  - the floor is the lowest dense peak of a Z histogram;
+  - points between about 0.3 m and 2 m above it mark grid cells solid (a minimum number per cell); walls then come from
+    `ExtractRects`, as for pictures;
+  - several floor peaks are listed as storeys and the user picks one.
+- Slicing runs on a worker thread (`UE::Tasks`), with progress in the panel: scans can have millions of points.
+- Tests: PLY/OBJ readers, floor detection and slicing on made-up points.
+
+### Phase 5: Survey point clouds (LAS/LAZ/E57/XYZ/TXT/PTS)
+- `LidarPointCloud` (engine Enterprise plugin; its Runtime module reads these formats in UE 5.8) added to SiteImport's
+  `.uplugin` and `LidarPointCloudRuntime` to its `Build.cs`. `Gam300.uproject` stays unchanged. Full build.
+- Load with `ULidarPointCloud::CreateFromFile` (async), read the points with `GetPointsAsCopies`, slice them as in Phase 4.
+  A subsample option for files of several GB.
+- The cloud shown on the floor as the reference (`ALidarPointCloudActor`), saved with the layout in `_Reference`.
+- Package a Development `.exe` (`PackageProject.bat`) to check the plugin ships and loads.
+
+### Phase 6: Packaged `.exe` test and polish
+- Every source in a packaged build (image, DXF, `.glb`, PLY, LAS/E57): generate, edit, add start and end points, run the
+  simulation, save as a station, reopen it from the menu.
+- Check the underlay's engine material (`Widget3DPassThrough_Translucent`) is cooked into the `.exe` (CLAUDE.md open item 4).
+- Files of these types dragged onto the game window open the Import Floorplan panel (like models today).
+- Fix what the test finds; final pass over this doc and CLAUDE.md (open items, MVP table).
+
 ## Code
 
 - **`SiteImport` plugin** (`Plugins/SiteImport`): the conversion only, no UI, no dependency on our other plugins. LayoutEditor depends on it.
