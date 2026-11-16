@@ -7,14 +7,18 @@ public class LayoutEditor : ModuleRules
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		// Used by the public headers: the ImGui theme (ImGui), the menu widgets (UMG, SlateCore), the Mass config list in
-		// the crowd settings panel (MassEntity, MassSpawner: UMassEntityConfigAsset, MassNavigation: avoidance parameters)
+		// the crowd settings panel (MassEntity, MassSpawner: UMassEntityConfigAsset, MassNavigation: avoidance parameters),
+		// the floorplan settings and picture USiteImportSubsystem keeps (SiteImport: FFloorplanSettings, FGrayImage)
 		PublicDependencyModuleNames.AddRange(new string[] {
-			"Core", "CoreUObject", "Engine", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation"
+			"Core", "CoreUObject", "Engine", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation", "SiteImport"
 		});
 
 		// Our feature plugins: the layout places waypoints, spawners (CrowdSim) and throughput gates (CrowdAnalytics), sizes
 		// the runtime heatmap, shows audio debug (CrowdAudio) and hosts the station map hooks (StationMap)
 		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap" });
+
+		// The floorplan picture on the floor (ProceduralMeshComponent: AFloorplanUnderlay's quad)
+		PrivateDependencyModuleNames.Add("ProceduralMeshComponent");
 
 		// Layout and project files (Json, JsonUtilities), the Mass config scan (AssetRegistry), the runtime navmesh
 		// (NavigationSystem). Runtime model import (UModelImportSubsystem): glTFRuntime loads the models, Slate for the

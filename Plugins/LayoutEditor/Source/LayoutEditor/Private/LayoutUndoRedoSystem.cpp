@@ -35,8 +35,18 @@ void ULayoutUndoRedoSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 void ULayoutUndoRedoSystem::ClearHistory() {
 	UndoSteps.Reset();
 	RedoSteps.Reset();
+	// Objects still there keep their ids, so lists of ids (the floorplan importer's generated walls) still find them after
+	// e.g. removing a model. Ids aren't reused (NextId isn't reset), so a kept one can't name another object
+	for (auto It = ActorOfId.CreateIterator(); It; ++It) {
+		if (!It.Value().IsValid()) {
+			It.RemoveCurrent();
+		}
+	}
 	IdOfActor.Reset();
-	ActorOfId.Reset();
+	for (const TPair<int32, TWeakObjectPtr<AActor>>& Entry : ActorOfId) {
+		IdOfActor.Add(Entry.Value.Get(), Entry.Key);
+	}
+	GroupChanges.Reset();
 	// The next Update watches the selection again, from how it is then
 	WatchedSelection.Reset();
 	Watched.Reset();
@@ -193,7 +203,36 @@ void ULayoutUndoRedoSystem::RecordChangesMade() {
 	ClearChangesMade();
 }
 
+void ULayoutUndoRedoSystem::BeginStepGroup() {
+	// An edit still settling is undone on its own, after the group
+	RecordChangesMade();
+	bGroupingSteps = true;
+	GroupChanges.Reset();
+}
+
+void ULayoutUndoRedoSystem::EndStepGroup() {
+	if (!bGroupingSteps) {
+		return;
+	}
+	bGroupingSteps = false;
+	if (!GroupChanges.IsEmpty()) {
+		PushStep(MoveTemp(GroupChanges));
+	}
+	GroupChanges.Reset();
+}
+
+AActor* ULayoutUndoRedoSystem::FindObjectById(int32 Id) const {
+	const TWeakObjectPtr<AActor>* Found = ActorOfId.Find(Id);
+	return Found ? Found->Get() : nullptr;
+}
+
 void ULayoutUndoRedoSystem::PushStep(TArray<FObjectChange>&& Changes) {
+	if (bGroupingSteps) {
+		// One step at EndStepGroup; what was undone can't be redone from now on, as for any new change
+		GroupChanges.Append(MoveTemp(Changes));
+		RedoSteps.Reset();
+		return;
+	}
 	UndoSteps.AddDefaulted_GetRef().Changes = MoveTemp(Changes);
 	if (UndoSteps.Num() > MaxSteps) {
 		UndoSteps.RemoveAt(0);

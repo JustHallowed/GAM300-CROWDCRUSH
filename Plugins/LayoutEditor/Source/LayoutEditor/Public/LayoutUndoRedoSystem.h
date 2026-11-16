@@ -39,6 +39,20 @@ public:
 	// Call before deleting objects: undo will bring them back, all in one step. Level objects are skipped
 	void RecordDeleting(TConstArrayView<AActor*> Actors);
 
+	// Between these two, RecordPlaced and RecordDeleting add to one step instead of making one each. For a replace:
+	// deleting the old objects and placing the new ones is then one Ctrl+Z (generated walls, USiteImportSubsystem).
+	// An edit not recorded yet stays a step of its own, before the group. Not nested
+	void BeginStepGroup();
+	void EndStepGroup();
+
+	// The object's id, given a new one the first time. The actor undo or redo makes again in its place gets the same id,
+	// so a list of ids keeps finding objects that a list of actors would lose. Ids aren't reused
+	int32 GetObjectId(AActor& Actor) { return GetOrAssignId(Actor); }
+
+	// The object with this id now (the re-made actor after an undo or redo), or null if it doesn't exist (undone or
+	// deleted). ClearHistory keeps the ids of objects that are still there
+	AActor* FindObjectById(int32 Id) const;
+
 	// Is there something to undo / redo
 	bool CanUndo() const { return !UndoSteps.IsEmpty() || bPendingChange; }
 	bool CanRedo() const { return !bPendingChange && !RedoSteps.IsEmpty(); }
@@ -53,7 +67,7 @@ public:
 	// Redo the last undone step. A new change clears what can be redone
 	FLayoutUndoResult Redo() { return ApplyStep(false); }
 
-	// Forget every step (after loading a layout or removing a model)
+	// Forget every step (after loading a layout or removing a model). Objects still there keep their ids
 	void ClearHistory();
 
 	// Most steps kept; older ones are dropped
@@ -120,7 +134,7 @@ private:
 	TArray<TWeakObjectPtr<AActor>> WatchedSelection;
 	TArray<FWatchedObject> Watched;
 
-	// Object <-> id, both ways. Kept until ClearHistory
+	// Object <-> id, both ways. ClearHistory drops only the entries of objects that are gone
 	TMap<TObjectKey<AActor>, int32> IdOfActor;
 	TMap<int32, TWeakObjectPtr<AActor>> ActorOfId;
 	int32 NextId = 0;
@@ -133,4 +147,8 @@ private:
 
 	TArray<FUndoStep> UndoSteps;
 	TArray<FUndoStep> RedoSteps;
+
+	// Between BeginStepGroup and EndStepGroup: the changes PushStep collects into the group's one step
+	bool bGroupingSteps = false;
+	TArray<FObjectChange> GroupChanges;
 };

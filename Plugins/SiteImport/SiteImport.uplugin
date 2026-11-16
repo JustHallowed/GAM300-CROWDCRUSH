@@ -1,0 +1,16 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Site Import",
+	"Description": "Turns floorplans (and later LiDAR scans) into station walls: image to occupancy grid to wall boxes. No UI; the layout editor places the walls.",
+	"Category": "CrowdCrush",
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "SiteImport",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	]
+}

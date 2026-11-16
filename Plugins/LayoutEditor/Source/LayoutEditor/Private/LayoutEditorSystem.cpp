@@ -70,7 +70,7 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	static ConstructorHelpers::FClassFinder<AQueueWaypoint> QueueClass(TEXT("/Game/CustomBlueprints/queuewaypointbp"));
 
 	//Unreal buildin cube, ccylinder shapes
-	AddObjectType(TEXT("Wall"), CubeMesh.Object, FVector(4.0, 0.2, 3.0));
+	WallTypeIndex = AddObjectType(TEXT("Wall"), CubeMesh.Object, FVector(4.0, 0.2, 3.0));
 	AddObjectType(TEXT("Pillar"), CylinderMesh.Object, FVector(0.6, 0.6, 3.0));
 	AddObjectType(TEXT("Barrier"), CubeMesh.Object, FVector(2.0, 0.1, 1.0));
 	AddObjectType(TEXT("Box"), CubeMesh.Object, FVector(1.0, 1.0, 1.0));

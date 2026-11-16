@@ -689,6 +689,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawObjectsWindow(*Layout);
 	DrawSimulationBar();
 	DrawSaveLoadWindow(*Layout);
+	DrawSiteImportWindow();
 	DrawPerformanceWindow();
 	DrawExitPopup();
 	DrawProjectPopups();
@@ -889,6 +890,9 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	}
 	if (ImGui::MenuItem(ICON_FA_FOLDER_OPEN "  Save As / Load...")) {
 		OpenSaveLoadWindow();
+	}
+	if (ImGui::MenuItem(ICON_FA_FILE_IMPORT "  Import floorplan...")) {
+		OpenSiteImportWindow();
 	}
 	// A station saved in the .exe keeps the user's copy: this goes back to the team's layout
 	if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to team layout")) {
@@ -1200,7 +1204,10 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	}
 
 	if (!IO.WantTextInput && ImGui::IsKeyPressed(/*ImGuiKey_Escape*/ ImGuiKey_GraveAccent, false)) {
-		if (PlacingTypeIndex != INDEX_NONE) {
+		if (bMeasuringScale) {
+			bMeasuringScale = false;
+			MeasurePoints.Reset();
+		} else if (PlacingTypeIndex != INDEX_NONE) {
 			StartPlacing(Layout, INDEX_NONE);
 		} else {
 			SelectWithGizmo(nullptr);
@@ -1218,6 +1225,11 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 
 	// The mouse is over an ImGui window, so clicks belong to the UI
 	if (IO.WantCaptureMouse) {
+		return;
+	}
+
+	// Measuring the scale on the floorplan picture takes the clicks
+	if (HandleScaleMeasureClick()) {
 		return;
 	}
 
@@ -2334,29 +2346,36 @@ void UImGuiSystem::DrawCrowdAudioWindow() {
 #endif
 }
 
-void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const {
+bool UImGuiSystem::ProjectToImGui(const FVector& WorldLocation, FVector2D& OutPoint) const {
 	const APlayerController* PlayerController = GetWorld()->GetFirstPlayerController();
-	if (!PlayerController || SelectedActors.IsEmpty()) {
-		return;
+	if (!PlayerController) {
+		return false;
 	}
-
 	int32 ViewportWidth = 0;
 	int32 ViewportHeight = 0;
 	PlayerController->GetViewportSize(ViewportWidth, ViewportHeight);
-	if (ViewportWidth <= 0 || ViewportHeight <= 0) {
-		return;
+	FVector2D ScreenPoint;
+	// False when behind the camera
+	if (ViewportWidth <= 0 || ViewportHeight <= 0 || !PlayerController->ProjectWorldLocationToScreen(WorldLocation, ScreenPoint)) {
+		return false;
 	}
-
 	// Viewport pixels to ImGui coordinates (they differ when DPI scaling is applied).
 	// The ImGui plugin enables multi-viewports, so ImGui coordinates are desktop-screen coordinates:
 	// offset by where the game viewport sits on screen (e.g. inside the editor window during PIE).
-	ImGuiViewport* MainViewport = ImGui::GetMainViewport();
-	const FVector2D ViewportScreenPos(MainViewport->Pos.x, MainViewport->Pos.y);
-	const FVector2D PixelToImGui(MainViewport->Size.x / ViewportWidth, MainViewport->Size.y / ViewportHeight);
+	const ImGuiViewport* MainViewport = ImGui::GetMainViewport();
+	OutPoint = FVector2D(MainViewport->Pos.x, MainViewport->Pos.y)
+		+ ScreenPoint * FVector2D(MainViewport->Size.x / ViewportWidth, MainViewport->Size.y / ViewportHeight);
+	return true;
+}
+
+void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const {
+	if (SelectedActors.IsEmpty()) {
+		return;
+	}
 
 	// Pass the viewport explicitly: with no argument ImGui uses the current window's viewport, which can be
 	// a separate platform window outside the game view, so the box would be drawn there (or clipped away)
-	ImDrawList* DrawList = ImGui::GetBackgroundDrawList(MainViewport);
+	ImDrawList* DrawList = ImGui::GetBackgroundDrawList(ImGui::GetMainViewport());
 
 	for (const TWeakObjectPtr<AActor>& SelectedActor : SelectedActors) {
 		const AActor* Actor = SelectedActor.Get();
@@ -2376,8 +2395,8 @@ void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) con
 			const FVector Sign((Corner & 1) ? 1.0 : -1.0, (Corner & 2) ? 1.0 : -1.0, (Corner & 4) ? 1.0 : -1.0);
 
 			FVector2D ScreenPoint;
-			bOnScreen = PlayerController->ProjectWorldLocationToScreen(Origin + Extent * Sign, ScreenPoint); // False when partly behind the camera
-			ScreenBox += ViewportScreenPos + ScreenPoint * PixelToImGui;
+			bOnScreen = ProjectToImGui(Origin + Extent * Sign, ScreenPoint); // False when partly behind the camera
+			ScreenBox += ScreenPoint;
 		}
 		if (!bOnScreen) {
 			continue;

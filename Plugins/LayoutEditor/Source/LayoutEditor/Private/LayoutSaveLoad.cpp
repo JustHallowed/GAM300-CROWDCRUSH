@@ -15,6 +15,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ModelImportSubsystem.h"
+#include "SiteImportSubsystem.h"
 #include "SpawnerWaypoint.h"
 #include "ThroughputTrigger.h"
 #include "UObject/CoreRedirects.h"
@@ -73,6 +74,92 @@ namespace {
 		const int64 Mode = StaticEnum<EControllerNameMode>()->GetValueByNameString(Step.Mode);
 		OutEntry.Mode = Mode == INDEX_NONE ? EControllerNameMode::NAME : EControllerNameMode(Mode);
 		OutEntry.Name = Step.Target;
+		return true;
+	}
+
+	/** Name of the floorplan picture in the reference folder when it has no file to copy (made in memory, e.g. by the tests) */
+	const TCHAR* const WrittenPictureName = TEXT("Floorplan.png");
+
+	/** A floorplan picture bigger than this gets a warning when saved: StationLayouts is in git (GitHub warns at 50 MB) */
+	constexpr int64 LargePictureBytes = 20 * 1024 * 1024;
+
+	/**
+	 * Fills OutSaved with the floorplan importer's settings and puts its picture in ReferenceDir: its file copied as it is
+	 * (kept if it already is the copy there), or written as a PNG if it has none. OutSaved.File stays empty if there's no
+	 * picture. Deletes nothing (CleanReferenceDirectory does, once the layout file is written). False, with OutError, if
+	 * the picture couldn't be put there.
+	 */
+	bool WriteFloorplanPicture(const USiteImportSubsystem& SiteImport, const FString& ReferenceDir, FLayoutSaveFloorplan& OutSaved, FString& OutError) {
+		OutSaved.Settings = SiteImport.GetSettings();
+		OutSaved.Opacity = SiteImport.GetPictureOpacity();
+		OutSaved.bShowPicture = SiteImport.IsShowingPicture();
+
+		// A picture that couldn't be read when the layout was loaded has a file but no image: it's kept all the same
+		const FString& SourceFile = SiteImport.GetSourceFile();
+		const bool bHasSourceFile = !SourceFile.IsEmpty() && FPaths::FileExists(SourceFile);
+		if (!bHasSourceFile && !SiteImport.HasFloorplan()) {
+			return true;
+		}
+		const FString FileName = bHasSourceFile ? FPaths::GetCleanFilename(SourceFile) : FString(WrittenPictureName);
+		const FString Target = ReferenceDir / FileName;
+		IFileManager::Get().MakeDirectory(*ReferenceDir, true);
+		if (bHasSourceFile && FolderUtils::IsSamePath(SourceFile, Target)) {
+			// Loaded from this layout's own copy
+		} else if (bHasSourceFile) {
+			if (IFileManager::Get().Copy(*Target, *SourceFile) != COPY_OK) {
+				OutError = FString::Printf(TEXT("couldn't copy %s into %s"), *FileName, *FPaths::GetCleanFilename(ReferenceDir));
+				return false;
+			}
+		} else if (!SiteImport::SaveGrayImageAsPng(SiteImport.GetFloorplan(), Target, OutError)) {
+			return false;
+		}
+		OutSaved.File = FileName;
+		return true;
+	}
+
+	/** After the layout file is written: anything in ReferenceDir but KeepFile is from an earlier save. No KeepFile: the folder goes. */
+	void CleanReferenceDirectory(const FString& ReferenceDir, const FString& KeepFile) {
+		IFileManager& FileManager = IFileManager::Get();
+		if (KeepFile.IsEmpty()) {
+			FileManager.DeleteDirectory(*ReferenceDir, false, true);
+			return;
+		}
+		TArray<FString> Files;
+		FileManager.FindFiles(Files, *(ReferenceDir / TEXT("*")), true, false);
+		for (const FString& File : Files) {
+			if (!File.Equals(KeepFile, ESearchCase::IgnoreCase)) {
+				FileManager.Delete(*(ReferenceDir / File), false, true, true);
+			}
+		}
+	}
+
+	/**
+	 * Gives the floorplan importer the layout's settings and picture (read from ReferenceDir), or takes its picture away if
+	 * the layout has none. False, with OutError, if the saved picture is missing or can't be read; a picture that's there
+	 * but unreadable is still remembered, so the next save keeps it.
+	 */
+	bool ReadFloorplanPicture(USiteImportSubsystem& SiteImport, const FString& ReferenceDir, const FLayoutSaveFloorplan& Saved, FString& OutError) {
+		SiteImport.ClearFloorplan();
+		SiteImport.SetSettings(Saved.Settings);
+		SiteImport.SetPictureOpacity(Saved.Opacity);
+		SiteImport.SetShowPicture(Saved.bShowPicture);
+		if (Saved.File.IsEmpty()) {
+			return true;
+		}
+		// Only a file inside the layout's own folder, so a layout from someone else can't point at other files
+		const FString Path = FPaths::ConvertRelativePathToFull(ReferenceDir / Saved.File);
+		if (!FPaths::IsUnderDirectory(Path, ReferenceDir) || !FPaths::FileExists(Path)) {
+			OutError = FString::Printf(TEXT("its floorplan picture %s is missing"), *Saved.File);
+			return false;
+		}
+		FGrayImage Image;
+		FString ReadError;
+		if (!SiteImport::LoadGrayImage(Path, Image, ReadError)) {
+			SiteImport.KeepUnreadablePicture(Path);
+			OutError = FString::Printf(TEXT("its floorplan picture %s couldn't be read: %s"), *Saved.File, *ReadError);
+			return false;
+		}
+		SiteImport.SetFloorplan(MoveTemp(Image), Saved.File, Path);
 		return true;
 	}
 
@@ -152,6 +239,10 @@ FString FLayoutSaveLoad::GetModelDirectoryForFile(const FString& FilePath) {
 	return FPaths::ConvertRelativePathToFull(FPaths::GetPath(FilePath) / (FPaths::GetBaseFilename(FilePath) + TEXT("_Models")));
 }
 
+FString FLayoutSaveLoad::GetReferenceDirectoryForFile(const FString& FilePath) {
+	return FPaths::ConvertRelativePathToFull(FPaths::GetPath(FilePath) / (FPaths::GetBaseFilename(FilePath) + TEXT("_Reference")));
+}
+
 TArray<FString> FLayoutSaveLoad::FindSavedLayouts(const TArray<FString>& Directories) {
 	TSet<FString> Names;
 	for (const FString& Directory : Directories) {
@@ -185,6 +276,8 @@ bool FLayoutSaveLoad::Load(ULayoutEditorSystem& Layout, const FString& LayoutNam
 bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage, const FString& PreviousFilePath) {
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 	UModelImportSubsystem* ModelImport = UWorld::GetSubsystem<UModelImportSubsystem>(Layout.GetWorld());
+	const USiteImportSubsystem* SiteImport = UWorld::GetSubsystem<USiteImportSubsystem>(Layout.GetWorld());
+	const TSet<AActor*> GeneratedWalls = SiteImport ? TSet<AActor*>(SiteImport->GetGeneratedActors()) : TSet<AActor*>();
 
 	// Copy every placed object into the save struct, using its current transform so gizmo moves are saved
 	FLayoutSaveFile SaveFile;
@@ -225,6 +318,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		if (ModelImport && ModelImport->IsImportedType(Object.TypeIndex)) {
 			ModelTypeIndices.AddUnique(Object.TypeIndex);
 		}
+		SaveObject.bFromFloorplan = GeneratedWalls.Contains(Object.Actor);
 	}
 
 	// The model folder is replaced in steps that each either fully happen or not at all (folder renames):
@@ -287,6 +381,12 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		}
 	}
 
+	// The floorplan picture goes in <name>_Reference. Not copying it doesn't stop the save (the walls are what matter); old
+	// pictures there are only deleted once the layout file is written, so a failed save leaves the old file and its picture
+	FString FloorplanError;
+	const FString ReferenceDir = GetReferenceDirectoryForFile(FilePath);
+	const bool bFloorplanSaved = !SiteImport || WriteFloorplanPicture(*SiteImport, ReferenceDir, SaveFile.Floorplan, FloorplanError);
+
 	// Unreal's reflection converts the whole struct to JSON in one call
 	FString JsonText;
 	if (!FJsonObjectConverter::UStructToJsonObjectString(SaveFile, JsonText)) {
@@ -324,19 +424,32 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		return false;
 	}
 	FileManager.DeleteDirectory(*OldModelDir, false, true);	// If this fails, the next save clears it
+	if (SiteImport && bFloorplanSaved) {
+		CleanReferenceDirectory(ReferenceDir, SaveFile.Floorplan.File);
+	}
 
 	const int32 CopiedCount = SaveFile.Models.Num() - ModelsNotCopied.Num();
 	OutMessage = FString::Printf(TEXT("Saved %d objects to %s"), SaveFile.Objects.Num(), *FPaths::GetCleanFilename(FilePath));
 	if (CopiedCount > 0) {
 		OutMessage += FString::Printf(TEXT(", with %d imported models in %s"), CopiedCount, *ModelDirName);
 	}
+	if (!SaveFile.Floorplan.File.IsEmpty()) {
+		OutMessage += TEXT(", and its floorplan picture");
+		const int64 PictureBytes = IFileManager::Get().FileSize(*(ReferenceDir / SaveFile.Floorplan.File));
+		if (PictureBytes > LargePictureBytes) {
+			OutMessage += FString::Printf(TEXT(" (%lld MB: large for git; a smaller PNG of the plan is enough)"), PictureBytes / (1024 * 1024));
+		}
+	}
+	if (!bFloorplanSaved) {
+		// Shown as a failure, like models not copied: the station would reopen without its picture
+		OutMessage += FString::Printf(TEXT(". The floorplan picture wasn't saved with it: %s"), *FloorplanError);
+	}
 	if (!ModelsNotCopied.IsEmpty()) {
 		// The layout is saved; shown as a failure so the user notices these models aren't in it
 		OutMessage += FString::Printf(TEXT(". These models couldn't be copied with it, so it only shows them where they're already imported: %s"),
 			*FString::Join(ModelsNotCopied, TEXT(", ")));
-		return false;
 	}
-	return true;
+	return bFloorplanSaved && ModelsNotCopied.IsEmpty();
 }
 
 bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& FilePath, FString& OutMessage) {
@@ -437,6 +550,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 
 	int32 SkippedCount = 0;
 	int32 MissingLevelObjectCount = 0;
+	TArray<AActor*> GeneratedWalls;	//Saved as made by the floorplan importer
 	for (const FLayoutSaveObject& SaveObject : SaveFile.Objects) {
 		const FTransform Transform(SaveObject.Rotation, SaveObject.Location, SaveObject.Scale);
 
@@ -492,11 +606,22 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor); Gate && !SaveObject.PlaneSize.IsZero()) {
 			Gate->SetPlaneSize(SaveObject.PlaneSize);
 		}
+		if (Actor && SaveObject.bFromFloorplan) {
+			GeneratedWalls.Add(Actor);
+		}
 	}
 
 	// Clear undo after loading a layout, so undo will not bring back old changes from previous layout
 	if (ULayoutUndoRedoSystem* Undo = UWorld::GetSubsystem<ULayoutUndoRedoSystem>(Layout.GetWorld())) {
 		Undo->ClearHistory();
+	}
+
+	// The floorplan picture under the walls (or none: this layout's, not the one shown before), and which walls it made
+	FString FloorplanError;
+	bool bFloorplanLoaded = true;
+	if (USiteImportSubsystem* SiteImport = UWorld::GetSubsystem<USiteImportSubsystem>(Layout.GetWorld())) {
+		bFloorplanLoaded = ReadFloorplanPicture(*SiteImport, GetReferenceDirectoryForFile(FilePath), SaveFile.Floorplan, FloorplanError);
+		SiteImport->MarkGenerated(GeneratedWalls);
 	}
 
 	OutMessage = FString::Printf(TEXT("Loaded %d objects from %s"), SaveFile.Objects.Num() - SkippedCount - MissingLevelObjectCount, *FileName);
@@ -517,6 +642,9 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 	}
 	if (MissingLevelObjectCount > 0) {
 		OutMessage += FString::Printf(TEXT(" (%d map objects were deleted earlier: restart to get them back)"), MissingLevelObjectCount);
+	}
+	if (!bFloorplanLoaded) {
+		OutMessage += FString::Printf(TEXT(" (%s)"), *FloorplanError);
 	}
 	return true;
 }

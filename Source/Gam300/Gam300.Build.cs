@@ -13,13 +13,14 @@ public class Gam300 : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine" });
 
 		// Our feature plugins
-		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap", "LayoutEditor" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap", "LayoutEditor", "SiteImport" });
 
 		// What the tests use directly: Mass queries over the agents (MassEntity, MassCore, MassCommon, MassNavigation), layout
 		// JSON (Json, JsonUtilities), the station map's meshes (ProceduralMeshComponent), an ImGui context for the theme's
-		// fonts (ImGui)
+		// fonts (ImGui), encoding a test floorplan PNG (ImageWrapper, ImageCore)
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MassEntity", "MassCore", "MassCommon", "MassNavigation", "Json", "JsonUtilities", "ProceduralMeshComponent", "ImGui"
+			"MassEntity", "MassCore", "MassCommon", "MassNavigation", "Json", "JsonUtilities", "ProceduralMeshComponent", "ImGui",
+			"ImageWrapper", "ImageCore"
 		});
 	}
 }
