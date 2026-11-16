@@ -18,9 +18,9 @@ class UBoxComponent;
  * travelator is a zone with a belt speed, tilted to lie on the ramp for an escalator: its lanes follow the tilt, and agents
  * in it are carried along at that speed.
  *
- * Placed by hand for now (layout editor type "Lane Zone"; scale X and Y in metres set its size). Moved, turned, scaled or
- * reconfigured, its lanes are rebuilt once it has stood still for SettleTime, like a waypoint. Doesn't affect the navmesh
- * or collide.
+ * Placed by hand (layout editor type "Lane Zone"; scale X and Y in metres set its size), or as a ready-made object that is
+ * one (ACrowdEscalator). Moved, turned, scaled or reconfigured, its lanes are rebuilt once it has stood still for
+ * SettleTime, like a waypoint. Doesn't affect the navmesh or collide.
  */
 UCLASS()
 class CROWDSIM_API ACrowdLaneZone : public AActor {
@@ -40,8 +40,9 @@ public:
 	static constexpr float SettleTime{ ABaseWaypoint::SettleTime };
 
 	// Its corridor: the centre line along it at its floor (from its back to the way its arrow points, tilted with it), and
-	// its width (cm, wall to wall: the lanes keep the navmesh agent radius off each side, UCrowdZoneSubsystem::LaneCounts)
-	void GetCorridor(TArray<FVector>& OutCentreLine, float& OutWidth) const;
+	// its width (cm, wall to wall: the lanes keep the navmesh agent radius off each side, UCrowdZoneSubsystem::LaneCounts).
+	// A subclass shaped otherwise (an escalator's diagonal) gives its own
+	virtual void GetCorridor(TArray<FVector>& OutCentreLine, float& OutWidth) const;
 
 	// The settings' limits (the UPROPERTY meta below repeats them, as meta can't name a constant)
 	static constexpr float MaxBeltSpeedLimit{ 5.f };	// m/s
@@ -53,8 +54,8 @@ public:
 	// Its settings as the zone subsystem takes them (belt speed in cm/s)
 	FCrowdZoneSettings GetSettings() const;
 
-	// Changes its flow, whether nobody may go against it, belt speed and alternating hold, clamped to the limits above; its
-	// lanes are rebuilt (layout editor, layouts). Its lane count: SetLaneCount
+	// Changes its flow (not if IsFlowFixed), whether nobody may go against it, belt speed and alternating hold, clamped to
+	// the limits above; its lanes are rebuilt (layout editor, layouts). Its lane count: SetLaneCount
 	void SetSettings(ECrowdLaneFlow InFlow, bool bInFlowMandatory, float InBeltMetresPerSecond, float InMaxHoldSeconds);
 
 	// Changes how many lanes it has (0: as many as fit its width), clamped to MaxLaneCountLimit; its lanes are rebuilt
@@ -69,12 +70,23 @@ public:
 	// The settings its lanes were last built with (differ from GetSettings until a change settles and it rebuilds)
 	const FCrowdZoneSettings& GetBuiltSettings() const { return BuiltSettings; }
 
+	// Whether its flow is part of what it is (an escalator: one-way), not a setting: SetSettings leaves it, and the layout
+	// editor doesn't offer it (nor turning the zone round to flip it)
+	virtual bool IsFlowFixed() const { return false; }
+
 	// Lets clicks (Visibility traces) hit it, for the layout editor; off by default, so nothing else hits it
 	void SetClickable(bool bClickable);
 
-	// How far above the floor its pivot is (the middle of the box). Right on the class default object too, which the layout
-	// editor asks before placing one: it reads the box's relative scale, not its world scale (not set up on the CDO)
-	double GetHalfHeight() const;
+	// The box marking out the zone (the only thing of a plain zone clicks hit)
+	UBoxComponent* GetBox() const { return Box; }
+
+	// Its zone in UCrowdZoneSubsystem (INDEX_NONE until it has one)
+	int32 GetZoneId() const { return ZoneId; }
+
+	// How far above the floor its pivot is (the middle of the box; a subclass with its pivot elsewhere says so). Right on the
+	// class default object too, which the layout editor asks before placing one: it reads the box's relative scale, not its
+	// world scale (not set up on the CDO)
+	virtual double GetHalfHeight() const;
 
 	// Which ways its lanes go
 	UPROPERTY(EditAnywhere, Category = "Lane Zone")
@@ -116,15 +128,23 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "Lane Zone")
 	TObjectPtr<UArrowComponent> Arrow;
 
+	// Shows the arrow for one-way and alternating zones, at its floor, the way its lanes go now (a subclass with its own
+	// corridor places it on that)
+	virtual void UpdateArrow();
+
+	// Its corridor changed in a way its transform and settings don't show (an escalator turned to run down): its lanes are
+	// rebuilt once it has settled
+	void MarkCorridorChanged();
+
 private:
 	// Gives UCrowdZoneSubsystem its corridor as it is now: makes its zone if it has none yet, otherwise updates it
 	void SubmitCorridor();
 
-	// Shows the arrow for one-way and alternating zones, at its floor, the way its lanes go now
-	void UpdateArrow();
-
 	// Its zone in UCrowdZoneSubsystem
 	int32 ZoneId{ INDEX_NONE };
+
+	// MarkCorridorChanged was called since its lanes were last built
+	bool bCorridorChanged{ false };
 
 	// The way the arrow shows its lanes going: +1 along its forward, -1 against (an alternating zone turned)
 	int32 ShownDirection{ 1 };

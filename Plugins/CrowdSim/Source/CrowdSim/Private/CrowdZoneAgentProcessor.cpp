@@ -46,7 +46,7 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 	const float MoveTime{ FMath::Min(DeltaTime, EngineMaxMoveTime) };
 	// Slower than this an agent is standing (lingering, nudged about where it waits), not going through a zone
 	const double MinMovingSpeedSquared{ FMath::Square(double(UCrowdLaneSettings::Get().Flow.MinMovingSpeed)) };
-	TArray<FCrowdZoneAgentSample> Samples;
+	Samples.Reset();
 	// The body radius of agents whose personality doesn't set one (as UCrowdCollisionProcessor), m to cm
 	const UCrowdSettingsSubsystem* CrowdSettings{ ExecutionContext.GetWorld()->GetSubsystem<UCrowdSettingsSubsystem>() };
 	const float DefaultBodyRadius{ (CrowdSettings ? CrowdSettings->GetSettings() : FCrowdSettings()).PersonalSpace * 100.f };

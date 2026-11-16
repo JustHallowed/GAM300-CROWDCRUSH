@@ -1,7 +1,16 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Mass/EntityHandle.h"
 #include "CrowdZoneTypes.generated.h"
+
+// An agent as UCrowdZoneAgentProcessor sees it each frame (UCrowdZoneSubsystem::CountAgents)
+struct FCrowdZoneAgentSample {
+	FMassEntityHandle Entity;
+	FVector Location{ FVector::ZeroVector };
+	// Walking, not standing (or nudged about where it waits)
+	bool bMoving{ false };
+};
 
 // Which ways a corridor zone's lanes go (hybrid navigation, ACrowdLaneZone). How agents are let through: CrowdZoneFlow
 UENUM()

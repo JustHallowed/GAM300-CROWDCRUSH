@@ -12,6 +12,7 @@ class ABaseWaypoint;
 class ASpawnerWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
+class ACrowdEscalator;
 class ACrowdLaneZone;
 class UCrowdPersonalityProfile;
 class ULayoutClipboard;
@@ -218,6 +219,8 @@ private:
 
 	/** Flow (two-way, one-way, alternating), belt speed and direction of the selected lane zone, in the Place / Edit panel. */
 	void DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone);
+	// An escalator's own settings (which way it runs), above its lane zone settings
+	void DrawSelectedEscalatorSettings(ACrowdEscalator& Escalator);
 
 	/** Batch size, spawn delay and the list of steps its agents go through, for the selected spawner in the Place / Edit panel. */
 	void DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner);

@@ -8,6 +8,7 @@
 
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/ArrowComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
@@ -18,6 +19,7 @@
 #include "CrowdCollisionProcessor.h"
 #include "CrowdGroundProcessor.h"
 #include "CrowdLaneSettings.h"
+#include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
 #include "PersonalityRollCondition.h"
 #include "CrowdPersonalityProfile.h"
@@ -45,6 +47,7 @@
 #include "JsonObjectConverter.h"
 #include "LayoutClipboard.h"
 #include "LayoutEditorSystem.h"
+#include "LayoutObjectState.h"
 #include "LayoutSaveLoad.h"
 #include "LayoutUndoRedoSystem.h"
 #include "Mass/EntityFragments.h"
@@ -475,6 +478,143 @@ bool FCrowdCrushLayoutLaneZones::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutEscalator, "CrowdCrush.Layout.Escalator", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutEscalator::RunTest(const FString& Parameters) {
+	// An Escalator placed from the layout editor: a ramp from its foot on the floor up its rise, with a one-way, two-lane
+	// belted zone along it, that follows its size
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	UCrowdZoneSubsystem* Zones = TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>();
+	ULayoutClipboard* Clipboard = TestWorld.World->GetSubsystem<ULayoutClipboard>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Zone subsystem"), Zones) || !TestNotNull(TEXT("Clipboard"), Clipboard)) return false;
+	ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Escalator (2 lanes)")), FVector(500, 0, 0), 0.f));
+	if (!TestNotNull(TEXT("Escalator placed"), Escalator)) return false;
+	TestTrue(TEXT("Its pivot is its foot, where it was placed"), Escalator->GetActorLocation().Equals(FVector(500, 0, 0), 1.));
+	const FBoxSphereBounds Bounds{ Escalator->GetBox()->Bounds };
+	TestEqual(TEXT("Its box on the floor"), Bounds.Origin.Z - Bounds.BoxExtent.Z, 0.0, 1.0);
+	TestEqual(TEXT("Made a zone"), Zones->GetNumZones(), 1);
+
+	// 8.5 m run, 4.5 m rise, 2 m wide: lanes from the foot to the top, between the side walls
+	TArray<FVector> Line;
+	float Width = 0.f;
+	Escalator->GetCorridor(Line, Width);
+	TestTrue(TEXT("From its foot..."), Line[0].Equals(FVector(500., 0., 0.), 1.));
+	TestTrue(TEXT("... up to its top"), Line[1].Equals(FVector(1350., 0., 450.), 1.));
+	TestEqual(TEXT("As wide as its walkway"), double(Width), 200., 1.);
+	const FCrowdZoneSettings Settings = Escalator->GetSettings();
+	TestTrue(TEXT("One-way, two lanes, a belt"), Settings.Flow == ECrowdLaneFlow::OneWay && Escalator->GetEffectiveLaneCount() == 2
+		&& Settings.BeltCmPerSecond > 0.f);
+	Escalator->SetSettings(ECrowdLaneFlow::Alternating, true, 0.5f, 10.f);
+	TestTrue(TEXT("Its flow can't be changed"), Escalator->IsFlowFixed() && Escalator->Flow == ECrowdLaneFlow::OneWay);
+
+	// The ramp is solid for agents and the navmesh: its top on the diagonal (the zone's box only takes clicks)
+	const auto RampHeightAt = [&](double X) {
+		FHitResult Hit;
+		return TestWorld.World->LineTraceSingleByChannel(Hit, FVector(X, 0, 2000), FVector(X, 0, -100), ECC_WorldStatic) ? Hit.ImpactPoint.Z : -1.;
+	};
+	TestEqual(TEXT("Ramp halfway up in its middle"), RampHeightAt(925.), 225., 2.);
+	FHitResult Click;
+	TestTrue(TEXT("Clicks hit it"), TestWorld.World->LineTraceSingleByChannel(Click, FVector(925, 0, 2000), FVector(925, 0, -100), ECC_Visibility)
+		&& Click.GetActor() == Escalator);
+	// Landings to line it up with the floors: flat, level with its foot and its top, reaching a metre beyond each
+	TestEqual(TEXT("Bottom landing level with its foot, behind it"), RampHeightAt(450.), 0., 2.);
+	TestEqual(TEXT("Top landing level with its top, beyond it"), RampHeightAt(1400.), 450., 2.);
+	// Its side walls stand just outside its walkway, left out of the navmesh (which ends the agent radius short of what's in
+	// it: walls in it narrowed the walkway's navmesh below its lanes); a hidden edge out on the deck beyond each wall is in
+	// it, so it can't be stepped onto from the side, and the navmesh reaches the walls
+	const auto HitAcross = [&](double Y, FHitResult& Hit) {
+		return TestWorld.World->LineTraceSingleByChannel(Hit, FVector(925, Y, 2000), FVector(925, Y, -100), ECC_WorldStatic);
+	};
+	const double Thickness{ Escalator->SideThickness };
+	const double EdgeGap{ UCrowdLaneSettings::Get().Belts.EscalatorNavEdgeGap };
+	FHitResult Hit;
+	TestTrue(TEXT("The walkway's edge is ramp"), HitAcross(99., Hit) && FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 225., 2.));
+	TestTrue(TEXT("A side wall just outside it, not in the navmesh"), HitAcross(100. + Thickness * 0.5, Hit)
+		&& Hit.ImpactPoint.Z > 225. + Escalator->SideHeight * 0.5 && Hit.GetComponent() && !Hit.GetComponent()->CanEverAffectNavigation());
+	// The edge EdgeGap out from the walkway (its inner face), the deck between it and the wall
+	const auto IsNavEdgeAt = [&](double Y) {
+		FHitResult EdgeHit;
+		return HitAcross(Y, EdgeHit) && EdgeHit.ImpactPoint.Z > 225. + Escalator->SideHeight * 0.5 && EdgeHit.GetComponent()
+			&& EdgeHit.GetComponent()->CanEverAffectNavigation() && !EdgeHit.GetComponent()->IsVisible();
+	};
+	TestTrue(TEXT("Deck beyond the wall, walkable"), HitAcross(100. + (Thickness + EdgeGap) * 0.5, Hit) && FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 225., 2.));
+	TestTrue(TEXT("A hidden edge beyond, in the navmesh"), IsNavEdgeAt(100. + EdgeGap + Thickness * 0.5));
+	TestTrue(TEXT("... clicks go through it to the deck"), TestWorld.World->LineTraceSingleByChannel(Hit, FVector(925, 100. + EdgeGap + Thickness * 0.5, 2000),
+		FVector(925, 100. + EdgeGap + Thickness * 0.5, -100), ECC_Visibility) && Hit.GetComponent() && Hit.GetComponent()->IsVisible());
+	// Another escalator alongside, nearer than two edge gaps: the edge between them halfway, shared (each one's in the other's
+	// reach would narrow its navmesh); back out once it's gone
+	AActor* Neighbour = Layout->SpawnObject(Layout->FindObjectType(TEXT("Escalator (2 lanes)")), FVector(500, 275, 0), 0.f);
+	if (TestNotNull(TEXT("Neighbour placed"), Neighbour)) {
+		const double Halfway{ 100. + (275. - 200.) * 0.5 };
+		TestTrue(TEXT("Edge halfway between the walkways"), IsNavEdgeAt(Halfway));
+		TestFalse(TEXT("... none where it stood alone"), IsNavEdgeAt(100. + EdgeGap + Thickness * 0.5));
+		TestTrue(TEXT("Neighbour deleted"), Layout->DeleteObject(Neighbour));
+		TestTrue(TEXT("Edge back out"), IsNavEdgeAt(100. + EdgeGap + Thickness * 0.5));
+	}
+
+	// Scaled (the gizmo scales about the pivot, its foot): it grows from its foot without moving, the ramp and lanes follow
+	Escalator->SetActorScale3D(FVector(10., 2.4, 5.));
+	Escalator->Tick(0.f);
+	TestTrue(TEXT("Not moved"), Escalator->GetActorLocation().Equals(FVector(500, 0, 0), 1.));
+	Escalator->GetCorridor(Line, Width);
+	TestTrue(TEXT("Its foot where it was"), Line[0].Equals(FVector(500., 0., 0.), 1.));
+	TestTrue(TEXT("Its top 10 m on, 5 m up"), Line[1].Equals(FVector(1500., 0., 500.), 1.));
+	TestEqual(TEXT("... as wide as it is now"), double(Width), 240., 1.);
+	TestEqual(TEXT("The ramp followed: halfway up 2.5 m"), RampHeightAt(1000.), 250., 2.);
+	// Mirrored (a negative scale): still a ramp with a wall each side and room for its lanes
+	Escalator->SetActorScale3D(FVector(10., -2.4, 5.));
+	Escalator->Tick(0.f);
+	Escalator->GetCorridor(Line, Width);
+	TestEqual(TEXT("Mirrored across: as wide"), double(Width), 240., 1.);
+	TestEqual(TEXT("... the ramp still under its middle"), RampHeightAt(1000.), 250., 2.);
+	Escalator->SetActorScale3D(FVector(10., 2.4, 5.));
+	Escalator->Tick(0.f);
+	// Narrowed past what two lanes need (each MinLaneWidth, WallClearance each side): put back to that, where it still gets two
+	const FCrowdLaneLayoutTuning& LaneLayout = UCrowdLaneSettings::Get().Layout;
+	TestEqual(TEXT("Two lanes' width"), double(Escalator->GetMinWidth()), 2. * LaneLayout.MinLaneWidth + 2. * LaneLayout.WallClearance, 2.);
+	Escalator->SetActorScale3D(FVector(10., 1., 5.));
+	Escalator->Tick(0.f);
+	TestEqual(TEXT("Narrowed to 1 m: back to that"), Escalator->GetActorScale3D().Y * 100., double(Escalator->GetMinWidth()), 0.5);
+	TestEqual(TEXT("... with its two lanes"), Escalator->GetEffectiveLaneCount(), 2);
+	Escalator->SetActorScale3D(FVector(10., 2.4, 5.));
+	Escalator->Tick(0.f);
+
+	// The one-lane preset: the same escalator, one lane, narrower
+	const ACrowdEscalator* Single = Cast<ACrowdEscalator>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Escalator (1 lane)")), FVector(500, 3000, 0), 0.f));
+	if (TestNotNull(TEXT("One-lane escalator placed"), Single)) {
+		TestTrue(TEXT("One lane, at least as wide as that needs, narrower than two lanes need"), Single->LaneCount == 1
+			&& Single->GetEffectiveLaneCount() == 1 && Single->GetActorScale3D().Y * 100. >= Single->GetMinWidth() - 1.
+			&& Single->GetMinWidth() < Escalator->GetMinWidth());
+	}
+
+	// Running down: its lanes are rebuilt from the top (nothing about its transform or settings changed)
+	Escalator->SetRunsDown(true);
+	Escalator->GetCorridor(Line, Width);
+	TestTrue(TEXT("Down: from the top"), Line[0].Z > Line[1].Z);
+	Escalator->Tick(ACrowdLaneZone::SettleTime + 0.1f);
+	Zones->ApplyChanges();
+	const FZoneGraphStorage* Storage = Zones->GetStorage(Escalator->GetZoneId());
+	if (TestTrue(TEXT("Rebuilt with lanes"), Storage && Storage->Lanes.Num() == 2)) {
+		const FZoneLaneData& Lane = Storage->Lanes[0];
+		TestTrue(TEXT("... going down"), Storage->LanePoints[Lane.PointsBegin].Z > Storage->LanePoints[Lane.PointsEnd - 1].Z);
+	}
+
+	// Undone (the undo photo) and copied with its direction, size and lanes
+	FLayoutObjectState Photo;
+	Photo.Refresh(*Escalator);
+	Escalator->SetRunsDown(false);
+	Photo.ApplyTo(*Escalator);
+	TestTrue(TEXT("Undo brings Down back"), Escalator->bRunsDown);
+	TestEqual(TEXT("Copies it"), Clipboard->Copy({ Escalator }), 1);
+	const TArray<AActor*> Pasted = Clipboard->Paste();
+	const ACrowdEscalator* Copy = Pasted.Num() == 1 ? Cast<ACrowdEscalator>(Pasted[0]) : nullptr;
+	if (TestNotNull(TEXT("Escalator pasted"), Copy)) {
+		TestTrue(TEXT("Runs down, same size, two lanes"), Copy->bRunsDown && Copy->GetActorScale3D().Equals(Escalator->GetActorScale3D(), 1e-4)
+			&& Copy->LaneCount == 2);
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutGates, "CrowdCrush.Layout.ThroughputGates", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutGates::RunTest(const FString& Parameters) {
 	// A gate already in the level is adopted at BeginPlay, like the level's waypoints
@@ -544,7 +684,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 10);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 11);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -2162,6 +2302,60 @@ bool FCrowdCrushGroundOutwardVelocity::RunTest(const FString& Parameters) {
 	return true;
 }
 
+// An agent standing where its ground was found keeps it without a navmesh query; anything else asks again
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushGroundKeptStanding, "CrowdCrush.Agents.GroundKeptStanding", CC_TEST_FLAGS)
+bool FCrowdCrushGroundKeptStanding::RunTest(const FString& Parameters) {
+	FCrowdGroundFragment Ground;
+	Ground.LastGround = FVector(100., 200., 50.);
+	Ground.bHasGround = true;
+	Ground.GroundNavGeneration = 3;
+	TestTrue(TEXT("Still there, same navmesh: kept"), CanKeepCrowdGround(Ground, FVector(100., 200., 50.), 3));
+	TestTrue(TEXT("Only its height pulled off (height smoothing): kept"), CanKeepCrowdGround(Ground, FVector(100., 200., 80.), 3));
+	TestFalse(TEXT("Moved (walked, pushed, carried): asks"), CanKeepCrowdGround(Ground, FVector(101., 200., 50.), 3));
+	TestFalse(TEXT("The navmesh was rebuilt: asks"), CanKeepCrowdGround(Ground, FVector(100., 200., 50.), 4));
+	Ground.LostTime = 0.5f;
+	TestFalse(TEXT("Held off the navmesh (lost): asks"), CanKeepCrowdGround(Ground, FVector(100., 200., 50.), 3));
+	RecordCrowdGroundGeneration(Ground, 3);
+	TestEqual(TEXT("Held off the navmesh: no navmesh recorded"), Ground.GroundNavGeneration, int32(INDEX_NONE));
+	Ground.LostTime = 0.f;
+	RecordCrowdGroundGeneration(Ground, 3);
+	TestEqual(TEXT("Found on it: that navmesh recorded"), Ground.GroundNavGeneration, 3);
+	TestFalse(TEXT("Navmesh unknown (no waypoint subsystem): asks"), CanKeepCrowdGround(Ground, FVector(100., 200., 50.), INDEX_NONE));
+	Ground.GroundNavGeneration = INDEX_NONE;
+	TestFalse(TEXT("... even with none recorded"), CanKeepCrowdGround(Ground, FVector(100., 200., 50.), INDEX_NONE));
+	Ground.GroundNavGeneration = 3;
+	Ground.bHasGround = false;
+	TestFalse(TEXT("No ground yet: asks"), CanKeepCrowdGround(Ground, FVector(100., 200., 50.), 3));
+	return true;
+}
+
+// The per-agent zone lookups skip zones an agent can't be in on their box: never one it is in
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushZoneBounds, "CrowdCrush.Zones.Bounds", CC_TEST_FLAGS)
+bool FCrowdCrushZoneBounds::RunTest(const FString& Parameters) {
+	FCrowdZone Zone;
+	TestFalse(TEXT("Not built: nothing in it"), Zone.MayContain(FVector::ZeroVector, 0., 100.));
+	// A ramp from (0,0,0) to (1000,0,500), 200 cm wide
+	Zone.BuiltCentreLine = { FVector(0., 0., 0.), FVector(1000., 0., 500.) };
+	Zone.BuiltWidth = 200.f;
+	Zone.BuiltBounds = FCrowdZone::BoundsOf(Zone.BuiltCentreLine, Zone.BuiltWidth);
+	const double Floor{ 100. };
+	// Every point the precise test counts as in it is in its box
+	int32 Missed{};
+	for (double X{ 10. }; X < 1000.; X += 37.) {
+		for (double Y{ -99. }; Y <= 99.; Y += 33.) {
+			for (double DZ{ -99. }; DZ <= 99.; DZ += 49.5) {
+				const FVector Point{ X, Y, X * 0.5 + DZ };
+				if (CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Point, Floor) && !Zone.MayContain(Point, 0., Floor)) ++Missed;
+			}
+		}
+	}
+	TestEqual(TEXT("No point in the zone outside its box"), Missed, 0);
+	TestFalse(TEXT("Beside it, past its width: out"), Zone.MayContain(FVector(500., 150., 250.), 0., Floor));
+	TestTrue(TEXT("... in with the reach asked for"), Zone.MayContain(FVector(500., 150., 250.), 60., Floor));
+	TestFalse(TEXT("A floor below: out"), Zone.MayContain(FVector(500., 0., -400.), 0., Floor));
+	return true;
+}
+
 // The collision solve with walls given directly (the processor fetches them from the navmesh)
 namespace CrowdCollisionTest {
 	FCrowdWall WallFrom(double X0, double Y0, double X1, double Y1) {
@@ -2708,8 +2902,10 @@ bool FCrowdCrushZonesLaneCrossing::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("... with all the room there"), Width(Walk[0]), RoomRight - RoomLeft, 1.);
 	const FNavCorridorPortal* Merged = Walk.FindByPredicate([&](const FNavCorridorPortal& Portal) {
 		return FMath::IsNearlyEqual(Portal.Location.X - Crossing.Entry.X, Funnel.MergeLength, 1.); });
-	TestTrue(TEXT("Merged into the lane after MergeLength"), Merged && FMath::IsNearlyEqual(Merged->Location.Y, LaneY, 1.)
-		&& FMath::IsNearlyEqual(Width(*Merged), double(UCrowdLaneSettings::Get().Layout.LaneWidth), 1.));
+	// The path on the lane; its sides still the zone's room (only walls for avoidance: the lane's own edges, closer than an
+	// agent's radius, had it brake every agent in a lane)
+	TestTrue(TEXT("Merged into the lane after MergeLength, its sides still the zone's room"), Merged && FMath::IsNearlyEqual(Merged->Location.Y, LaneY, 1.)
+		&& FMath::IsNearlyEqual(Width(*Merged), RoomRight - RoomLeft, 1.));
 	TestTrue(TEXT("Walked out where it goes"), Walk.Last().Location.Equals(Crossing.Exit + LaneRight * 20., 1.));
 	bool bInside = true;
 	for (const FNavCorridorPortal& Portal : Walk) {
@@ -2728,7 +2924,8 @@ bool FCrowdCrushZonesLaneCrossing::RunTest(const FString& Parameters) {
 	ShortCrossing.Exit = Crossing.Entry + FVector(200., 0., 0.);
 	ShortCrossing.ExitSegment = ShortCrossing.EntrySegment;
 	const TArray<FNavCorridorPortal> ShortWalk = CrowdLaneRouting::StretchPortals(Storage, ShortCrossing, Funnel);
-	TestTrue(TEXT("Short: lane-wide only at its middle"), ShortWalk.Num() == 3 && FMath::IsNearlyEqual(Width(ShortWalk[1]), double(UCrowdLaneSettings::Get().Layout.LaneWidth), 1.)
+	TestTrue(TEXT("Short: on the lane only at its middle, the zone's room all along"), ShortWalk.Num() == 3
+		&& FMath::IsNearlyEqual(ShortWalk[1].Location.Y, LaneY, 1.) && FMath::IsNearlyEqual(Width(ShortWalk[1]), RoomRight - RoomLeft, 1.)
 		&& FMath::IsNearlyEqual(ShortWalk[1].Location.X - Crossing.Entry.X, 100., 1.));
 
 	// Where agents got stuck: zones and lanes avoided for a while, forgotten after, a rebuilt zone's lanes dropped

@@ -4,11 +4,13 @@
 #include "Algo/Sort.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/ActorComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
+#include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
 #include "CrowdZoneFlow.h"
 #include "CrowdPersonalityProfile.h"
@@ -1407,6 +1409,9 @@ void UImGuiSystem::DrawSelectedBlockSection(const ULayoutEditorSystem& Layout) {
 		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Block)) {
 			DrawSelectedGateSettings(*Gate);
 		} else if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Block)) {
+			if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Zone)) {
+				DrawSelectedEscalatorSettings(*Escalator);
+			}
 			DrawSelectedLaneZoneSettings(*Zone);
 		}
 	}
@@ -1762,8 +1767,25 @@ void UImGuiSystem::DrawSelectedGateSettings(AThroughputTrigger& Gate) {
 	ImGui::Separator();
 }
 
+void UImGuiSystem::DrawSelectedEscalatorSettings(ACrowdEscalator& Escalator) {
+	ImGuiTheme::SeparatorHeading("Escalator");
+	int32 Down = Escalator.bRunsDown ? 1 : 0;
+	static const char* const DirectionNames[] = { "Up", "Down" };
+	if (ImGui::Combo("Runs", &Down, DirectionNames, UE_ARRAY_COUNT(DirectionNames))) {
+		Escalator.SetRunsDown(Down != 0);
+	}
+	ImGui::SetItemTooltip("Up: from its foot to its top (along the arrow). Down: the other way.\n"
+		"Size it with scale mode (R): X is its run, Y its width, Z its rise, in metres; it grows from its foot, and the ramp\n"
+		"and its lanes follow. Line its landings up with the floors (the top one over the upper floor's edge).");
+	ImGui::TextDisabled("At least %.2f m wide for its lanes", Escalator.GetMinWidth() / 100.f);
+	ImGui::SetItemTooltip("Narrower, it's put back to this. More lanes need more width.");
+}
+
 void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
 	ImGuiTheme::SeparatorHeading("Lane zone");
+	// A zone whose flow is part of what it is (an escalator: one-way, up or down its ramp) doesn't offer it, nor turning it
+	// round (that would turn its ramp round too)
+	const bool bFlowFixed = Zone.IsFlowFixed();
 
 	int32 Flow = int32(Zone.Flow);
 	float BeltSpeed = Zone.BeltSpeed;
@@ -1774,11 +1796,13 @@ void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
 	// In ECrowdLaneFlow's order (the index is the value)
 	static const char* const FlowNames[] = { "Two-way", "One-way", "Alternating" };
 	static_assert(UE_ARRAY_COUNT(FlowNames) == int32(ECrowdLaneFlow::Alternating) + 1, "A name for each ECrowdLaneFlow, in its order");
-	bChanged |= ImGui::Combo("Flow", &Flow, FlowNames, UE_ARRAY_COUNT(FlowNames));
-	ImGui::SetItemTooltip(
-		"Two-way: lanes both ways, keeping left.\n"
-		"One-way: every lane along the arrow; agents going the other way find another route, or wait.\n"
-		"Alternating: one way at a time, like a gantry. It switches once it has emptied.");
+	if (!bFlowFixed) {
+		bChanged |= ImGui::Combo("Flow", &Flow, FlowNames, UE_ARRAY_COUNT(FlowNames));
+		ImGui::SetItemTooltip(
+			"Two-way: lanes both ways, keeping left.\n"
+			"One-way: every lane along the arrow; agents going the other way find another route, or wait.\n"
+			"Alternating: one way at a time, like a gantry. It switches once it has emptied.");
+	}
 	const ECrowdLaneFlow Chosen = ECrowdLaneFlow(Flow);
 	if (CrowdZoneFlow::CanTurn(Chosen)) {
 		bChanged |= ImGui::DragFloat("Hold before switching", &MaxHold, 0.5f, ACrowdLaneZone::MinHoldLimit, ACrowdLaneZone::MaxHoldLimit, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
@@ -1807,8 +1831,8 @@ void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
 	bChanged |= ImGui::DragFloat("Belt speed", &BeltSpeed, 0.05f, 0.f, ACrowdLaneZone::MaxBeltSpeedLimit, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip(
 		"Escalator or travelator: agents in the zone are carried along the lane they're on at this speed, on top of their\n"
-		"walking (walking against it slows them by as much). 0 for an ordinary corridor.\n"
-		"For an escalator, tilt the zone to lie on the ramp (rotate mode, R).");
+		"walking (walking against it slows them by as much). 0 for an ordinary corridor.%s",
+		bFlowFixed ? "" : "\nAn Escalator object comes with its own ramp; a zone of your own can be tilted onto one (rotate mode, R).");
 	if (bChanged) {
 		Zone.SetSettings(ECrowdLaneFlow(Flow), bMandatory, BeltSpeed, MaxHold);
 	}
@@ -1824,7 +1848,7 @@ void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
 		ImGui::TextDisabled("(no limit)");
 	}
 
-	if (CrowdZoneFlow::IsDirectional(Chosen)) {
+	if (CrowdZoneFlow::IsDirectional(Chosen) && !bFlowFixed) {
 		if (ImGui::Button("Flip direction")) {
 			// The lanes go along the arrow: turning the zone round turns them. About its own up axis, so a zone tilted onto
 			// an escalator stays on the ramp (a world turn would mirror the slope)
@@ -2452,8 +2476,9 @@ bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool
 		for (const AThroughputTrigger* Gate : Gates) {
 			QueryParams.AddIgnoredActor(Gate);
 		}
+		// Only a zone's box: an escalator's ramp is solid, so things can be placed on it
 		for (TActorIterator<ACrowdLaneZone> Zone(GetWorld()); Zone; ++Zone) {
-			QueryParams.AddIgnoredActor(*Zone);
+			QueryParams.AddIgnoredComponent(Zone->GetBox());
 		}
 	}
 

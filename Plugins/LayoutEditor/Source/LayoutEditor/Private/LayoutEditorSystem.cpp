@@ -3,6 +3,7 @@
 #include "LayoutEditorSystem.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
 #include "SpawnerWaypoint.h"
 #include "Engine/Level.h"
@@ -81,6 +82,10 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	SpawnerTypeIndex = AddObjectType(TEXT("Spawner"), SpawnerClass.Class ? TSubclassOf<AActor>(SpawnerClass.Class) : TSubclassOf<AActor>(ASpawnerWaypoint::StaticClass()));
 	// A corridor agents walk in lanes (hybrid navigation); its scale X and Y are its length and width in metres
 	AddObjectType(TEXT("Lane Zone"), ACrowdLaneZone::StaticClass());
+	// Ready-made escalators: a ramp with landings and sides and a one-way belted zone on it, two lanes or one; its pivot is
+	// its foot and scale X, Y, Z its run, width and rise in metres
+	AddObjectType(TEXT("Escalator (2 lanes)"), ACrowdEscalator::StaticClass());
+	AddObjectType(TEXT("Escalator (1 lane)"), ACrowdSingleLaneEscalator::StaticClass());
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();

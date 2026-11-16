@@ -30,6 +30,12 @@ UBaseControllerProcessor::UBaseControllerProcessor() : entityQuery(*this) {
 
 	// Behavior runs before Tasks, where UMassNavMeshPathFollowProcessor turns the short path into move targets
 	ExecutionOrder.ExecuteInGroup = UE::Mass::ProcessorGroupNames::Behavior;
+
+	// Not run: ST_Crowd runs the steps (Floor's Execute is a stub, an End step is ST_Crowd's sequence finished → Despawn,
+	// Loop and Queue do nothing). Registered, each would still be a game-thread processor in Mass's graph every frame, a
+	// sync point that holds back the processors that could run in parallel. Set it true in a subclass's constructor to
+	// bring that one back
+	bAutoRegisterWithProcessingPhases = false;
 }
 
 void UBaseControllerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) {

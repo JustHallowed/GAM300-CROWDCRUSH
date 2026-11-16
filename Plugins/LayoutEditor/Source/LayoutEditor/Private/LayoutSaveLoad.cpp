@@ -1,6 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "LayoutSaveLoad.h"
+#include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
 
 #include "CrowdPersonalityProfile.h"
@@ -212,6 +213,9 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			SaveObject.BeltSpeed = Zone->BeltSpeed;
 			SaveObject.MaxHoldSeconds = Zone->MaxHoldSeconds;
 			SaveObject.MaxAgentsInside = Zone->MaxAgentsInside;
+		}
+		if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Object.Actor)) {
+			SaveObject.EscalatorDown = Escalator->bRunsDown ? 1 : 0;
 		}
 		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
 			SaveObject.WaypointName = Waypoint->GetWaypointName();
@@ -455,7 +459,12 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		}
 
 		const int32* ModelTypeIndex = ModelTypes.Find(SaveObject.Type);
-		const int32 TypeIndex = ModelTypeIndex ? *ModelTypeIndex : Layout.FindObjectType(SaveObject.Type);
+		int32 TypeIndex = ModelTypeIndex ? *ModelTypeIndex : Layout.FindObjectType(SaveObject.Type);
+		// Saved before the escalator presets (2026-11-16): the two-lane one. Type names are ULayoutEditorSystem's (its
+		// constructor): a renamed type gets its old name mapped here
+		if (TypeIndex == INDEX_NONE && SaveObject.Type == TEXT("Escalator")) {
+			TypeIndex = Layout.FindObjectType(TEXT("Escalator (2 lanes)"));
+		}
 		// A waypoint registers its name and joins its sets in BeginPlay, so they're set before that
 		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject](AActor& NewActor) {
 			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
@@ -471,6 +480,9 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 					SaveObject.FlowMandatory >= 0 ? SaveObject.FlowMandatory != 0 : Zone->bFlowMandatory,
 					SaveObject.BeltSpeed >= 0.f ? SaveObject.BeltSpeed : Zone->BeltSpeed,
 					SaveObject.MaxHoldSeconds >= 0.f ? SaveObject.MaxHoldSeconds : Zone->MaxHoldSeconds);
+			}
+			if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&NewActor); Escalator && SaveObject.EscalatorDown >= 0) {
+				Escalator->SetRunsDown(SaveObject.EscalatorDown != 0);
 			}
 			if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&NewActor)) {
 				if (SaveObject.BatchCount >= 0) {

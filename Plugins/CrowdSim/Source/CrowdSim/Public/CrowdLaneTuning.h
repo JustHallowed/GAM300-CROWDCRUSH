@@ -204,6 +204,14 @@ struct CROWDSIM_API FCrowdBeltTuning {
 	// neither (right between the two ways, swaying across the line, it isn't carried one way then the other)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "2"))
 	float BeltDeadBandShare{ 0.5f };
+
+	// How far out from an escalator's walkway (its walls' inner faces) the hidden nav edges that keep agents off its sides
+	// stand, on its deck (less with another escalator alongside: halfway to it). The navmesh ends about the agent radius,
+	// rounded up to its cells (Project Settings -> Navigation Mesh, and the runtime navmesh's 40 cm), short of anything that
+	// blocks it: 40 cm in 19 cm cells is 57 cm, so at this the navmesh reaches the walkway's edges. Applies to escalators
+	// placed or moved after a change
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float EscalatorNavEdgeGap{ 60.f };
 };
 
 // Agents a closed zone refuses: where they wait, and for how long they count as waiting

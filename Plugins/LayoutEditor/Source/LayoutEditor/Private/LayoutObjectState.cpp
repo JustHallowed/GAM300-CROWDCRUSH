@@ -1,5 +1,6 @@
 #include "LayoutObjectState.h"
 #include "BaseWaypoint.h"
+#include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
 #include "CrowdPersonalityProfile.h"
 #include "ThroughputTrigger.h"
@@ -73,6 +74,9 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 		bChanged |= SetIfDifferent(MaxHoldSeconds, Zone->MaxHoldSeconds);
 		bChanged |= SetIfDifferent(MaxAgentsInside, Zone->MaxAgentsInside);
 	}
+	if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&Actor)) {
+		bChanged |= SetIfDifferent(bEscalatorDown, Escalator->bRunsDown);
+	}
 	return bChanged;
 }
 
@@ -130,6 +134,9 @@ void FLayoutObjectState::ApplyLaneZoneSettings(ACrowdLaneZone& Zone) const {
 	if (Zone.Flow != LaneFlow || Zone.bFlowMandatory != bFlowMandatory || Zone.BeltSpeed != BeltSpeed || Zone.MaxHoldSeconds != MaxHoldSeconds) {
 		Zone.SetSettings(LaneFlow, bFlowMandatory, BeltSpeed, MaxHoldSeconds);
 	}
+	if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&Zone)) {
+		Escalator->SetRunsDown(bEscalatorDown);	// Does nothing if it already runs that way
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
@@ -139,5 +146,5 @@ bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
-		&& MaxAgentsInside == Other.MaxAgentsInside;
+		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown;
 }

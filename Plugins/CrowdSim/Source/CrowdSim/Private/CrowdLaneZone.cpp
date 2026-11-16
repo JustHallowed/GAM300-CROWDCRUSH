@@ -67,7 +67,7 @@ FCrowdZoneSettings ACrowdLaneZone::GetSettings() const {
 }
 
 void ACrowdLaneZone::SetSettings(ECrowdLaneFlow InFlow, bool bInFlowMandatory, float InBeltMetresPerSecond, float InMaxHoldSeconds) {
-	Flow = InFlow;
+	if (!IsFlowFixed()) Flow = InFlow;
 	bFlowMandatory = bInFlowMandatory;
 	BeltSpeed = FMath::Clamp(InBeltMetresPerSecond, 0.f, MaxBeltSpeedLimit);
 	MaxHoldSeconds = FMath::Clamp(InMaxHoldSeconds, MinHoldLimit, MaxHoldLimit);
@@ -127,7 +127,7 @@ void ACrowdLaneZone::Tick(float DeltaSeconds) {
 		return;
 	}
 	StillTime += DeltaSeconds;
-	if (StillTime < SettleTime || (Now.Equals(BuiltTransform, 0.1) && GetSettings() == BuiltSettings)) return;
+	if (StillTime < SettleTime || (Now.Equals(BuiltTransform, 0.1) && GetSettings() == BuiltSettings && !bCorridorChanged)) return;
 
 	BuiltTransform = Now;
 	SubmitCorridor();
@@ -140,9 +140,15 @@ void ACrowdLaneZone::SubmitCorridor() {
 	float Width;
 	GetCorridor(Line, Width);
 	BuiltSettings = GetSettings();
+	bCorridorChanged = false;
 	// No zone yet (none at BeginPlay if its line was too short then, e.g. scaled to nothing): made now
 	if (ZoneId == INDEX_NONE) ZoneId = Zones->AddCorridor(Line, Width, BuiltSettings);
 	else Zones->UpdateCorridor(ZoneId, Line, Width, BuiltSettings);
+}
+
+void ACrowdLaneZone::MarkCorridorChanged() {
+	bCorridorChanged = true;
+	StillTime = 0.f;
 }
 
 void ACrowdLaneZone::SetClickable(bool bClickable) {

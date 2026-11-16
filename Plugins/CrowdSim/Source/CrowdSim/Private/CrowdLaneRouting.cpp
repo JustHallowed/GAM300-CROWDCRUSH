@@ -86,24 +86,26 @@ namespace CrowdLaneRouting {
 			}
 		}
 
-		// The portal at a stretch point: across the lane, its sides the lane's edges and, towards the zone's ends, the room
-		// there, its Location moved across to where the agent walks in or out (FCrowdLaneFunnel's offsets, along Right)
+		// The portal at a stretch point: its Location on the lane, moved across towards the zone's ends to where the agent
+		// walks in or out (FCrowdLaneFunnel's offsets, along Right), which is the path the agent follows. Its sides are the
+		// zone's room there (from the entry's to the exit's, never narrower than the lane): they're only the walls avoidance
+		// keeps the agent off (UMassNavMeshNavigationBoundaryProcessor). The lane's own edges, closer than an agent's radius,
+		// had avoidance brake every agent in a lane
 		FNavCorridorPortal FunnelPortal(const FStretchPoint& Point, const FCrowdLaneFunnel& Funnel, double HalfWidth, double Total, double Merge) {
 			const bool bEntryHalf{ Point.Along <= Total * 0.5 };
 			const FCrowdLaneFunnel::FEnd& End{ bEntryHalf ? Funnel.Entry : Funnel.Exit };
 			const double FromEnd{ bEntryHalf ? Point.Along : Total - Point.Along };
 			// 1 at the zone's end, 0 once narrowed to the lane
 			const double Open{ Merge > 0. ? 1. - FMath::Clamp(FromEnd / Merge, 0., 1.) : 0. };
-			const double RoomLeft{ FMath::Min(End.Left, -HalfWidth) };
-			const double RoomRight{ FMath::Max(End.Right, HalfWidth) };
-			const double LeftOffset{ FMath::Lerp(-HalfWidth, RoomLeft, Open) };
-			const double RightOffset{ FMath::Lerp(HalfWidth, RoomRight, Open) };
-			// Inside the portal's sides wherever it is: they open at least as fast as it moves across
+			const double T{ Total > 0. ? FMath::Clamp(Point.Along / Total, 0., 1.) : 0. };
+			const double RoomLeft{ FMath::Min(FMath::Lerp(Funnel.Entry.Left, Funnel.Exit.Left, T), -HalfWidth) };
+			const double RoomRight{ FMath::Max(FMath::Lerp(Funnel.Entry.Right, Funnel.Exit.Right, T), HalfWidth) };
+			// Inside the portal's sides wherever it is
 			const double Across{ FMath::Clamp(End.Across, RoomLeft, RoomRight) * Open };
 			FNavCorridorPortal Portal;
 			Portal.Location = Point.Location + Point.Right * Across;
-			Portal.Left = Point.Location + Point.Right * LeftOffset;
-			Portal.Right = Point.Location + Point.Right * RightOffset;
+			Portal.Left = Point.Location + Point.Right * RoomLeft;
+			Portal.Right = Point.Location + Point.Right * RoomRight;
 			Portal.bIsPathCorner = Point.bCorner;
 			return Portal;
 		}

@@ -157,7 +157,8 @@ public:
 	int32 GetNavVersion() const { return navVersion; }
 
 	// Goes up by one every time the navmesh has been rebuilt, unthrottled: UCrowdCollisionProcessor's cached wall edges
-	// (FCrowdGroundFragment::Walls) are only good on the navmesh they were fetched from
+	// (FCrowdGroundFragment::Walls) and the ground UCrowdGroundProcessor lets a standing agent keep
+	// (FCrowdGroundFragment::GroundNavGeneration) are only good on the navmesh they were found on
 	int32 GetNavGeneration() const { return navGeneration; }
 
 	// Routes changed without a navmesh rebuild (UCrowdZoneSubsystem rebuilt lanes): walking agents re-plan as after one,

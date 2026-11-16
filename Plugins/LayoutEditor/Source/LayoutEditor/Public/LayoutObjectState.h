@@ -30,6 +30,7 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	float BeltSpeed = 0.f;
 	float MaxHoldSeconds = 10.f;	//The zone's default
 	int32 MaxAgentsInside = 0;	//0: no limit
+	bool bEscalatorDown = false;	//Escalators: runs down
 
 	// Read the object into this photo. Returns true if anything changed
 	bool Refresh(const AActor& Actor);

@@ -190,12 +190,15 @@ void ADensityHeatmap::Sample(float DeltaTime)
 	{
 		FMassEntityManager& EntityManager = EntitySubsystem->GetMutableEntityManager();
 
-		FMassEntityQuery Query;
-		Query.Initialize(EntityManager.AsShared());
-		Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
+		if (!bAgentQueryReady)
+		{
+			AgentQuery.Initialize(EntityManager.AsShared());
+			AgentQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
+			bAgentQueryReady = true;
+		}
 
 		FMassExecutionContext Context = EntityManager.CreateExecutionContext(0.f);
-		Query.ForEachEntityChunk(Context, [&Splat](FMassExecutionContext& ChunkContext)
+		AgentQuery.ForEachEntityChunk(Context, [&Splat](FMassExecutionContext& ChunkContext)
 		{
 			const TConstArrayView<FTransformFragment> Transforms = ChunkContext.GetFragmentView<FTransformFragment>();
 			for (int32 i = 0; i < ChunkContext.GetNumEntities(); ++i)

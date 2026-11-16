@@ -1,4 +1,5 @@
 #include "CrowdZoneSubsystem.h"
+#include "HAL/IConsoleManager.h"
 #include "CrowdZoneInternal.h"
 #include "CrowdZoneQueryFilter.h"
 #include "MassEntitySubsystem.h"
@@ -18,6 +19,17 @@
 #include "UObject/UnrealType.h"
 
 DEFINE_LOG_CATEGORY(LogCrowdZones);
+
+namespace CrowdZonesPerf {
+	// Off: zones are never skipped on their box (every agent measured against every zone, as before the box existed), to
+	// measure what it saves (profiling)
+	TAutoConsoleVariable<bool> CVarZoneBoundsReject(TEXT("crowd.perf.ZoneBoundsReject"), true,
+		TEXT("Skip zones an agent can't be in on their box before the precise test (0: always do the precise test, for profiling)"));
+
+	bool PassesBoundsReject(const FCrowdZone& Zone, const FVector& Point, double Reach, double FloorTolerance) {
+		return !CVarZoneBoundsReject.GetValueOnAnyThread() || Zone.MayContain(Point, Reach, FloorTolerance);
+	}
+}
 
 namespace CrowdZones {
 	// Marks the lane profiles made here, so their IDs never match a hand-made profile's
@@ -249,6 +261,11 @@ float UCrowdZoneSubsystem::LaneWidthFor(float Width, int32 Lanes, int32 LaneCoun
 	return FMath::Max(Tuning.MinLaneWidth, (Width - 2.f * Tuning.WallClearance) / Lanes);
 }
 
+float UCrowdZoneSubsystem::MinWidthFor(int32 Lanes) {
+	const FCrowdLaneLayoutTuning& Tuning{ UCrowdLaneSettings::Get().Layout };
+	return float(FMath::Max(Lanes, 1)) * Tuning.MinLaneWidth + 2.f * Tuning.WallClearance + 1.f;
+}
+
 TArray<FVector> UCrowdZoneSubsystem::CleanLine(TConstArrayView<FVector> CentreLine) {
 	TArray<FVector> Line;
 	for (const FVector& Point : CentreLine) {
@@ -355,29 +372,27 @@ void UCrowdZoneSubsystem::CountAgents(TConstArrayView<FCrowdZoneAgentSample> Age
 	for (TPair<int32, FCrowdZone>& Pair : Zones) {
 		FCrowdZone& Zone{ Pair.Value };
 		Zone.AgentsInside = 0;
-		// A Max inside counts everyone in it, standing or walking, whichever way (the box from above first: most agents are
-		// nowhere near)
+		// A Max inside counts everyone in it, standing or walking, whichever way (its box first: most agents are nowhere near)
 		if (!Zone.bRemoved && Zone.BuiltSettings.MaxAgentsInside > 0) {
-			FBox2D Around(ForceInit);
-			for (const FVector& Point : Zone.BuiltCentreLine) Around += FVector2D(Point);
-			Around = Around.ExpandBy(Zone.BuiltWidth * 0.5);
-			TArray<FMassEntityHandle> InZone;
+			CountScratchInside.Reset();
 			for (const FCrowdZoneAgentSample& Agent : Agents) {
-				if (Around.IsInside(FVector2D(Agent.Location))
+				if (CrowdZonesPerf::PassesBoundsReject(Zone, Agent.Location, 0., FloorTolerance)
 					&& CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Agent.Location, FloorTolerance)) {
-					InZone.Add(Agent.Entity);
+					CountScratchInside.Add(Agent.Entity);
 				}
 			}
-			Zone.Gate.Update(InZone, Zone.BuiltSettings.MaxAgentsInside, Now, Tuning.Gates);
+			Zone.Gate.Update(CountScratchInside, Zone.BuiltSettings.MaxAgentsInside, Now, Tuning.Gates);
 		}
 		if (Zone.bRemoved || !CrowdZoneFlow::CountsAgentsInside(Zone.BuiltSettings.Flow)) {
 			Zone.SeenInside.Reset();
 			continue;
 		}
-		TSet<FMassEntityHandle> WellInside;
+		TSet<FMassEntityHandle>& WellInside{ CountScratchSeen };
+		WellInside.Reset();
 		const double Entrance{ CrowdZones::EntranceDepthOf(Zone.BuiltCentreLine) };
 		for (const FCrowdZoneAgentSample& Agent : Agents) {
-			if (!CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Agent.Location, FloorTolerance)
+			if (!CrowdZonesPerf::PassesBoundsReject(Zone, Agent.Location, 0., FloorTolerance)
+				|| !CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Agent.Location, FloorTolerance)
 				|| CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, 1) <= Entrance
 				|| CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, -1) <= Entrance) {
 				continue;
@@ -393,7 +408,8 @@ void UCrowdZoneSubsystem::CountAgents(TConstArrayView<FCrowdZoneAgentSample> Age
 		for (const FMassEntityHandle Agent : Zone.SeenInside) {
 			if (!WellInside.Contains(Agent)) LaneClaims.ReleaseZone(Agent, Pair.Key);
 		}
-		Zone.SeenInside = MoveTemp(WellInside);
+		// Swapped, not moved: the scratch set takes the old set's allocation; it's Reset before the next zone uses it
+		Swap(Zone.SeenInside, WellInside);
 	}
 }
 
@@ -411,7 +427,7 @@ int32 UCrowdZoneSubsystem::FindGateAhead(FMassEntityHandle Agent, const FVector&
 	// Let into one and in it: it takes its place there, and held at the next one's mouth, two such zones end to end could
 	// wait on each other. Only if it was let in: one the crowd pushed into the gantry beside its own isn't let off its queue
 	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
-		if (IsGated(Pair.Value) && Pair.Value.Gate.IsAdmitted(Agent)
+		if (IsGated(Pair.Value) && CrowdZonesPerf::PassesBoundsReject(Pair.Value, Location, 0., FloorTolerance) && Pair.Value.Gate.IsAdmitted(Agent)
 			&& CrowdLaneRouting::IsInZone(Pair.Value.BuiltCentreLine, Pair.Value.BuiltWidth, Location, FloorTolerance)) {
 			return INDEX_NONE;
 		}
@@ -424,7 +440,8 @@ int32 UCrowdZoneSubsystem::FindGateAhead(FMassEntityHandle Agent, const FVector&
 		// Before the mouth: from as far as its queue reaches
 		const double Before{ MaxBefore + Zone.Gate.GetQueueDepth() };
 		const double Near{ Zone.BuiltWidth * 0.5 + Before + MaxBeside + MaxDepth };
-		if (FVector::Dist2D(Location, Line[0]) > Near && FVector::Dist2D(Location, Line.Last()) > Near) continue;
+		if (!CrowdZonesPerf::PassesBoundsReject(Zone, Location, Near, FloorTolerance)
+			|| (FVector::Dist2D(Location, Line[0]) > Near && FVector::Dist2D(Location, Line.Last()) > Near)) continue;
 		// The way it goes in: its route's lane here, or the way it queued (its claims are dropped while the lanes are
 		// rebuilt). An agent with neither isn't going in
 		const FZoneGraphStorage* Storage{ GetStorage(Pair.Key) };
@@ -562,11 +579,13 @@ void UCrowdZoneSubsystem::SwitchAlternatingZones() {
 
 bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutVelocity, FMassEntityHandle Agent) const {
 	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	const double FloorTolerance{ Tuning.Layout.FloorTolerance };
 	TOptional<TArray<FCrowdLaneKey>> AgentLanes;	// Looked up once it's on a belt
 	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
 		const FCrowdZone& Zone{ Pair.Value };
 		if (Zone.bRemoved || Zone.BuiltSettings.BeltCmPerSecond <= 0.f) continue;
-		if (!CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location, Tuning.Layout.FloorTolerance)) continue;
+		if (!CrowdZonesPerf::PassesBoundsReject(Zone, Location, 0., FloorTolerance)
+			|| !CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Location, FloorTolerance)) continue;
 		const FZoneGraphStorage* Storage{ GetStorage(Pair.Key) };
 		FVector LaneDirection;
 		// Its route's lane here: the way it's going through the zone (claims are dropped when the zone is rebuilt, so the
@@ -645,6 +664,7 @@ void UCrowdZoneSubsystem::Build(FCrowdZone& Zone) {
 	ZoneGraph->RegisterZoneGraphData(*Zone.Data);
 	Zone.BuiltCentreLine = Zone.CentreLine;
 	Zone.BuiltWidth = Zone.Width;
+	Zone.BuiltBounds = FCrowdZone::BoundsOf(Zone.BuiltCentreLine, Zone.BuiltWidth);
 	FScopeLock Lock(&FlowLock);
 	Zone.BuiltSettings = Zone.Settings;
 	// Turned (or rebuilt for another reason): a fresh start its new way

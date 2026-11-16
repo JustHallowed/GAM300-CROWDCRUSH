@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "MassProcessor.h"
 #include "MassEntityQuery.h"
+#include "CrowdZoneTypes.h"
 #include "CrowdZoneAgentProcessor.generated.h"
 
 /**
@@ -40,4 +41,7 @@ protected:
 
 private:
 	FMassEntityQuery EntityQuery;
+
+	// Who is where this frame, for CountAgents: kept between frames so it isn't allocated again every frame
+	TArray<FCrowdZoneAgentSample> Samples;
 };

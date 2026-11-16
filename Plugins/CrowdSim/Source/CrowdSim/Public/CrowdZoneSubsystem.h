@@ -47,6 +47,21 @@ struct FCrowdZone {
 	// Who's in it and who waits at its mouth, with a Max inside (BuiltSettings.MaxAgentsInside). Under FlowLock
 	FCrowdZoneGate Gate;
 
+	// Its built centre line's box, grown by half its width across (not in height; BoundsOf): the per-agent, per-frame lookups
+	// (CountAgents, FindGateAhead, GetBeltVelocity) skip a zone an agent is nowhere near on it before measuring along its line
+	FBox BuiltBounds{ ForceInit };
+
+	// The box of a zone along CentreLine, Width wide (cm): its line's points grown by half its width across
+	static FBox BoundsOf(TConstArrayView<FVector> CentreLine, float Width) {
+		return FBox(CentreLine.GetData(), CentreLine.Num()).ExpandBy(FVector(Width * 0.5, Width * 0.5, 0.));
+	}
+
+	// Whether Point may be in it, or within Reach (cm) of its sides or ends: false only if it can't be (outside its box,
+	// further up or down than FloorTolerance)
+	bool MayContain(const FVector& Point, double Reach, double FloorTolerance) const {
+		return BuiltBounds.IsValid && BuiltBounds.ExpandBy(FVector(Reach, Reach, FloorTolerance)).IsInsideOrOn(Point);
+	}
+
 	// Removed: its actors go at the next build, with its lanes
 	bool bRemoved{ false };
 
@@ -70,14 +85,6 @@ struct FCrowdRouteAgent {
 	// Its lane claims are kept under this, replaced by its next route, released when its walk ends. Invalid: claims nobody
 	// can replace, which only end by time
 	FMassEntityHandle Entity;
-};
-
-// An agent as UCrowdZoneAgentProcessor sees it each frame (UCrowdZoneSubsystem::CountAgents)
-struct FCrowdZoneAgentSample {
-	FMassEntityHandle Entity;
-	FVector Location{ FVector::ZeroVector };
-	// Walking, not standing (or nudged about where it waits)
-	bool bMoving{ false };
 };
 
 // What UCrowdZoneSubsystem::BuildRoute made of a navmesh path
@@ -181,6 +188,10 @@ public:
 	// How wide (cm) each of Lanes lanes is in a corridor of Width: the settings' LaneWidth, or with LaneCount set, the width
 	// between the wall clearances shared out between them (at least MinLaneWidth)
 	static float LaneWidthFor(float Width, int32 Lanes, int32 LaneCount);
+
+	// The narrowest corridor (cm) Lanes lanes fit in (LaneCounts' rule: each MinLaneWidth, WallClearance each side), with a
+	// centimetre to spare so rounding never takes one off
+	static float MinWidthFor(int32 Lanes);
 
 	// Where Path (points, cm) first runs along a zone (skipping SkipZones) and its lanes going that way there, best first
 	// (the ZoneId is set on them). False if it runs along none
@@ -417,4 +428,8 @@ private:
 	// Which agents' routes take which lanes. A zone's go when its lanes are rebuilt (lane indices may then be other lanes)
 	// or removed
 	FCrowdLaneClaims LaneClaims;
+
+	// CountAgents' working lists, kept between frames so it allocates nothing once warmed up
+	TArray<FMassEntityHandle> CountScratchInside;
+	TSet<FMassEntityHandle> CountScratchSeen;
 };
