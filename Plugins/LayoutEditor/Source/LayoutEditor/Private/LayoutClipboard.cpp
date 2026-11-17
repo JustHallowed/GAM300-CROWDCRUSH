@@ -90,7 +90,7 @@ TArray<AActor*> ULayoutClipboard::Paste() {
 
 		// Spawn a new object of the same type. This lambda is called before BeginPlay starts
 		AActor* Actor = Layout->SpawnObjectAt(Object.TypeIndex, State.Transform, [&State, Waypoints](AActor& Spawned) {
-			State.ApplyBeforeBeginPlay(Spawned);	// Give it the copied name and spawner settings
+			State.ApplyBeforeBeginPlay(Spawned);	// Give it the copied name, sets, spawner and lane zone settings
 
 			// The original usually still has this name: clear it so the copy gets its own <Class>_<n> name
 			ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Spawned);

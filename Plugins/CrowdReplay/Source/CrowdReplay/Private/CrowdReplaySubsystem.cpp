@@ -277,6 +277,7 @@ bool UCrowdReplaySubsystem::SampleAgents(double Time) {
 			State.Destination = FVector3f(Crowd.Destination);
 			State.bWander = Crowd.bWander;
 			State.bArrivedInCrowd = Crowd.bArrivedInCrowd;
+			State.bLastWalkFailed = Crowd.bLastWalkFailed;
 			State.DecisionSeed = Crowd.DecisionSeed;
 			AgentTrack.AddState(AgentIndex, State);
 		}
@@ -675,6 +676,7 @@ int32 UCrowdReplaySubsystem::SpawnRecordedAgents(TConstArrayView<FReplayAgentAtT
 					Crowd->Destination = FVector(At.State->Destination);
 					Crowd->bWander = At.State->bWander;
 					Crowd->bArrivedInCrowd = At.State->bArrivedInCrowd;
+					Crowd->bLastWalkFailed = At.State->bLastWalkFailed;
 					// Claim Waypoint keeps a target it already has, so the agent goes on to the same waypoint
 					if (AActor* Target = ResolvePoint(At.State->WaypointRef)) {
 						Crowd->TargetWaypoint = Target;

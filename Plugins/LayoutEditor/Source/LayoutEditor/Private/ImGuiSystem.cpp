@@ -4,13 +4,15 @@
 #include "Algo/Sort.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/ActorComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
-#include "ControllerQueueFragment.h"
-#include "ControllerLoopFragment.h"
 #include "CrowdAudioSubsystem.h"
+#include "CrowdEscalator.h"
+#include "CrowdLaneZone.h"
+#include "CrowdZoneFlow.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplaySubsystem.h"
 #include "CrowdSettingsSubsystem.h"
@@ -46,7 +48,6 @@
 #include "ThroughputTrigger.h"
 #include "UObject/ConstructorHelpers.h"
 #include "WaypointHandlerSubsystem.h"
-#include "QueueWaypoint.h"
 
 #include "Avoidance/MassAvoidanceTrait.h"
 
@@ -94,11 +95,6 @@ namespace {
 	const char* const AxisLabels[3] = { "X", "Y", "Z" };
 	const char* const SizeLabels[3] = { "Width (m)", "Length (m)", "Height (m)" };
 
-	/** Spawner, waypoint or queue waypoint: the types edited under Crowd Points, not as blocks. */
-	bool IsPointType(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
-		return Layout.IsWaypointType(TypeIndex) || Layout.IsSpawnerType(TypeIndex) || Layout.IsQueueType(TypeIndex);
-	}
-
 	/**
 	 * Icon of an object type, on its Place / Edit tile and in the Create menu. Blocks go by the names ULayoutEditorSystem's
 	 * constructor gives them (a renamed type gets the plain cube), gates and crowd points by their class.
@@ -107,7 +103,7 @@ namespace {
 		const FString& TypeName = Layout.GetObjectTypes()[TypeIndex].Name;
 		if (bImported) return ICON_FA_SHAPES;
 		if (Layout.IsGateType(TypeIndex)) return ICON_FA_DOOR_OPEN;
-		if (IsPointType(Layout, TypeIndex)) return ICON_FA_LOCATION_DOT;
+		if (Layout.IsWaypointType(TypeIndex) || Layout.IsSpawnerType(TypeIndex)) return ICON_FA_LOCATION_DOT;
 		if (TypeName == TEXT("Wall")) return ICON_FA_BORDER_ALL;
 		if (TypeName == TEXT("Pillar")) return ICON_FA_GRIP_LINES_VERTICAL;
 		if (TypeName == TEXT("Barrier")) return ICON_FA_ROAD_BARRIER;
@@ -117,9 +113,7 @@ namespace {
 
 	/** "Start Point" for spawners, "End Point" for waypoints, null for other types. */
 	const TCHAR* GetPointKindLabel(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
-		return Layout.IsSpawnerType(TypeIndex) ? TEXT("Start Point")
-			: Layout.IsWaypointType(TypeIndex) ? TEXT("End Point")
-			: Layout.IsQueueType(TypeIndex) ? TEXT("Queue Point") : nullptr;
+		return Layout.IsSpawnerType(TypeIndex) ? TEXT("Start Point") : Layout.IsWaypointType(TypeIndex) ? TEXT("End Point") : nullptr;
 	}
 
 	/** A name as an ImGui label: "##" would end the visible text there (and change the ID), so every "##" is split. */
@@ -415,13 +409,6 @@ namespace {
 		return Members && !Members->IsEmpty();
 	}
 
-	/** Forgets a step's target, e.g. when its kind changes between Walk to and Queue to (they take different targets). */
-	void ClearStepTarget(FControllerEntry& Step) {
-		Step.ActorClass = nullptr;
-		Step.Mode = EControllerNameMode::NAME;
-		Step.Name.Reset();
-	}
-
 	/**
 	 * One row of the selected spawner's step list: number, kind (Walk to / Despawn), target, up and remove buttons, and a
 	 * warning under it if a walk has no target. Targets are the waypoints and spawners a walk can be sent to, Sets the sets
@@ -432,7 +419,6 @@ namespace {
 		ESpawnerStepAction Action = ESpawnerStepAction::None;
 		const bool bWalk = Step.IsStep<FControllerFloorFragment>();
 		const bool bDespawn = Step.IsStep<FControllerEndFragment>();
-		const bool bQueue = Step.IsStep<FControllerQueueFragment>();
 		const ImGuiStyle& Style = ImGui::GetStyle();
 
 		ImGui::PushID(StepIndex);
@@ -443,23 +429,19 @@ namespace {
 		// Loop and Queue steps don't work yet, so only Walk to and Despawn are offered; others show their struct's name
 		const UScriptStruct* StepStruct = Step.Fragment.GetScriptStruct();
 		const FString OtherKind = StepStruct ? StepStruct->GetName() : FString(TEXT("(none)"));
-		ImGui::SetNextItemWidth(FMath::Max(ImGui::CalcTextSize("Despawn").x, ImGui::CalcTextSize("Queue to").x) + ImGui::GetFrameHeight() + 2.f * Style.FramePadding.x);
-		if (ImGui::BeginCombo("##Kind", bWalk ? "Walk to" : bDespawn ? "Despawn" : bQueue ? "Queue to" : TCHAR_TO_UTF8(*OtherKind))) {
+		ImGui::SetNextItemWidth(ImGui::CalcTextSize("Despawn").x + ImGui::GetFrameHeight() + 2.f * Style.FramePadding.x);
+		if (ImGui::BeginCombo("##Kind", bWalk ? "Walk to" : bDespawn ? "Despawn" : TCHAR_TO_UTF8(*OtherKind))) {
 			if (ImGui::Selectable("Walk to", bWalk) && !bWalk) {
 				Step.Fragment.InitializeAs<FControllerFloorFragment>();
-			}
-			if (ImGui::Selectable("Queue to", bQueue) && !bQueue) {
-				Step.Fragment.InitializeAs<FControllerQueueFragment>();
 			}
 			if (ImGui::Selectable("Despawn", bDespawn) && !bDespawn) {
 				Step.Fragment.InitializeAs<FControllerEndFragment>();
 			}
-
 			ImGui::EndCombo();
 		}
 
 		const char* Warning = nullptr;
-		if (bWalk || bQueue) {
+		if (bWalk) {
 			ImGui::SameLine();
 			// NAME: walk to that point. SET: each agent walks to a random point of the set
 			const bool bNamed = Step.Mode == EControllerNameMode::NAME;
@@ -480,7 +462,6 @@ namespace {
 				ImGui::SeparatorText("Sets / Groups");
 				for (int32 SetIndex = 0; SetIndex < Sets.Num(); ++SetIndex) {
 					const FStepTargetSet& Set = Sets[SetIndex];
-					if (Set.Class && Set.Class->IsChildOf(AQueueWaypoint::StaticClass()) != bQueue) continue;	// Queue to lists queue sets, Walk to the rest
 					ImGui::PushID(SetIndex);	// A waypoint set and a spawner set can have the same name
 					const bool bSelected = !bNamed && Step.ActorClass == Set.Class && Step.Name == Set.Name;
 					if (ImGui::Selectable(TCHAR_TO_UTF8(*GetStepSetLabel(Set)), bSelected)) {
@@ -495,20 +476,13 @@ namespace {
 					ImGui::TextDisabled("No sets: type a set name in a point's Sets box");
 				}
 				ImGui::SeparatorText("Points");
-				bool bAnyPoint = false;
 				for (const ABaseWaypoint* Target : Targets) {
-					if (Target->IsA<AQueueWaypoint>() != bQueue) continue;	// Queue to lists only queues, Walk to everything else
-					bAnyPoint = true;
-
 					const bool bSelected = bNamed && Step.ActorClass == Target->GetRegisteredClass() && Step.Name == Target->GetWaypointName();
 					if (ImGui::Selectable(TCHAR_TO_UTF8(*Target->GetWaypointName()), bSelected)) {
 						Step.ActorClass = Target->GetRegisteredClass();
 						Step.Mode = EControllerNameMode::NAME;
 						Step.Name = Target->GetWaypointName();
 					}
-				}
-				if (!bAnyPoint) {
-					ImGui::TextDisabled(bQueue ? "No queue points: click Add Queue Point" : "No waypoints: place one first");
 				}
 				if (Targets.IsEmpty()) {
 					ImGui::TextDisabled("No waypoints: place one first");
@@ -1347,7 +1321,7 @@ void UImGuiSystem::DrawBlockPalette(ULayoutEditorSystem& Layout) {
 	for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
 		// Level objects were already in the map and removed imported models are gone; crowd points have their own buttons
 		const FLayoutObjectType& Type = Types[TypeIndex];
-		if (!Layout.IsPlaceableType(TypeIndex) || IsPointType(Layout, TypeIndex)) {
+		if (!Layout.IsPlaceableType(TypeIndex) || Layout.IsWaypointType(TypeIndex) || Layout.IsSpawnerType(TypeIndex)) {
 			continue;
 		}
 
@@ -1434,7 +1408,7 @@ void UImGuiSystem::DrawSelectedBlockSection(const ULayoutEditorSystem& Layout) {
 	AActor* Selected = GetPrimarySelection();
 	const int32 SelectedIndex = Layout.FindObject(Selected);
 	const int32 SelectedType = (SelectedIndex != INDEX_NONE) ? Layout.GetObjects()[SelectedIndex].TypeIndex : INDEX_NONE;
-	const bool bBlock = SelectedIndex != INDEX_NONE && !IsPointType(Layout, SelectedType);
+	const bool bBlock = SelectedIndex != INDEX_NONE && !Layout.IsWaypointType(SelectedType) && !Layout.IsSpawnerType(SelectedType);
 	AActor* Block = bBlock ? Selected : nullptr;
 
 	ImGui::Spacing();
@@ -1448,6 +1422,11 @@ void UImGuiSystem::DrawSelectedBlockSection(const ULayoutEditorSystem& Layout) {
 			DrawBlockSizeEditor(*MeshBlock);
 		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Block)) {
 			DrawSelectedGateSettings(*Gate);
+		} else if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Block)) {
+			if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Zone)) {
+				DrawSelectedEscalatorSettings(*Escalator);
+			}
+			DrawSelectedLaneZoneSettings(*Zone);
 		}
 	}
 	ImGui::PopID();
@@ -1473,14 +1452,6 @@ AActor* UImGuiSystem::DrawCrowdPointsSection(ULayoutEditorSystem& Layout) {
 	}
 	ImGui::SetItemTooltip("Places a waypoint: spawner steps send agents to it.\nClick, then left-click in the world.");
 	ImGui::EndDisabled();
-	const int32 QueuePointType = Layout.GetQueueType();
-	const ImVec2 QueueButtonSize(ImGui::GetContentRegionAvail().x, 38.f);
-	ImGui::BeginDisabled(QueuePointType == INDEX_NONE);
-	if (ImGuiTheme::PinButton("##AddQueuePoint", "Add Queue Point", ImGuiTheme::QueuePointColor, QueueButtonSize, PlacingTypeIndex == QueuePointType)) {
-		StartPlacing(Layout, PlacingTypeIndex == QueuePointType ? INDEX_NONE : QueuePointType);
-	}
-	ImGui::SetItemTooltip("Places a queue: agents line up behind it and are let through one at a time.\nClick, then left-click in the world.");
-	ImGui::EndDisabled();
 
 	AActor* PointToDelete = DrawCrowdPointList(Layout);
 	if (Layout.GetWaypointCount() == 0) {
@@ -1490,7 +1461,7 @@ AActor* UImGuiSystem::DrawCrowdPointsSection(ULayoutEditorSystem& Layout) {
 	AActor* Selected = GetPrimarySelection();
 	const int32 SelectedIndex = Layout.FindObject(Selected);
 	const int32 SelectedType = (SelectedIndex != INDEX_NONE) ? Layout.GetObjects()[SelectedIndex].TypeIndex : INDEX_NONE;
-	AActor* Point = IsPointType(Layout, SelectedType) ? Selected : nullptr;
+	AActor* Point = (Layout.IsWaypointType(SelectedType) || Layout.IsSpawnerType(SelectedType)) ? Selected : nullptr;
 
 	ImGui::Spacing();
 	ImGuiTheme::Heading("Edit Selected Point");
@@ -1505,9 +1476,6 @@ AActor* UImGuiSystem::DrawCrowdPointsSection(ULayoutEditorSystem& Layout) {
 	}
 	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Point); Spawner && SelectedActors.Num() == 1) {
 		DrawSelectedSpawnerSettings(Layout, *Spawner);
-	}
-	if (AQueueWaypoint* Queue = Cast<AQueueWaypoint>(Point); Queue && SelectedActors.Num() == 1) {
-		DrawSelectedQueueSettings(*Queue);
 	}
 	ImGui::PopID();
 	return PointToDelete;
@@ -1544,25 +1512,19 @@ AActor* UImGuiSystem::DrawCrowdPointList(const ULayoutEditorSystem& Layout) {
 		const float Spacing = ImGui::GetStyle().ItemSpacing.x;
 		ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.f, 0.5f));
 
-		static const char* const Titles[] = { "Start Points", "End Points", "Queue Points" };
-		static const char* const EmptyHints[] = { "None yet: click Add Start Point", "None yet: click Add End Point", "None yet: click Add Queue Point" };
+		for (int32 Group = 0; Group < 2; ++Group) {
+			const bool bStartPoints = (Group == 0);
+			auto IsInGroup = [&Layout, bStartPoints](const FLayoutObject& Object) {
+				return bStartPoints ? Layout.IsSpawnerType(Object.TypeIndex) : Layout.IsWaypointType(Object.TypeIndex);
+			};
 
-		for (int32 Group = 0; Group < 3; ++Group) {
-			auto IsInGroup = [&Layout, Group](const FLayoutObject& Object) {
-				switch (Group) {
-				case 0: return Layout.IsSpawnerType(Object.TypeIndex);
-				case 1: return Layout.IsWaypointType(Object.TypeIndex);
-				default: return Layout.IsQueueType(Object.TypeIndex);
-				}
-				};
-
-			if (Group > 0) {
+			if (!bStartPoints) {
 				ImGui::Separator();
 			}
 			const int32 Count = Algo::CountIf(Objects, IsInGroup);
-			ImGui::Text("%s (%d)", Titles[Group], Count);
+			ImGui::Text("%s (%d)", bStartPoints ? "Start Points" : "End Points", Count);
 			if (Count == 0) {
-				ImGui::TextDisabled("%s", EmptyHints[Group]);
+				ImGui::TextDisabled(bStartPoints ? "None yet: click Add Start Point" : "None yet: click Add End Point");
 				continue;
 			}
 
@@ -1819,6 +1781,100 @@ void UImGuiSystem::DrawSelectedGateSettings(AThroughputTrigger& Gate) {
 	ImGui::Separator();
 }
 
+void UImGuiSystem::DrawSelectedEscalatorSettings(ACrowdEscalator& Escalator) {
+	ImGuiTheme::SeparatorHeading("Escalator");
+	int32 Down = Escalator.bRunsDown ? 1 : 0;
+	static const char* const DirectionNames[] = { "Up", "Down" };
+	if (ImGui::Combo("Runs", &Down, DirectionNames, UE_ARRAY_COUNT(DirectionNames))) {
+		Escalator.SetRunsDown(Down != 0);
+	}
+	ImGui::SetItemTooltip("Up: from its foot to its top (along the arrow). Down: the other way.\n"
+		"Size it with scale mode (R): X is its run, Y its width, Z its rise, in metres; it grows from its foot, and the ramp\n"
+		"and its lanes follow. Line its landings up with the floors (the top one over the upper floor's edge).");
+	ImGui::TextDisabled("At least %.2f m wide for its lanes", Escalator.GetMinWidth() / 100.f);
+	ImGui::SetItemTooltip("Narrower, it's put back to this. More lanes need more width.");
+}
+
+void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
+	ImGuiTheme::SeparatorHeading("Lane zone");
+	// A zone whose flow is part of what it is (an escalator: one-way, up or down its ramp) doesn't offer it, nor turning it
+	// round (that would turn its ramp round too)
+	const bool bFlowFixed = Zone.IsFlowFixed();
+
+	int32 Flow = int32(Zone.Flow);
+	float BeltSpeed = Zone.BeltSpeed;
+	float MaxHold = Zone.MaxHoldSeconds;
+	bool bMandatory = Zone.bFlowMandatory;
+	bool bChanged = false;
+
+	// In ECrowdLaneFlow's order (the index is the value)
+	static const char* const FlowNames[] = { "Two-way", "One-way", "Alternating" };
+	static_assert(UE_ARRAY_COUNT(FlowNames) == int32(ECrowdLaneFlow::Alternating) + 1, "A name for each ECrowdLaneFlow, in its order");
+	if (!bFlowFixed) {
+		bChanged |= ImGui::Combo("Flow", &Flow, FlowNames, UE_ARRAY_COUNT(FlowNames));
+		ImGui::SetItemTooltip(
+			"Two-way: lanes both ways, keeping left.\n"
+			"One-way: every lane along the arrow; agents going the other way find another route, or wait.\n"
+			"Alternating: one way at a time, like a gantry. It switches once it has emptied.");
+	}
+	const ECrowdLaneFlow Chosen = ECrowdLaneFlow(Flow);
+	if (CrowdZoneFlow::CanTurn(Chosen)) {
+		bChanged |= ImGui::DragFloat("Hold before switching", &MaxHold, 0.5f, ACrowdLaneZone::MinHoldLimit, ACrowdLaneZone::MaxHoldLimit, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("Once agents wait for the other way, it lets new agents in its current way for this long, then empties and switches.");
+	}
+	// Lines of traffic: 0 for as many as fit its width; what it gets is shown when that's not what's typed
+	int32 Lanes = Zone.LaneCount;
+	if (ImGui::InputInt("Lanes", &Lanes)) Zone.SetLaneCount(Lanes);
+	ImGui::SetItemTooltip("How many lines of traffic it has. 0: as many as fit its width.\n"
+		"More or fewer share its width, up to as many as fit (a two-way zone has at least one each way).");
+	const int32 Effective = Zone.GetEffectiveLaneCount();
+	if (Zone.LaneCount == 0 || Effective != Zone.LaneCount) {
+		ImGui::SameLine();
+		// Fewer than typed fit, or a two-way zone gets at least one each way
+		ImGui::TextDisabled(Zone.LaneCount == 0 ? "(auto: %d)" : "(gets: %d)", Effective);
+	}
+
+	if (CrowdZoneFlow::IsDirectional(Chosen)) {
+		bChanged |= ImGui::Checkbox("Flow mandatory", &bMandatory);
+		ImGui::SetItemTooltip(
+			"On: nobody goes against the flow (a gantry).\n"
+			"Off: agents with some Defiance (personality) may walk against it rather than go a long way round or wait\n"
+			"(a corridor, an escalator someone runs up).");
+	}
+
+	bChanged |= ImGui::DragFloat("Belt speed", &BeltSpeed, 0.05f, 0.f, ACrowdLaneZone::MaxBeltSpeedLimit, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip(
+		"Escalator or travelator: agents in the zone are carried along the lane they're on at this speed, on top of their\n"
+		"walking (walking against it slows them by as much). 0 for an ordinary corridor.%s",
+		bFlowFixed ? "" : "\nAn Escalator object comes with its own ramp; a zone of your own can be tilted onto one (rotate mode, R).");
+	if (bChanged) {
+		Zone.SetSettings(ECrowdLaneFlow(Flow), bMandatory, BeltSpeed, MaxHold);
+	}
+
+	// How many agents may be in it at once (a gantry: 1); 0 for no limit
+	int32 MaxInside = Zone.MaxAgentsInside;
+	if (ImGui::InputInt("Max inside", &MaxInside)) Zone.SetMaxAgentsInside(MaxInside);
+	ImGui::SetItemTooltip("How many agents may be in the zone at a time (a gantry: 1).\n"
+		"Agents going in queue in single file before its mouth while it's full; the one at the front goes in next.\n"
+		"0: no limit.");
+	if (Zone.MaxAgentsInside == 0) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("(no limit)");
+	}
+
+	if (CrowdZoneFlow::IsDirectional(Chosen) && !bFlowFixed) {
+		if (ImGui::Button("Flip direction")) {
+			// The lanes go along the arrow: turning the zone round turns them. About its own up axis, so a zone tilted onto
+			// an escalator stays on the ramp (a world turn would mirror the slope)
+			Zone.AddActorLocalRotation(FRotator(0.0, 180.0, 0.0));
+			MoveGizmoTo(&Zone);
+		}
+		ImGui::SameLine();
+		ImGui::TextDisabled(CrowdZoneFlow::CanTurn(Chosen) ? "(starts along the arrow)" : "(along the arrow)");
+	}
+	ImGui::Separator();
+}
+
 void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner) {
 	ImGuiTheme::SeparatorHeading("Spawner");
 
@@ -1933,12 +1989,6 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 		ImGui::TextDisabled("Agents despawn after the last step");
 	}
 	ImGui::Separator();
-}
-
-void UImGuiSystem::DrawSelectedQueueSettings(AQueueWaypoint& Queue) {
-	ImGuiTheme::SeparatorHeading("Queue");
-	ImGui::DragFloat("Spacing (m)", &Queue.QueueDistance, 0.05f, 0.1f, 10.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::DragFloat("Let one through every (s)", &Queue.QueueSpeed, 0.1f, 0.f, 60.f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
 }
 
 void UImGuiSystem::DrawSelectedPointSets(const ABaseWaypoint& Point) {
@@ -2696,7 +2746,7 @@ void UImGuiSystem::UpdateSelectionOutline() {
 	OutlinedActors = SelectedActors;
 }
 
-bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool bIgnoreGates) const {
+bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool bIgnoreOverlays) const {
 	OutActor = nullptr;
 
 	const APlayerController* PlayerController = GetWorld()->GetFirstPlayerController();
@@ -2706,18 +2756,34 @@ bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool
 		return false;
 	}
 
-	// Gates block Visibility traces so they can be clicked
+	// Gates and lane zones block Visibility traces while editing so they can be clicked
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(ImGuiTraceUnderMouse));
-	if (bIgnoreGates) {
+	if (bIgnoreOverlays) {
 		TArray<AThroughputTrigger*> Gates;
 		AThroughputTrigger::GetTriggers(GetWorld(), Gates);
 		for (const AThroughputTrigger* Gate : Gates) {
 			QueryParams.AddIgnoredActor(Gate);
 		}
+		// Only a zone's box: an escalator's ramp is solid, so things can be placed on it
+		for (TActorIterator<ACrowdLaneZone> Zone(GetWorld()); Zone; ++Zone) {
+			QueryParams.AddIgnoredComponent(Zone->GetBox());
+		}
 	}
 
+	const FVector RayEnd = RayOrigin + RayDirection * TraceDistance;
 	FHitResult Hit;
-	if (GetWorld()->LineTraceSingleByChannel(Hit, RayOrigin, RayOrigin + RayDirection * TraceDistance, ECC_Visibility, QueryParams)) {
+	if (GetWorld()->LineTraceSingleByChannel(Hit, RayOrigin, RayEnd, ECC_Visibility, QueryParams)) {
+		// A lane zone's box covers what stands in the corridor: an object hit inside the box (above its floor) wins
+		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Hit.GetActor())) {
+			FCollisionQueryParams BehindParams = QueryParams;
+			BehindParams.AddIgnoredActor(Zone);
+			FHitResult Behind;
+			const double ZoneFloor = Zone->GetActorLocation().Z - Zone->GetHalfHeight();
+			if (GetWorld()->LineTraceSingleByChannel(Behind, RayOrigin, RayEnd, ECC_Visibility, BehindParams) && Behind.GetActor()
+				&& Behind.ImpactPoint.Z > ZoneFloor + 1. && Zone->GetComponentsBoundingBox(true).ExpandBy(1.).IsInside(Behind.ImpactPoint)) {
+				Hit = Behind;
+			}
+		}
 		OutLocation = Hit.ImpactPoint;
 		OutActor = Hit.GetActor();
 		return true;

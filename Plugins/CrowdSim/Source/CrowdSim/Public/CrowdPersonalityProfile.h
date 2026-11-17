@@ -63,6 +63,11 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Traits")
 	FCrowdFloatRange Nervousness{ 0.1f, 0.5f };
 
+	// How readily it breaks walking rules: walks against a lane zone's flow where the zone allows it (not "flow mandatory"),
+	// rather than going round (the higher, the shorter a way round it takes instead) or waiting. 0: never
+	UPROPERTY(EditAnywhere, Category = "Traits")
+	FCrowdFloatRange Defiance{ 0.f, 0.f };
+
 	// Walking speed, m/s (Set Walk Speed; capped by the agent config's MaxSpeed). Measured adult averages are about
 	// 1.3 m/s, older people around 1 m/s, hurrying commuters 1.5+. At least 0.3 m/s: slower than that, Walk To Destination
 	// would take a freely walking agent for stuck (FWalkToDestinationTask::MinProgress)

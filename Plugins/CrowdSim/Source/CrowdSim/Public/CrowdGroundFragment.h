@@ -36,6 +36,11 @@ struct CROWDSIM_API FCrowdGroundFragment : public FMassFragment {
 	UPROPERTY()
 	bool bHasGround{ false };
 
+	// The navmesh LastGround was found on (UWaypointHandlerSubsystem::GetNavGeneration): an agent still standing exactly
+	// there on the same navmesh keeps it without asking the navmesh again (CanKeepCrowdGround)
+	UPROPERTY()
+	int32 GroundNavGeneration{ INDEX_NONE };
+
 	// The navmesh wall edges within WallsRadius of WallsOrigin, fetched on navmesh WallsNavGeneration
 	// (UWaypointHandlerSubsystem::GetNavGeneration). UCrowdCollisionProcessor keeps the agent inside them without asking the
 	// navmesh, and fetches them again when the agent nears the edge of that circle or changes floor. After a navmesh

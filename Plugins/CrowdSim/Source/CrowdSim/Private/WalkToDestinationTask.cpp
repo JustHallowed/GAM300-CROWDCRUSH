@@ -2,6 +2,8 @@
 #include "BaseControllerProcessor.h"
 #include "BaseWaypoint.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdLaneSettings.h"
+#include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
@@ -37,6 +39,11 @@ void FWalkToDestinationTask::GetDependencies(UE::MassBehavior::FStateTreeDepende
 	Builder.AddReadWrite<FMassNavMeshCachedPathFragment>();
 	Builder.AddReadWrite<FMassNavMeshShortPathFragment>();
 	Builder.AddReadWrite<UMassSignalSubsystem>();
+	// Read for re-plans (GetNavVersion); route planning reads zones and writes lane claims (RequestPath). Both are
+	// game-thread subsystems, so declaring them keeps ST_Crowd's processor on the game thread. Declarations are compiled
+	// into the StateTree asset: recompile and save ST_Crowd after changing them
+	Builder.AddReadOnly<UWaypointHandlerSubsystem>();
+	Builder.AddReadWrite<UCrowdZoneSubsystem>();
 }
 
 bool FWalkToDestinationTask::IsAtDestination(FStateTreeExecutionContext& Context) const {
@@ -59,18 +66,39 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 	Data.PathDestination = Crowd.Destination;
 	Data.PathNavVersion = Context.GetExternalData(WaypointsHandle).GetNavVersion();
 
-	// The speed Set Walk Speed put on the move target (the movement default if nothing did)
 	FMassMoveTargetFragment& MoveTarget{ Context.GetExternalData(MoveTargetHandle) };
-	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
-	const float Speed{ MoveTarget.DesiredSpeed.Get() > 0.f ? MoveTarget.DesiredSpeed.Get() : Movement.DefaultDesiredSpeed };
+	const float Speed{ GetWalkSpeed(Context) };
+
+	// How it goes through lane zones, from its personality (Defiance: whether it goes against a zone's flow; Pace and
+	// Patience: whether it walks on belts or stands)
+	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, UCrowdLaneSettings::Get().Flow,
+		UCrowdLaneSettings::Get().Belts) };
+	const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
 
 	return UBaseControllerProcessor::RequestPath(*World, *NavSys,
 		Context.GetExternalData(TransformHandle).GetTransform().GetLocation(), Crowd.Destination,
 		Context.GetExternalData(AgentRadiusHandle).Radius, Context.GetExternalData(AgentHeightHandle).Height, Speed,
-		Context.GetExternalData(CachedPathHandle), Context.GetExternalData(ShortPathHandle), MoveTarget);
+		Context.GetExternalData(CachedPathHandle), Context.GetExternalData(ShortPathHandle), MoveTarget, LanePreference, Entity);
 }
 
-EWalkProgress FWalkToDestinationTask::DecideProgress(float MovedSinceLastCheck, bool bWithinCrowdArrivalRadius, int32& InOutStuckChecks) {
+void FWalkToDestinationTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const {
+	// Failed: it's still trying to get there (no Linger or Wander until it does); arrived: free to again
+	if (Transition.CurrentRunStatus == EStateTreeRunStatus::Failed) Context.GetExternalData(CrowdHandle).bLastWalkFailed = true;
+	else if (Transition.CurrentRunStatus == EStateTreeRunStatus::Succeeded) Context.GetExternalData(CrowdHandle).bLastWalkFailed = false;
+	if (UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) }) {
+		const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+		// Handing over to Queue (left still running, queued at a gate on its route): its claims and its place in the queue
+		// stay, the queue is part of its route (releasing them took it out of the queue, and Queue straight back to Walk,
+		// every frame). Ended any other way, it lets them go
+		const bool bToQueue{ Transition.CurrentRunStatus == EStateTreeRunStatus::Running && Zones->IsQueued(Entity) };
+		if (!bToQueue) Zones->ReleaseLanes(Entity);
+		// Arrived: it waits for no zone any more (failed, it still does: it's in Retry or on its way to its waiting spot)
+		if (Transition.CurrentRunStatus == EStateTreeRunStatus::Succeeded) Zones->StopWaiting(Entity);
+	}
+}
+
+EWalkProgress FWalkToDestinationTask::DecideProgress(float MovedSinceLastCheck, bool bWithinCrowdArrivalRadius, int32& InOutStuckChecks,
+	int32 ChecksNeeded) {
 	if (MovedSinceLastCheck >= MinProgress) {
 		InOutStuckChecks = 0;
 		return EWalkProgress::KeepWalking;
@@ -78,7 +106,7 @@ EWalkProgress FWalkToDestinationTask::DecideProgress(float MovedSinceLastCheck, 
 	++InOutStuckChecks;
 	// Near the waypoint at once: calling it arrived is harmless, and the agents behind it get the space sooner
 	if (bWithinCrowdArrivalRadius) return EWalkProgress::ArrivedInCrowd;
-	return InOutStuckChecks >= StuckChecksNeeded ? EWalkProgress::Stuck : EWalkProgress::KeepWalking;
+	return InOutStuckChecks >= ChecksNeeded ? EWalkProgress::Stuck : EWalkProgress::KeepWalking;
 }
 
 void FWalkToDestinationTask::StartProgressCheck(FStateTreeExecutionContext& Context, bool bNewPath) const {
@@ -98,11 +126,40 @@ EStateTreeRunStatus FWalkToDestinationTask::ArriveInCrowd(FStateTreeExecutionCon
 	return EStateTreeRunStatus::Succeeded;
 }
 
+float FWalkToDestinationTask::GetWalkSpeed(FStateTreeExecutionContext& Context) const {
+	// Its own speed, not its move target's: that is 0 while it stands on a belt, and a queue's step-up speed after Queue At
+	// Gate, and RequestPath sets the path's speed from this
+	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
+	return Context.GetExternalData(CrowdHandle).Personality.GetWalkSpeed(Movement.DefaultDesiredSpeed, Movement.MaxSpeed);
+}
+
 EStateTreeRunStatus FWalkToDestinationTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
 	if (!Context.GetExternalData(CrowdHandle).TargetWaypoint.IsValid()) return EStateTreeRunStatus::Failed;
 	if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
-	if (!RequestPath(Context)) return EStateTreeRunStatus::Failed;
+	return PlanOrWait(Context);
+}
 
+EStateTreeRunStatus FWalkToDestinationTask::PlanOrWait(FStateTreeExecutionContext& Context) const {
+	FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
+	const double Now{ Context.GetWorld()->GetTimeSeconds() };
+	// Refused a moment ago: the rest of that pause first (signalled when it's over)
+	if (Now < Crowd.NextRouteAttempt) {
+		if (!Data.bWaitingToPlan) {
+			Data.bWaitingToPlan = true;
+			const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
+			Context.GetExternalData(SignalsHandle).DelaySignalEntityDeferred(MassContext.GetMassEntityExecutionContext(),
+				UE::Mass::Signals::StateTreeActivate, MassContext.GetEntity(), float(Crowd.NextRouteAttempt - Now));
+		}
+		return EStateTreeRunStatus::Running;
+	}
+	Data.bWaitingToPlan = false;
+	if (!RequestPath(Context)) {
+		// No route now (no path, a zone closed to it): still trying to get there, not before a pause
+		Crowd.bLastWalkFailed = true;
+		Crowd.NextRouteAttempt = Now + CrowdTuning::ByTrait(UCrowdLaneSettings::Get().Waiting.RouteRetryByPatience, Crowd.Personality.Patience);
+		return EStateTreeRunStatus::Failed;
+	}
 	StartProgressCheck(Context, /*bNewPath*/ true);
 	return EStateTreeRunStatus::Running;
 }
@@ -116,24 +173,49 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	ABaseWaypoint* TargetWaypoint{ Cast<ABaseWaypoint>(Crowd.TargetWaypoint.Get()) };
 	if (!TargetWaypoint) return EStateTreeRunStatus::Failed;
 
-	// The waypoint moved or the navmesh changed since the path was found: find a new one from here
+	// Waiting out a refused route's pause: plan once it's over
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
-	if (!Crowd.Destination.Equals(Data.PathDestination, 1.f)
+	if (Data.bWaitingToPlan) {
+		if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
+		return PlanOrWait(Context);
+	}
+
+	// The waypoint moved, the navmesh changed, or a zone on its route turned since the path was found: find a new one from
+	// here
+	UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) };
+	const bool bZoneTurned{ Zones && Zones->TakeReplan(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity()) };
+	if (bZoneTurned || !Crowd.Destination.Equals(Data.PathDestination, 1.f)
 		|| Data.PathNavVersion != Context.GetExternalData(WaypointsHandle).GetNavVersion()) {
 		if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
-		if (!RequestPath(Context)) return EStateTreeRunStatus::Failed;
-		StartProgressCheck(Context, /*bNewPath*/ true);
-		return EStateTreeRunStatus::Running;
+		return PlanOrWait(Context);
 	}
 
 	// Barely moving (agents in the way, or pinned against a wall). Close to the waypoint it's as far as the crowd lets it
-	// go: arrived. Further away and for a few checks in a row, fail: Retry waits, then it finds a new path
+	// go: arrived. Further away and for a few checks in a row, fail: Retry waits, then it finds a new path. Queuing for a
+	// full zone with a Max inside (a gantry taken) isn't stuck: it's waiting its turn
+	const FMassEntityHandle Agent{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
 	if (Context.GetWorld()->GetTimeSeconds() >= Data.NextProgressCheckTime) {
-		switch (DecideProgress(float(FVector::Dist2D(Location, Data.ProgressLocation)),
-			Crowd.bArrivedInCrowd || TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination), Data.StuckChecks)) {
-			case EWalkProgress::ArrivedInCrowd: return ArriveInCrowd(Context);
-			case EWalkProgress::Stuck: return EStateTreeRunStatus::Failed;
-			case EWalkProgress::KeepWalking: break;
+		// Waiting to get on an escalator: the belt keeps taking people, so it's given longer before it counts as stuck (a
+		// real jam at the mouth still is, in the end)
+		const bool bWaitingForBelt{ Zones && Zones->IsWaitingForBelt(Agent, Location) };
+		if (!bWaitingForBelt && Zones && Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience)) {
+			// Waiting its turn: its stuck count starts afresh once it walks on
+			Data.StuckChecks = 0;
+			// Another gantry it gets through sooner, by more than its patience lets it ignore: it goes there (still walking up to
+			// a full queue; once in one, Queue At Gate looks)
+			if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context))) return PlanOrWait(Context);
+		}
+		else {
+			switch (DecideProgress(float(FVector::Dist2D(Location, Data.ProgressLocation)),
+				Crowd.bArrivedInCrowd || TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination), Data.StuckChecks,
+				bWaitingForBelt ? UCrowdLaneSettings::Get().Belts.BeltQueueStuckChecks : StuckChecksNeeded)) {
+				case EWalkProgress::ArrivedInCrowd: return ArriveInCrowd(Context);
+				case EWalkProgress::Stuck:
+					// Its next routes avoid the jam it's in (a zone, its lane), so it doesn't plan straight back into it
+					if (Zones) Zones->ReportStuck(Agent, Location);
+					return EStateTreeRunStatus::Failed;
+				case EWalkProgress::KeepWalking: break;
+			}
 		}
 		StartProgressCheck(Context, /*bNewPath*/ false);
 	}

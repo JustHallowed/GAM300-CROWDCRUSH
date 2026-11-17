@@ -4,6 +4,7 @@
 
 #include "ControllerStorageFragment.h"
 #include "ControllerIndexFragment.h"
+#include "CrowdZoneSubsystem.h"
 #include "WaypointHandlerSubsystem.h"
 #include "MassCommonFragments.h"
 #include "CrowdAgentFragment.h"
@@ -29,6 +30,12 @@ UBaseControllerProcessor::UBaseControllerProcessor() : entityQuery(*this) {
 
 	// Behavior runs before Tasks, where UMassNavMeshPathFollowProcessor turns the short path into move targets
 	ExecutionOrder.ExecuteInGroup = UE::Mass::ProcessorGroupNames::Behavior;
+
+	// Not run: ST_Crowd runs the steps (Floor's Execute is a stub, an End step is ST_Crowd's sequence finished → Despawn,
+	// Loop and Queue do nothing). Registered, each would still be a game-thread processor in Mass's graph every frame, a
+	// sync point that holds back the processors that could run in parallel. Set it true in a subclass's constructor to
+	// bring that one back
+	bAutoRegisterWithProcessingPhases = false;
 }
 
 void UBaseControllerProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) {
@@ -45,7 +52,8 @@ void UBaseControllerProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 
 bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, const FVector& End,
 	float AgentRadius, float AgentHeight, float DesiredSpeed,
-	FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget) {
+	FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget,
+	const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones) {
 
 	// Mirrors FMassNavMeshPathFollowTask::RequestPath, without needing a StateTree
 	const FNavAgentProperties AgentProps(AgentRadius, AgentHeight);
@@ -70,15 +78,36 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	FNavCorridorParams CorridorParams;
 	CorridorParams.SetFromWidth(ControllerPath::CorridorWidth);
 	CorridorParams.PathOffsetFromBoundaries = ControllerPath::OffsetFromBoundaries;
-	CachedPath.Corridor->BuildFromPath(*CachedPath.NavPath, NavData->GetDefaultQueryFilter(), CorridorParams);
+	// Through corridor zones along their lanes (hybrid navigation); without zones, the navmesh path as it is
+	UCrowdZoneSubsystem* Zones{ World.GetSubsystem<UCrowdZoneSubsystem>() };
+	const FCrowdRouteAgent RouteAgent{ AgentProps, DesiredSpeed, LanePreference, Entity };
+	FNavPathSharedPtr RoundPath;
+	const ECrowdRouteResult Route{ bThroughZones && Zones && Zones->GetNumZones() > 0
+		? Zones->BuildRoute(*NavData, RouteAgent, *CachedPath.NavPath, End, CorridorParams, *CachedPath.Corridor, RoundPath)
+		: ECrowdRouteResult::NoRoute };
+	// Its way is through a zone closed to it with no way round: no path for now (Walk To Destination fails, Retry waits)
+	if (Route == ECrowdRouteResult::Blocked) return false;
+	if (Route == ECrowdRouteResult::NoRoute) {
+		CachedPath.Corridor->BuildFromPath(*CachedPath.NavPath, NavData->GetDefaultQueryFilter(), CorridorParams);
+	} else if (RoundPath) {
+		// It goes round a closed zone (or to a spot beside it to wait): that's its navmesh path now
+		CachedPath.NavPath = RoundPath;
+	}
+	// The short path needs at least two portals
+	if (!CachedPath.Corridor->IsValid()) return false;
 
-	ShortPath.RequestShortPath(CachedPath.Corridor, /*NavCorridorStartIndex*/0, /*NumLeadingPoints*/0, 10.f);
-	CachedPath.NavPathNextStartIndex = (uint16)FMath::Max(
-		ShortPath.NumPoints - FMassNavMeshShortPathFragment::NumPointsBeyondUpdate - FMassNavMeshCachedPathFragment::NumLeadingPoints, 0);
+	StartShortPath(CachedPath, ShortPath, 10.f);
 
 	MoveTarget.DesiredSpeed.Set(DesiredSpeed);
 	MoveTarget.CreateNewAction(EMassMovementAction::Move, World);
 	return true;
+}
+
+void UBaseControllerProcessor::StartShortPath(FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath,
+	float EndReachedDistance) {
+	ShortPath.RequestShortPath(CachedPath.Corridor, /*NavCorridorStartIndex*/0, /*NumLeadingPoints*/0, EndReachedDistance);
+	CachedPath.NavPathNextStartIndex = (uint16)FMath::Max(
+		ShortPath.NumPoints - FMassNavMeshShortPathFragment::NumPointsBeyondUpdate - FMassNavMeshCachedPathFragment::NumLeadingPoints, 0);
 }
 
 void UBaseControllerProcessor::ContinuePath(float AgentRadius, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath) {

@@ -39,6 +39,8 @@ namespace {
 UCrowdAgentProcessor::UCrowdAgentProcessor() : EntityQuery(*this) {
 	// Pathfinding and reading waypoint actors both need the game thread
 	bRequiresGameThreadExecution = true;
+	// Switched off (Execute returns at once): not registered, so it isn't a game-thread sync point in Mass's graph every frame
+	bAutoRegisterWithProcessingPhases = false;
 
 	// Behavior runs before Tasks, where UMassNavMeshPathFollowProcessor turns the short path into move targets
 	ExecutionOrder.ExecuteInGroup = UE::Mass::ProcessorGroupNames::Behavior;

@@ -28,6 +28,17 @@ struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment {
 	UPROPERTY()
 	bool bArrivedInCrowd{ false };
 
+	// Its last Walk To Destination failed (stuck, blocked, no path) and it hasn't arrived anywhere since: it's trying to get
+	// somewhere, so it doesn't stop to Linger or Wander (Personality Roll fails) until it does. Wander has no stuck check,
+	// and a jammed agent that wandered stayed stuck for good
+	UPROPERTY()
+	bool bLastWalkFailed{ false };
+
+	// Its route was refused (a zone closed to it, no path): Walk To Destination doesn't plan again before this (world
+	// seconds), however soon the StateTree comes back to it (FCrowdWaitTuning::RouteRetryByPatience)
+	UPROPERTY()
+	double NextRouteAttempt{ 0. };
+
 	UPROPERTY()
 	int32 CrowdID{};
 
@@ -54,9 +65,6 @@ struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment {
 
 	UPROPERTY()
 	FVector Destination{};
-
-	UPROPERTY()
-	bool FinishedQueue = false;
 
 	// Waypoint the current Floor step walks to (Claim Waypoint in ST_Crowd), null while it has none: not picked yet,
 	// or the step's target doesn't exist, in which case the agent waits

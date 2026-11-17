@@ -25,6 +25,7 @@ FCrowdPersonality UCrowdPersonalityProfile::Roll(const FRandomStream& Random) co
 	P.Sociability = Sociability.GetRandomValue(Random);
 	P.Patience = Patience.GetRandomValue(Random);
 	P.Nervousness = Nervousness.GetRandomValue(Random);
+	P.Defiance = Defiance.GetRandomValue(Random);
 
 	// m to cm
 	P.WalkSpeed = Random.FRandRange(WalkSpeed.Min, WalkSpeed.Max) * 100.f;

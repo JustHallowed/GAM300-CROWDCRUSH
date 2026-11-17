@@ -1,6 +1,8 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "LayoutSaveLoad.h"
+#include "CrowdEscalator.h"
+#include "CrowdLaneZone.h"
 
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplaySubsystem.h"
@@ -20,7 +22,6 @@
 #include "SpawnerWaypoint.h"
 #include "ThroughputTrigger.h"
 #include "UObject/CoreRedirects.h"
-#include "QueueWaypoint.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogLayoutSaveLoad, Log, All);
 
@@ -280,6 +281,17 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Object.Actor)) {
 			SaveObject.PlaneSize = Gate->PlaneSize;
 		}
+		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Object.Actor)) {
+			SaveObject.LaneFlow = StaticEnum<ECrowdLaneFlow>()->GetNameStringByValue(int64(Zone->Flow));
+			SaveObject.FlowMandatory = Zone->bFlowMandatory ? 1 : 0;
+			SaveObject.LaneCount = Zone->LaneCount;
+			SaveObject.BeltSpeed = Zone->BeltSpeed;
+			SaveObject.MaxHoldSeconds = Zone->MaxHoldSeconds;
+			SaveObject.MaxAgentsInside = Zone->MaxAgentsInside;
+		}
+		if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Object.Actor)) {
+			SaveObject.EscalatorDown = Escalator->bRunsDown ? 1 : 0;
+		}
 		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
 			SaveObject.WaypointName = Waypoint->GetWaypointName();
 			SaveObject.WaypointSets = Waypoint->WaypointSets;
@@ -292,10 +304,6 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			for (const FControllerEntry& Entry : Spawner->controllers) {
 				SaveObject.Steps.Add(ToSaveStep(Entry));
 			}
-		}
-		if (const AQueueWaypoint* Queue = Cast<AQueueWaypoint>(Object.Actor)) {
-			SaveObject.QueueSpacing = Queue->QueueDistance;
-			SaveObject.QueueSpeed = Queue->QueueSpeed;
 		}
 		if (ModelImport && ModelImport->IsImportedType(Object.TypeIndex)) {
 			ModelTypeIndices.AddUnique(Object.TypeIndex);
@@ -547,12 +555,30 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		}
 
 		const int32* ModelTypeIndex = ModelTypes.Find(SaveObject.Type);
-		const int32 TypeIndex = ModelTypeIndex ? *ModelTypeIndex : Layout.FindObjectType(SaveObject.Type);
+		int32 TypeIndex = ModelTypeIndex ? *ModelTypeIndex : Layout.FindObjectType(SaveObject.Type);
+		// Saved before the escalator presets (2026-11-16): the two-lane one. Type names are ULayoutEditorSystem's (its
+		// constructor): a renamed type gets its old name mapped here
+		if (TypeIndex == INDEX_NONE && SaveObject.Type == TEXT("Escalator")) {
+			TypeIndex = Layout.FindObjectType(TEXT("Escalator (2 lanes)"));
+		}
 		// A waypoint registers its name and joins its sets in BeginPlay, so they're set before that
 		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject](AActor& NewActor) {
 			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
 				Waypoint->WaypointName = SaveObject.WaypointName;
 				Waypoint->SetWaypointSets(SaveObject.WaypointSets);
+			}
+			// Before BeginPlay, so its lanes are first built with them
+			if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&NewActor)) {
+				const int64 Flow = SaveObject.LaneFlow.IsEmpty() ? INDEX_NONE : StaticEnum<ECrowdLaneFlow>()->GetValueByNameString(SaveObject.LaneFlow);
+				if (SaveObject.LaneCount >= 0) Zone->SetLaneCount(SaveObject.LaneCount);
+				if (SaveObject.MaxAgentsInside >= 0) Zone->SetMaxAgentsInside(SaveObject.MaxAgentsInside);
+				Zone->SetSettings(Flow == INDEX_NONE ? Zone->Flow : ECrowdLaneFlow(Flow),
+					SaveObject.FlowMandatory >= 0 ? SaveObject.FlowMandatory != 0 : Zone->bFlowMandatory,
+					SaveObject.BeltSpeed >= 0.f ? SaveObject.BeltSpeed : Zone->BeltSpeed,
+					SaveObject.MaxHoldSeconds >= 0.f ? SaveObject.MaxHoldSeconds : Zone->MaxHoldSeconds);
+			}
+			if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&NewActor); Escalator && SaveObject.EscalatorDown >= 0) {
+				Escalator->SetRunsDown(SaveObject.EscalatorDown != 0);
 			}
 			if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&NewActor)) {
 				if (SaveObject.BatchCount >= 0) {
@@ -572,14 +598,6 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 					if (FromSaveStep(Step, Entry)) {
 						Spawner->controllers.Add(MoveTemp(Entry));
 					}
-				}
-			}
-			if (AQueueWaypoint* Queue = Cast<AQueueWaypoint>(&NewActor)) {
-				if (SaveObject.QueueSpacing >= 0.f) {
-					Queue->QueueDistance = SaveObject.QueueSpacing;
-				}
-				if (SaveObject.QueueSpeed >= 0.f) {
-					Queue->QueueSpeed = SaveObject.QueueSpeed;
 				}
 			}
 		}) : nullptr;

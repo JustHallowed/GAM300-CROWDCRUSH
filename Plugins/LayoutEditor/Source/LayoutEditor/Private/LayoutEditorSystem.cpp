@@ -3,8 +3,10 @@
 #include "LayoutEditorSystem.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "CrowdEscalator.h"
+#include "CrowdGantry.h"
+#include "CrowdLaneZone.h"
 #include "SpawnerWaypoint.h"
-#include "QueueWaypoint.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -25,16 +27,19 @@ namespace {
 	/**
 	 * Gets an actor class ready to be edited in the game. A throughput gate's plane is hidden and ignores clicks by default:
 	 * show its outline and arrow and let it be clicked. This overrides bShowPlaneInGame on gates placed in the level too.
+	 * A lane zone is always drawn but ignores clicks by default too: let it be clicked (Visibility traces only).
 	 */
 	void PrepareForEditing(AActor& Actor) {
 		if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
 			Gate->SetShowPlaneInGame(true);
 			Gate->SetClickable(true);
 		}
+		if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) Zone->SetClickable(true);
 	}
 
 	/** How far above Location an actor class's pivot goes so it stands on the floor. Waypoints have their pivot at their feet. */
 	double GetPivotHeight(TSubclassOf<AActor> ActorClass) {
+		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(ActorClass->GetDefaultObject())) return Zone->GetHalfHeight();
 		const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(ActorClass->GetDefaultObject());
 		return Gate ? Gate->GetPlaneHalfHeight() : 0.0;
 	}
@@ -66,8 +71,6 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	static ConstructorHelpers::FClassFinder<AWaypoint> WaypointClass(TEXT("/Game/CustomBlueprints/waypointbp"));
 	// The same for spawners: an ASpawnerWaypoint showing its spawn area (spawnWidth x spawnLength) and direction
 	static ConstructorHelpers::FClassFinder<ASpawnerWaypoint> SpawnerClass(TEXT("/Game/CustomBlueprints/spawnerwaypointbp"));
-	// The queue waypoint
-	static ConstructorHelpers::FClassFinder<AQueueWaypoint> QueueClass(TEXT("/Game/CustomBlueprints/queuewaypointbp"));
 
 	//Unreal buildin cube, ccylinder shapes
 	WallTypeIndex = AddObjectType(TEXT("Wall"), CubeMesh.Object, FVector(4.0, 0.2, 3.0));
@@ -78,7 +81,14 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	WaypointTypeIndex = AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
 	GateTypeIndex = AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass());
 	SpawnerTypeIndex = AddObjectType(TEXT("Spawner"), SpawnerClass.Class ? TSubclassOf<AActor>(SpawnerClass.Class) : TSubclassOf<AActor>(ASpawnerWaypoint::StaticClass()));
-	QueueTypeIndex = AddObjectType(TEXT("Queue Waypoint"), QueueClass.Class ? TSubclassOf<AActor>(QueueClass.Class) : TSubclassOf<AActor>(AQueueWaypoint::StaticClass()));
+	// A corridor agents walk in lanes (hybrid navigation); its scale X and Y are its length and width in metres
+	AddObjectType(TEXT("Lane Zone"), ACrowdLaneZone::StaticClass());
+	// Ready-made escalators: a ramp with landings and sides and a one-way belted zone on it, two lanes or one; its pivot is
+	// its foot and scale X, Y, Z its run, width and rise in metres
+	AddObjectType(TEXT("Escalator (2 lanes)"), ACrowdEscalator::StaticClass());
+	AddObjectType(TEXT("Escalator (1 lane)"), ACrowdSingleLaneEscalator::StaticClass());
+	AddObjectType(TEXT("Gantry"), ACrowdGantry::StaticClass());
+	AddObjectType(TEXT("Gantry (accessible)"), ACrowdAccessibleGantry::StaticClass());
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();
@@ -124,8 +134,6 @@ void ULayoutEditorSystem::AddLevelActors(const ULevel& Level) {
 			AddObject(Actor, GateTypeIndex);
 		} else if (Actor->IsA<ASpawnerWaypoint>()) {
 			AddObject(Actor, SpawnerTypeIndex);
-		} else if (Actor->IsA<AQueueWaypoint>()) {
-			AddObject(Actor, QueueTypeIndex);
 		}
 	}
 
@@ -242,7 +250,14 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 	} else if (Type.Mesh) {
 		Lift = GetPivotHeightAboveBottom(*Type.Mesh, Scale.Z);
 	}
-	const FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Scale);
+	FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Scale);
+	// SpawnObjectAt takes the actor's whole transform; a new one starts at its class's own size (e.g. a Lane Zone's box is
+	// 10 m by 3 m by its root's scale)
+	if (Type.ActorClass) {
+		if (const USceneComponent* DefaultRoot = Type.ActorClass->GetDefaultObject<AActor>()->GetRootComponent()) {
+			Transform = DefaultRoot->GetRelativeTransform() * Transform;
+		}
+	}
 
 	return SpawnObjectAt(TypeIndex, Transform);
 }
@@ -259,8 +274,10 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	}
 
 	if (Type.ActorClass) {
-		// Deferred so BeforeBeginPlay runs before BeginPlay (in FinishSpawning)
-		AActor* Actor = World->SpawnActorDeferred<AActor>(Type.ActorClass, Transform, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		// Deferred so BeforeBeginPlay runs before BeginPlay (in FinishSpawning). Transform is the actor's own (as saved,
+		// undone or copied): not multiplied by its root's default scale, which would grow a Lane Zone on every load
+		AActor* Actor = World->SpawnActorDeferred<AActor>(Type.ActorClass, Transform, nullptr, nullptr,
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn, ESpawnActorScaleMethod::OverrideRootScale);
 		if (!Actor) {
 			return nullptr;
 		}
@@ -431,11 +448,6 @@ bool ULayoutEditorSystem::IsGateType(int32 TypeIndex) const {
 bool ULayoutEditorSystem::IsSpawnerType(int32 TypeIndex) const {
 	return ObjectTypes.IsValidIndex(TypeIndex) && ObjectTypes[TypeIndex].ActorClass
 		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<ASpawnerWaypoint>();
-}
-
-bool ULayoutEditorSystem::IsQueueType(int32 TypeIndex) const {
-	return ObjectTypes.IsValidIndex(TypeIndex) && ObjectTypes[TypeIndex].ActorClass
-		&& ObjectTypes[TypeIndex].ActorClass->IsChildOf<AQueueWaypoint>();
 }
 
 bool ULayoutEditorSystem::IsPlaceableType(int32 TypeIndex) const {

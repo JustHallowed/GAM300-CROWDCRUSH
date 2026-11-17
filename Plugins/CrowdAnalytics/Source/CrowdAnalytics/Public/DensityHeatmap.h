@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "MassEntityQuery.h"
 #include "DensityHeatmap.generated.h"
 
 class UBoxComponent;
@@ -144,6 +145,11 @@ private:
 
 	float PeakDensity = 0.f;
 	float TimeSinceSample = 0.f;
+
+	// Query for every Mass entity's transform: built on the first sample (the entity manager may not be ready in BeginPlay),
+	// not on every sample
+	FMassEntityQuery AgentQuery;
+	bool bAgentQueryReady = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> HeatmapTexture;

@@ -133,6 +133,9 @@ private:
 	/** Loads the open project's layout once its level is in. */
 	void HandleMapLoaded(UWorld* World);
 
+	/** -OpenStation=<name> was acted on (only the first level load opens it) */
+	bool bCommandLineStationOpened = false;
+
 	/** The project list as last read or written */
 	FProjectListFile ProjectList;
 

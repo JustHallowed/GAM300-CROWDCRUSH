@@ -37,6 +37,16 @@ struct FCrowdGroundStep {
 CROWDSIM_API FCrowdGroundStep StepCrowdGround(FCrowdGroundFragment& Ground, const FVector& Location, float DeltaTime,
 	const FCrowdGroundLimits& Limits, const FCrowdGroundQueries& Queries);
 
+// Whether an agent at Location keeps its ground without a navmesh query: it was found on the navmesh this frame's
+// NavGeneration is (INDEX_NONE: unknown, never kept), and nothing has moved the agent across since (standing, queued,
+// lingering: only its height may have been pulled off it by the engine's height smoothing; the processor puts it back on
+// LastGround)
+CROWDSIM_API bool CanKeepCrowdGround(const FCrowdGroundFragment& Ground, const FVector& Location, int32 NavGeneration);
+
+// After StepCrowdGround: records the navmesh its ground was just found on (NavGeneration), or none if it was held off the
+// navmesh or has no ground, so CanKeepCrowdGround lets it keep that ground only while it stays put on that navmesh
+CROWDSIM_API void RecordCrowdGroundGeneration(FCrowdGroundFragment& Ground, int32 NavGeneration);
+
 // Drops the part of Velocity heading along Out (a 2D unit vector or zero); the part heading back in is kept
 CROWDSIM_API void RemoveOutwardVelocity(FVector& Velocity, const FVector& Out);
 

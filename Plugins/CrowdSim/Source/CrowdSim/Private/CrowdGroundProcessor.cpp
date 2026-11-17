@@ -6,8 +6,15 @@
 #include "MassExecutionContext.h"
 #include "MassMovementFragments.h"
 #include "NavigationSystem.h"
+#include "WaypointHandlerSubsystem.h"
+#include "HAL/IConsoleManager.h"
 
 namespace CrowdGround {
+	// Off: every agent's ground is looked up every frame, standing or not (as before CanKeepCrowdGround), to measure what
+	// keeping it saves (profiling)
+	TAutoConsoleVariable<bool> CVarKeepStandingGround(TEXT("crowd.perf.GroundKeepStanding"), true,
+		TEXT("Agents standing where their ground was found keep it without a navmesh query (0: query every agent every frame, for profiling)"));
+
 	// A nearest navmesh point closer than this (cm) to where the agent last was can't be past an obstacle: an obstacle's
 	// navmesh hole is at least two agent radii (80 cm) wide. Agents sliding along a wall skip the raycast
 	constexpr double ObstacleCheckDistance{ 50. };
@@ -76,6 +83,25 @@ FCrowdGroundStep StepCrowdGround(FCrowdGroundFragment& Ground, const FVector& Lo
 	return Step;
 }
 
+namespace CrowdGround {
+	// Its ground was found on the navmesh, not held where it was lost
+	bool IsOnFoundGround(const FCrowdGroundFragment& Ground) {
+		return Ground.bHasGround && Ground.LostTime == 0.f;
+	}
+}
+
+bool CanKeepCrowdGround(const FCrowdGroundFragment& Ground, const FVector& Location, int32 NavGeneration) {
+	// Moved by less than this (cm) across: where its ground was found. Put exactly there, so anything that moved it moved
+	// it by more
+	constexpr double StillDistanceSquared{ 0.01 * 0.01 };
+	return NavGeneration != INDEX_NONE && CrowdGround::IsOnFoundGround(Ground) && Ground.GroundNavGeneration == NavGeneration
+		&& FVector::DistSquared2D(Location, Ground.LastGround) <= StillDistanceSquared;
+}
+
+void RecordCrowdGroundGeneration(FCrowdGroundFragment& Ground, int32 NavGeneration) {
+	Ground.GroundNavGeneration = CrowdGround::IsOnFoundGround(Ground) ? NavGeneration : INDEX_NONE;
+}
+
 void RemoveOutwardVelocity(FVector& Velocity, const FVector& Out) {
 	const double Outwards{ Velocity | Out };
 	if (Outwards > 0.) Velocity -= Out * Outwards;
@@ -100,7 +126,7 @@ void UCrowdGroundProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager
 
 void UCrowdGroundProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) {
 	UWorld* World{ ExecutionContext.GetWorld() };
-	const UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
+	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
 	const ANavigationData* NavData{ NavSys ? NavSys->GetDefaultNavDataInstance() : nullptr };
 	if (!NavData) return;
 
@@ -113,6 +139,12 @@ void UCrowdGroundProcessor::Execute(FMassEntityManager& EntityManager, FMassExec
 	};
 	const FCrowdGroundQueries Queries{ Project, Raycast };
 	const float DeltaTime{ ExecutionContext.GetDeltaTimeSeconds() };
+	// Agents found on this navmesh that haven't moved since keep their ground: no query (a rebuild bumps it, so they look
+	// again once the navmesh under them may have changed). Not while it's rebuilding: its tiles are swapped in one by one,
+	// before the rebuild bumps it, and an agent standing where a wall just went in is brought out as soon as its tile is
+	const UWaypointHandlerSubsystem* Waypoints{ World->GetSubsystem<UWaypointHandlerSubsystem>() };
+	const int32 NavGeneration{ Waypoints ? Waypoints->GetNavGeneration() : INDEX_NONE };
+	const bool bKeepStanding{ CrowdGround::CVarKeepStandingGround.GetValueOnGameThread() && !NavSys->IsNavigationBuildInProgress() };
 
 	EntityQuery.ForEachEntityChunk(ExecutionContext, [&](FMassExecutionContext& ChunkContext) {
 			const auto Transforms{ ChunkContext.GetMutableFragmentView<FTransformFragment>() };
@@ -121,7 +153,14 @@ void UCrowdGroundProcessor::Execute(FMassEntityManager& EntityManager, FMassExec
 
 			for (int32 i{}; i < ChunkContext.GetNumEntities(); ++i) {
 				FTransform& Transform{ Transforms[i].GetMutableTransform() };
-				const FCrowdGroundStep Step{ StepCrowdGround(Grounds[i], Transform.GetLocation(), DeltaTime, Limits, Queries) };
+				FCrowdGroundFragment& Ground{ Grounds[i] };
+				if (bKeepStanding && CanKeepCrowdGround(Ground, Transform.GetLocation(), NavGeneration)) {
+					Transform.SetLocation(Ground.LastGround);
+					continue;
+				}
+				const FCrowdGroundStep Step{ StepCrowdGround(Ground, Transform.GetLocation(), DeltaTime, Limits, Queries) };
+				// Found on this navmesh: still there next frame, it keeps it
+				RecordCrowdGroundGeneration(Ground, NavGeneration);
 				if (!Step.bMove) continue;
 
 				Transform.SetLocation(Step.Location);

@@ -13,6 +13,8 @@ struct CROWDREPLAY_API FReplayAgentState {
 	FVector3f Destination = FVector3f::ZeroVector;
 	bool bWander = false;
 	bool bArrivedInCrowd = false;
+	/** FCrowdAgentFragment::bLastWalkFailed: no lingering or wandering until it gets somewhere (track version 3) */
+	bool bLastWalkFailed = false;
 	/** FCrowdAgentFragment::DecisionSeed: its random stream at its last decision point. Changes with the fields above. */
 	int32 DecisionSeed = 0;
 	/** False in a file from before seeds were recorded (track version 1): a restored agent gets a fresh seed */
@@ -93,8 +95,9 @@ public:
 	/**
 	 * Format of Serialize; a file with a newer one is refused. Bump it when the saved fields change.
 	 * 2: random seeds (FReplayAgentState::DecisionSeed, FReplaySpawnerTimer::RandomSeed). Version 1 files still load.
+	 * 3: the personality's Defiance and FReplayAgentState::bLastWalkFailed (lane zones). Version 1 and 2 files still load.
 	 */
-	static constexpr int32 Version = 2;
+	static constexpr int32 Version = 3;
 
 	void Reset();
 

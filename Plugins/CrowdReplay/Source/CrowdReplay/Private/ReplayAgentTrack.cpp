@@ -3,9 +3,15 @@
 #include "Algo/IsSorted.h"
 
 namespace {
-	FArchive& SerializePersonality(FArchive& Ar, FCrowdPersonality& Personality) {
-		return Ar << Personality.Pace << Personality.Curiosity << Personality.Sociability << Personality.Patience
+	constexpr int32 LaneZonesVersion = 3;	// First FReplayAgentTrack::Version with Defiance and bLastWalkFailed
+
+	FArchive& SerializePersonality(FArchive& Ar, FCrowdPersonality& Personality, int32 FileVersion) {
+		Ar << Personality.Pace << Personality.Curiosity << Personality.Sociability << Personality.Patience
 			<< Personality.Nervousness << Personality.WalkSpeed << Personality.PersonalSpace;
+		if (FileVersion >= LaneZonesVersion) {
+			Ar << Personality.Defiance;
+		}
+		return Ar;
 	}
 
 	/** Keeps only the last state at or before Time and the ones after it */
@@ -36,17 +42,19 @@ namespace {
 		Wander = 1,
 		ArrivedInCrowd = 2,
 		HasSeed = 4,
+		LastWalkFailed = 8,
 	};
 }
 
 bool FReplayAgentState::IsSameAs(const FReplayAgentState& Other) const {
 	return StepIndex == Other.StepIndex && WaypointRef == Other.WaypointRef && bWander == Other.bWander
 		&& bArrivedInCrowd == Other.bArrivedInCrowd && Destination.Equals(Other.Destination, 1.f)
-		&& DecisionSeed == Other.DecisionSeed && bHasSeed == Other.bHasSeed;
+		&& DecisionSeed == Other.DecisionSeed && bHasSeed == Other.bHasSeed && bLastWalkFailed == Other.bLastWalkFailed;
 }
 
 void FReplayAgentState::Serialize(FArchive& Ar, FReplayAgentState& State, int32 FileVersion) {
-	uint8 Flags = (State.bWander ? Wander : 0) | (State.bArrivedInCrowd ? ArrivedInCrowd : 0) | (State.bHasSeed ? HasSeed : 0);
+	uint8 Flags = (State.bWander ? Wander : 0) | (State.bArrivedInCrowd ? ArrivedInCrowd : 0) | (State.bHasSeed ? HasSeed : 0)
+		| (State.bLastWalkFailed ? LastWalkFailed : 0);
 	Ar << State.Time << State.StepIndex << State.WaypointRef << State.Destination << Flags;
 	if (FileVersion >= SeedsVersion) {
 		Ar << State.DecisionSeed;
@@ -54,6 +62,7 @@ void FReplayAgentState::Serialize(FArchive& Ar, FReplayAgentState& State, int32 
 	State.bWander = (Flags & Wander) != 0;
 	State.bArrivedInCrowd = (Flags & ArrivedInCrowd) != 0;
 	State.bHasSeed = FileVersion >= SeedsVersion && (Flags & HasSeed) != 0;
+	State.bLastWalkFailed = FileVersion >= LaneZonesVersion && (Flags & LastWalkFailed) != 0;
 }
 
 void FReplaySpawnerTimer::Serialize(FArchive& Ar, FReplaySpawnerTimer& Timer, int32 FileVersion) {
@@ -363,7 +372,7 @@ void FReplayAgentTrack::SerializeFields(FArchive& Ar) {
 	});
 	ReplayArchive::SerializeArray(Ar, Agents, AgentBytes, [FileVersion](FArchive& InAr, FReplayAgent& Agent) {
 		InAr << Agent.FirstSample << Agent.SpawnerRef << Agent.ConfigRef << Agent.ProfileRef << Agent.StepListRef;
-		SerializePersonality(InAr, Agent.Personality);
+		SerializePersonality(InAr, Agent.Personality, FileVersion);
 		ReplayArchive::SerializeArray(InAr, Agent.Poses, PoseBytes);
 		ReplayArchive::SerializeArray(InAr, Agent.States, StateBytes, [FileVersion](FArchive& StateAr, FReplayAgentState& State) {
 			FReplayAgentState::Serialize(StateAr, State, FileVersion);

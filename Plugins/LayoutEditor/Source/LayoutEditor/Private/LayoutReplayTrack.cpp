@@ -21,9 +21,9 @@ namespace LayoutReplay {
 	constexpr int64 EventBytes = sizeof(double) + sizeof(int32) + 1;
 	constexpr int64 GateCountBytes = sizeof(double) + 2 * sizeof(int32);
 
-	void SerializeObject(FArchive& Ar, FLayoutReplayObject& Object) {
+	void SerializeObject(FArchive& Ar, FLayoutReplayObject& Object, int32 FileVersion) {
 		Ar << Object.TypeName << Object.LevelActorName;
-		Object.State.Serialize(Ar);
+		Object.State.Serialize(Ar, FileVersion);
 	}
 }
 
@@ -388,7 +388,7 @@ void FLayoutReplayTrack::TrimBefore(double Time) {
 }
 
 void FLayoutReplayTrack::SerializeData(FArchive& Ar) {
-	ReplayArchive::SerializeVersion(Ar, Version);
+	const int32 FileVersion = ReplayArchive::SerializeVersion(Ar, Version);
 	Ar << NextId;
 
 	// The snapshot as an array of (id, object)
@@ -396,9 +396,9 @@ void FLayoutReplayTrack::SerializeData(FArchive& Ar) {
 	if (Ar.IsSaving()) {
 		SnapshotPairs = Snapshot.Array();
 	}
-	ReplayArchive::SerializeArray(Ar, SnapshotPairs, LayoutReplay::ObjectBytes, [](FArchive& InAr, TPair<int32, FLayoutReplayObject>& Pair) {
+	ReplayArchive::SerializeArray(Ar, SnapshotPairs, LayoutReplay::ObjectBytes, [FileVersion](FArchive& InAr, TPair<int32, FLayoutReplayObject>& Pair) {
 		InAr << Pair.Key;
-		LayoutReplay::SerializeObject(InAr, Pair.Value);
+		LayoutReplay::SerializeObject(InAr, Pair.Value, FileVersion);
 	});
 	if (Ar.IsLoading()) {
 		Snapshot.Reset();
@@ -407,14 +407,14 @@ void FLayoutReplayTrack::SerializeData(FArchive& Ar) {
 		}
 	}
 
-	ReplayArchive::SerializeArray(Ar, Events, LayoutReplay::EventBytes, [](FArchive& InAr, FLayoutReplayEvent& Event) {
+	ReplayArchive::SerializeArray(Ar, Events, LayoutReplay::EventBytes, [FileVersion](FArchive& InAr, FLayoutReplayEvent& Event) {
 		bool bHasObject = Event.Object.IsSet();
 		InAr << Event.Time << Event.Id << bHasObject;
 		if (bHasObject) {
 			if (InAr.IsLoading()) {
 				Event.Object.Emplace();
 			}
-			LayoutReplay::SerializeObject(InAr, Event.Object.GetValue());
+			LayoutReplay::SerializeObject(InAr, Event.Object.GetValue(), FileVersion);
 		} else if (InAr.IsLoading()) {
 			Event.Object.Reset();
 		}

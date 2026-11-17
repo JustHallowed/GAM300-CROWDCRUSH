@@ -177,13 +177,9 @@ public:
 	/** True if objects of this type are blocks made from a mesh (not an actor class), so they can be given a size. */
 	bool IsMeshType(int32 TypeIndex) const;
 
-	/** True if objects of this type are queue waypoints (AQueueWaypoint) that agents line up at. */
-	bool IsQueueType(int32 TypeIndex) const;
-
 	/** The Waypoint and Spawner types (Add End Point / Add Start Point), or INDEX_NONE. */
 	int32 GetWaypointType() const { return WaypointTypeIndex; }
 	int32 GetSpawnerType() const { return SpawnerTypeIndex; }
-	int32 GetQueueType() const { return QueueTypeIndex; }
 
 	/** The Wall type (what generated floorplan walls are placed as), or INDEX_NONE. */
 	int32 GetWallType() const { return WallTypeIndex; }
@@ -260,7 +256,6 @@ private:
 	int32 WaypointTypeIndex = INDEX_NONE;
 	int32 GateTypeIndex = INDEX_NONE;
 	int32 SpawnerTypeIndex = INDEX_NONE;
-	int32 QueueTypeIndex = INDEX_NONE;
 
 	/** Set in OnWorldBeginPlay: from then on, levels that stream in are added (see HandleLevelAdded). */
 	bool bAddStreamedLevels = false;

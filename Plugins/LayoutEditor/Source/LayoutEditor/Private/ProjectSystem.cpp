@@ -6,6 +6,8 @@
 #include "Kismet/GameplayStatics.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "StationBrowserSubsystem.h"
 #include "TimerManager.h"
@@ -254,7 +256,20 @@ bool UProjectSystem::RevertToTeamLayout(FString& OutMessage) {
 }
 
 void UProjectSystem::HandleMapLoaded(UWorld* World) {
-	if (!World || World->GetGameInstance() != GetGameInstance() || !HasOpenProject()) return;
+	if (!World || World->GetGameInstance() != GetGameInstance()) return;
+
+	// -OpenStation=<name> on the command line: that station opens once the first level (the menu) has loaded, without the
+	// menu (profiling and other unattended runs)
+	FString StationFromCommandLine;
+	if (!bCommandLineStationOpened && FParse::Value(FCommandLine::Get(), TEXT("-OpenStation="), StationFromCommandLine)) {
+		bCommandLineStationOpened = true;
+		FString Error;
+		if (!OpenStation(StationFromCommandLine, Error)) {
+			UE_LOG(LogProjectSystem, Error, TEXT("-OpenStation=%s: %s"), *StationFromCommandLine, *Error);
+		}
+		return;
+	}
+	if (!HasOpenProject()) return;
 
 	// Only in the project's own level (in PIE the package name has a UEDPIE_ prefix)
 	if (UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) != CurrentProject.MapPath) return;

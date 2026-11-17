@@ -18,6 +18,11 @@ struct FPersonalityRollInstanceData {
 	float ChanceAtZero{ 0.f };
 	UPROPERTY(EditAnywhere, Category = Parameter, meta = (ClampMin = "0", ClampMax = "1"))
 	float ChanceAtOne{ 0.5f};
+
+	// Never passes while the agent is trying to get somewhere after a failed walk (FCrowdAgentFragment::bLastWalkFailed):
+	// for stops on the way such as Linger and Wander (Wander has no stuck check: a jammed agent that wandered stayed stuck)
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	bool bNotAfterFailedWalk{ true };
 };
 
 USTRUCT(meta = (DisplayName = "Personality Roll"))
@@ -29,6 +34,10 @@ struct CROWDSIM_API FPersonalityRollCondition: public FMassStateTreeConditionBas
 	virtual bool Link(FStateTreeLinker& Linker) override;
 	virtual bool TestCondition(FStateTreeExecutionContext& Context) const override;
 	virtual void GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const override;
+
+	// Whether the roll passes for this agent, Roll a random number in [0, 1): with a chance by its trait, never after a
+	// failed walk if bNotAfterFailedWalk
+	static bool Passes(const FCrowdAgentFragment& Crowd, const FPersonalityRollInstanceData& Data, float Roll);
 
 	TStateTreeExternalDataHandle<FCrowdAgentFragment> CrowdHandle;
 };

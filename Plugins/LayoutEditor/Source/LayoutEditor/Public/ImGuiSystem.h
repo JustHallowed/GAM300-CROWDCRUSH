@@ -10,9 +10,10 @@
 
 class ABaseWaypoint;
 class ASpawnerWaypoint;
-class AQueueWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
+class ACrowdEscalator;
+class ACrowdLaneZone;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
 class UCrowdSimulationSubsystem;
@@ -244,18 +245,21 @@ private:
 
 	/**
 	 * Finds what is under the mouse cursor. Falls back to the ground plane (Z = 0) if nothing is hit.
-	 * bIgnoreGates looks through throughput gates, so objects placed behind one land on the floor instead of on the gate.
+	 * bIgnoreOverlays looks through throughput gates and lane zones (clickable while editing), so objects placed behind or in
+	 * one land on the floor instead of on it. Otherwise a click in a lane zone picks an object standing inside it over the zone.
 	 */
-	bool TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool bIgnoreGates = false) const;
+	bool TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool bIgnoreOverlays = false) const;
 
 	/** Count, flow rate, size and direction of the selected throughput gate, in the Place / Edit panel. */
 	void DrawSelectedGateSettings(AThroughputTrigger& Gate);
 
+	/** Flow (two-way, one-way, alternating), belt speed and direction of the selected lane zone, in the Place / Edit panel. */
+	void DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone);
+	// An escalator's own settings (which way it runs), above its lane zone settings
+	void DrawSelectedEscalatorSettings(ACrowdEscalator& Escalator);
+
 	/** Batch size, spawn delay and the list of steps its agents go through, for the selected spawner in the Place / Edit panel. */
 	void DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner);
-
-	/** Spacing and let-through time of the selected queue waypoint, in the Place / Edit panel. */
-	void DrawSelectedQueueSettings(AQueueWaypoint& Queue);
 
 	/** "Sets" box of the selected point (waypoint or spawner): the sets it's in, comma-separated, which SET steps pick a random member of.
 	 *  With several points selected it shows and edits the sets they all share, keeping each one's other sets. */

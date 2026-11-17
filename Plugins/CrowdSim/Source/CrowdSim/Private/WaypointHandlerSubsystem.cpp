@@ -12,6 +12,7 @@
 
 #include "MassEntitySubsystem.h"
 #include "MassStateTreeTypes.h"
+#include "MassSubsystemBase.h"
 #include "MassSignalSubsystem.h"
 #include "NavigationSystem.h"
 
@@ -22,6 +23,9 @@ namespace WaypointHandler {
 
 void UWaypointHandlerSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
 	Super::Initialize(Collection);
+	// Mass processors and StateTree tasks that declare it as a dependency (FWalkToDestinationTask::GetDependencies) need
+	// its type registered with Mass, or ST_Crowd fails to set up. Game thread only (the default traits)
+	UE::Mass::Subsystems::RegisterSubsystemType(Collection, GetClass(), UE::Mass::FSubsystemTypeTraits::Make<UWaypointHandlerSubsystem>());
 	UE_LOG(LogCore, Display, TEXT("Waypoint Handler Initialized"))
 }
 
@@ -124,17 +128,6 @@ FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypo
 
 FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypoint, const FRandomStream& random) const {
 	const FVector location{ waypoint.GetRandomDespawnLocation(random) };
-	const UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) };
-
-	FNavLocation onNavmesh;
-	if (navSys && navSys->ProjectPointToNavigation(location, onNavmesh, WaypointHandler::WalkDestinationExtent)) {
-		return onNavmesh.Location;
-	}
-	return location;
-}
-
-FVector UWaypointHandlerSubsystem::GetQueueDestination(AQueueWaypoint& waypoint, FMassEntityHandle agent) {
-	const FVector location{ waypoint.GetQueueLocation(agent)};
 	const UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) };
 
 	FNavLocation onNavmesh;

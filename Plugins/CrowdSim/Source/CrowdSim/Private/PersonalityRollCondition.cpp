@@ -8,14 +8,16 @@ bool FPersonalityRollCondition::Link(FStateTreeLinker& Linker) {
 }
 
 bool FPersonalityRollCondition::TestCondition(FStateTreeExecutionContext& Context) const {
-	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
-	const FInstanceDataType& Data{ Context.GetInstanceData(*this) };
-
-	const float Chance{ FMath::Lerp(Data.ChanceAtZero, Data.ChanceAtOne, Crowd.Personality.Get(Data.Trait)) };
-
 	// FRand (0..1), not Rand (an integer up to RAND_MAX), which made the roll pass only when it returned 0.
 	// From the agent's own stream, so a replay's Run from Here rolls the same again (FCrowdAgentFragment::Random)
-	return Crowd.Random.FRand() < Chance;
+	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	return Passes(Crowd, Context.GetInstanceData(*this), Crowd.Random.FRand());
+}
+
+bool FPersonalityRollCondition::Passes(const FCrowdAgentFragment& Crowd, const FPersonalityRollInstanceData& Data, float Roll) {
+	// Trying to get somewhere after a failed walk (a jam, a gantry closed to it): no stopping on the way (bNotAfterFailedWalk)
+	if (Data.bNotAfterFailedWalk && Crowd.bLastWalkFailed) return false;
+	return Roll < FMath::Lerp(Data.ChanceAtZero, Data.ChanceAtOne, Crowd.Personality.Get(Data.Trait));
 }
 
 void FPersonalityRollCondition::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const {

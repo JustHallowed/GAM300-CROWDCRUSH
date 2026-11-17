@@ -190,7 +190,7 @@ Agents of the old `ACrowdSpawner` (`Prototype1`) aren't recorded: they have no s
 layouts. Format (little-endian `FArchive`):
 - header: magic `CCRP`, file version (1), compressed flag, uncompressed size;
 - payload (zlib when `bCompressFiles`): recording version, level package name, start and end time, the agent track
-  (its own version first: 2 since random seeds were added, and version 1 still loads), then each track as `name + byte block` (its own version first; a track this build doesn't
+  (its own version first: 2 since random seeds were added, 3 since the personality's Defiance and the agent's `bLastWalkFailed` (lane zones) were added; versions 1 and 2 still load), then each track as `name + byte block` (its own version first; a track this build doesn't
   have is skipped).
 
 Every version is checked: a file with a newer one is refused. Steps are stored by path with the mode by name
@@ -304,6 +304,6 @@ Needs replay work, or it's lost on resume:
   - fill it in `SampleAgents` and apply it in `RestoreAtHead`;
   - list the field as Recorded in `CrowdCrush.Replay.Contracts.AgentFieldsKnown`.
 - **A new layout setting**: add it to `FLayoutObjectState` (undo and copy need it anyway) and to
-  `FLayoutObjectState::Serialize`, then bump `FLayoutReplayTrack::Version`.
+  `FLayoutObjectState::Serialize`, then bump `FLayoutReplayTrack::Version` (2: lane zones' settings, read only from version 2 files).
 - **A new part of the world** (e.g. trains): implement `IReplayTrack` in the plugin that can see it and register it
   with `UCrowdReplaySubsystem::RegisterTrack` at BeginPlay. Give it a unique `GetTrackName`.
