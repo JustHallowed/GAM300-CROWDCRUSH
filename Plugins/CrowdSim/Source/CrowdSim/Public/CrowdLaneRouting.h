@@ -103,9 +103,13 @@ namespace CrowdLaneRouting {
 
 	// The way the lane nearest Point goes there (3D, unit: up or down an escalator), how much nearer (cm) that lane is than
 	// the nearest lane going the other way (a two-way zone; infinite if none does: near 0, Point is at the line between the
-	// two ways), and that lane's width (cm). False if the storage has no lane
+	// two ways), and that lane's width (cm) and index. False if the storage has no lane
 	CROWDSIM_API bool NearestLaneDirection(const FZoneGraphStorage& Storage, const FVector& Point, FVector& OutDirection, double* OutMargin = nullptr,
-		double* OutLaneWidth = nullptr);
+		double* OutLaneWidth = nullptr, int32* OutLaneIndex = nullptr);
+
+	// Which lanes are for standing on a belt (escalator etiquette): the left half (rounded up) of the lanes going each way
+	// along CentreLine, left of the way they go
+	CROWDSIM_API TArray<bool> StandingLanes(const FZoneGraphStorage& Storage, TConstArrayView<FVector> CentreLine);
 
 	// The way one lane goes at the point of it nearest Point (3D, unit). False if there's no such lane
 	CROWDSIM_API bool LaneDirectionAt(const FZoneGraphStorage& Storage, int32 LaneIndex, const FVector& Point, FVector& OutDirection);

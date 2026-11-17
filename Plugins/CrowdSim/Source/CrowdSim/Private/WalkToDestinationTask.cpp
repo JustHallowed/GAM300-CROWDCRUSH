@@ -69,8 +69,10 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 	FMassMoveTargetFragment& MoveTarget{ Context.GetExternalData(MoveTargetHandle) };
 	const float Speed{ GetWalkSpeed(Context) };
 
-	// How it goes through lane zones, from its personality (Defiance: whether it goes against a zone's flow)
-	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, UCrowdLaneSettings::Get().Flow) };
+	// How it goes through lane zones, from its personality (Defiance: whether it goes against a zone's flow; Pace and
+	// Patience: whether it walks on belts or stands)
+	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, UCrowdLaneSettings::Get().Flow,
+		UCrowdLaneSettings::Get().Belts) };
 	const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
 
 	return UBaseControllerProcessor::RequestPath(*World, *NavSys,
@@ -124,8 +126,10 @@ EStateTreeRunStatus FWalkToDestinationTask::ArriveInCrowd(FStateTreeExecutionCon
 }
 
 float FWalkToDestinationTask::GetWalkSpeed(FStateTreeExecutionContext& Context) const {
-	const float Desired{ Context.GetExternalData(MoveTargetHandle).DesiredSpeed.Get() };
-	return Desired > 0.f ? Desired : Context.GetExternalData(MovementParamsHandle).DefaultDesiredSpeed;
+	// Its own speed, not its move target's: that is 0 while it stands on a belt, and a queue's step-up speed after Queue At
+	// Gate, and RequestPath sets the path's speed from this
+	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
+	return Context.GetExternalData(CrowdHandle).Personality.GetWalkSpeed(Movement.DefaultDesiredSpeed, Movement.MaxSpeed);
 }
 
 EStateTreeRunStatus FWalkToDestinationTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {

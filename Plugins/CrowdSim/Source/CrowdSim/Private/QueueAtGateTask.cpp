@@ -63,8 +63,8 @@ float FQueueAtGateTask::SpeedTo(const FCrowdGateTuning& Tuning, float Pace, floa
 }
 
 float FQueueAtGateTask::GetWalkSpeed(FStateTreeExecutionContext& Context) const {
-	const float Own{ Context.GetExternalData(CrowdHandle).Personality.WalkSpeed };
-	return Own > 0.f ? Own : Context.GetExternalData(MovementParamsHandle).DefaultDesiredSpeed;
+	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
+	return Context.GetExternalData(CrowdHandle).Personality.GetWalkSpeed(Movement.DefaultDesiredSpeed, Movement.MaxSpeed);
 }
 
 void FQueueAtGateTask::WakeIn(FStateTreeExecutionContext& Context, float Seconds) const {

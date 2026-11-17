@@ -213,25 +213,28 @@ namespace CrowdLaneRouting {
 	}
 
 	bool NearestLaneDirection(const FZoneGraphStorage& Storage, const FVector& Point, FVector& OutDirection, double* OutMargin,
-		double* OutLaneWidth) {
-		// Each lane's distance, way at Point (lane points run the way the lane goes) and width
+		double* OutLaneWidth, int32* OutLaneIndex) {
+		// Each lane's distance, way at Point (lane points run the way the lane goes), width and index
 		struct FNearLane {
 			double Distance{};
 			FVector Direction{ FVector::ZeroVector };
 			double Width{};
+			int32 Index{};
 		};
 		TArray<FNearLane, TInlineAllocator<8>> Lanes;
-		for (const FZoneLaneData& Lane : Storage.Lanes) {
+		for (int32 LaneIndex{}; LaneIndex < Storage.Lanes.Num(); ++LaneIndex) {
+			const FZoneLaneData& Lane{ Storage.Lanes[LaneIndex] };
 			if (Lane.GetNumPoints() < 2) continue;
 			const TConstArrayView<FVector> Points{ MakeArrayView(Storage.LanePoints.GetData() + Lane.PointsBegin, Lane.GetNumPoints()) };
 			const FLinePoint OnLane{ NearestOnLine(Points, Point) };
-			Lanes.Add({ FMath::Sqrt(OnLane.DistanceSquared), (Points[OnLane.Segment + 1] - Points[OnLane.Segment]).GetSafeNormal(), double(Lane.Width) });
+			Lanes.Add({ FMath::Sqrt(OnLane.DistanceSquared), (Points[OnLane.Segment + 1] - Points[OnLane.Segment]).GetSafeNormal(), double(Lane.Width), LaneIndex });
 		}
 		if (Lanes.IsEmpty()) return false;
 		const FNearLane* Nearest{ &Lanes[0] };
 		for (const FNearLane& Lane : Lanes) if (Lane.Distance < Nearest->Distance) Nearest = &Lane;
 		OutDirection = Nearest->Direction;
 		if (OutLaneWidth) *OutLaneWidth = Nearest->Width;
+		if (OutLaneIndex) *OutLaneIndex = Nearest->Index;
 		if (OutMargin) {
 			*OutMargin = TNumericLimits<double>::Max();
 			for (const FNearLane& Lane : Lanes) {
@@ -239,6 +242,39 @@ namespace CrowdLaneRouting {
 			}
 		}
 		return true;
+	}
+
+	TArray<bool> StandingLanes(const FZoneGraphStorage& Storage, TConstArrayView<FVector> CentreLine) {
+		TArray<bool> Standing;
+		Standing.Init(false, Storage.Lanes.Num());
+		if (CentreLine.Num() < 2) return Standing;
+		const FVector LineWay{ (CentreLine.Last() - CentreLine[0]).GetSafeNormal2D() };
+		// Each lane's way along the line, and how far left of its own way it lies from the line (at its middle)
+		struct FSide {
+			int32 Index{};
+			int32 Way{};
+			double Left{};
+		};
+		TArray<FSide, TInlineAllocator<8>> Sides;
+		for (int32 LaneIndex{}; LaneIndex < Storage.Lanes.Num(); ++LaneIndex) {
+			const FZoneLaneData& Lane{ Storage.Lanes[LaneIndex] };
+			if (Lane.GetNumPoints() < 2) continue;
+			const FVector First{ Storage.LanePoints[Lane.PointsBegin] };
+			const FVector Last{ Storage.LanePoints[Lane.PointsEnd - 1] };
+			const FVector Way{ (Last - First).GetSafeNormal2D() };
+			const FVector Middle{ (First + Last) * 0.5 };
+			const FVector Offset{ (Middle - NearestOnLine(CentreLine, Middle).Location) * FVector(1., 1., 0.) };
+			// Left of the way it goes (Y is right of X)
+			const FVector LeftOfWay{ Way.Y, -Way.X, 0. };
+			Sides.Add({ LaneIndex, FVector::DotProduct(Way, LineWay) >= 0. ? 1 : -1, FVector::DotProduct(Offset, LeftOfWay) });
+		}
+		for (const int32 Way : { 1, -1 }) {
+			TArray<FSide, TInlineAllocator<8>> OneWay;
+			for (const FSide& Side : Sides) if (Side.Way == Way) OneWay.Add(Side);
+			OneWay.Sort([](const FSide& A, const FSide& B) { return A.Left > B.Left; });
+			for (int32 i{}; i < (OneWay.Num() + 1) / 2; ++i) Standing[OneWay[i].Index] = true;
+		}
+		return Standing;
 	}
 
 	bool LaneDirectionAt(const FZoneGraphStorage& Storage, int32 LaneIndex, const FVector& Point, FVector& OutDirection) {

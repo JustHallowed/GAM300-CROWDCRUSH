@@ -47,6 +47,10 @@ struct FCrowdZone {
 	// Who's in it and who waits at its mouth, with a Max inside (BuiltSettings.MaxAgentsInside). Under FlowLock
 	FCrowdZoneGate Gate;
 
+	// With a belt: which of its built lanes are for standing (CrowdLaneRouting::StandingLanes); empty without one
+	TArray<bool> StandingLanes;
+	bool IsStandingLane(int32 LaneIndex) const { return StandingLanes.IsValidIndex(LaneIndex) && StandingLanes[LaneIndex]; }
+
 	// Its built centre line's box, grown by half its width across (not in height; BoundsOf): the per-agent, per-frame lookups
 	// (CountAgents, FindGateAhead, GetBeltVelocity) skip a zone an agent is nowhere near on it before measuring along its line
 	FBox BuiltBounds{ ForceInit };
@@ -293,7 +297,15 @@ public:
 	// crowd, isn't carried back out by the other way's lanes (faster than it walks, it would never get on). Any other agent
 	// (none given, no route through it) the way the lane it's nearest goes (in a two-way zone, the side it's on), whichever way
 	// it walks, so one walking against it is slowed. False if it's on no belt
-	bool GetBeltVelocity(const FVector& Location, FVector& OutVelocity, FMassEntityHandle Agent = FMassEntityHandle()) const;
+	// OutLane, if given: whether it's carried along its route's lane (bRouteLane), whether that lane, or the nearest, is
+	// for standing (escalator etiquette, FCrowdZone::StandingLanes), and on its route's lane, how far (cm, across the
+	// ground) it is from the end of the zone that lane leaves by
+	struct FBeltLane {
+		bool bRouteLane{ false };
+		bool bStanding{ false };
+		double ToEnd{ TNumericLimits<double>::Max() };
+	};
+	bool GetBeltVelocity(const FVector& Location, FVector& OutVelocity, FMassEntityHandle Agent = FMassEntityHandle(), FBeltLane* OutLane = nullptr) const;
 
 	// How many agents other than Except are heading into or along a lane (planning load: their routes claimed it)
 	int32 GetLaneLoad(int32 ZoneId, int32 LaneIndex, FMassEntityHandle Except = FMassEntityHandle()) const;

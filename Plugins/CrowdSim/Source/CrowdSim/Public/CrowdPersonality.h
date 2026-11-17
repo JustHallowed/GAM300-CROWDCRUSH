@@ -41,6 +41,10 @@ struct CROWDSIM_API FCrowdPersonality {
 	// The body radius this agent keeps clear, cm: its own, or DefaultCm (the Crowd & Ambient Settings personal space) without one
 	float GetPersonalSpace(float DefaultCm) const { return PersonalSpace > 0.f ? PersonalSpace : DefaultCm; }
 
+	// Its own walking speed (cm/s): its profile's, or DefaultSpeed (the agent config's) without one, never above MaxSpeed.
+	// Set Walk Speed, Walk To Destination, Queue At Gate and the belts all walk it at this
+	float GetWalkSpeed(float DefaultSpeed, float MaxSpeed) const { return FMath::Min(WalkSpeed > 0.f ? WalkSpeed : DefaultSpeed, MaxSpeed); }
+
 	float Get(ECrowdTrait Trait) const {
 		switch (Trait) {
 			case ECrowdTrait::PACE: return Pace;

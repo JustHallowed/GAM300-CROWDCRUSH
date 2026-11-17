@@ -43,6 +43,28 @@ struct CROWDSIM_API FCrowdLaneLayoutTuning {
 	// A point further above or below a zone's line than this is on another floor (not in the zone)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "10", Units = "Centimeters"))
 	float FloorTolerance{ 100.f };
+
+	// How far out from the walkway of an object with walls (an escalator's sides, a gantry's cabinets: their inner faces)
+	// the hidden nav edges stand that keep agents off them (the walls themselves are left out of the navmesh). The navmesh
+	// ends the agent radius, rounded up to its cells, short of an edge (40 cm in 19 cm cells: 57 cm; Project Settings ->
+	// Navigation Mesh, and the runtime navmesh's 40 cm): 35 cm out, it ends 22 cm inside the walls, and Recast's cells take
+	// up to 19 cm more (measured on a 2 m escalator: 22 to 41 cm in, depending on how it lines up), so two agents fit side by
+	// side on a 2 m walkway (17 cm, an agent radius in, left a strip as narrow as 92 cm there: agents jammed at the foot) and
+	// a body (its personal space, 25-28 cm) at most brushes a wall. A narrow walkway's edges stand further out
+	// (MinNavPassage). Applies to objects placed or moved after a change
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float NavEdgeGap{ 35.f };
+
+	// The narrowest an object's two nav edges (inner faces) may be apart: further out than NavEdgeGap if its walkway is
+	// narrow. Recast blocks every cell an edge touches (up to a cell, 19 cm, nearer) and then erodes the agent radius (3
+	// cells): 171 cm leaves at least two walkable cells between them however the object lines up with the navmesh's cells
+	// (any less, a 1 m gantry's passage could have no navmesh at all). To change with the navmesh's radius and cell size
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float MinNavPassage{ 171.f };
+
+	// How far out from a walkway Width (cm) wide its nav edges stand: NavEdgeGap, or further if the walkway is narrower
+	// than MinNavPassage allows
+	double NavEdgeGapFor(double Width) const { return FMath::Max(double(NavEdgeGap), 0.5 * (double(MinNavPassage) - Width)); }
 };
 
 // How agents' routes use lanes
@@ -276,13 +298,33 @@ struct CROWDSIM_API FCrowdBeltTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "2"))
 	float BeltDeadBandShare{ 0.5f };
 
-	// How far out from an escalator's walkway (its walls' inner faces) the hidden nav edges that keep agents off its sides
-	// stand, on its deck (less with another escalator alongside: halfway to it). The navmesh ends about the agent radius,
-	// rounded up to its cells (Project Settings -> Navigation Mesh, and the runtime navmesh's 40 cm), short of anything that
-	// blocks it: 40 cm in 19 cm cells is 57 cm, so at this the navmesh reaches the walkway's edges. Applies to escalators
-	// placed or moved after a change
+	// Escalator etiquette (as in Singapore): on a belt, the left half of the lanes going each way is for standing (the belt
+	// alone carries them), the rest for walking up or down it. An agent walks on belts if its Pace × (1 − Patience) is at
+	// least this (the brisk and impatient, in a hurry); the others stand. At 0.77, about 3 in 10 of PP_Commuter's agents walk
+	// (Pace 0.9–1, Patience 0.1–0.33), none of the default (0.5, 0.5)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float WalkerThreshold{ 0.77f };
+
+	// How many more agents heading into its own side (standing or walking) it takes before an agent uses the other side's
+	// lane instead: a long line on the left still doesn't send people to the right, only a very long one (rush hour, those
+	// then stand on the right too). Lane claims last as long as walking the lane takes, so a stander's (carried at the belt's
+	// speed alone) ends before it's off: the standing side counts fewer than stand on it, and the line that sends people
+	// across is longer than this. Standers move only with the belt: a belt under 0.3 m/s (Walk To Destination's
+	// progress check, 30 cm per second) takes them for stuck
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	int32 EtiquetteLoad{ 60 };
+
+	// How far (cm, across the ground) before a belt's end a stander starts walking off, still carried: the belt's movement
+	// isn't in its velocity, so one that stood to the end would stop dead there and start from nothing, and the next one,
+	// delivered at the belt's speed, would run into it (agents jammed at escalators' ends, 2026-11-17). About a second of
+	// a 1 m/s belt: up to speed as it leaves
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
-	float EscalatorNavEdgeGap{ 60.f };
+	float StepOffDistance{ 100.f };
+
+	// Whether an agent with this Pace and Patience (0..1) walks on belts (WalkerThreshold)
+	bool WalksOnBelts(float Pace, float Patience) const {
+		return FMath::Clamp(Pace, 0.f, 1.f) * (1.f - FMath::Clamp(Patience, 0.f, 1.f)) >= WalkerThreshold;
+	}
 };
 
 // Agents a closed zone refuses: where they wait, and for how long they count as waiting

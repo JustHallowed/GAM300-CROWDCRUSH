@@ -20,8 +20,11 @@
 #include "CrowdGroundProcessor.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdEscalator.h"
+#include "CrowdGantry.h"
+#include "NavigationSystem.h"
 #include "QueueAtGateTask.h"
 #include "Algo/AllOf.h"
+#include "Algo/Count.h"
 #include "CrowdLaneZone.h"
 #include "PersonalityRollCondition.h"
 #include "CrowdPersonalityProfile.h"
@@ -543,13 +546,13 @@ bool FCrowdCrushLayoutEscalator::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Bottom landing level with its foot, behind it"), RampHeightAt(450.), 0., 2.);
 	TestEqual(TEXT("Top landing level with its top, beyond it"), RampHeightAt(1400.), 450., 2.);
 	// Its side walls stand just outside its walkway, left out of the navmesh (which ends the agent radius short of what's in
-	// it: walls in it narrowed the walkway's navmesh below its lanes); a hidden edge out on the deck beyond each wall is in
-	// it, so it can't be stepped onto from the side, and the navmesh reaches the walls
+	// it: walls in it narrowed the walkway's navmesh below its lanes); a hidden edge NavEdgeGap out, on a hidden deck, is in
+	// it, so it can't be stepped onto from the side, and the navmesh ends an agent radius inside the walls
 	const auto HitAcross = [&](double Y, FHitResult& Hit) {
 		return TestWorld.World->LineTraceSingleByChannel(Hit, FVector(925, Y, 2000), FVector(925, Y, -100), ECC_WorldStatic);
 	};
 	const double Thickness{ Escalator->SideThickness };
-	const double EdgeGap{ UCrowdLaneSettings::Get().Belts.EscalatorNavEdgeGap };
+	const double EdgeGap{ UCrowdLaneSettings::Get().Layout.NavEdgeGap };
 	FHitResult Hit;
 	TestTrue(TEXT("The walkway's edge is ramp"), HitAcross(99., Hit) && FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 225., 2.));
 	TestTrue(TEXT("A side wall just outside it, not in the navmesh"), HitAcross(100. + Thickness * 0.5, Hit)
@@ -560,15 +563,19 @@ bool FCrowdCrushLayoutEscalator::RunTest(const FString& Parameters) {
 		return HitAcross(Y, EdgeHit) && EdgeHit.ImpactPoint.Z > 225. + Escalator->SideHeight * 0.5 && EdgeHit.GetComponent()
 			&& EdgeHit.GetComponent()->CanEverAffectNavigation() && !EdgeHit.GetComponent()->IsVisible();
 	};
-	TestTrue(TEXT("Deck beyond the wall, walkable"), HitAcross(100. + (Thickness + EdgeGap) * 0.5, Hit) && FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 225., 2.));
+	// Seen, the slab is only as wide as walkway and walls; the deck beyond, out to the edge, is the navmesh's only
+	const double DeckY{ 100. + Thickness + 0.5 * (EdgeGap - Thickness) };
+	TestFalse(TEXT("No slab beyond the walls"), HitAcross(DeckY, Hit));
+	TestTrue(TEXT("... a deck there for the navmesh, hidden"), TestWorld.World->LineTraceSingleByChannel(Hit, FVector(925, DeckY, 2000), FVector(925, DeckY, -100), ECC_Pawn)
+		&& FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 225., 2.) && Hit.GetComponent() && !Hit.GetComponent()->IsVisible() && Hit.GetComponent()->CanEverAffectNavigation());
 	TestTrue(TEXT("A hidden edge beyond, in the navmesh"), IsNavEdgeAt(100. + EdgeGap + Thickness * 0.5));
-	TestTrue(TEXT("... clicks go through it to the deck"), TestWorld.World->LineTraceSingleByChannel(Hit, FVector(925, 100. + EdgeGap + Thickness * 0.5, 2000),
-		FVector(925, 100. + EdgeGap + Thickness * 0.5, -100), ECC_Visibility) && Hit.GetComponent() && Hit.GetComponent()->IsVisible());
+	TestFalse(TEXT("... clicks go through it"), TestWorld.World->LineTraceSingleByChannel(Hit, FVector(925, 100. + EdgeGap + Thickness * 0.5, 2000),
+		FVector(925, 100. + EdgeGap + Thickness * 0.5, -100), ECC_Visibility));
 	// Another escalator alongside, nearer than two edge gaps: the edge between them halfway, shared (each one's in the other's
 	// reach would narrow its navmesh); back out once it's gone
-	AActor* Neighbour = Layout->SpawnObject(Layout->FindObjectType(TEXT("Escalator (2 lanes)")), FVector(500, 275, 0), 0.f);
+	AActor* Neighbour = Layout->SpawnObject(Layout->FindObjectType(TEXT("Escalator (2 lanes)")), FVector(500, 232, 0), 0.f);
 	if (TestNotNull(TEXT("Neighbour placed"), Neighbour)) {
-		const double Halfway{ 100. + (275. - 200.) * 0.5 };
+		const double Halfway{ 100. + (232. - 200.) * 0.5 };
 		TestTrue(TEXT("Edge halfway between the walkways"), IsNavEdgeAt(Halfway));
 		TestFalse(TEXT("... none where it stood alone"), IsNavEdgeAt(100. + EdgeGap + Thickness * 0.5));
 		TestTrue(TEXT("Neighbour deleted"), Layout->DeleteObject(Neighbour));
@@ -634,6 +641,138 @@ bool FCrowdCrushLayoutEscalator::RunTest(const FString& Parameters) {
 	if (TestNotNull(TEXT("Escalator pasted"), Copy)) {
 		TestTrue(TEXT("Runs down, same size, two lanes"), Copy->bRunsDown && Copy->GetActorScale3D().Equals(Escalator->GetActorScale3D(), 1e-4)
 			&& Copy->LaneCount == 2);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutObjectNavmesh, "CrowdCrush.Layout.ObjectNavmesh", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutObjectNavmesh::RunTest(const FString& Parameters) {
+	// The real runtime navmesh (URuntimeNavigationSubsystem) round a gantry, one turned 45 degrees (another line-up with the
+	// navmesh's cells) and a one-lane escalator, their narrowest: each keeps a strip of navmesh down its middle (its walls
+	// and cabinets left out of the navmesh, its hidden nav edges at least MinNavPassage apart), none reaching its walls.
+	// A test world has no navigation system of its own: one as a game's
+	CrowdCrushTests::FTestWorld TestWorld([](UWorld& World) {
+		FNavigationSystem::AddNavigationSystemToWorld(World, FNavigationSystemRunMode::GameMode);
+	});
+	UWorld* World = TestWorld.World;
+	ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout editor"), Layout)) return false;
+	AActor* Floor = Layout->SpawnObject(Layout->FindObjectType(TEXT("Floor")), FVector(0, 0, 0), 0.f);
+	if (!TestNotNull(TEXT("Floor placed"), Floor)) return false;
+	FVector FloorOrigin, FloorExtent;
+	Floor->GetActorBounds(true, FloorOrigin, FloorExtent);
+	const double Top{ FloorOrigin.Z + FloorExtent.Z };
+	// Four 1 m gantries, each a little further across the navmesh's 19 cm cells (their cell boundaries are multiples of 19 cm
+	// from the world origin: -190 is one, the worst line-up, where edges only NavEdgeGap out left no navmesh), one turned 45
+	// degrees, and the one-lane escalator
+	TArray<ACrowdGantry*> Gantries;
+	for (int32 i{}; i < 4; ++i) {
+		Gantries.Add(Cast<ACrowdGantry>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Gantry")), FVector(-375. + 250. * i, -190. + 5. * i, Top), 0.f)));
+	}
+	Gantries.Add(Cast<ACrowdGantry>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Gantry")), FVector(-350, 40, Top), 45.f)));
+	ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Escalator (1 lane)")), FVector(-150, 250, Top), 0.f));
+	if (!TestFalse(TEXT("Gantries placed"), Gantries.Contains(nullptr)) || !TestNotNull(TEXT("Escalator placed"), Escalator)) return false;
+	// Narrowest: the 1 m gantry, the 1-lane escalator at its minimum width
+	Escalator->SetActorScale3D(FVector(8.5, Escalator->GetMinWidth() / 100., 4.5));
+	Escalator->Tick(0.f);
+
+	// Ticked until the navmesh has been made and built (it follows the layout every 0.5 s, on worker threads: at least 2 s of
+	// ticks, then until no build is in progress)
+	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	if (!TestNotNull(TEXT("Navigation system"), NavSys)) return false;
+	const ANavigationData* NavData = nullptr;
+	for (int32 Frame{}; Frame < 3000; ++Frame) {
+		World->Tick(LEVELTICK_All, 0.05f);
+		NavData = NavSys->GetDefaultNavDataInstance();
+		if (Frame > 40 && NavData && !NavSys->IsNavigationBuildInProgress()) break;
+		FPlatformProcess::Sleep(0.005f);
+	}
+	if (!TestTrue(TEXT("Navmesh built"), NavData && !NavSys->IsNavigationBuildInProgress())) return false;
+
+	const auto OnNavmesh = [&](const FVector& Point) {
+		FNavLocation Found;
+		return NavData->ProjectPoint(Point, Found, FVector(5., 5., 60.));
+	};
+	// Down each passage's middle, at its paddles and near its ends; not at the cabinets
+	for (const ACrowdGantry* Each : Gantries) {
+		const FVector Middle{ Each->GetActorLocation() };
+		const FVector Along{ Each->GetActorForwardVector() };
+		const FVector Across{ Each->GetActorRightVector() };
+		TestTrue(FString::Printf(TEXT("%s: navmesh down the middle of its passage"), *Each->GetName()),
+			OnNavmesh(Middle) && OnNavmesh(Middle + Along * 50.) && OnNavmesh(Middle - Along * 50.));
+		const double Cabinet{ 50. + Each->CabinetWidth * 0.25 };
+		TestFalse(FString::Printf(TEXT("%s: none at its cabinets"), *Each->GetName()), OnNavmesh(Middle + Across * Cabinet) || OnNavmesh(Middle - Across * Cabinet));
+	}
+	// Up the escalator's middle; never at its walls
+	TArray<FVector> Line;
+	float Width = 0.f;
+	Escalator->GetCorridor(Line, Width);
+	if (TestEqual(TEXT("Escalator corridor"), Line.Num(), 2)) {
+		const FVector Across{ Escalator->GetActorRightVector() };
+		bool bMiddle{ true }, bWalls{ false };
+		for (const double Share : { 0.25, 0.5, 0.75 }) {
+			const FVector Point{ FMath::Lerp(Line[0], Line[1], Share) };
+			bMiddle &= OnNavmesh(Point);
+			// In its walls (just outside the walkway): the navmesh comes near them (Recast's cells and outline simplification
+			// move its edge by 20 cm or so), never into them
+			bWalls |= OnNavmesh(Point + Across * (Width * 0.5 + 5.)) || OnNavmesh(Point - Across * (Width * 0.5 + 5.));
+		}
+		TestTrue(TEXT("One-lane escalator at its narrowest: navmesh up its middle"), bMiddle);
+		TestFalse(TEXT("... none in its walls"), bWalls);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutGantry, "CrowdCrush.Layout.Gantry", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutGantry::RunTest(const FString& Parameters) {
+	// A fare gantry: a one-lane zone taking one agent at a time between two cabinets, letting the next in at its paddles
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	UCrowdZoneSubsystem* Zones = TestWorld.World->GetSubsystem<UCrowdZoneSubsystem>();
+	if (!TestNotNull(TEXT("Layout editor"), Layout) || !TestNotNull(TEXT("Zones"), Zones)) return false;
+	ACrowdGantry* Gantry = Cast<ACrowdGantry>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Gantry")), FVector(0, 0, 0), 0.f));
+	if (!TestNotNull(TEXT("Gantry placed"), Gantry)) return false;
+	const FCrowdZoneSettings Settings = Gantry->GetSettings();
+	TestTrue(TEXT("One way, one lane, one at a time"), Settings.Flow == ECrowdLaneFlow::OneWay && Settings.LaneCount == 1 && Settings.MaxAgentsInside == 1);
+	TestEqual(TEXT("The next one let in at its paddles"), double(Settings.PassDepth), double(Gantry->PaddleDepth), 1e-3);
+	TArray<FVector> Line;
+	float Width = 0.f;
+	Gantry->GetCorridor(Line, Width);
+	if (!TestEqual(TEXT("A corridor"), Line.Num(), 2)) return false;
+	TestEqual(TEXT("A 1 m passage"), double(Width), 100., 1.);
+	TestEqual(TEXT("Made a zone"), Zones->GetNumZones(), 1);
+
+	// The cabinets just outside the passage, seen, not in the navmesh; a hidden nav edge NavEdgeGap out, inside each
+	const double Floor{ Line[0].Z };
+	const auto HitAt = [&](double Y, ECollisionChannel Channel, FHitResult& Hit) {
+		return TestWorld.World->LineTraceSingleByChannel(Hit, FVector(0, Y, Floor + 500.), FVector(0, Y, Floor - 50.), Channel);
+	};
+	FHitResult Hit;
+	TestFalse(TEXT("The passage clear"), HitAt(0., ECC_WorldStatic, Hit));
+	TestTrue(TEXT("A cabinet just beside it, its height, not in the navmesh"), HitAt(50. + Gantry->CabinetWidth * 0.5, ECC_Visibility, Hit)
+		&& FMath::IsNearlyEqual(Hit.ImpactPoint.Z, Floor + Gantry->CabinetHeight, 1.) && Hit.GetComponent() && !Hit.GetComponent()->CanEverAffectNavigation());
+	// Inside the edge (5 cm thick, from NavEdgeGapFor the 1 m passage out: further than NavEdgeGap, so it keeps a navmesh strip)
+	const double EdgeGap{ UCrowdLaneSettings::Get().Layout.NavEdgeGapFor(100.) };
+	TestTrue(TEXT("A narrow passage's edges at least MinNavPassage apart"), 100. + 2. * EdgeGap >= UCrowdLaneSettings::Get().Layout.MinNavPassage - 1e-3);
+	const double EdgeY{ 50. + EdgeGap + 2. };
+	// (Inside its cabinet, so no trace reaches it first: found among its parts)
+	TArray<UStaticMeshComponent*> Parts;
+	Gantry->GetComponents(Parts);
+	TestTrue(TEXT("A hidden nav edge inside it"), Parts.ContainsByPredicate([&](const UStaticMeshComponent* Part) {
+		return Part->CanEverAffectNavigation() && !Part->IsVisible() && Part->Bounds.GetBox().IsInsideOrOn(FVector(0, -EdgeY, Floor + 50.));
+	}));
+
+	// Scaled wider: the cabinets follow
+	Gantry->SetActorScale3D(FVector(1.5, 1.2, 0.2));
+	Gantry->Tick(0.f);
+	TestTrue(TEXT("Wider: the cabinet moved out"), !HitAt(55., ECC_WorldStatic, Hit) && HitAt(60. + Gantry->CabinetWidth * 0.5, ECC_WorldStatic, Hit));
+
+	// The accessible preset: wider, either way (alternating), still one at a time
+	const ACrowdGantry* Accessible = Cast<ACrowdGantry>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Gantry (accessible)")), FVector(0, 1000, 0), 0.f));
+	if (TestNotNull(TEXT("Accessible gantry placed"), Accessible)) {
+		Accessible->GetCorridor(Line, Width);
+		TestTrue(TEXT("1.5 m wide, alternating, one at a time"), FMath::IsNearlyEqual(Width, 150.f, 1.f) && Accessible->GetSettings().Flow == ECrowdLaneFlow::Alternating
+			&& Accessible->GetSettings().MaxAgentsInside == 1);
 	}
 	return true;
 }
@@ -707,7 +846,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 11);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 12);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -3022,11 +3161,11 @@ bool FCrowdCrushZonesLaneSpreading::RunTest(const FString& Parameters) {
 	// it takes instead
 	const FCrowdFlowTuning Flow;
 	FCrowdPersonality Personality;
-	TestFalse(TEXT("Default: never against a flow"), Default.MayGoAgainstFlow() || FCrowdLanePreference::FromPersonality(Personality, Flow).MayGoAgainstFlow());
+	TestFalse(TEXT("Default: never against a flow"), Default.MayGoAgainstFlow() || FCrowdLanePreference::FromPersonality(Personality, Flow, FCrowdBeltTuning()).MayGoAgainstFlow());
 	Personality.Defiance = 0.25f;
-	const FCrowdLanePreference Bit = FCrowdLanePreference::FromPersonality(Personality, Flow);
+	const FCrowdLanePreference Bit = FCrowdLanePreference::FromPersonality(Personality, Flow, FCrowdBeltTuning());
 	Personality.Defiance = 1.f;
-	const FCrowdLanePreference Very = FCrowdLanePreference::FromPersonality(Personality, Flow);
+	const FCrowdLanePreference Very = FCrowdLanePreference::FromPersonality(Personality, Flow, FCrowdBeltTuning());
 	TestTrue(TEXT("Defiant: goes against a flow rather than a long way round"), Bit.MayGoAgainstFlow()
 		&& FMath::IsNearlyEqual(Bit.AgainstFlowDetour, 0.75f * Flow.MaxAgainstFlowDetour));
 	TestTrue(TEXT("Fully defiant: rather than any way round"), Very.MayGoAgainstFlow() && Very.AgainstFlowDetour == 0.f);
@@ -3574,6 +3713,51 @@ bool FCrowdCrushZonesFlowAndBelts::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("On the travelator: carried along it"), Zones->HasBelts() && Zones->GetBeltVelocity(FVector(500., 50., 0.), Belt)
 		&& Belt.Equals(FVector(60., 0., 0.), 0.1));
 	TestFalse(TEXT("Off its end: not carried"), Zones->GetBeltVelocity(FVector(1100., 0., 0.), Belt));
+	// Escalator etiquette (as in Singapore): the left half (rounded up) of the lanes going each way is for standing, the rest
+	// for walking; the brisk and impatient walk, the others stand
+	UCrowdZoneSubsystem::FBeltLane BeltLane;
+	TestTrue(TEXT("Left of the way it goes (-Y going +X): a standing lane"), Zones->GetBeltVelocity(FVector(500., -142., 0.), Belt, FMassEntityHandle(), &BeltLane)
+		&& BeltLane.bStanding && !BeltLane.bRouteLane);
+	TestTrue(TEXT("The inner left one too"), Zones->GetBeltVelocity(FVector(500., -47., 0.), Belt, FMassEntityHandle(), &BeltLane) && BeltLane.bStanding);
+	TestTrue(TEXT("Right of the middle: walking lanes"), Zones->GetBeltVelocity(FVector(500., 47., 0.), Belt, FMassEntityHandle(), &BeltLane) && !BeltLane.bStanding
+		&& Zones->GetBeltVelocity(FVector(500., 142., 0.), Belt, FMassEntityHandle(), &BeltLane) && !BeltLane.bStanding);
+	{
+		// One, two or three lanes one way: one, one, two of them standing (a one-lane escalator: everyone stands)
+		const TArray<FVector> Side{ FVector(0., 3000., 0.), FVector(1000., 3000., 0.) };
+		FCrowdZoneSettings Counted = Travelator;
+		Counted.LaneCount = 1;
+		const int32 Narrow = Zones->AddCorridor(Side, 380.f, Counted);
+		for (const TPair<int32, int32>& LanesStanding : { TPair<int32, int32>(1, 1), TPair<int32, int32>(2, 1), TPair<int32, int32>(3, 2) }) {
+			Counted.LaneCount = LanesStanding.Key;
+			Zones->UpdateCorridor(Narrow, Side, 380.f, Counted);
+			Zones->ApplyChanges();
+			const FZoneGraphStorage* Counting = Zones->GetStorage(Narrow);
+			const TArray<bool> Standing = Counting ? CrowdLaneRouting::StandingLanes(*Counting, Side) : TArray<bool>();
+			TestTrue(FString::Printf(TEXT("%d lanes: %d standing"), LanesStanding.Key, LanesStanding.Value), Standing.Num() == LanesStanding.Key
+				&& Algo::Count(Standing, true) == LanesStanding.Value);
+		}
+		Zones->RemoveZone(Narrow);
+		Zones->ApplyChanges();
+	}
+	// Who walks: Pace × (1 − Patience) at least WalkerThreshold (a local tuning: the project's can be tuned)
+	FCrowdBeltTuning Belts;
+	Belts.WalkerThreshold = 0.77f;
+	TestTrue(TEXT("In a hurry (brisk, impatient): walks"), Belts.WalksOnBelts(0.95f, 0.1f));
+	TestFalse(TEXT("Patient: stands"), Belts.WalksOnBelts(0.9f, 0.9f));
+	TestFalse(TEXT("Slow: stands"), Belts.WalksOnBelts(0.1f, 0.1f));
+	TestFalse(TEXT("Middling (0.5, 0.5): stands, as most do"), Belts.WalksOnBelts(0.5f, 0.5f));
+	// Standing: only on its route's lane, going the belt's way; then on a standing lane, or anywhere if it isn't a walker
+	FCrowdPersonality Hurried;
+	Hurried.Pace = 0.95f;
+	Hurried.Patience = 0.1f;
+	const FCrowdLanePreference BeltWalker = FCrowdLanePreference::FromPersonality(Hurried, FCrowdFlowTuning(), Belts);
+	const FCrowdLanePreference Stander = FCrowdLanePreference::FromPersonality(FCrowdPersonality(), FCrowdFlowTuning(), Belts);
+	TestTrue(TEXT("From its personality: walker or not"), BeltWalker.bWalksOnBelts && !Stander.bWalksOnBelts);
+	TestTrue(TEXT("A walker walks on the walking side, stands on the standing side"), !BeltWalker.StandsOnBelt(true, false, true, false) && BeltWalker.StandsOnBelt(true, true, true, false));
+	TestTrue(TEXT("A stander stands on either side"), Stander.StandsOnBelt(true, false, true, false) && Stander.StandsOnBelt(true, true, true, false));
+	TestFalse(TEXT("Going against the belt: walks (not carried back out)"), Stander.StandsOnBelt(true, true, false, false));
+	TestFalse(TEXT("No lane of its route here (crossing it, against its flow): walks"), Stander.StandsOnBelt(false, true, true, false));
+	TestFalse(TEXT("At the belt's end: walks off (up to speed as it leaves)"), Stander.StandsOnBelt(true, true, true, true));
 	FCrowdZoneSettings TwoWayBelt = TwoWay;
 	TwoWayBelt.BeltCmPerSecond = 60.f;
 	Zones->UpdateCorridor(Corridor, Line, 380.f, TwoWayBelt);
@@ -3582,6 +3766,11 @@ bool FCrowdCrushZonesFlowAndBelts::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Two-way: the +Y side's lanes carry towards -X"), Zones->GetBeltVelocity(FVector(500., 60., 0.), Belt) && Belt.Equals(FVector(-60., 0., 0.), 0.1));
 	TestTrue(TEXT("Two-way: the -Y side's towards +X"), Zones->GetBeltVelocity(FVector(500., -60., 0.), Belt) && Belt.Equals(FVector(60., 0., 0.), 0.1));
 	TestFalse(TEXT("Two-way: right between the two ways, on neither"), Zones->GetBeltVelocity(FVector(500., 5., 0.), Belt));
+	// Each way's standing lane is left of its own way: the outer lane either side
+	TestTrue(TEXT("Two-way: going +X, its outer (-Y) lane stands"), Zones->GetBeltVelocity(FVector(500., -142., 0.), Belt, FMassEntityHandle(), &BeltLane) && BeltLane.bStanding);
+	TestTrue(TEXT("Two-way: going -X, its outer (+Y) lane stands"), Zones->GetBeltVelocity(FVector(500., 142., 0.), Belt, FMassEntityHandle(), &BeltLane) && BeltLane.bStanding);
+	TestTrue(TEXT("Two-way: the inner lanes walk"), Zones->GetBeltVelocity(FVector(500., -47., 0.), Belt, FMassEntityHandle(), &BeltLane) && !BeltLane.bStanding
+		&& Zones->GetBeltVelocity(FVector(500., 47., 0.), Belt, FMassEntityHandle(), &BeltLane) && !BeltLane.bStanding);
 	// An agent whose route takes a lane is carried that lane's way wherever it is across the zone: one coming down a two-way
 	// escalator onto the up side (or pushed there) isn't carried back up and out
 	int32 TowardsMinusX = INDEX_NONE;
@@ -3596,6 +3785,9 @@ bool FCrowdCrushZonesFlowAndBelts::RunTest(const FString& Parameters) {
 		TestTrue(TEXT("Its route's lane: on the +X side, still carried towards -X"), Zones->GetBeltVelocity(FVector(500., -60., 0.), Belt, Rider)
 			&& Belt.Equals(FVector(-60., 0., 0.), 0.1));
 		TestTrue(TEXT("... and between the two ways too"), Zones->GetBeltVelocity(FVector(500., 5., 0.), Belt, Rider) && Belt.Equals(FVector(-60., 0., 0.), 0.1));
+		// How far it is from the end its lane leaves by (going -X: the X = 0 end), for stepping off
+		TestTrue(TEXT("Its route's lane: 3 m from the end it leaves by"), Zones->GetBeltVelocity(FVector(300., 60., 0.), Belt, Rider, &BeltLane)
+			&& BeltLane.bRouteLane && FMath::IsNearlyEqual(BeltLane.ToEnd, 300., 1.));
 		TestTrue(TEXT("An agent with no route through it: by its side"), Zones->GetBeltVelocity(FVector(500., -60., 0.), Belt, FMassEntityHandle(4, 1))
 			&& Belt.Equals(FVector(60., 0., 0.), 0.1));
 		Zones->ReleaseLanes(Rider);

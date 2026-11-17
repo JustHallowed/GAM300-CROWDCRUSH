@@ -156,9 +156,11 @@ void UCrowdZoneSubsystem::ApplyChanges() {
 			Zone->Gate.Reset();
 		}
 		const FZoneGraphStorage* Storage{ GetStorage(ZoneId) };
-		UE_LOG(LogCrowdZones, Log, TEXT("Zone %d built: %d lanes (%s, direction %d), %.0f cm wide, %d line points, belt %.0f cm/s"), ZoneId,
+		FString Standing;
+		for (int32 Lane{}; Lane < Zone->StandingLanes.Num(); ++Lane) if (Zone->StandingLanes[Lane]) Standing += FString::Printf(TEXT(" %d"), Lane);
+		UE_LOG(LogCrowdZones, Log, TEXT("Zone %d built: %d lanes (%s, direction %d), %.0f cm wide, %d line points, belt %.0f cm/s%s"), ZoneId,
 			Storage ? Storage->Lanes.Num() : 0, *UEnum::GetValueAsString(Zone->BuiltSettings.Flow), Zone->BuiltDirection, Zone->BuiltWidth,
-			Zone->BuiltCentreLine.Num(), Zone->BuiltSettings.BeltCmPerSecond);
+			Zone->BuiltCentreLine.Num(), Zone->BuiltSettings.BeltCmPerSecond, Standing.IsEmpty() ? TEXT("") : *(TEXT(", standing lanes") + Standing));
 	}
 	ChangedZones.Reset();
 	NumBeltZones = NumCountedZones = NumGatedZones = 0;
@@ -620,7 +622,7 @@ void UCrowdZoneSubsystem::SwitchAlternatingZones() {
 	}
 }
 
-bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutVelocity, FMassEntityHandle Agent) const {
+bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutVelocity, FMassEntityHandle Agent, FBeltLane* OutLane) const {
 	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
 	const double FloorTolerance{ Tuning.Layout.FloorTolerance };
 	TOptional<TArray<FCrowdLaneKey>> AgentLanes;	// Looked up once it's on a belt
@@ -637,17 +639,23 @@ bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutV
 			const FCrowdLaneKey* Own{ FindOwnLane(AgentLanes, Agent, Pair.Key) };
 			if (Own && CrowdLaneRouting::LaneDirectionAt(*Storage, Own->LaneIndex, Location, LaneDirection)) {
 				OutVelocity = LaneDirection * Zone.BuiltSettings.BeltCmPerSecond;
+				if (OutLane) {
+					const int32 Way{ CrowdLaneRouting::LaneWayAlong(*Storage, Own->LaneIndex, Zone.BuiltCentreLine) };
+					*OutLane = { true, Zone.IsStandingLane(Own->LaneIndex), CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Location, -Way) };
+				}
 				return true;
 			}
 		}
 		// Otherwise by where it is, not where it heads: a belt that followed the agent's heading would turn round whenever
 		// the agent turned (pushed back by the crowd or its steering), and carry it back and forth
 		double Margin, LaneWidth;
-		if (!Storage || !CrowdLaneRouting::NearestLaneDirection(*Storage, Location, LaneDirection, &Margin, &LaneWidth)) continue;
+		int32 Nearest{ INDEX_NONE };
+		if (!Storage || !CrowdLaneRouting::NearestLaneDirection(*Storage, Location, LaneDirection, &Margin, &LaneWidth, &Nearest)) continue;
 		// Right between a two-way belt's two ways (within a share of the lane's own width): on neither, or an agent there
 		// would be carried one way then the other as it sways across the line
 		if (Margin < Tuning.Belts.BeltDeadBandShare * LaneWidth) continue;
 		OutVelocity = LaneDirection * Zone.BuiltSettings.BeltCmPerSecond;
+		if (OutLane) *OutLane = { false, Zone.IsStandingLane(Nearest), TNumericLimits<double>::Max() };
 		return true;
 	}
 	return false;
@@ -708,6 +716,8 @@ void UCrowdZoneSubsystem::Build(FCrowdZone& Zone) {
 	Zone.BuiltCentreLine = Zone.CentreLine;
 	Zone.BuiltWidth = Zone.Width;
 	Zone.BuiltBounds = FCrowdZone::BoundsOf(Zone.BuiltCentreLine, Zone.BuiltWidth);
+	Zone.StandingLanes = Zone.Settings.BeltCmPerSecond > 0.f ? CrowdLaneRouting::StandingLanes(Zone.Data->GetStorage(), Zone.BuiltCentreLine)
+		: TArray<bool>();
 	FScopeLock Lock(&FlowLock);
 	Zone.BuiltSettings = Zone.Settings;
 	// Turned (or rebuilt for another reason): a fresh start its new way

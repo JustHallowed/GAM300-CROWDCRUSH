@@ -46,5 +46,8 @@ private:
 	// Who is where this frame, for CountAgents, and the agents to wake for their queues: kept between frames so they aren't
 	// allocated again every frame
 	TArray<FCrowdZoneAgentSample> Samples;
+	// Whether a zone had a belt last frame: the frame after the last belt goes (deleted, or its speed set to 0), agents left
+	// standing on it get their walking speed back
+	bool bHadBelts{ false };
 	TArray<FMassEntityHandle> ToWake;
 };

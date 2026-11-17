@@ -1,5 +1,5 @@
 {
-	"version": 11,
+	"version": 12,
 	"objects": [
 		{
 			"type": "Level",
@@ -230,186 +230,6 @@
 			"type": "Box",
 			"location":
 			{
-				"x": -648.44820588367782,
-				"y": -51.705876289090043,
-				"z": 53.070942099641414
-			},
-			"rotation":
-			{
-				"pitch": 0,
-				"yaw": 0,
-				"roll": 0
-			},
-			"scale":
-			{
-				"x": 2.9582015350432385,
-				"y": 1,
-				"z": 2.9582015350432385
-			},
-			"levelActor": "",
-			"planeSize":
-			{
-				"x": 0,
-				"y": 0
-			},
-			"waypointName": "",
-			"waypointSets": [],
-			"batchCount": -1,
-			"spawnDelay": -1,
-			"spawnArea":
-			{
-				"x": -1,
-				"y": -1
-			},
-			"personality": "",
-			"steps": [],
-			"laneFlow": "",
-			"laneCount": -1,
-			"flowMandatory": -1,
-			"beltSpeed": -1,
-			"maxHoldSeconds": -1,
-			"maxAgentsInside": -1,
-			"escalatorDown": -1
-		},
-		{
-			"type": "Box",
-			"location":
-			{
-				"x": -650.05551522770986,
-				"y": -351.26017814943816,
-				"z": 49.499991826465546
-			},
-			"rotation":
-			{
-				"pitch": 0,
-				"yaw": 0,
-				"roll": 0
-			},
-			"scale":
-			{
-				"x": 3.0683259461376338,
-				"y": 1,
-				"z": 3.0683259461376338
-			},
-			"levelActor": "",
-			"planeSize":
-			{
-				"x": 0,
-				"y": 0
-			},
-			"waypointName": "",
-			"waypointSets": [],
-			"batchCount": -1,
-			"spawnDelay": -1,
-			"spawnArea":
-			{
-				"x": -1,
-				"y": -1
-			},
-			"personality": "",
-			"steps": [],
-			"laneFlow": "",
-			"laneCount": -1,
-			"flowMandatory": -1,
-			"beltSpeed": -1,
-			"maxHoldSeconds": -1,
-			"maxAgentsInside": -1,
-			"escalatorDown": -1
-		},
-		{
-			"type": "Box",
-			"location":
-			{
-				"x": -661.03189849797729,
-				"y": -635.22207635971313,
-				"z": 49.500025706860811
-			},
-			"rotation":
-			{
-				"pitch": 0,
-				"yaw": 0,
-				"roll": 0
-			},
-			"scale":
-			{
-				"x": 3.1906811066132272,
-				"y": 1,
-				"z": 3.1906811066132272
-			},
-			"levelActor": "",
-			"planeSize":
-			{
-				"x": 0,
-				"y": 0
-			},
-			"waypointName": "",
-			"waypointSets": [],
-			"batchCount": -1,
-			"spawnDelay": -1,
-			"spawnArea":
-			{
-				"x": -1,
-				"y": -1
-			},
-			"personality": "",
-			"steps": [],
-			"laneFlow": "",
-			"laneCount": -1,
-			"flowMandatory": -1,
-			"beltSpeed": -1,
-			"maxHoldSeconds": -1,
-			"maxAgentsInside": -1,
-			"escalatorDown": -1
-		},
-		{
-			"type": "Box",
-			"location":
-			{
-				"x": -650.04341729528994,
-				"y": -950.69403076171875,
-				"z": 49.5
-			},
-			"rotation":
-			{
-				"pitch": 0,
-				"yaw": 0,
-				"roll": 0
-			},
-			"scale":
-			{
-				"x": 3.095665699345413,
-				"y": 1,
-				"z": 3.095665699345413
-			},
-			"levelActor": "",
-			"planeSize":
-			{
-				"x": 0,
-				"y": 0
-			},
-			"waypointName": "",
-			"waypointSets": [],
-			"batchCount": -1,
-			"spawnDelay": -1,
-			"spawnArea":
-			{
-				"x": -1,
-				"y": -1
-			},
-			"personality": "",
-			"steps": [],
-			"laneFlow": "",
-			"laneCount": -1,
-			"flowMandatory": -1,
-			"beltSpeed": -1,
-			"maxHoldSeconds": -1,
-			"maxAgentsInside": -1,
-			"escalatorDown": -1
-		},
-		{
-			"type": "Box",
-			"location":
-			{
 				"x": 2280.7747903661598,
 				"y": 343.11736575355724,
 				"z": 453.54150957207776
@@ -501,7 +321,7 @@
 			"location":
 			{
 				"x": -799.68798719421591,
-				"y": -1457.9047469909092,
+				"y": -1547.7042569318478,
 				"z": 49.499999999999886
 			},
 			"rotation":
@@ -512,7 +332,7 @@
 			},
 			"scale":
 			{
-				"x": 9.134918429959443,
+				"x": 7.6931352383220419,
 				"y": 0.10089064100944636,
 				"z": 2.9791556263635739
 			},
@@ -976,141 +796,6 @@
 			"type": "Lane Zone",
 			"location":
 			{
-				"x": -649.70959825315151,
-				"y": -791.9260030846184,
-				"z": 26.276584217849404
-			},
-			"rotation":
-			{
-				"pitch": 0,
-				"yaw": 0,
-				"roll": 0
-			},
-			"scale":
-			{
-				"x": 3.2265006990913867,
-				"y": 2,
-				"z": 0.0016000000953674336
-			},
-			"levelActor": "",
-			"planeSize":
-			{
-				"x": 0,
-				"y": 0
-			},
-			"waypointName": "",
-			"waypointSets": [],
-			"batchCount": -1,
-			"spawnDelay": -1,
-			"spawnArea":
-			{
-				"x": -1,
-				"y": -1
-			},
-			"personality": "",
-			"steps": [],
-			"laneFlow": "Alternating",
-			"laneCount": 1,
-			"flowMandatory": 1,
-			"beltSpeed": 0,
-			"maxHoldSeconds": 10,
-			"maxAgentsInside": 1,
-			"escalatorDown": -1
-		},
-		{
-			"type": "Lane Zone",
-			"location":
-			{
-				"x": -629.45118957613613,
-				"y": -490.81365462208373,
-				"z": 26.276584217849404
-			},
-			"rotation":
-			{
-				"pitch": 0,
-				"yaw": 0,
-				"roll": 0
-			},
-			"scale":
-			{
-				"x": 3.456154928591304,
-				"y": 1.6863291756499801,
-				"z": 0.0016000000953674336
-			},
-			"levelActor": "",
-			"planeSize":
-			{
-				"x": 0,
-				"y": 0
-			},
-			"waypointName": "",
-			"waypointSets": [],
-			"batchCount": -1,
-			"spawnDelay": -1,
-			"spawnArea":
-			{
-				"x": -1,
-				"y": -1
-			},
-			"personality": "",
-			"steps": [],
-			"laneFlow": "OneWay",
-			"laneCount": 1,
-			"flowMandatory": 1,
-			"beltSpeed": 0,
-			"maxHoldSeconds": 10,
-			"maxAgentsInside": 1,
-			"escalatorDown": -1
-		},
-		{
-			"type": "Lane Zone",
-			"location":
-			{
-				"x": -638.72116335914211,
-				"y": -199.73202067721391,
-				"z": 26.276584217849404
-			},
-			"rotation":
-			{
-				"pitch": 0,
-				"yaw": 180,
-				"roll": -0
-			},
-			"scale":
-			{
-				"x": 3.1089200974576539,
-				"y": 1.8013855489896407,
-				"z": 0.0016000000953674336
-			},
-			"levelActor": "",
-			"planeSize":
-			{
-				"x": 0,
-				"y": 0
-			},
-			"waypointName": "",
-			"waypointSets": [],
-			"batchCount": -1,
-			"spawnDelay": -1,
-			"spawnArea":
-			{
-				"x": -1,
-				"y": -1
-			},
-			"personality": "",
-			"steps": [],
-			"laneFlow": "OneWay",
-			"laneCount": 1,
-			"flowMandatory": 1,
-			"beltSpeed": 0,
-			"maxHoldSeconds": 10,
-			"maxAgentsInside": 1,
-			"escalatorDown": -1
-		},
-		{
-			"type": "Lane Zone",
-			"location":
-			{
 				"x": -649.56112848614566,
 				"y": 712.80762798953572,
 				"z": 26.276584217849404
@@ -1282,7 +967,7 @@
 			"laneFlow": "OneWay",
 			"laneCount": 2,
 			"flowMandatory": 1,
-			"beltSpeed": 1,
+			"beltSpeed": 0.5,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
 			"escalatorDown": 0
@@ -1327,7 +1012,7 @@
 			"laneFlow": "OneWay",
 			"laneCount": 2,
 			"flowMandatory": 1,
-			"beltSpeed": 0.5,
+			"beltSpeed": 1,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
 			"escalatorDown": 0
@@ -1372,7 +1057,7 @@
 			"laneFlow": "OneWay",
 			"laneCount": 2,
 			"flowMandatory": 1,
-			"beltSpeed": 0.5,
+			"beltSpeed": 1,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
 			"escalatorDown": 1
@@ -1417,10 +1102,325 @@
 			"laneFlow": "OneWay",
 			"laneCount": 2,
 			"flowMandatory": 1,
-			"beltSpeed": 1,
+			"beltSpeed": 0.5,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
 			"escalatorDown": 1
+		},
+		{
+			"type": "Gantry",
+			"location":
+			{
+				"x": -675.78776991525103,
+				"y": -383.38708201483001,
+				"z": 26.276584217849404
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2.6101401851193735,
+				"y": 1.3114554123413813,
+				"z": 0.20000000298023224
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": [],
+			"laneFlow": "OneWay",
+			"laneCount": 1,
+			"flowMandatory": 1,
+			"beltSpeed": 0,
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1,
+			"escalatorDown": -1
+		},
+		{
+			"type": "Gantry (accessible)",
+			"location":
+			{
+				"x": -662.70924621676113,
+				"y": -145.88075702022991,
+				"z": 26.276584217849404
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2.7878040013392047,
+				"y": 1.5,
+				"z": 0.20000000298023224
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": [],
+			"laneFlow": "Alternating",
+			"laneCount": 1,
+			"flowMandatory": 1,
+			"beltSpeed": 0,
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1,
+			"escalatorDown": -1
+		},
+		{
+			"type": "Gantry",
+			"location":
+			{
+				"x": -680.19144872410925,
+				"y": -609.33686006539062,
+				"z": 26.276584217849404
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2.6101401851193735,
+				"y": 1.3114554123413813,
+				"z": 0.20000000298023224
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": [],
+			"laneFlow": "OneWay",
+			"laneCount": 1,
+			"flowMandatory": 1,
+			"beltSpeed": 0,
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1,
+			"escalatorDown": -1
+		},
+		{
+			"type": "Gantry",
+			"location":
+			{
+				"x": -676.89537280001082,
+				"y": -830.92228042903605,
+				"z": 26.276584217849404
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 180,
+				"roll": -0
+			},
+			"scale":
+			{
+				"x": 2.6101401851193735,
+				"y": 1.3114554123413813,
+				"z": 0.20000000298023224
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": [],
+			"laneFlow": "OneWay",
+			"laneCount": 1,
+			"flowMandatory": 1,
+			"beltSpeed": 0,
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1,
+			"escalatorDown": -1
+		},
+		{
+			"type": "Gantry",
+			"location":
+			{
+				"x": -683.02011074445716,
+				"y": -1053.4600531624362,
+				"z": 26.276584217849404
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 180,
+				"roll": -0
+			},
+			"scale":
+			{
+				"x": 2.6101401851193735,
+				"y": 1.3114554123413813,
+				"z": 0.20000000298023224
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": [],
+			"laneFlow": "OneWay",
+			"laneCount": 1,
+			"flowMandatory": 1,
+			"beltSpeed": 0,
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 1,
+			"escalatorDown": -1
+		},
+		{
+			"type": "Escalator (2 lanes)",
+			"location":
+			{
+				"x": 851.47419032417633,
+				"y": -500.9740942743494,
+				"z": 37.40256176786454
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 8.5,
+				"y": 2,
+				"z": 4.7017177003552213
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": [],
+			"laneFlow": "OneWay",
+			"laneCount": 2,
+			"flowMandatory": 1,
+			"beltSpeed": 0.5,
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 0,
+			"escalatorDown": 1
+		},
+		{
+			"type": "Escalator (2 lanes)",
+			"location":
+			{
+				"x": 829.23192327779736,
+				"y": -1360.5120507704044,
+				"z": 16.276584068837792
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 8.5,
+				"y": 2,
+				"z": 5.072727322782197
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": [],
+			"laneFlow": "OneWay",
+			"laneCount": 2,
+			"flowMandatory": 1,
+			"beltSpeed": 0.5,
+			"maxHoldSeconds": 10,
+			"maxAgentsInside": 0,
+			"escalatorDown": 0
 		}
 	],
 	"models": []

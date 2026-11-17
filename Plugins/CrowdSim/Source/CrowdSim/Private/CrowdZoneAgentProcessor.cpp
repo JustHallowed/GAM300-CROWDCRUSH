@@ -1,6 +1,7 @@
 #include "CrowdZoneAgentProcessor.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdZoneSubsystem.h"
+#include "CrowdLanePreference.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdSettingsSubsystem.h"
 #include "MassCommonFragments.h"
@@ -27,15 +28,19 @@ void UCrowdZoneAgentProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassNavMeshShortPathFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+	// Its walking speed without a profile (given back after standing on a belt)
+	EntityQuery.AddConstSharedRequirement<FMassMovementParameters>(EMassFragmentPresence::Optional);
 }
 
 void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) {
 	UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(ExecutionContext.GetWorld()) };
 	if (!Zones) return;
 	const bool bBelts{ Zones->HasBelts() };
+	const bool bRestoreSpeeds{ bBelts || bHadBelts };
+	bHadBelts = bBelts;
 	const bool bCount{ Zones->WantsAgentLocations() };
 	const bool bGates{ Zones->HasGates() };
-	if (!bBelts && !bCount && !bGates) return;
+	if (!bRestoreSpeeds && !bCount && !bGates) return;
 	const float DeltaTime{ ExecutionContext.GetDeltaTimeSeconds() };
 	// Slower than this an agent is standing (lingering, nudged about where it waits), not going through a zone
 	const double MinMovingSpeedSquared{ FMath::Square(double(UCrowdLaneSettings::Get().Flow.MinMovingSpeed)) };
@@ -45,6 +50,8 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 	const float DefaultBodyRadius{ (CrowdSettings ? CrowdSettings->GetSettings() : FCrowdSettings()).PersonalSpace * 100.f };
 	// The slowest pace a lane claim assumes: an agent's speed, as the gate takes it, is never lower
 	const float MinQueueSpeed{ UCrowdLaneSettings::Get().LaneChoice.MinClaimSpeed };
+	const FCrowdBeltTuning& BeltTuning{ UCrowdLaneSettings::Get().Belts };
+	const FCrowdFlowTuning& FlowTuning{ UCrowdLaneSettings::Get().Flow };
 
 	EntityQuery.ForEachEntityChunk(ExecutionContext, [&](FMassExecutionContext& ChunkContext) {
 		const auto Transforms{ ChunkContext.GetMutableFragmentView<FTransformFragment>() };
@@ -52,6 +59,7 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 		const auto MoveTargets{ ChunkContext.GetMutableFragmentView<FMassMoveTargetFragment>() };
 		const auto ShortPaths{ ChunkContext.GetMutableFragmentView<FMassNavMeshShortPathFragment>() };
 		const auto Crowd{ ChunkContext.GetFragmentView<FCrowdAgentFragment>() };
+		const FMassMovementParameters* Movement{ ChunkContext.GetConstSharedFragmentPtr<FMassMovementParameters>() };
 
 		for (int32 i{}; i < ChunkContext.GetNumEntities(); ++i) {
 			FTransform& Transform{ Transforms[i].GetMutableTransform() };
@@ -81,18 +89,37 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 				}
 				continue;
 			}
-			if (!bBelts) continue;
+			if (!bRestoreSpeeds) continue;
 
 			// Along the lane it's on, whichever way it walks: with the belt it goes faster, against it slower by as much
+			FMassMoveTargetFragment* WalkTarget{ MoveTargets.IsEmpty() ? nullptr : &MoveTargets[i] };
+			const bool bWalking{ WalkTarget && WalkTarget->GetCurrentAction() == EMassMovementAction::Move };
+			const float OwnSpeed{ Movement ? Crowd[i].Personality.GetWalkSpeed(Movement->DefaultDesiredSpeed, Movement->MaxSpeed)
+				: Crowd[i].Personality.WalkSpeed };
 			FVector Belt;
-			if (!Zones->GetBeltVelocity(Transform.GetLocation(), Belt, ChunkContext.GetEntity(i))) continue;
+			UCrowdZoneSubsystem::FBeltLane BeltLane;
+			if (!bBelts || !Zones->GetBeltVelocity(Transform.GetLocation(), Belt, ChunkContext.GetEntity(i), &BeltLane)) {
+				// Off any belt: walking at its own speed again if it stood on one (also the frame after the last belt went)
+				if (bWalking && WalkTarget->DesiredSpeed.Get() <= 0.f && OwnSpeed > 0.f) WalkTarget->DesiredSpeed.Set(OwnSpeed);
+				continue;
+			}
 			const FVector Carried{ Belt * DeltaTime };
 			Transform.AddToTranslation(Carried);
-			if (MoveTargets.IsEmpty()) continue;
+			if (!WalkTarget) continue;
+			// Escalator etiquette (the same preference its route chose its lane by): standing, the belt alone carries it;
+			// otherwise it walks at its own speed, up (or down) the walking side, against or across the belt, or off its end
+			if (bWalking) {
+				const FCrowdLanePreference Preference{ FCrowdLanePreference::FromPersonality(Crowd[i].Personality, FlowTuning, BeltTuning) };
+				if (Preference.StandsOnBelt(BeltLane.bRouteLane, BeltLane.bStanding, FVector::DotProduct(WalkTarget->Forward, Belt) > 0.,
+					BeltLane.ToEnd <= BeltTuning.StepOffDistance)) {
+					WalkTarget->DesiredSpeed.Set(0.f);
+				}
+				else if (OwnSpeed > 0.f) WalkTarget->DesiredSpeed.Set(OwnSpeed);
+			}
 			// Its move target is carried by as much along its path. Walking, the path follower moves the target along the
 			// path at the agent's own speed: carried ahead of it (or held back behind it), the agent would turn round
 			// towards it and go back and forth on the belt. Standing, it would step back to where it stood
-			FMassMoveTargetFragment& MoveTarget{ MoveTargets[i] };
+			FMassMoveTargetFragment& MoveTarget{ *WalkTarget };
 			if (MoveTarget.GetCurrentAction() == EMassMovementAction::Move) {
 				if (!ShortPaths.IsEmpty()) {
 					float& Progress{ ShortPaths[i].MoveTargetProgressDistance };

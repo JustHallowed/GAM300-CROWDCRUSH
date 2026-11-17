@@ -302,12 +302,15 @@ UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigat
 
 		const FZoneGraphStorage& Storage{ *GetStorage(Hit.ZoneId) };
 		// Cheapest for this agent first: near its path and with few other agents heading into it (its own last route's
-		// claims don't count: they're about to be replaced). A lane it was stuck on a moment ago counts as crowded
+		// claims don't count: they're about to be replaced). A lane it was stuck on a moment ago counts as crowded. On a belt,
+		// a lane of the other side to its own (standing on the left, walking on the right) counts as EtiquetteLoad more
 		const FCrowdStuckMemory::FEntry* Stuck{ StuckMemory.Find(Agent.Entity, Now) };
 		CrowdLaneRouting::SortByCost(Hit.Lanes,
-			[this, &Agent, Stuck, &Tuning](const FCrowdLaneCrossing& Crossing) {
+			[this, &Agent, Stuck, &Tuning, &Zone](const FCrowdLaneCrossing& Crossing) {
 				const bool bStuckOn{ Stuck && Stuck->Lanes.Contains(FCrowdLaneKey{ Crossing.ZoneId, Crossing.LaneIndex }) };
-				return GetLaneLoad(Crossing.ZoneId, Crossing.LaneIndex, Agent.Entity) + (bStuckOn ? Tuning.Stuck.StuckLaneLoad : 0);
+				const bool bOtherSide{ !Zone.StandingLanes.IsEmpty() && Zone.IsStandingLane(Crossing.LaneIndex) == Agent.LanePreference.bWalksOnBelts };
+				return GetLaneLoad(Crossing.ZoneId, Crossing.LaneIndex, Agent.Entity) + (bStuckOn ? Tuning.Stuck.StuckLaneLoad : 0)
+					+ (bOtherSide ? Tuning.Belts.EtiquetteLoad : 0);
 			},
 			Agent.LanePreference, Tuning.LaneChoice);
 		bool bTaken{ false };

@@ -4,6 +4,7 @@
 
 #include "Components/StaticMeshComponent.h"
 #include "CrowdEscalator.h"
+#include "CrowdGantry.h"
 #include "CrowdLaneZone.h"
 #include "SpawnerWaypoint.h"
 #include "Engine/Level.h"
@@ -86,6 +87,8 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	// its foot and scale X, Y, Z its run, width and rise in metres
 	AddObjectType(TEXT("Escalator (2 lanes)"), ACrowdEscalator::StaticClass());
 	AddObjectType(TEXT("Escalator (1 lane)"), ACrowdSingleLaneEscalator::StaticClass());
+	AddObjectType(TEXT("Gantry"), ACrowdGantry::StaticClass());
+	AddObjectType(TEXT("Gantry (accessible)"), ACrowdAccessibleGantry::StaticClass());
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();

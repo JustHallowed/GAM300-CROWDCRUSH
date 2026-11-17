@@ -20,11 +20,11 @@ class UStaticMeshComponent;
  * joins). The slab and landings are real geometry, so the navmesh runs up the ramp, and not under it. A side wall
  * (SideMesh) stands just outside each edge of the walkway, left out of the navmesh: the navmesh ends about the agent radius
  * short of anything in it (57 cm), so walls in it cut the walkway's navmesh to a strip too narrow for its lanes. What keeps
- * agents off the ramp's sides (near the foot low enough to step on) is a hidden nav edge on each side, out on the slab's
- * deck EscalatorNavEdgeGap from the walkway (Project Settings → Crowd Lanes → Belts), so the navmesh ends at the walkway's
- * edges and covers all of it; with another escalator alongside nearer than that allows, halfway between the two walkways,
- * shared (GetNavEdgeGap: one escalator's edge in the other's reach would narrow it again). Walkways closer than about
- * 1.25 m still lose some navmesh along their facing edges (halfway is the most both can get). Its lanes run along the slab's
+ * agents off the ramp's sides (near the foot low enough to step on) is a hidden nav edge on each side, NavEdgeGap from the
+ * walkway (Project Settings → Crowd Lanes → Layout) on a hidden deck level with the slab, so the navmesh ends just inside
+ * the walls: wide enough for two agents side by side, bodies at most brushing the walls; seen, the slab is only
+ * as wide as walkway and walls. With another escalator alongside nearer than that allows, halfway between the two walkways,
+ * shared (GetNavEdgeGap: one escalator's edge in the other's reach would narrow it again). Its lanes run along the slab's
  * top from the foot up (bRunsDown: from the top down), and agents on them are carried at its belt speed
  * (UCrowdZoneAgentProcessor). Its flow is always one-way (IsFlowFixed).
  *
@@ -124,6 +124,10 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "Escalator")
 	TObjectPtr<UStaticMeshComponent> RightNavEdge;
 
+	// Hidden, in the navmesh only: the walkable surface level with the slab, wider, out to the nav edges
+	UPROPERTY(VisibleAnywhere, Category = "Escalator")
+	TObjectPtr<UStaticMeshComponent> NavDeck;
+
 	// On the ramp, at the end its lanes start from, pointing the way they go
 	virtual void UpdateArrow() override;
 
@@ -138,7 +142,7 @@ private:
 	// bNeighboursToo is false) refits the escalators whose nav edges that moves
 	void UpdateParts(bool bNeighboursToo = true);
 
-	// How far out from its walkway's edge (cm; its right side, or its left) its nav edge stands: EscalatorNavEdgeGap, or
+	// How far out from its walkway's edge (cm; its right side, or its left) its nav edge stands: NavEdgeGap, or
 	// halfway to the walkway of another escalator alongside on that side (parallel within 1 degree, beside its run, at about
 	// its height there) if nearer, but never inside its own wall
 	double GetNavEdgeGap(bool bRight) const;

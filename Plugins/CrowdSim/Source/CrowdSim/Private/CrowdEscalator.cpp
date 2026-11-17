@@ -1,35 +1,13 @@
 #include "CrowdEscalator.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdZoneSubsystem.h"
+#include "CrowdZoneParts.h"
 #include "Components/ArrowComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
 #include "UObject/ConstructorHelpers.h"
-
-namespace {
-	// An escalator part: kept where UpdateParts puts it in the world, solid for agents and the navmesh, movable with the
-	// gizmo
-	UStaticMeshComponent* MakeEscalatorPart(AActor& Owner, USceneComponent* Parent, const TCHAR* Name) {
-		UStaticMeshComponent* Part{ Owner.CreateDefaultSubobject<UStaticMeshComponent>(Name) };
-		Part->SetupAttachment(Parent);
-		Part->SetUsingAbsoluteLocation(true);
-		Part->SetUsingAbsoluteRotation(true);
-		Part->SetUsingAbsoluteScale(true);
-		Part->SetMobility(EComponentMobility::Movable);
-		return Part;
-	}
-
-	// Mesh stretched to Size (cm) whatever its own size, its bounds' middle at Centre, turned by Rotation
-	void FitEscalatorPart(UStaticMeshComponent& Part, UStaticMesh* Mesh, const FVector& Centre, const FQuat& Rotation, const FVector& Size) {
-		if (Part.GetStaticMesh() != Mesh) Part.SetStaticMesh(Mesh);
-		if (!Mesh) return;
-		const FBoxSphereBounds Bounds{ Mesh->GetBounds() };
-		const FVector Scale{ Size / (Bounds.BoxExtent * 2.).ComponentMax(FVector(1.)) };
-		Part.SetWorldTransform(FTransform(Rotation, Centre - Rotation.RotateVector(Bounds.Origin * Scale), Scale));
-	}
-}
 
 ACrowdEscalator::ACrowdEscalator() {
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube.Cube"));
@@ -50,29 +28,24 @@ ACrowdEscalator::ACrowdEscalator() {
 	LaneCount = 2;
 	BeltSpeed = 0.5f;
 
-	Slab = MakeEscalatorPart(*this, Foot, TEXT("Slab"));
-	// Nothing walkable under the ramp (the slab dips below the floor at its foot: hollow to Recast otherwise). Only the slab:
-	// Recast fills down to the bottom of the navmesh, so it also clears the floors below an escalator on an upper floor
+	Slab = CrowdZoneParts::MakePart(*this, Foot, TEXT("Slab"));
+	// Nothing walkable under the ramp (the slab dips below the floor at its foot: hollow to Recast otherwise). Only the slab
+	// and the nav deck (wider, level with it), not the landings: Recast fills down to the bottom of the navmesh, so it also
+	// clears the floors below an escalator on an upper floor
 	Slab->bFillCollisionUnderneathForNavmesh = true;
-	BottomLanding = MakeEscalatorPart(*this, Foot, TEXT("BottomLanding"));
-	TopLanding = MakeEscalatorPart(*this, Foot, TEXT("TopLanding"));
+	BottomLanding = CrowdZoneParts::MakePart(*this, Foot, TEXT("BottomLanding"));
+	TopLanding = CrowdZoneParts::MakePart(*this, Foot, TEXT("TopLanding"));
 	// The walls are seen, not in the navmesh (which would end the agent radius short of them, narrowing the walkway); the
 	// nav edges are in it, not seen: a cube each whatever SideMesh is (a balustrade model could leave gaps in the navmesh)
-	LeftSide = MakeEscalatorPart(*this, Foot, TEXT("LeftSide"));
-	RightSide = MakeEscalatorPart(*this, Foot, TEXT("RightSide"));
-	LeftNavEdge = MakeEscalatorPart(*this, Foot, TEXT("LeftNavEdge"));
-	RightNavEdge = MakeEscalatorPart(*this, Foot, TEXT("RightNavEdge"));
+	LeftSide = CrowdZoneParts::MakePart(*this, Foot, TEXT("LeftSide"));
+	RightSide = CrowdZoneParts::MakePart(*this, Foot, TEXT("RightSide"));
+	LeftNavEdge = CrowdZoneParts::MakeNavPart(*this, Foot, TEXT("LeftNavEdge"), Cube.Object, /*bStaticTraces*/ true);
+	RightNavEdge = CrowdZoneParts::MakeNavPart(*this, Foot, TEXT("RightNavEdge"), Cube.Object, /*bStaticTraces*/ true);
 	for (UStaticMeshComponent* Wall : { LeftSide.Get(), RightSide.Get() }) Wall->SetCanEverAffectNavigation(false);
-	for (UStaticMeshComponent* Edge : { LeftNavEdge.Get(), RightNavEdge.Get() }) {
-		Edge->SetStaticMesh(Cube.Object);
-		Edge->SetVisibility(false);
-		Edge->SetHiddenInGame(true);
-		// Blocking only what makes it count for the navmesh (Pawn: UPrimitiveComponent::IsNavigationRelevant) and static
-		// traces: not clicks (selecting it beside its walls), view traces, or physics
-		Edge->SetCollisionResponseToAllChannels(ECR_Ignore);
-		Edge->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
-		Edge->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
-	}
+	// The walkable surface out to the nav edges, for the navmesh only (seen, the slab is as wide as walkway and walls; a
+	// bare edge at the walls would end the navmesh short of them). Traces go through it
+	NavDeck = CrowdZoneParts::MakeNavPart(*this, Foot, TEXT("NavDeck"), Cube.Object, /*bStaticTraces*/ false);
+	NavDeck->bFillCollisionUnderneathForNavmesh = true;
 	// On the ramp: placed in the world like the parts
 	Arrow->SetUsingAbsoluteLocation(true);
 	Arrow->SetUsingAbsoluteRotation(true);
@@ -165,12 +138,14 @@ void ACrowdEscalator::UpdateParts(bool bNeighboursToo) {
 	const double LeftEdgeOffset{ Width * 0.5 + LeftEdgeGap + SideThickness * 0.5 };
 	const double RightEdgeOffset{ Width * 0.5 + RightEdgeGap + SideThickness * 0.5 };
 
-	// The slab's top on the diagonal, out to the nav edges' outer faces, which stand on it: the deck between walls and edges
-	// walkable (a bare edge there would end the navmesh short of the walls again)
-	const double SlabLeft{ LeftEdgeOffset + SideThickness * 0.5 };
-	const double SlabRight{ RightEdgeOffset + SideThickness * 0.5 };
-	FitEscalatorPart(*Slab, StepMesh, Middle - Normal * (SlabThickness * 0.5) + Right * ((SlabRight - SlabLeft) * 0.5), Rotation,
-		FVector(Length, SlabLeft + SlabRight, SlabThickness));
+	// The slab's top on the diagonal, as wide as walkway and walls; level with it, wider, for the navmesh only, the deck out
+	// to the nav edges' outer faces, which stand on it (the strip between walls and edges walkable: a bare edge there would end the
+	// navmesh short of the walls again)
+	CrowdZoneParts::FitPart(*Slab, StepMesh, Middle - Normal * (SlabThickness * 0.5), Rotation, FVector(Length, Width + 2. * SideThickness, SlabThickness));
+	const double DeckLeft{ LeftEdgeOffset + SideThickness * 0.5 };
+	const double DeckRight{ RightEdgeOffset + SideThickness * 0.5 };
+	CrowdZoneParts::FitPart(*NavDeck, NavDeck->GetStaticMesh(), Middle - Normal * (SlabThickness * 0.5) + Right * ((DeckRight - DeckLeft) * 0.5), Rotation,
+		FVector(Length, DeckLeft + DeckRight, SlabThickness));
 	// The landings flat, their tops level with the ramp's ends: one before the foot, one after the top, as wide as walkway
 	// and walls (they only join the walkway to the floors; wider, the top one would stick out over the floor's opening)
 	const bool bLandings{ LandingLength > 0.f };
@@ -182,16 +157,16 @@ void ACrowdEscalator::UpdateParts(bool bNeighboursToo) {
 		const FQuat Flat{ GetActorQuat() };
 		const FVector LandingSize{ LandingLength, Width + 2. * SideThickness, SlabThickness };
 		const FVector Down{ Up * (SlabThickness * 0.5) };
-		FitEscalatorPart(*BottomLanding, LandingMesh, Bottom - Forward * (LandingLength * 0.5) - Down, Flat, LandingSize);
-		FitEscalatorPart(*TopLanding, LandingMesh, Top + Forward * (LandingLength * 0.5) - Down, Flat, LandingSize);
+		CrowdZoneParts::FitPart(*BottomLanding, LandingMesh, Bottom - Forward * (LandingLength * 0.5) - Down, Flat, LandingSize);
+		CrowdZoneParts::FitPart(*TopLanding, LandingMesh, Top + Forward * (LandingLength * 0.5) - Down, Flat, LandingSize);
 	}
 	// The walls and the nav edges standing on it (the edges keep the cube set in the constructor)
 	const FVector Standing{ Middle + Normal * (SideHeight * 0.5) };
 	const FVector SideSize{ Length, SideThickness, SideHeight };
-	FitEscalatorPart(*LeftSide, SideMesh, Standing - Right * WallOffset, Rotation, SideSize);
-	FitEscalatorPart(*RightSide, SideMesh, Standing + Right * WallOffset, Rotation, SideSize);
-	FitEscalatorPart(*LeftNavEdge, LeftNavEdge->GetStaticMesh(), Standing - Right * LeftEdgeOffset, Rotation, SideSize);
-	FitEscalatorPart(*RightNavEdge, RightNavEdge->GetStaticMesh(), Standing + Right * RightEdgeOffset, Rotation, SideSize);
+	CrowdZoneParts::FitPart(*LeftSide, SideMesh, Standing - Right * WallOffset, Rotation, SideSize);
+	CrowdZoneParts::FitPart(*RightSide, SideMesh, Standing + Right * WallOffset, Rotation, SideSize);
+	CrowdZoneParts::FitPart(*LeftNavEdge, LeftNavEdge->GetStaticMesh(), Standing - Right * LeftEdgeOffset, Rotation, SideSize);
+	CrowdZoneParts::FitPart(*RightNavEdge, RightNavEdge->GetStaticMesh(), Standing + Right * RightEdgeOffset, Rotation, SideSize);
 	UpdateArrow();
 	if (bNeighboursToo) RefitNeighbours();
 }
@@ -200,7 +175,8 @@ double ACrowdEscalator::GetNavEdgeGap(bool bRight) const {
 	// Two escalators this nearly parallel (either way round) are side by side: the space between them barely changes along
 	// the run, so one edge halfway fits all of it
 	constexpr double ParallelCos{ 0.99985 };	// 1 degree
-	double Gap{ UCrowdLaneSettings::Get().Belts.EscalatorNavEdgeGap };
+	// Its own (NavEdgeGapFor: a narrow walkway's edges further out, so it keeps a strip of navmesh), or less beside another
+	double Gap{ UCrowdLaneSettings::Get().Layout.NavEdgeGapFor(GetSize().Y) };
 	const UWorld* World{ GetWorld() };
 	if (!World) return FMath::Max(Gap, double(SideThickness));
 	const double FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
