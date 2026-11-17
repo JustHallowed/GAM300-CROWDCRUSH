@@ -622,6 +622,26 @@ void UCrowdZoneSubsystem::SwitchAlternatingZones() {
 	}
 }
 
+bool UCrowdZoneSubsystem::IsWaitingForBelt(FMassEntityHandle Agent, const FVector& Location) const {
+	if (NumBeltZones == 0) return false;
+	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	TOptional<TArray<FCrowdLaneKey>> AgentLanes;
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.bRemoved || Zone.BuiltSettings.BeltCmPerSecond <= 0.f) continue;
+		const FZoneGraphStorage* Storage{ GetStorage(Pair.Key) };
+		const FCrowdLaneKey* Own{ Storage ? FindOwnLane(AgentLanes, Agent, Pair.Key) : nullptr };
+		if (!Own) continue;
+		// Before or just inside the mouth its lane goes in by, and not far to its side
+		FCrowdMouthOffset Offset;
+		const int32 Way{ CrowdLaneRouting::LaneWayAlong(*Storage, Own->LaneIndex, Zone.BuiltCentreLine) };
+		if (Way != 0 && CrowdLaneRouting::OffsetFromMouth(Zone.BuiltCentreLine, Way, Location, Tuning.Layout.FloorTolerance, Offset)
+			&& Offset.Along >= -Tuning.Belts.BeltQueueReach && Offset.Along <= Tuning.Belts.BeltQueueDepth
+			&& FMath::Abs(Offset.Beside) <= Zone.BuiltWidth * 0.5 + Tuning.Belts.BeltQueueAside) return true;
+	}
+	return false;
+}
+
 bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutVelocity, FMassEntityHandle Agent, FBeltLane* OutLane) const {
 	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
 	const double FloorTolerance{ Tuning.Layout.FloorTolerance };
@@ -637,11 +657,13 @@ bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutV
 		// index is this build's)
 		if (Storage && Agent.IsSet()) {
 			const FCrowdLaneKey* Own{ FindOwnLane(AgentLanes, Agent, Pair.Key) };
-			if (Own && CrowdLaneRouting::LaneDirectionAt(*Storage, Own->LaneIndex, Location, LaneDirection)) {
+			FVector OnLane;
+			if (Own && CrowdLaneRouting::LaneDirectionAt(*Storage, Own->LaneIndex, Location, LaneDirection, &OnLane)) {
 				OutVelocity = LaneDirection * Zone.BuiltSettings.BeltCmPerSecond;
 				if (OutLane) {
 					const int32 Way{ CrowdLaneRouting::LaneWayAlong(*Storage, Own->LaneIndex, Zone.BuiltCentreLine) };
-					*OutLane = { true, Zone.IsStandingLane(Own->LaneIndex), CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Location, -Way) };
+					*OutLane = { true, Zone.IsStandingLane(Own->LaneIndex), CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Location, -Way),
+						(Location - OnLane) * FVector(1., 1., 0.) };
 				}
 				return true;
 			}
@@ -655,7 +677,7 @@ bool UCrowdZoneSubsystem::GetBeltVelocity(const FVector& Location, FVector& OutV
 		// would be carried one way then the other as it sways across the line
 		if (Margin < Tuning.Belts.BeltDeadBandShare * LaneWidth) continue;
 		OutVelocity = LaneDirection * Zone.BuiltSettings.BeltCmPerSecond;
-		if (OutLane) *OutLane = { false, Zone.IsStandingLane(Nearest), TNumericLimits<double>::Max() };
+		if (OutLane) *OutLane = { false, Zone.IsStandingLane(Nearest) };
 		return true;
 	}
 	return false;

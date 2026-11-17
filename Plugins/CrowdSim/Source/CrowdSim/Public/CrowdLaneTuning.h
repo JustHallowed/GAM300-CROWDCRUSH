@@ -321,6 +321,33 @@ struct CROWDSIM_API FCrowdBeltTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
 	float StepOffDistance{ 100.f };
 
+	// Keeping to its lane on a belt (going its way along its route's lane; its sideways velocity is always taken away): how
+	// far (cm) across from the lane's line it may be before it's pulled back
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float LaneKeepBand{ 8.f };
+
+	// How fast (cm/s) one beyond LaneKeepBand is pulled back towards its lane's line
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "CentimetersPerSecond"))
+	float LaneKeepSpeed{ 60.f };
+
+	// Waiting to get on a belt (UCrowdZoneSubsystem::IsWaitingForBelt): up to this far (cm) before the mouth its lane goes in by
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float BeltQueueReach{ 400.f };
+
+	// ... up to this far (cm) beyond the escalator's sides
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float BeltQueueAside{ 150.f };
+
+	// ... or up to this far (cm) inside its mouth
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float BeltQueueDepth{ 150.f };
+
+	// How many progress checks (1 s apart) in a row one waiting to get on a belt may barely move before it counts as stuck
+	// (others: 3). The belt keeps taking people, so a crowd at its mouth is a queue; one that hasn't moved for this long is
+	// in a real jam
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	int32 BeltQueueStuckChecks{ 15 };
+
 	// Whether an agent with this Pace and Patience (0..1) walks on belts (WalkerThreshold)
 	bool WalksOnBelts(float Pace, float Patience) const {
 		return FMath::Clamp(Pace, 0.f, 1.f) * (1.f - FMath::Clamp(Patience, 0.f, 1.f)) >= WalkerThreshold;

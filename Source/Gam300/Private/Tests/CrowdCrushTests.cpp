@@ -2350,6 +2350,11 @@ bool FCrowdCrushWalkProgress::RunTest(const FString& Parameters) {
 	Stuck = 0;
 	TestTrue(TEXT("Blocked near the waypoint: arrived"), FWalkToDestinationTask::DecideProgress(Barely, true, Stuck) == EWalkProgress::ArrivedInCrowd);
 	TestTrue(TEXT("Moving near the waypoint: keep walking"), FWalkToDestinationTask::DecideProgress(Walking, true, Stuck) == EWalkProgress::KeepWalking);
+	// Waiting to get on an escalator: given more checks, but stuck in the end
+	Stuck = 0;
+	for (int32 i = 0; i < 14; ++i) FWalkToDestinationTask::DecideProgress(Barely, false, Stuck, 15);
+	TestTrue(TEXT("Waiting for a belt: not stuck after 14 checks"), Stuck == 14);
+	TestTrue(TEXT("... but after 15"), FWalkToDestinationTask::DecideProgress(Barely, false, Stuck, 15) == EWalkProgress::Stuck);
 	return true;
 }
 
@@ -3758,6 +3763,14 @@ bool FCrowdCrushZonesFlowAndBelts::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("Going against the belt: walks (not carried back out)"), Stander.StandsOnBelt(true, true, false, false));
 	TestFalse(TEXT("No lane of its route here (crossing it, against its flow): walks"), Stander.StandsOnBelt(false, true, true, false));
 	TestFalse(TEXT("At the belt's end: walks off (up to speed as it leaves)"), Stander.StandsOnBelt(true, true, true, true));
+	// Keeping to its lane (a belt going +X): pulled back towards the lane's line from either side, at most Speed × DeltaTime,
+	// never into the band; nothing within it; no sideways velocity left
+	const FVector AlongX(100., 0., 0.);
+	TestTrue(TEXT("Lane keeping: 30 cm to +Y, back 6 cm"), CrowdLaneRouting::LaneKeepStep(FVector(0., 30., 0.), AlongX, 8., 60., 0.1).Equals(FVector(0., -6., 0.), 0.01));
+	TestTrue(TEXT("Lane keeping: 30 cm to -Y, back 6 cm"), CrowdLaneRouting::LaneKeepStep(FVector(0., -30., 0.), AlongX, 8., 60., 0.1).Equals(FVector(0., 6., 0.), 0.01));
+	TestTrue(TEXT("Lane keeping: within the band, left alone"), CrowdLaneRouting::LaneKeepStep(FVector(0., 5., 0.), AlongX, 8., 60., 0.1).IsZero());
+	TestTrue(TEXT("Lane keeping: a long step stops at the band"), CrowdLaneRouting::LaneKeepStep(FVector(0., 10., 0.), AlongX, 8., 60., 1.).Equals(FVector(0., -2., 0.), 0.01));
+	TestTrue(TEXT("Lane keeping: no sideways velocity left"), CrowdLaneRouting::WithoutAcross(FVector(80., 25., 0.), AlongX).Equals(FVector(80., 0., 0.), 0.01));
 	FCrowdZoneSettings TwoWayBelt = TwoWay;
 	TwoWayBelt.BeltCmPerSecond = 60.f;
 	Zones->UpdateCorridor(Corridor, Line, 380.f, TwoWayBelt);
@@ -3787,7 +3800,22 @@ bool FCrowdCrushZonesFlowAndBelts::RunTest(const FString& Parameters) {
 		TestTrue(TEXT("... and between the two ways too"), Zones->GetBeltVelocity(FVector(500., 5., 0.), Belt, Rider) && Belt.Equals(FVector(-60., 0., 0.), 0.1));
 		// How far it is from the end its lane leaves by (going -X: the X = 0 end), for stepping off
 		TestTrue(TEXT("Its route's lane: 3 m from the end it leaves by"), Zones->GetBeltVelocity(FVector(300., 60., 0.), Belt, Rider, &BeltLane)
-			&& BeltLane.bRouteLane && FMath::IsNearlyEqual(BeltLane.ToEnd, 300., 1.));
+			&& BeltLane.bRouteLane && FMath::IsNearlyEqual(BeltLane.DistanceToEnd, 300., 1.));
+		// ... and how far across from its lane's line, for keeping to it
+		// (its lane runs straight along X: the offset is straight across, flat)
+		const double RiderLaneY = TwoWayStorage->LanePoints[TwoWayStorage->Lanes[TowardsMinusX].PointsBegin].Y;
+		const bool bFromLane = Zones->GetBeltVelocity(FVector(300., 160., 0.), Belt, Rider, &BeltLane);
+		TestTrue(FString::Printf(TEXT("Its route's lane: how far across from it (%s, lane at Y %.0f)"), *BeltLane.OffsetFromLane.ToCompactString(), RiderLaneY),
+			bFromLane && FMath::IsNearlyZero(BeltLane.OffsetFromLane.X, 0.5) && BeltLane.OffsetFromLane.Z == 0.
+			&& FMath::IsNearlyEqual(BeltLane.OffsetFromLane.Y, 160. - RiderLaneY, 0.5));
+		// Waiting to get on (before the mouth its lane goes in by, the X = 1000 end, or just inside) isn't stuck; well along it,
+		// or with no lane of it on its route, it isn't waiting for it
+		TestTrue(TEXT("Before its mouth: waiting for the belt"), Zones->IsWaitingForBelt(Rider, FVector(1200., 100., 0.)));
+		TestFalse(TEXT("Far beyond its side: not waiting for it"), Zones->IsWaitingForBelt(Rider, FVector(1200., 700., 0.)));
+		TestTrue(TEXT("Just inside it: still"), Zones->IsWaitingForBelt(Rider, FVector(950., 60., 0.)));
+		TestFalse(TEXT("Well along it: not waiting"), Zones->IsWaitingForBelt(Rider, FVector(500., 60., 0.)));
+		TestFalse(TEXT("At the other end (where its lane leaves): not waiting"), Zones->IsWaitingForBelt(Rider, FVector(-100., 60., 0.)));
+		TestFalse(TEXT("No lane of it on its route: not waiting"), Zones->IsWaitingForBelt(FMassEntityHandle(4, 1), FVector(1200., 100., 0.)));
 		TestTrue(TEXT("An agent with no route through it: by its side"), Zones->GetBeltVelocity(FVector(500., -60., 0.), Belt, FMassEntityHandle(4, 1))
 			&& Belt.Equals(FVector(60., 0., 0.), 0.1));
 		Zones->ReleaseLanes(Rider);

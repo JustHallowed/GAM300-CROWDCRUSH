@@ -2,6 +2,7 @@
 #include "CrowdAgentFragment.h"
 #include "CrowdZoneSubsystem.h"
 #include "CrowdLanePreference.h"
+#include "CrowdLaneRouting.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdSettingsSubsystem.h"
 #include "MassCommonFragments.h"
@@ -26,6 +27,8 @@ void UCrowdZoneAgentProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 	EntityQuery.AddRequirement<FCrowdAgentFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+	// What steering integrates and the engine's movement makes its velocity next frame: keeping to a lane on a belt edits it
+	EntityQuery.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassNavMeshShortPathFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	// Its walking speed without a profile (given back after standing on a belt)
@@ -56,6 +59,7 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 	EntityQuery.ForEachEntityChunk(ExecutionContext, [&](FMassExecutionContext& ChunkContext) {
 		const auto Transforms{ ChunkContext.GetMutableFragmentView<FTransformFragment>() };
 		const auto Velocities{ ChunkContext.GetMutableFragmentView<FMassVelocityFragment>() };
+		const auto DesiredMovements{ ChunkContext.GetMutableFragmentView<FMassDesiredMovementFragment>() };
 		const auto MoveTargets{ ChunkContext.GetMutableFragmentView<FMassMoveTargetFragment>() };
 		const auto ShortPaths{ ChunkContext.GetMutableFragmentView<FMassNavMeshShortPathFragment>() };
 		const auto Crowd{ ChunkContext.GetFragmentView<FCrowdAgentFragment>() };
@@ -110,11 +114,25 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 			// otherwise it walks at its own speed, up (or down) the walking side, against or across the belt, or off its end
 			if (bWalking) {
 				const FCrowdLanePreference Preference{ FCrowdLanePreference::FromPersonality(Crowd[i].Personality, FlowTuning, BeltTuning) };
-				if (Preference.StandsOnBelt(BeltLane.bRouteLane, BeltLane.bStanding, FVector::DotProduct(WalkTarget->Forward, Belt) > 0.,
-					BeltLane.ToEnd <= BeltTuning.StepOffDistance)) {
-					WalkTarget->DesiredSpeed.Set(0.f);
-				}
+				const bool bGoingItsWay{ FVector::DotProduct(WalkTarget->Forward, Belt) > 0. };
+				const bool bStands{ Preference.StandsOnBelt(BeltLane.bRouteLane, BeltLane.bStanding, bGoingItsWay,
+					BeltLane.DistanceToEnd <= BeltTuning.StepOffDistance) };
+				if (bStands) WalkTarget->DesiredSpeed.Set(0.f);
 				else if (OwnSpeed > 0.f) WalkTarget->DesiredSpeed.Set(OwnSpeed);
+				// Keeping to its lane, as people keep to their side of an escalator's steps: avoidance and steering pushed agents
+				// sideways and others squeezed into the gap between the lanes and jammed it. Pulled back towards its lane's line
+				// beyond LaneKeepBand, and no sideways velocity (nor, standing, any: it doesn't creep into the one ahead). The
+				// desired velocity is what the engine's movement makes its velocity next frame; the velocity, what collision and
+				// avoidance see now
+				if (BeltLane.bRouteLane && bGoingItsWay) {
+					Transform.AddToTranslation(CrowdLaneRouting::LaneKeepStep(BeltLane.OffsetFromLane, Belt, BeltTuning.LaneKeepBand,
+						BeltTuning.LaneKeepSpeed, DeltaTime));
+					const auto KeepToLane{ [bStands, &Belt](FVector& Velocity) {
+						Velocity = bStands ? FVector::ZeroVector : CrowdLaneRouting::WithoutAcross(Velocity, Belt);
+					} };
+					if (!Velocities.IsEmpty()) KeepToLane(Velocities[i].Value);
+					if (!DesiredMovements.IsEmpty()) KeepToLane(DesiredMovements[i].DesiredVelocity);
+				}
 			}
 			// Its move target is carried by as much along its path. Walking, the path follower moves the target along the
 			// path at the agent's own speed: carried ahead of it (or held back behind it), the agent would turn round

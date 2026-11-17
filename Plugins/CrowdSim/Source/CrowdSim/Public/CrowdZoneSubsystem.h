@@ -250,6 +250,12 @@ public:
 	// Walk To Destination doesn't count such an agent's lack of progress as stuck
 	bool IsQueuedAtGate(FMassEntityHandle Agent, const FVector& Location, float Patience) const;
 
+	// Whether Agent at Location is waiting to get on a belt (an escalator) its route takes: before the mouth its lane goes in
+	// by (within FCrowdBeltTuning::BeltQueueReach before it, BeltQueueAside beyond its sides) or just inside it
+	// (BeltQueueDepth). The belt keeps taking people, so Walk To Destination gives such an agent longer before it counts as
+	// stuck (BeltQueueStuckChecks)
+	bool IsWaitingForBelt(FMassEntityHandle Agent, const FVector& Location) const;
+
 	// Whether Agent at Location, queuing for a full zone with a Max inside (a gantry taken), is better off at another one
 	// nearby (the next gantry of the bank: its mouth within FCrowdGateTuning::SwitchReach, running within SwitchMaxAngle of
 	// this one, open its way): one it gets through sooner (its walk there at Speed plus the wait there, against its wait
@@ -292,19 +298,23 @@ public:
 	// Whether any built zone has a belt (escalator, travelator)
 	bool HasBelts() const { return NumBeltZones > 0; }
 
+	// Which lane of a belt an agent is carried along (GetBeltVelocity's OutLane)
+	struct FBeltLane {
+		// It's its route's lane (otherwise the lane nearest it)
+		bool bRouteLane{ false };
+		// That lane is for standing (escalator etiquette, FCrowdZone::StandingLanes)
+		bool bStanding{ false };
+		// On its route's lane: how far (cm, across the ground) it is from the end of the zone that lane leaves by
+		double DistanceToEnd{ TNumericLimits<double>::Max() };
+		// On its route's lane: where it is from that lane's line (cm, flat)
+		FVector OffsetFromLane{ FVector::ZeroVector };
+	};
+
 	// The belt carrying an agent at Location (cm/s velocity). An agent whose route takes a lane of that zone is carried the way
 	// that lane goes, wherever it is across the zone: one coming in at the top of a two-way escalator, or pushed across by the
 	// crowd, isn't carried back out by the other way's lanes (faster than it walks, it would never get on). Any other agent
 	// (none given, no route through it) the way the lane it's nearest goes (in a two-way zone, the side it's on), whichever way
-	// it walks, so one walking against it is slowed. False if it's on no belt
-	// OutLane, if given: whether it's carried along its route's lane (bRouteLane), whether that lane, or the nearest, is
-	// for standing (escalator etiquette, FCrowdZone::StandingLanes), and on its route's lane, how far (cm, across the
-	// ground) it is from the end of the zone that lane leaves by
-	struct FBeltLane {
-		bool bRouteLane{ false };
-		bool bStanding{ false };
-		double ToEnd{ TNumericLimits<double>::Max() };
-	};
+	// it walks, so one walking against it is slowed. False if it's on no belt. OutLane, if given: the lane it's carried along
 	bool GetBeltVelocity(const FVector& Location, FVector& OutVelocity, FMassEntityHandle Agent = FMassEntityHandle(), FBeltLane* OutLane = nullptr) const;
 
 	// How many agents other than Except are heading into or along a lane (planning load: their routes claimed it)

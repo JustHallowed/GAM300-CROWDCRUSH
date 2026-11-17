@@ -111,8 +111,17 @@ namespace CrowdLaneRouting {
 	// along CentreLine, left of the way they go
 	CROWDSIM_API TArray<bool> StandingLanes(const FZoneGraphStorage& Storage, TConstArrayView<FVector> CentreLine);
 
-	// The way one lane goes at the point of it nearest Point (3D, unit). False if there's no such lane
-	CROWDSIM_API bool LaneDirectionAt(const FZoneGraphStorage& Storage, int32 LaneIndex, const FVector& Point, FVector& OutDirection);
+	// The way one lane goes at the point of it nearest Point (3D, unit), and that point if OutNearest is given. False if
+	// there's no such lane
+	CROWDSIM_API bool LaneDirectionAt(const FZoneGraphStorage& Storage, int32 LaneIndex, const FVector& Point, FVector& OutDirection,
+		FVector* OutNearest = nullptr);
+
+	// Keeping to a lane on a belt going BeltWay: the move (flat, cm) back towards the lane's line for one OffsetFromLane from
+	// it (flat): none within Band, otherwise towards it by the excess, at most Speed (cm/s) × DeltaTime, never into the band
+	CROWDSIM_API FVector LaneKeepStep(const FVector& OffsetFromLane, const FVector& BeltWay, double Band, double Speed, double DeltaTime);
+
+	// Velocity with nothing left across BeltWay (flat): one keeping to its lane on a belt doesn't drift sideways
+	CROWDSIM_API FVector WithoutAcross(const FVector& Velocity, const FVector& BeltWay);
 
 	// Which way a lane runs along its zone's line: +1 along it, -1 against; 0 if there's no such lane
 	CROWDSIM_API int32 LaneWayAlong(const FZoneGraphStorage& Storage, int32 LaneIndex, TConstArrayView<FVector> CentreLine);

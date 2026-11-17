@@ -97,7 +97,8 @@ void FWalkToDestinationTask::ExitState(FStateTreeExecutionContext& Context, cons
 	}
 }
 
-EWalkProgress FWalkToDestinationTask::DecideProgress(float MovedSinceLastCheck, bool bWithinCrowdArrivalRadius, int32& InOutStuckChecks) {
+EWalkProgress FWalkToDestinationTask::DecideProgress(float MovedSinceLastCheck, bool bWithinCrowdArrivalRadius, int32& InOutStuckChecks,
+	int32 ChecksNeeded) {
 	if (MovedSinceLastCheck >= MinProgress) {
 		InOutStuckChecks = 0;
 		return EWalkProgress::KeepWalking;
@@ -105,7 +106,7 @@ EWalkProgress FWalkToDestinationTask::DecideProgress(float MovedSinceLastCheck, 
 	++InOutStuckChecks;
 	// Near the waypoint at once: calling it arrived is harmless, and the agents behind it get the space sooner
 	if (bWithinCrowdArrivalRadius) return EWalkProgress::ArrivedInCrowd;
-	return InOutStuckChecks >= StuckChecksNeeded ? EWalkProgress::Stuck : EWalkProgress::KeepWalking;
+	return InOutStuckChecks >= ChecksNeeded ? EWalkProgress::Stuck : EWalkProgress::KeepWalking;
 }
 
 void FWalkToDestinationTask::StartProgressCheck(FStateTreeExecutionContext& Context, bool bNewPath) const {
@@ -194,7 +195,10 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// full zone with a Max inside (a gantry taken) isn't stuck: it's waiting its turn
 	const FMassEntityHandle Agent{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
 	if (Context.GetWorld()->GetTimeSeconds() >= Data.NextProgressCheckTime) {
-		if (Zones && Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience)) {
+		// Waiting to get on an escalator: the belt keeps taking people, so it's given longer before it counts as stuck (a
+		// real jam at the mouth still is, in the end)
+		const bool bWaitingForBelt{ Zones && Zones->IsWaitingForBelt(Agent, Location) };
+		if (!bWaitingForBelt && Zones && Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience)) {
 			// Waiting its turn: its stuck count starts afresh once it walks on
 			Data.StuckChecks = 0;
 			// Another gantry it gets through sooner, by more than its patience lets it ignore: it goes there (still walking up to
@@ -203,7 +207,8 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 		}
 		else {
 			switch (DecideProgress(float(FVector::Dist2D(Location, Data.ProgressLocation)),
-				Crowd.bArrivedInCrowd || TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination), Data.StuckChecks)) {
+				Crowd.bArrivedInCrowd || TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination), Data.StuckChecks,
+				bWaitingForBelt ? UCrowdLaneSettings::Get().Belts.BeltQueueStuckChecks : StuckChecksNeeded)) {
 				case EWalkProgress::ArrivedInCrowd: return ArriveInCrowd(Context);
 				case EWalkProgress::Stuck:
 					// Its next routes avoid the jam it's in (a zone, its lane), so it doesn't plan straight back into it

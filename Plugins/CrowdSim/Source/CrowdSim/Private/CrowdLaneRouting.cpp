@@ -277,14 +277,28 @@ namespace CrowdLaneRouting {
 		return Standing;
 	}
 
-	bool LaneDirectionAt(const FZoneGraphStorage& Storage, int32 LaneIndex, const FVector& Point, FVector& OutDirection) {
+	bool LaneDirectionAt(const FZoneGraphStorage& Storage, int32 LaneIndex, const FVector& Point, FVector& OutDirection, FVector* OutNearest) {
 		if (!Storage.Lanes.IsValidIndex(LaneIndex)) return false;
 		const FZoneLaneData& Lane{ Storage.Lanes[LaneIndex] };
 		if (Lane.GetNumPoints() < 2) return false;
 		const TConstArrayView<FVector> Points{ MakeArrayView(Storage.LanePoints.GetData() + Lane.PointsBegin, Lane.GetNumPoints()) };
 		const FLinePoint OnLane{ NearestOnLine(Points, Point) };
 		OutDirection = (Points[OnLane.Segment + 1] - Points[OnLane.Segment]).GetSafeNormal();
+		if (OutNearest) *OutNearest = OnLane.Location;
 		return true;
+	}
+
+	FVector LaneKeepStep(const FVector& OffsetFromLane, const FVector& BeltWay, double Band, double Speed, double DeltaTime) {
+		const FVector Across{ FVector::CrossProduct(BeltWay.GetSafeNormal2D(), FVector::UpVector) };
+		const double Off{ FVector::DotProduct(OffsetFromLane, Across) };
+		const double Excess{ FMath::Abs(Off) - Band };
+		if (Excess <= 0.) return FVector::ZeroVector;
+		return -Across * FMath::Sign(Off) * FMath::Min(Excess, Speed * DeltaTime);
+	}
+
+	FVector WithoutAcross(const FVector& Velocity, const FVector& BeltWay) {
+		const FVector Across{ FVector::CrossProduct(BeltWay.GetSafeNormal2D(), FVector::UpVector) };
+		return Velocity - Across * FVector::DotProduct(Velocity, Across);
 	}
 
 	int32 LaneWayAlong(const FZoneGraphStorage& Storage, int32 LaneIndex, TConstArrayView<FVector> CentreLine) {

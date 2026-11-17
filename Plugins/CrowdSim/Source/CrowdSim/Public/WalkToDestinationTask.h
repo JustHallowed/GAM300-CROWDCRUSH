@@ -97,7 +97,9 @@ struct CROWDSIM_API FWalkToDestinationTask : public FMassStateTreeTaskBase {
 	// What a progress check decides: keep walking while it's moving (or hasn't been barely moving for long enough),
 	// otherwise arrived if within FCrowdAgentFragment::CrowdArrivalRadius of its destination, else stuck.
 	// InOutStuckChecks counts the checks in a row it barely moved. Pure, for the tests
-	static EWalkProgress DecideProgress(float MovedSinceLastCheck, bool bWithinCrowdArrivalRadius, int32& InOutStuckChecks);
+	// ChecksNeeded: how many such checks make it stuck (more while waiting to get on an escalator)
+	static EWalkProgress DecideProgress(float MovedSinceLastCheck, bool bWithinCrowdArrivalRadius, int32& InOutStuckChecks,
+		int32 ChecksNeeded = StuckChecksNeeded);
 
 private:
 	bool IsAtDestination(FStateTreeExecutionContext& Context) const;
