@@ -4,6 +4,7 @@
 #include "CrowdReplaySettings.h"
 #include "CrowdReplaySubsystem.h"
 #include "Engine/World.h"
+#include "HeatmapReplayTrack.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutUndoRedoSystem.h"
 #include "Serialization/MemoryReader.h"
@@ -476,15 +477,24 @@ void ULayoutReplaySubsystem::OnWorldBeginPlay(UWorld& InWorld) {
 	if (UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&InWorld)) {
 		Track = MakeShared<FLayoutReplayTrack>(InWorld);
 		Replay->RegisterTrack(Track.ToSharedRef());
+		HeatmapTrack = MakeShared<FHeatmapReplayTrack>(InWorld);
+		Replay->RegisterTrack(HeatmapTrack.ToSharedRef());
 	}
 }
 
 void ULayoutReplaySubsystem::Deinitialize() {
+	UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
 	if (Track.IsValid()) {
-		if (UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld())) {
+		if (Replay) {
 			Replay->UnregisterTrack(Track.ToSharedRef());
 		}
 		Track.Reset();
+	}
+	if (HeatmapTrack.IsValid()) {
+		if (Replay) {
+			Replay->UnregisterTrack(HeatmapTrack.ToSharedRef());
+		}
+		HeatmapTrack.Reset();
 	}
 	Super::Deinitialize();
 }

@@ -80,7 +80,11 @@ moment can't be re-simulated from the start: it is rebuilt from what was recorde
   instance per agent at the interpolated pose. Mass doesn't run while paused, so the live crowd can't be moved; the
   preview's mesh is the entity config's `UMassVisualizationTrait` static mesh, or `PreviewMeshFallback`. Each seek
   also puts the heatmaps' live map at that moment; letting go of the timeline (`SettleSeek`) rebuilds their
-  cumulative map from the start up to it (`ADensityHeatmap::AddRecordedSample`, samples 0.2 s apart).
+  cumulative map from the start up to it (`ADensityHeatmap::AddRecordedSample`, samples 0.2 s apart). Both are done by
+  `FHeatmapReplayTrack` (LayoutEditor) through the tracks' `Seek` and `Settle` hooks: CrowdReplay has no heatmap code.
+  The track skips the rebuild when the heatmaps already show that moment: `BeginScrub(LiveTime, bLiveIsRecordedEnd)`
+  tells it what they show when scrubbing starts (the live end, or another moment after a guided run), and
+  `OnRecordingReplaced` (called after a replay file is loaded) that they show a run that's no longer the recording.
 - **Resume** (`PlayFromHead` → `RestoreAtHead`): tracks truncated at the head unless a guided run follows
   (`CanKeepFuture`: there is a recording after the head and every track `MatchesRecordingAt` it); every spawner agent
   destroyed; spawner timers put back (`RestoreSpawnerTimers`); agents alive at the head made again
@@ -135,6 +139,29 @@ the recording's end:
   - Restart or a new recording.
 
 It's close to the recorded run, not identical: positions drift between corrections, and agents made again plan new paths.
+
+## Timeline markers
+
+Spans of the timeline worth a look, drawn as translucent bands over it. CrowdReplay only holds and draws them; what
+they mean is up to whoever sets them:
+- `SetMarkers(Source, Markers)` replaces one source's list (`FReplayTimelineMarker`: `Start`, `End`, `Label`, `Color`,
+  optional `Focus` point; markers compare field by field), and does nothing if that list is unchanged;
+  `ClearMarkers(Source)`; `GetMarkers()`. There is no change event: the timeline reads `GetMarkers()` every frame. Not
+  saved in replay files: their source works them out again from the recording.
+- `GetRecordingRevision()` goes up only when the whole recording is replaced (`ResetRecording`: Restart, a layout
+  loaded; a replay file loaded): a source then measures everything again.
+- Trimming to the cap and cuts (`BranchRecordingAt`: Run from Here after an edit, the end of a guided run) don't change
+  the revision: every sample left keeps its index and what was recorded at it (`FReplayAgentTrack::GetBaseSample`,
+  `GetEndSample`, `GetSampleTime`). A trim raises `GetBaseSample()`. A cut drops the samples after it and the recording
+  goes on from there, reusing those indices at other times (the first may be a new sample at the cut time). So a
+  source that measured up to sample N sees a cut by `GetEndSample() <= N` or `GetSampleTime(N)` differing from the
+  time it saw, and drops what it measured after the last sample whose time still matches.
+- In the Simulation bar: hovering a band shows its label and times; clicking it (without dragging) seeks to the moment
+  clicked and, if it has a focus, moves the camera above that point (`UImGuiSystem::JumpToMarker`, `FocusCameraOn`).
+- The one source today is **congestion** (`UCongestionMarkerSubsystem`, LayoutEditor): every recorded sample is
+  measured with an `FDensityProbe` per heatmap (CrowdHeatmap), and runs above the chosen Fruin level for at least
+  `MinCongestionSeconds` become red bands with their densest spot as the focus. The level combo and the ◀ ▶ buttons
+  (previous / next congestion) sit after the speed slider. See [CrowdHeatmap.md](CrowdHeatmap.md).
 
 ## What a resume restores, and what it doesn't
 

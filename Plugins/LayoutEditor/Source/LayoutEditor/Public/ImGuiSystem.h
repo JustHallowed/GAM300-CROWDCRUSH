@@ -188,16 +188,34 @@ private:
 	/** Bar docked under the 3D view: Run Simulation / Pause, Restart (UCrowdSimulationSubsystem), and the replay timeline. */
 	void DrawSimulationBar();
 
+	/** Simulation speed slider (0.25x-8x steps) in the Simulation bar: the live simulation and replay playback */
+	void DrawSimulationSpeed(UCrowdSimulationSubsystem& Simulation);
+
+	// The replay's parts of the Simulation bar and the Replays dialog, down to DrawReplayWindow: in ImGuiReplay.cpp
+
 	/**
 	 * The replay timeline (UCrowdReplaySubsystem): the recorded stretch, the head, and the time under the mouse. Clicking
 	 * or dragging pauses and shows that moment; the bar's Run from Here then resumes from it, Live goes back to the end.
 	 */
 	void DrawReplayTimeline(UCrowdReplaySubsystem& Replay);
 
-	/** Simulation speed slider (0.25x-8x steps) in the Simulation bar: the live simulation and replay playback */
-	void DrawSimulationSpeed(UCrowdSimulationSubsystem& Simulation);
+	/**
+	 * Congestion controls in the Simulation bar (UCongestionMarkerSubsystem): the level that counts as congestion, and
+	 * buttons jumping to the previous / next congestion marker.
+	 */
+	void DrawCongestionControls(UCrowdReplaySubsystem& Replay);
+
+	/** Shows a timeline marker: seeks to Time (pausing) and, if the marker has one, looks at its focus */
+	void JumpToMarker(UCrowdReplaySubsystem& Replay, double Time, const TOptional<FVector>& Focus);
+
+	/** Moves the camera pawn up and back from Point (keeping its heading) and turns it to look down at Point */
+	void FocusCameraOn(const FVector& Point);
+
+	/** Seconds before a marker's start that the previous / next buttons show, to see what led to it */
+	static constexpr double MarkerLeadSeconds = 3.0;
 
 	/** "Replays" dialog (File > Save / Load Replay...): save the recording under a name, or load a saved one. */
+	void OpenReplayWindow();
 	void DrawReplayWindow();
 
 	/** "Crowd & Ambient Settings" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
@@ -450,4 +468,9 @@ private:
 	/** Result of the last replay action (resume, save, load), shown under the timeline */
 	FString ReplayMessage;
 	bool bReplayFailed = false;
+
+	/** A timeline marker the mouse went down on: shown when let go without dragging (a drag scrubs as usual) */
+	bool bMarkerPressed = false;
+	double PressedMarkerTime = 0.0;	// Where on the marker it was clicked
+	TOptional<FVector> PressedMarkerFocus;
 };

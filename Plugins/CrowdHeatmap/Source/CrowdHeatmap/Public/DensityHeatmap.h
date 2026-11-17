@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "DensityProbe.h"
 #include "GameFramework/Actor.h"
 #include "MassEntityQuery.h"
 #include "DensityHeatmap.generated.h"
@@ -33,10 +34,11 @@ enum class EHeatmapColorScale : uint8
 
 /**
  * Counts agents inside the Area box on a grid, converts to people per square metre,
- * and projects the result onto the floor with a decal.
+ * and projects the result onto the floor with a decal. The grid maths is an FDensityProbe, so a probe made with
+ * FDensityProbe::FromHeatmap measures the same numbers.
  */
 UCLASS()
-class CROWDANALYTICS_API ADensityHeatmap : public AActor
+class CROWDHEATMAP_API ADensityHeatmap : public AActor
 {
 	GENERATED_BODY()
 
@@ -96,7 +98,7 @@ public:
 	float GetPeakDensity() const { return PeakDensity; }
 
 	// Fruin walkway level of service, 'A' (free) to 'F' (jammed), of a density in people/m^2 (the FruinLOS colours)
-	static TCHAR GetFruinLevel(float Density);
+	static TCHAR GetFruinLevel(float Density) { return FruinLOS::GetLevel(Density); }
 
 	UFUNCTION(BlueprintCallable, Category = "Heatmap")
 	void ResetCumulative();
@@ -123,22 +125,19 @@ public:
 
 private:
 	void InitGrid();
+	// The probe keeps the Area's transform from InitGrid: set it up again if the area has been moved, turned or resized
+	// since (e.g. SetActorLocation), so the heatmap always measures where it is
+	void SyncGridWithArea();
 	void Sample(float DeltaTime);
 
-	// Splits one agent across the 4 nearest cells of Counts
-	void SplatToCounts(const FVector& Location);
 	void UploadTexture();
 	float GetShownDensity(int32 Cell) const;
 	FColor DensityToColor(float Value) const;
 
-	// Location in the Area's unscaled local space, mapped to continuous cell coordinates
-	bool LocalToGrid(const FVector& WorldLocation, float& OutX, float& OutY) const;
+	// The grid over Area, set up by InitGrid: the counts of the last sample (each agent split across the 4 nearest
+	// cells) and the cell maths
+	FDensityProbe Probe;
 
-	int32 GridX = 0;
-	int32 GridY = 0;
-	float CellAreaM2 = 1.f;
-
-	TArray<float> Counts;
 	TArray<float> LiveDensity;
 	TArray<double> DensityTimeSum;
 	double SampledTime = 0.0;

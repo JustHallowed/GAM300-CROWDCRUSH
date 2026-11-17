@@ -7,6 +7,7 @@
 #include "UObject/ObjectKey.h"
 #include "LayoutReplayTrack.generated.h"
 
+class FHeatmapReplayTrack;
 class ULayoutEditorSystem;
 
 /** A layout object as the replay knows it: enough to find or make it again and put its settings back. */
@@ -125,7 +126,7 @@ private:
 	FString SeekWarning;
 };
 
-/** Creates the layout track and registers it with the world's crowd replay. */
+/** Creates the layout track and the heatmap track (FHeatmapReplayTrack) and registers them with the world's crowd replay. */
 UCLASS()
 class LAYOUTEDITOR_API ULayoutReplaySubsystem : public UWorldSubsystem {
 	GENERATED_BODY()
@@ -136,10 +137,14 @@ public:
 	virtual void Deinitialize() override;
 
 	FLayoutReplayTrack* GetTrack() const { return Track.Get(); }
+	FHeatmapReplayTrack* GetHeatmapTrack() const { return HeatmapTrack.Get(); }
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 private:
 	TSharedPtr<FLayoutReplayTrack> Track;
+
+	/** Registered after the layout track: a seek restores the layout first */
+	TSharedPtr<FHeatmapReplayTrack> HeatmapTrack;
 };

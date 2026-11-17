@@ -104,7 +104,7 @@
 #include "BaseWaypoint.h"
 #include "Components/TextRenderComponent.h"
 
-#define CC_TEST_FLAGS (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+#include "CrowdCrushTestHelpers.h"
 
 /** Test-only access to AThroughputTrigger's private crossing queue (the processor does this once per frame). */
 struct FThroughputTriggerTestAccess {
@@ -115,31 +115,6 @@ struct FThroughputTriggerTestAccess {
 };
 
 namespace CrowdCrushTests {
-
-	/** A throw-away game world that has begun play, so subsystems and actors behave as in the packaged game. */
-	struct FTestWorld {
-		UWorld* World = nullptr;
-
-		/** BeforeBeginPlay runs after the world is set up but before play begins, for actors that a level would already contain. */
-		explicit FTestWorld(TFunctionRef<void(UWorld&)> BeforeBeginPlay = [](UWorld&) {}) {
-			World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("CrowdCrushTestWorld"));
-			FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
-			Context.SetCurrentWorld(World);
-			World->InitializeActorsForPlay(FURL());
-			BeforeBeginPlay(*World);
-			World->BeginPlay();
-			// Without a game mode nothing flags the world as begun, and actors spawned later would never get BeginPlay
-			if (!World->HasBegunPlay()) World->GetWorldSettings()->NotifyBeginPlay();
-		}
-
-		~FTestWorld() {
-			// Ends play on every actor (so ones left alive, e.g. throughput triggers, leave their static lists) and
-			// avoids the engine's "CleanupWorld called on a world that has begun play" warning
-			World->EndPlay(EEndPlayReason::Quit);
-			GEngine->DestroyWorldContext(World);
-			World->DestroyWorld(false);
-		}
-	};
 
 	/** Gate settings with every agent queuing alike: single file on the zone's line, no gaps of their own, nobody cutting in */
 	FCrowdGateTuning SingleFileGates() {
@@ -1640,17 +1615,6 @@ namespace CrowdCrushTests {
 		}
 	}
 
-	/** The only object of TypeIndex in the layout, or null if there are none or several. */
-	AActor* FindOnlyObjectOfType(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
-		AActor* Found = nullptr;
-		for (const FLayoutObject& Object : Layout.GetObjects()) {
-			if (Object.TypeIndex == TypeIndex) {
-				if (Found) return nullptr;
-				Found = Object.Actor;
-			}
-		}
-		return Found;
-	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoPlaceAndDrag, "CrowdCrush.Layout.Undo.PlaceAndDrag", CC_TEST_FLAGS)
@@ -6476,84 +6440,6 @@ namespace CrowdCrushTests {
 		return Index;
 	}
 
-	/** The only placed object of the type name, or null */
-	AActor* FindOnlyObjectOfTypeName(const ULayoutEditorSystem& Layout, const TCHAR* TypeName) {
-		return FindOnlyObjectOfType(Layout, Layout.FindObjectType(TypeName));
-	}
-
-	/** Spawner agents (entities with steps) in the world */
-	TArray<FMassEntityHandle> FindStepAgents(UWorld& World) {
-		FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-		TArray<FMassEntityHandle> Handles;
-		FMassEntityQuery Query;
-		Query.Initialize(Entities.AsShared());
-		Query.AddRequirement<FControllerIndexFragment>(EMassFragmentAccess::ReadOnly);
-		FMassExecutionContext Context = Entities.CreateExecutionContext(0.f);
-		Query.ForEachEntityChunk(Context, [&Handles](FMassExecutionContext& Chunk) {
-			Handles.Append(Chunk.GetEntities().GetData(), Chunk.GetNumEntities());
-		});
-		return Handles;
-	}
-
-	/**
-	 * A run to record: a waypoint "Exit" and a spawner (batches of 3) walking there then despawning. Nothing ticks by
-	 * itself in a test world: SpawnBatch runs the spawner past its delay, Advance moves world time and lets the replay record.
-	 */
-	struct FReplayRun {
-		UWorld& World;
-		ULayoutEditorSystem* Layout = nullptr;
-		UCrowdReplaySubsystem* Replay = nullptr;
-		ABaseWaypoint* Exit = nullptr;
-		ASpawnerWaypoint* Spawner = nullptr;
-
-		explicit FReplayRun(UWorld& InWorld) : World(InWorld) {
-			Layout = World.GetSubsystem<ULayoutEditorSystem>();
-			Replay = UCrowdReplaySubsystem::Get(&World);
-		}
-
-		void PlaceExit() {
-			Exit = Cast<ABaseWaypoint>(Layout->SpawnObjectAt(Layout->GetWaypointType(), FTransform(FVector(1000, 0, 0)), [](AActor& Actor) {
-				Cast<ABaseWaypoint>(&Actor)->WaypointName = TEXT("Exit");
-			}));
-		}
-
-		void PlaceSpawner() {
-			Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObjectAt(Layout->GetSpawnerType(), FTransform::Identity, [this](AActor& Actor) {
-				ASpawnerWaypoint& NewSpawner = *Cast<ASpawnerWaypoint>(&Actor);
-				NewSpawner.WaypointName = TEXT("Entrance");
-				NewSpawner.batchCount = 3;
-				FControllerEntry& Walk = NewSpawner.controllers.AddDefaulted_GetRef();
-				Walk.Fragment.InitializeAs<FControllerFloorFragment>();
-				Walk.ActorClass = Exit->GetRegisteredClass();
-				Walk.Mode = EControllerNameMode::NAME;
-				Walk.Name = TEXT("Exit");
-				NewSpawner.controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
-			}));
-		}
-
-		/** One batch now; agents get the exit as their target, as Claim Waypoint would give them */
-		void SpawnBatch() {
-			// The timer is checked before the tick counts, so a fresh spawner needs two ticks, a running one just one
-			const int32 Before = Spawner->GetAgentCount();
-			Spawner->Tick(Spawner->spawnDelay + 0.1f);
-			if (Spawner->GetAgentCount() == Before) {
-				Spawner->Tick(Spawner->spawnDelay + 0.1f);
-			}
-			FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-			for (const FMassEntityHandle Handle : FindStepAgents(World)) {
-				if (FCrowdAgentFragment* Crowd = Entities.GetFragmentDataPtr<FCrowdAgentFragment>(Handle); Crowd && !Crowd->TargetWaypoint.IsValid()) {
-					Crowd->TargetWaypoint = Exit;
-					Crowd->Destination = Exit->GetActorLocation();
-				}
-			}
-		}
-
-		/** World time moves on to Seconds (on the replay's axis) and the replay records, layout included */
-		void Advance(double Seconds) {
-			World.TimeSeconds = Replay->GetClock().SimToWorld(Seconds);
-			Replay->Tick(1.f);
-		}
-	};
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayPose, "CrowdCrush.Replay.PoseRoundTrip", CC_TEST_FLAGS)

@@ -8,15 +8,19 @@ public class LayoutEditor : ModuleRules
 
 		// Used by the public headers: the ImGui theme (ImGui), the menu widgets (UMG, SlateCore), the Mass config list in
 		// the crowd settings panel (MassEntity, MassSpawner: UMassEntityConfigAsset, MassNavigation: avoidance parameters),
-		// the floorplan settings and picture USiteImportSubsystem keeps (SiteImport: FFloorplanSettings, FGrayImage)
+		// the floorplan settings and picture USiteImportSubsystem keeps (SiteImport: FFloorplanSettings, FGrayImage), the
+		// congestion markers' density probes and level (CrowdHeatmap: FDensityProbe, ECongestionLevel in
+		// CongestionMarkerSubsystem.h) and the replay tracks (CrowdReplay: IReplayTrack, FReplayTimelineMarker in
+		// HeatmapReplayTrack.h, LayoutReplayTrack.h, CongestionMarkerSubsystem.h)
 		PublicDependencyModuleNames.AddRange(new string[] {
-			"Core", "CoreUObject", "Engine", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation", "SiteImport"
+			"Core", "CoreUObject", "Engine", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation", "SiteImport",
+			"CrowdHeatmap", "CrowdReplay"
 		});
 
-		// Our feature plugins: the layout places waypoints, spawners (CrowdSim) and throughput gates (CrowdAnalytics), sizes
-		// the runtime heatmap, shows audio debug (CrowdAudio), hosts the station map hooks (StationMap), records the layout
-		// for the replay timeline and draws it (CrowdReplay)
-		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap", "CrowdReplay" });
+		// Our other feature plugins: the layout places waypoints, spawners (CrowdSim) and throughput gates (CrowdAnalytics),
+		// shows audio debug (CrowdAudio), hosts the station map hooks (StationMap). CrowdHeatmap (the runtime heatmap, the
+		// congestion probes) and CrowdReplay (the replay timeline) are public above.
+		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap" });
 
 		// The floorplan picture on the floor (ProceduralMeshComponent: AFloorplanUnderlay's quad)
 		PrivateDependencyModuleNames.Add("ProceduralMeshComponent");

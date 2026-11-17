@@ -15,13 +15,15 @@ adding a new plugin, and what to watch for. How the code got here: [PluginMigrat
 ```
 Plugins/
   CrowdSim/        agents, spawners and their steps, waypoints, crowd settings, play/pause
-  CrowdAnalytics/  density heatmap, throughput gate
+  CrowdHeatmap/    density heatmap, density probe, congestion (breach) scanning
+  CrowdAnalytics/  throughput gate
   CrowdAudio/      crowd ambience, footsteps, space reverb
   StationMap/      OSM street map, station markers, station browser
   SiteImport/      floorplans (later LiDAR scans) to walls: occupancy grid, wall boxes; no UI
   CrowdReplay/     recording, replay timeline (scrub, run on from the past), replay files
   LayoutEditor/    layout editor, save/load, projects + start menu, model import, ImGui panels,
-                   runtime navmesh/heatmap subsystems, the layout's replay track
+                   runtime navmesh/heatmap subsystems, the layout and heatmap replay tracks,
+                   congestion markers on the timeline
   LayoutAgent/     MCP server in the game: an AI agent builds and tests layouts (Docs/LayoutAgent.md)
   ImGui/, glTFRuntime/   third-party, don't edit
 Source/Gam300/     the game module: Gam300.cpp and the CrowdCrush.* automation tests only
@@ -41,22 +43,23 @@ Plugins/<Name>/
 **Dependencies go one way:**
 
 ```
-CrowdAudio  CrowdAnalytics  CrowdSim  StationMap  SiteImport    base plugins: nothing of ours
-     ↑            ↑            ↑          ↑          ↑
-     │            └ CrowdReplay┘          │          │          CrowdReplay → CrowdSim, CrowdAnalytics
-     │                  ↑                 │          │
-     └─────────────LayoutEditor ──────────┴──────────┘          LayoutEditor → all six
-                        ↑
-                   LayoutAgent                                  LayoutAgent → LayoutEditor, CrowdSim, CrowdAnalytics, CrowdReplay
+CrowdAudio  CrowdHeatmap  CrowdAnalytics  CrowdSim  StationMap  SiteImport    base plugins: nothing of ours
+     ↑           ↑              ↑            ↑          ↑          ↑
+     │           │              │       CrowdReplay     │          │          CrowdReplay → CrowdSim
+     │           │              │            ↑          │          │
+     └───────────┴──────── LayoutEditor ─────┴──────────┴──────────┘          LayoutEditor → all seven
+                                ↑
+                           LayoutAgent                                        LayoutAgent → LayoutEditor, CrowdSim, CrowdHeatmap, CrowdAnalytics, CrowdReplay
 
-Gam300 (tests) depends on all eight
+Gam300 (tests) depends on all nine
 ```
 
 LayoutAgent sits on top: it drives the layout editor for an AI agent, and nothing includes it except the tests.
-LayoutEditor may include any of the other six (not LayoutAgent). CrowdReplay sits in between: it records and restores CrowdSim's
-agents and CrowdAnalytics' heatmaps, so it includes those two, and LayoutEditor registers the layout's replay track
-with it. The five base plugins (CrowdAudio, CrowdAnalytics, CrowdSim, StationMap, SiteImport) include nothing of ours — not
-LayoutEditor, not CrowdReplay, not each other. Unreal refuses circular module dependencies, so a wrong include fails
+LayoutEditor may include any of the other seven (not LayoutAgent). CrowdReplay sits in between: it records and restores
+CrowdSim's agents, so it includes CrowdSim only; anything else in a replay is an `IReplayTrack` LayoutEditor registers
+(the layout track, the heatmap track), and the timeline's markers are generic spans LayoutEditor fills (congestion from
+CrowdHeatmap's probe). The six base plugins (CrowdAudio, CrowdHeatmap, CrowdAnalytics, CrowdSim, StationMap, SiteImport)
+include nothing of ours — not LayoutEditor, not CrowdReplay, not each other. Unreal refuses circular module dependencies, so a wrong include fails
 the build.
 
 ## Changing an existing feature
@@ -64,12 +67,13 @@ the build.
 ### Which plugin?
 
 Put code where its feature lives, not where it's convenient. Ask "would this still make sense if LayoutEditor
-didn't exist?" — if yes, it belongs in one of the lower six. Examples:
+didn't exist?" — if yes, it belongs in one of the lower seven (the six base plugins or CrowdReplay). Examples:
 
 | Change | Plugin |
 |---|---|
 | New agent behaviour, step type, processor, spawner option | CrowdSim |
 | New measurement (e.g. queue length, dwell time) | CrowdAnalytics |
+| Anything about density: the heatmap, the probe, density thresholds | CrowdHeatmap |
 | A panel, button or save-file field for any of the above | LayoutEditor |
 | New sound behaviour | CrowdAudio |
 
@@ -81,7 +85,8 @@ LayoutEditor.
 1. Header in `Plugins/<Name>/Source/<Name>/Public/`, `.cpp` in `Private/`. A header only that plugin uses can go in
    `Private/` (e.g. `LayoutEditor/Private/MenuWidgets.h`).
 2. Export what other modules use with the plugin's API macro: `CROWDSIM_API`, `CROWDANALYTICS_API`,
-   `CROWDAUDIO_API`, `STATIONMAP_API`, `CROWDREPLAY_API`, `LAYOUTEDITOR_API` (module name in capitals + `_API`; never `GAM300_API`).
+   `CROWDHEATMAP_API`, `CROWDAUDIO_API`, `STATIONMAP_API`, `SITEIMPORT_API`, `CROWDREPLAY_API`, `LAYOUTEDITOR_API`,
+   `LAYOUTAGENT_API` (module name in capitals + `_API`; never `GAM300_API`).
    - `UCLASS`/`USTRUCT` types: `class CROWDSIM_API UMyThing`.
    - **Plain structs and free functions used from another module need it too** — including from the tests in
      `Gam300`. Without it the build fails at the link step (`LNK2019 unresolved external symbol`). Examples

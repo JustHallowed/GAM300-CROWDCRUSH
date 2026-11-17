@@ -39,7 +39,7 @@ also by their `name` (what spawner steps target).
 | `validate_layout` | Every spawner's steps: targets exist, everything is on the navmesh, and a path goes from each step's waypoints to the next |
 | `simulation` | play / pause / restart (as the Simulation bar); optional `speed` 0.25–8 (the speed slider); its state has `following_recording` (true while a Run from Here in the editor still follows the recording) |
 | `run_simulation` | Restarts (by default), runs N simulated seconds, pauses, returns the metrics. Answers when done; one run at a time (stopping the server ends it with an error) |
-| `get_metrics` | Time, agents per spawner, each heatmap's peak density and Fruin level, gate counts and flow per minute, optional density grid |
+| `get_metrics` | Time, agents per spawner, each heatmap's peak density and Fruin level, gate counts and flow per minute, optional density grid, `congestion_level` ("Off", "D", "E" or "F") and the `congestion` spans marked on the replay timeline (start, end, label, location in metres) |
 | `capture_view` | Top-down orthographic PNG of the layout (or an area), flat colours, or lit with the heatmap |
 | `save_layout` | To the open project, or as a named layout (= a station; `StationLayouts/` in the editor) |
 | `load_layout`, `list_layouts`, `open_project` | Named layouts, projects, opening a station / project / new project |

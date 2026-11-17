@@ -151,4 +151,37 @@ public:
 
 	/** Something the last Seek couldn't restore, for the UI (empty if it all worked). */
 	virtual FString GetSeekWarning() const { return FString(); }
+
+	/**
+	 * Scrubbing starts: the game is paused and Seeks follow. LiveTime is the moment the world shows now; bLiveIsRecordedEnd
+	 * is false when that isn't the recording's end (a guided run was live), so what the track shows of the end may be stale.
+	 */
+	virtual void BeginScrub(double LiveTime, bool bLiveIsRecordedEnd) {}
+
+	/**
+	 * The recording was replaced by a file (after Serialize loaded this track's part, while scrubbing): anything derived
+	 * from the recording or from the world as it was is stale. Seek and Settle at the file's end follow.
+	 */
+	virtual void OnRecordingReplaced() {}
+
+	/**
+	 * The head stays at Time (a drag let go, playback stopped, a resume or Live): rebuild what is too slow for every
+	 * frame of a drag (e.g. the cumulative heatmaps). Called while scrubbing, after Seek(Time).
+	 */
+	virtual void Settle(double Time) {}
+};
+
+/** A span of the timeline to point out (e.g. congestion), set by whatever finds it (UCrowdReplaySubsystem::SetMarkers) */
+struct FReplayTimelineMarker {
+	double Start = 0.0;
+	double End = 0.0;
+	FString Label;
+	FLinearColor Color = FLinearColor::Red;
+	TOptional<FVector> Focus;	// Where to look, if anywhere
+
+	/** Every field the same (the label case-sensitively) */
+	bool operator==(const FReplayTimelineMarker& Other) const {
+		return Start == Other.Start && End == Other.End && Label.Equals(Other.Label, ESearchCase::CaseSensitive) && Color == Other.Color
+			&& Focus == Other.Focus;
+	}
 };

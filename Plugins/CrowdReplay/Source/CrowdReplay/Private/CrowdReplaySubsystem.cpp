@@ -9,7 +9,6 @@
 #include "CrowdReplayLog.h"
 #include "CrowdReplaySettings.h"
 #include "CrowdSimulationSubsystem.h"
-#include "DensityHeatmap.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -42,9 +41,6 @@ namespace CrowdReplay {
 
 	/** Format of the file header (magic, version, compression); a newer one is refused */
 	constexpr int32 FileVersion = 1;
-
-	/** The cumulative heatmap is rebuilt from samples at least this far apart (the heatmap's own default rate) */
-	constexpr double HeatmapStep = 0.2;
 
 	/** The recording is trimmed once it's this much longer than the cap, not every frame */
 	constexpr double TrimSlack = 30.0;
@@ -138,7 +134,7 @@ void UCrowdReplaySubsystem::ResetRecording() {
 	const UWorld* World = GetWorld();
 	Clock.RebaseAt(World ? World->GetTimeSeconds() : 0.0, 0.0);
 	StartTime = EndTime = HeadTime = 0.0;
-	HeatmapTime = -1.0;
+	++RecordingRevision;
 	TimeSinceSample = TNumericLimits<float>::Max();	// Sample on the first unpaused frame
 	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
 		Track->Reset(0.0);
@@ -317,7 +313,7 @@ void UCrowdReplaySubsystem::TrimToCap() {
 	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
 		Track->TrimBefore(Cut);
 	}
-	StartTime = Cut;
+	StartTime = Cut;	// What's left is unchanged: no new revision (sources see GetBaseSample go up)
 }
 
 void UCrowdReplaySubsystem::BeginScrub() {
@@ -328,17 +324,18 @@ void UCrowdReplaySubsystem::BeginScrub() {
 		Simulation->SetPaused(true);
 	}
 	const double LiveTime = GetHeadTime();
-	if (bGuiding) {
+	const bool bWasGuiding = bGuiding;
+	if (bWasGuiding) {
 		// The live crowd is behind the recording's end, which is already recorded: Live makes the end's crowd again
 		StopGuiding();
 		bLiveCrowdStale = true;
-		HeatmapTime = -1.0;
-	} else {
+	} else if (!bLiveCrowdStale) {
 		// What changed since the last sample (e.g. edits made while paused), so Live comes back to it
-		if (!bLiveCrowdStale) {
-			Record(0.f, true);
-		}
-		HeatmapTime = EndTime;	// The heatmaps show the end already
+		Record(0.f, true);
+	}
+	// Not guided: the world shows the end, as just recorded
+	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
+		Track->BeginScrub(bWasGuiding ? LiveTime : EndTime, !bWasGuiding);
 	}
 	bScrubbing = true;
 	HeadTime = FMath::Min(LiveTime, EndTime);
@@ -356,12 +353,14 @@ void UCrowdReplaySubsystem::Seek(double Time) {
 		// It removed spawners or waypoints the hidden live crowd used (a spawner takes its agents with it)
 		bLiveCrowdStale |= Track->HasSeekDisturbedSimulation();
 	}
-	ShowHeatmapsOf(AgentsAtHead);
 }
 
 void UCrowdReplaySubsystem::SettleSeek() {
-	if (bScrubbing && HeatmapTime != HeadTime) {
-		ReplayHeatmaps(HeadTime);
+	if (!bScrubbing) {
+		return;
+	}
+	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
+		Track->Settle(HeadTime);
 	}
 }
 
@@ -374,12 +373,12 @@ void UCrowdReplaySubsystem::StartPlayback() {
 	bPlayingBack = true;
 }
 
-void UCrowdReplaySubsystem::StopPlayback(bool bSettleHeatmaps) {
+void UCrowdReplaySubsystem::StopPlayback(bool bSettleTracks) {
 	if (!bPlayingBack) {
 		return;
 	}
 	bPlayingBack = false;
-	if (bSettleHeatmaps) {
+	if (bSettleTracks) {
 		SettleSeek();
 	}
 }
@@ -417,17 +416,15 @@ bool UCrowdReplaySubsystem::ReturnToLive(FString& OutMessage) {
 		Seek(EndTime);
 		return RestoreAtHead(OutMessage, false);
 	}
-	// The live crowd was only hidden: show it again, and put the tracks and the heatmaps' live map back to the end
+	// The live crowd was only hidden: show it again, and put the tracks back to the end
 	HeadTime = EndTime;
 	UpdatePreview();
 	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
 		Track->Seek(EndTime);
 	}
-	// The cumulative map is only rebuilt if a seek changed it: the heatmaps' own one counts more (pawns, the time trimmed off)
-	if (HeatmapTime != EndTime) {
-		ReplayHeatmaps(EndTime);
-	} else {
-		ShowHeatmapsOf(AgentsAtHead);
+	// Only what a seek changed is rebuilt (e.g. the heatmaps' own cumulative map counts more: pawns, the time trimmed off)
+	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
+		Track->Settle(EndTime);
 	}
 	StopScrubbing();
 	// Just resumed while paused: Mass hasn't drawn the new crowd yet, so the preview stands in until it runs (Tick)
@@ -448,6 +445,19 @@ FString UCrowdReplaySubsystem::GetSeekWarning() const {
 		}
 	}
 	return FString::Join(Warnings, TEXT("\n"));
+}
+
+// Timeline markers
+
+void UCrowdReplaySubsystem::SetMarkers(FName Source, TArray<FReplayTimelineMarker>&& InMarkers) {
+	if (const TArray<FReplayTimelineMarker>* Shown = Markers.Find(Source); Shown && *Shown == InMarkers) {
+		return;
+	}
+	Markers.Add(Source, MoveTemp(InMarkers));
+}
+
+void UCrowdReplaySubsystem::ClearMarkers(FName Source) {
+	Markers.Remove(Source);
 }
 
 UMassEntityConfigAsset* UCrowdReplaySubsystem::ResolveConfig(const FReplayAgent& Agent) {
@@ -523,6 +533,7 @@ void UCrowdReplaySubsystem::BranchRecordingAt(double Time, TConstArrayView<FRepl
 	AgentTrack.RestoreAt(Time, Resumed, Handles);
 	EndTime = Time;
 	TimeSinceSample = 0.f;
+	// Samples at or before Time are kept as they were: no new revision (sources see the indices after it change times)
 }
 
 bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage, bool bKeepFuture) {
@@ -542,8 +553,8 @@ bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage, bool bKeepFuture)
 	// Before truncating: which agents were alive at the head, between the samples around it
 	TArray<FReplayAgentAtTime> Resumed;
 	AgentTrack.GetAgentsAt(Time, Resumed);
-	if (HeatmapTime != Time) {
-		ReplayHeatmaps(Time);
+	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
+		Track->Settle(Time);
 	}
 	DestroyLiveCrowd();
 	StopGuiding();
@@ -899,52 +910,6 @@ void UCrowdReplaySubsystem::StopGuiding() {
 	}
 }
 
-void UCrowdReplaySubsystem::ReplayHeatmaps(double Time) {
-	HeatmapTime = Time;
-	TArray<ADensityHeatmap*> Heatmaps;
-	for (TActorIterator<ADensityHeatmap> It(GetWorld()); It; ++It) {
-		It->ResetCumulative();
-		Heatmaps.Add(*It);
-	}
-	if (Heatmaps.IsEmpty()) {
-		return;
-	}
-
-	// The recorded samples up to Time, at least HeatmapStep apart, each counted for the time since the last one used
-	const int32 Last = AgentTrack.FindSampleAt(Time);
-	if (Last != INDEX_NONE) {
-		double LastUsed = StartTime;
-		AgentTrack.ForEachSamplePositions(AgentTrack.GetBaseSample(), Last,
-			[this, Last, &LastUsed](int32 Sample) {
-				return Sample == Last || AgentTrack.GetSampleTime(Sample) - LastUsed >= CrowdReplay::HeatmapStep;
-			},
-			[this, &Heatmaps, &LastUsed](int32 Sample, TConstArrayView<FVector> Positions) {
-				const double SampleTime = AgentTrack.GetSampleTime(Sample);
-				for (ADensityHeatmap* Heatmap : Heatmaps) {
-					Heatmap->AddRecordedSample(Positions, SampleTime - LastUsed);
-				}
-				LastUsed = SampleTime;
-			});
-	}
-
-	// The live map at the moment itself
-	TArray<FReplayAgentAtTime> AtTime;
-	AgentTrack.GetAgentsAt(Time, AtTime);
-	ShowHeatmapsOf(AtTime);
-}
-
-void UCrowdReplaySubsystem::ShowHeatmapsOf(TConstArrayView<FReplayAgentAtTime> AgentsShown) {
-	TArray<FVector> Positions;
-	Positions.Reserve(AgentsShown.Num());
-	for (const FReplayAgentAtTime& Agent : AgentsShown) {
-		Positions.Add(Agent.Location);
-	}
-	for (TActorIterator<ADensityHeatmap> It(GetWorld()); It; ++It) {
-		It->AddRecordedSample(Positions, 0.0);
-		It->RefreshDisplay();
-	}
-}
-
 void UCrowdReplaySubsystem::SetLiveCrowdHidden(bool bHidden) {
 	// One visualizer actor per representation subsystem holds every Mass agent's instanced meshes
 	for (TActorIterator<AMassVisualizer> It(GetWorld()); It; ++It) {
@@ -1206,7 +1171,11 @@ bool UCrowdReplaySubsystem::LoadFromFile(const FString& FilePath, FString& OutMe
 	StartTime = Loaded.StartTime;
 	EndTime = Loaded.EndTime;
 	Clock.RebaseAt(GetWorld()->GetTimeSeconds(), EndTime);
-	HeatmapTime = -1.0;
+	++RecordingRevision;
+	// The world still shows the run from before the file, not the file's end (e.g. the heatmaps are rebuilt by SettleSeek)
+	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
+		Track->OnRecordingReplaced();
+	}
 
 	DestroyPreview();	// Its mesh comes from the file's agents
 	EnsurePreview();

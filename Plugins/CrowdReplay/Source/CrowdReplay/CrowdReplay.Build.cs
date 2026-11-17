@@ -13,10 +13,10 @@ public class CrowdReplay : ModuleRules
 		});
 
 		// Only the .cpp files: spawning restored agents and their entity config (MassSpawner), their fragments (MassCommon,
-		// MassMovement, MassNavigation), the agent mesh and the live crowd's visualizer (MassRepresentation), the heatmaps
-		// (CrowdAnalytics)
+		// MassMovement, MassNavigation), the agent mesh and the live crowd's visualizer (MassRepresentation). No heatmap or
+		// gate code: those are replayed by tracks registered from outside (IReplayTrack)
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MassCommon", "MassSpawner", "MassMovement", "MassNavigation", "MassRepresentation", "CrowdAnalytics"
+			"MassCommon", "MassSpawner", "MassMovement", "MassNavigation", "MassRepresentation"
 		});
 	}
 }

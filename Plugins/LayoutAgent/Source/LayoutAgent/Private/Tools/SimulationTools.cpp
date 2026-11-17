@@ -2,6 +2,7 @@
 #include "AgentTools.h"
 
 #include "Components/BoxComponent.h"
+#include "CongestionMarkerSubsystem.h"
 #include "Containers/Ticker.h"
 #include "CrowdReplaySubsystem.h"
 #include "CrowdSimulationSubsystem.h"
@@ -136,6 +137,27 @@ namespace {
 			GateValues.Add(MakeShared<FJsonValueObject>(Entry));
 		}
 		Json->SetArrayField(TEXT("gates"), GateValues);
+
+		// Congestion found in the recording (the timeline's red markers), on the replay's time axis
+		if (UCongestionMarkerSubsystem* Congestion = World.GetSubsystem<UCongestionMarkerSubsystem>()) {
+			Congestion->Update();	// Up to the last recorded sample, which its tick may not have measured yet
+			Json->SetStringField(TEXT("congestion_level"), GetCongestionLevelName(Congestion->GetCongestionLevel()));
+			TArray<TSharedPtr<FJsonValue>> CongestionValues;
+			const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&World);
+			if (const TArray<FReplayTimelineMarker>* Markers = Replay ? Replay->GetMarkers().Find(UCongestionMarkerSubsystem::MarkerSource) : nullptr) {
+				for (const FReplayTimelineMarker& Marker : *Markers) {
+					TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+					Entry->SetField(TEXT("start"), Number(Marker.Start, 1));
+					Entry->SetField(TEXT("end"), Number(Marker.End, 1));
+					Entry->SetStringField(TEXT("label"), Marker.Label);
+					if (Marker.Focus.IsSet()) {
+						Entry->SetArrayField(TEXT("location"), ToJson(Marker.Focus.GetValue() / CmPerMetre));
+					}
+					CongestionValues.Add(MakeShared<FJsonValueObject>(Entry));
+				}
+			}
+			Json->SetArrayField(TEXT("congestion"), CongestionValues);
+		}
 
 		const FBox Bounds = Layout.GetLayoutBounds();
 		if (GridCell > 0.0 && Bounds.IsValid && !Heatmaps.IsEmpty()) {
@@ -314,8 +336,10 @@ void AgentTools::RegisterSimulationTools(FMcpServer& Server) {
 
 	AddLayoutTool(Server, TEXT("get_metrics"),
 		TEXT("Reads the simulation now: time, whether it's paused, agents per spawner, each heatmap's peak density (people/m², with "
-			"its Fruin level of service A-F; E and F are crowded), each gate's count and flow per minute, and optionally a density "
-			"grid over the layout (grid_cell metres) to find hot spots."),
+			"its Fruin level of service A-F; E and F are crowded), each gate's count and flow per minute, congestion (the stretches of "
+			"the recording where the densest spot stayed at or above congestion_level, the editor's timeline markers: start and end "
+			"in seconds on the replay timeline, a label with the peak, location = the densest spot in metres), and optionally a "
+			"density grid over the layout (grid_cell metres) to find hot spots."),
 		TEXT(R"({"type":"object","properties":{
 			"grid_cell":{"type":"number","description":"Density grid cell size in metres; 0 or absent for no grid."}
 		}})"),

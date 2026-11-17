@@ -28,6 +28,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "CrowdHeatmap",
+			"Enabled": true
+		},
+		{
 			"Name": "CrowdReplay",
 			"Enabled": true
 		}

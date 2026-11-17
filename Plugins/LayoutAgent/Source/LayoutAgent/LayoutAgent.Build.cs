@@ -13,10 +13,11 @@ public class LayoutAgent : ModuleRules
 
 		// Only the .cpp files: the MCP endpoint (HTTPServer), path checks (NavigationSystem), the top-down capture as PNG
 		// (ImageWrapper), the personality profiles (AssetRegistry). Our plugins: the layout editor it drives, the spawners
-		// and waypoints (CrowdSim), heatmaps and gates (CrowdAnalytics), going back to the end of the replay timeline (CrowdReplay)
+		// and waypoints (CrowdSim), gates (CrowdAnalytics), heatmaps (CrowdHeatmap), going back to the end of the replay
+		// timeline (CrowdReplay)
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"HTTPServer", "NavigationSystem", "ImageWrapper", "AssetRegistry",
-			"LayoutEditor", "CrowdSim", "CrowdAnalytics", "CrowdReplay"
+			"LayoutEditor", "CrowdSim", "CrowdAnalytics", "CrowdHeatmap", "CrowdReplay"
 		});
 	}
 }

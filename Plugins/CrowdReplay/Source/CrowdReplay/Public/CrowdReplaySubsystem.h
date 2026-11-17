@@ -18,7 +18,8 @@ struct FTransformFragment;
  *   what it's doing; other parts of the world (the layout editor's objects and gate counts) are tracks registered with
  *   RegisterTrack. Paused time isn't recorded: the time axis is FReplayClock.
  * - Scrubbing (BeginScrub / Seek): the game is paused, the live crowd hidden and the recorded crowd drawn by an
- *   AReplayPreviewActor at the head; the tracks put the world as it was. The heatmaps show that moment too.
+ *   AReplayPreviewActor at the head; the tracks put the world as it was (e.g. the layout, the heatmaps). Letting go
+ *   of the head (SettleSeek) lets the tracks rebuild what's too slow for every frame of a drag.
  * - Playback (StartPlayback): while scrubbing, the head moves on by itself at the simulation speed.
  * - PlayFromHead: the moment at the head becomes the live simulation (agents made again from the recording, spawner
  *   timers put back). The recording after it is kept: a guided run simulates on but follows it (agents born and gone
@@ -27,6 +28,10 @@ struct FTransformFragment;
  *   during the guided run, the rest of the recording no longer applies and is dropped. ReturnToLive goes back to the
  *   end instead.
  * - Replay files (.ccreplay): SaveToFile / LoadFromFile. Loading one shows it scrubbed at its end.
+ *
+ * - Markers: spans of the timeline pointed out by other features (SetMarkers), each source owning its own list.
+ *   They aren't saved in files; a source recomputes them when GetRecordingRevision changes (a new recording) and
+ *   drops what it measured from samples trimmed or cut off (see GetRecordingRevision).
  *
  * The simulation isn't deterministic, so a past moment is rebuilt from what was recorded, not simulated again. What
  * isn't recorded starts afresh on resume: wait and linger times, paths (planned again), avoidance.
@@ -70,10 +75,10 @@ public:
 	/** Pauses, records this moment, hides the live crowd and shows the recorded one. Seek calls it if needed. */
 	void BeginScrub();
 
-	/** Shows the moment Time (clamped to the recording): the recorded crowd, every track, the heatmaps' live map. */
+	/** Shows the moment Time (clamped to the recording): the recorded crowd and every track. */
 	void Seek(double Time);
 
-	/** After a drag: the heatmaps' cumulative map from the start up to the head (too slow for every frame of a drag). */
+	/** After a drag: every track settles at the head (IReplayTrack::Settle, e.g. the heatmaps' cumulative map). */
 	void SettleSeek();
 
 	/**
@@ -84,8 +89,8 @@ public:
 	 */
 	void StartPlayback();
 
-	/** bSettleHeatmaps: rebuild the cumulative heatmaps for the head (not when a drag of the head follows, which does) */
-	void StopPlayback(bool bSettleHeatmaps = true);
+	/** bSettleTracks: settle the tracks at the head (SettleSeek; not when a drag of the head follows, which does) */
+	void StopPlayback(bool bSettleTracks = true);
 
 	bool IsPlayingBack() const { return bPlayingBack; }
 
@@ -157,6 +162,32 @@ public:
 	/** Format of a file's payload (the recording's header); a newer one is refused. Bump it when that header changes. */
 	static constexpr int32 RecordingVersion = 1;
 
+	// Timeline markers
+
+	/** Replaces Source's markers (the others' stay); nothing if they're the same. The timeline reads them every frame (GetMarkers). */
+	void SetMarkers(FName Source, TArray<FReplayTimelineMarker>&& Markers);
+
+	/** Removes Source's markers, if it has any */
+	void ClearMarkers(FName Source);
+
+	/** Every source's markers. Not cleared by a new recording: sources recompute theirs from GetRecordingRevision. */
+	const TMap<FName, TArray<FReplayTimelineMarker>>& GetMarkers() const { return Markers; }
+
+	/**
+	 * Goes up only when the whole recording is replaced (ResetRecording: Restart, a layout loaded; a replay file loaded):
+	 * everything computed from it is stale then.
+	 *
+	 * The recording is also shortened without a new revision, but what remains of it is unchanged: each sample keeps its
+	 * index (GetAgentTrack().GetSampleTime) and what was recorded at it.
+	 * - Trimmed at the cap (MaxRecordedMinutes): samples before GetAgentTrack().GetBaseSample() are gone.
+	 * - Cut (Run from Here after an edit at the head, the end of a guided run): samples after the cut are gone and the
+	 *   recording goes on from the cut, so the indices after it are used again for new samples, at other times (the
+	 *   first one may be a new sample at the cut time itself). Samples at or before the cut are unchanged.
+	 * A source that measured samples up to index N detects a cut by GetEndSample() <= N, or by GetSampleTime(N) differing
+	 * from the time it saw there; it then drops what it measured after the last sample whose time still matches.
+	 */
+	uint32 GetRecordingRevision() const { return RecordingRevision; }
+
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
@@ -184,7 +215,8 @@ private:
 
 	/**
 	 * The recording ends at Time and records on from there: what came after is dropped, and the resumed agents (from
-	 * GetAgentsAt(Time), before this) are recorded on from these entities (unset: that agent didn't go on).
+	 * GetAgentsAt(Time), before this) are recorded on from these entities (unset: that agent didn't go on). Samples at or
+	 * before Time are left as they are, so the revision stays (see GetRecordingRevision).
 	 */
 	void BranchRecordingAt(double Time, TConstArrayView<FReplayAgentAtTime> Resumed, TConstArrayView<FMassEntityHandle> Handles);
 
@@ -238,12 +270,6 @@ private:
 	/** Destroys every spawner agent (entities with steps). False if Mass is processing (nothing is destroyed then). */
 	bool DestroyLiveCrowd();
 
-	/** The cumulative heatmaps from the start up to Time, and their live map at Time */
-	void ReplayHeatmaps(double Time);
-
-	/** The heatmaps' live map shows these agents (the cumulative map is left alone) */
-	void ShowHeatmapsOf(TConstArrayView<FReplayAgentAtTime> AgentsShown);
-
 	void SetLiveCrowdHidden(bool bHidden);
 	void EnsurePreview();
 	void DestroyPreview();
@@ -263,8 +289,11 @@ private:
 	double EndTime = 0.0;
 	double HeadTime = 0.0;
 
-	/** Head time the cumulative heatmaps were last rebuilt for */
-	double HeatmapTime = -1.0;
+	/** See GetRecordingRevision: bumped by ResetRecording and LoadFromFile only */
+	uint32 RecordingRevision = 0;
+
+	/** Timeline markers by source (SetMarkers) */
+	TMap<FName, TArray<FReplayTimelineMarker>> Markers;
 
 	float TimeSinceSample = 0.f;
 	bool bScrubbing = false;

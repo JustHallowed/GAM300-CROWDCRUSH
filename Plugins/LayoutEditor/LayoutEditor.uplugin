@@ -23,6 +23,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "CrowdHeatmap",
+			"Enabled": true
+		},
+		{
 			"Name": "CrowdAudio",
 			"Enabled": true
 		},
