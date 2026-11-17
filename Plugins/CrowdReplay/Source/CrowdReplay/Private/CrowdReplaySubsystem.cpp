@@ -26,6 +26,7 @@
 #include "MassVisualizationTrait.h"
 #include "MassVisualizer.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/App.h"
 #include "Misc/Compression.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
@@ -128,7 +129,8 @@ void UCrowdReplaySubsystem::ResetRecording() {
 	if (bScrubbing || bUnhideOnPlay) {
 		SetLiveCrowdHidden(false);
 	}
-	bScrubbing = false;
+	StopScrubbing();
+	StopGuiding();
 	bUnhideOnPlay = false;
 	bLiveCrowdStale = false;
 	AgentTrack.Reset();
@@ -147,14 +149,18 @@ void UCrowdReplaySubsystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
 
 	UWorld* World = GetWorld();
-	if (!World || !World->HasBegunPlay() || World->IsPaused()) {
+	if (!World || !World->HasBegunPlay()) {
+		return;
+	}
+	if (World->IsPaused()) {
+		AdvancePlayback(FApp::GetDeltaTime());	// Real time: the world's delta stops while paused
 		return;
 	}
 
 	// Something unpaused while scrubbing (Play normally resumes through PlayFromHead): the head becomes live
 	if (bScrubbing) {
 		FString Message;
-		RestoreAtHead(Message);
+		RestoreAtHead(Message, CanKeepFuture());
 	}
 	// The crowd was replaced: Mass draws it from the frame after the first one seen running (whichever order the
 	// tickables run in, that frame's world tick may still have been paused)
@@ -167,7 +173,19 @@ void UCrowdReplaySubsystem::Tick(float DeltaTime) {
 			SetLiveCrowdHidden(false);
 		}
 	}
-	Record(DeltaTime, false);
+	// A guided run plays out what's recorded already; recording goes on once it has handed over
+	if (bGuiding) {
+		AdvanceGuidedRun(DeltaTime);
+	} else {
+		Record(DeltaTime, false);
+	}
+}
+
+double UCrowdReplaySubsystem::GetHeadTime() const {
+	if (bScrubbing) {
+		return HeadTime;
+	}
+	return bGuiding ? FMath::Min(GetSimTimeNow(), EndTime) : EndTime;
 }
 
 void UCrowdReplaySubsystem::Record(float DeltaTime, bool bForce) {
@@ -308,13 +326,21 @@ void UCrowdReplaySubsystem::BeginScrub() {
 	if (UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>(); Simulation && !Simulation->IsPaused()) {
 		Simulation->SetPaused(true);
 	}
-	// What changed since the last sample (e.g. edits made while paused), so Live comes back to it
-	if (!bLiveCrowdStale) {
-		Record(0.f, true);
+	const double LiveTime = GetHeadTime();
+	if (bGuiding) {
+		// The live crowd is behind the recording's end, which is already recorded: Live makes the end's crowd again
+		StopGuiding();
+		bLiveCrowdStale = true;
+		HeatmapTime = -1.0;
+	} else {
+		// What changed since the last sample (e.g. edits made while paused), so Live comes back to it
+		if (!bLiveCrowdStale) {
+			Record(0.f, true);
+		}
+		HeatmapTime = EndTime;	// The heatmaps show the end already
 	}
 	bScrubbing = true;
-	HeadTime = EndTime;
-	HeatmapTime = EndTime;	// The heatmaps show the end already
+	HeadTime = FMath::Min(LiveTime, EndTime);
 	SetLiveCrowdHidden(true);
 	EnsurePreview();
 	UpdatePreview();
@@ -338,8 +364,41 @@ void UCrowdReplaySubsystem::SettleSeek() {
 	}
 }
 
+void UCrowdReplaySubsystem::StartPlayback() {
+	if (bPlayingBack || EndTime <= StartTime) {
+		return;	// Playing already, or nothing recorded yet
+	}
+	// From the start when there's nothing left to play (also when live: the head is the end)
+	Seek(GetHeadTime() >= EndTime ? StartTime : GetHeadTime());
+	bPlayingBack = true;
+}
+
+void UCrowdReplaySubsystem::StopPlayback(bool bSettleHeatmaps) {
+	if (!bPlayingBack) {
+		return;
+	}
+	bPlayingBack = false;
+	if (bSettleHeatmaps) {
+		SettleSeek();
+	}
+}
+
+void UCrowdReplaySubsystem::AdvancePlayback(double RealSeconds) {
+	if (!bPlayingBack || !bScrubbing) {
+		return;
+	}
+	// At the speed asked for: seeking isn't simulating, so it needn't be held back on slow frames as the live run is
+	const UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>();
+	const double Speed = Simulation ? Simulation->GetSpeed() : 1.0;
+	const double Time = FMath::Min(HeadTime + FMath::Min(RealSeconds, MaxPlaybackStep) * Speed, EndTime);
+	Seek(Time);
+	if (Time >= EndTime) {
+		StopPlayback();
+	}
+}
+
 bool UCrowdReplaySubsystem::PlayFromHead(FString& OutMessage) {
-	if (bScrubbing && !RestoreAtHead(OutMessage)) {
+	if (bScrubbing && !RestoreAtHead(OutMessage, CanKeepFuture())) {
 		return false;
 	}
 	if (UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>()) {
@@ -355,7 +414,7 @@ bool UCrowdReplaySubsystem::ReturnToLive(FString& OutMessage) {
 	if (bLiveCrowdStale) {
 		// The hidden crowd isn't the end's any more: the end becomes live, from the recording
 		Seek(EndTime);
-		return RestoreAtHead(OutMessage);
+		return RestoreAtHead(OutMessage, false);
 	}
 	// The live crowd was only hidden: show it again, and put the tracks and the heatmaps' live map back to the end
 	HeadTime = EndTime;
@@ -369,7 +428,7 @@ bool UCrowdReplaySubsystem::ReturnToLive(FString& OutMessage) {
 	} else {
 		ShowHeatmapsOf(AgentsAtHead);
 	}
-	bScrubbing = false;
+	StopScrubbing();
 	// Just resumed while paused: Mass hasn't drawn the new crowd yet, so the preview stands in until it runs (Tick)
 	if (!bUnhideOnPlay) {
 		DestroyPreview();
@@ -441,10 +500,33 @@ bool UCrowdReplaySubsystem::DestroyLiveCrowd() {
 	return true;
 }
 
-bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage) {
+bool UCrowdReplaySubsystem::CanKeepFuture() const {
+	// Edited at the head: what was recorded after it didn't have that edit
+	return HeadTime < EndTime - UE_KINDA_SMALL_NUMBER && TracksMatchRecordingAt(HeadTime);
+}
+
+bool UCrowdReplaySubsystem::TracksMatchRecordingAt(double Time) const {
+	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
+		if (!Track->MatchesRecordingAt(Time)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void UCrowdReplaySubsystem::BranchRecordingAt(double Time, TConstArrayView<FReplayAgentAtTime> Resumed, TConstArrayView<FMassEntityHandle> Handles) {
+	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
+		Track->Truncate(Time);
+	}
+	AgentTrack.Truncate(Time);
+	AgentTrack.RestoreAt(Time, Resumed, Handles);
+	EndTime = Time;
+	TimeSinceSample = 0.f;
+}
+
+bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage, bool bKeepFuture) {
 	UWorld* World = GetWorld();
 	UMassSpawnerSubsystem* SpawnerSubsystem = World->GetSubsystem<UMassSpawnerSubsystem>();
-	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
 	if (!SpawnerSubsystem) {
 		OutMessage = TEXT("No Mass in this world");
 		return false;
@@ -462,27 +544,80 @@ bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage) {
 	if (HeatmapTime != Time) {
 		ReplayHeatmaps(Time);
 	}
-	// The tracks' world is already at the head (Seek), including any edits made there since: that's where it goes on from
-	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
-		Track->Truncate(Time);
-	}
 	DestroyLiveCrowd();
-	ResolvedPoints.Reset();
+	StopGuiding();
 
 	// Spawners carry on with their timers and random streams as they were, so their next batches are the same again
-	for (TActorIterator<ASpawnerWaypoint> It(World); It; ++It) {
+	RestoreSpawnerTimers(Time, Time);
+
+	TArray<FMassEntityHandle> Handles;
+	int32 Lost = 0;
+	const int32 Made = SpawnRecordedAgents(Resumed, Handles, Lost);
+
+	if (bKeepFuture) {
+		// The rest of the recording is played out by the live crowd (AdvanceGuidedRun) until its end
+		bGuiding = true;
+		for (int32 Index = 0; Index < Resumed.Num(); ++Index) {
+			FGuidedAgent& Agent = GuidedAgents.Add(Resumed[Index].AgentIndex);
+			Agent.Handle = Handles[Index];
+			Agent.bNotMade = !Handles[Index].IsSet();
+		}
+		FollowTime = Time;
+		TimeSinceFollow = 0.f;
+		TimeSinceSample = 0.f;
+		if (UCrowdSimulationSubsystem* Simulation = World->GetSubsystem<UCrowdSimulationSubsystem>()) {
+			Simulation->SetSpawningHeld(true);	// Births come from the recording
+		}
+	} else {
+		// The tracks' world is already at the head (Seek), including any edits made there since: that's where it goes on from
+		BranchRecordingAt(Time, Resumed, Handles);
+	}
+	Clock.RebaseAt(World->GetTimeSeconds(), Time);
+	HeadTime = Time;
+	StopScrubbing();
+	bLiveCrowdStale = false;
+
+	// Mass draws the new agents (and stops drawing the removed ones) only once it runs: until then the preview stands in
+	bUnhideOnPlay = true;
+	UnhideAfterFrame = 0;
+
+	OutMessage = FString::Printf(TEXT("Resumed from %.1f s with %d agents"), Time, Made);
+	if (bKeepFuture) {
+		OutMessage += FString::Printf(TEXT(", following the recording to %.1f s"), EndTime);
+	}
+	if (Lost > 0) {
+		OutMessage += FString::Printf(TEXT(" (%d couldn't be brought back: their spawner or steps are gone)"), Lost);
+	}
+	return true;
+}
+
+void UCrowdReplaySubsystem::RestoreSpawnerTimers(double Time, double Now) {
+	for (TActorIterator<ASpawnerWaypoint> It(GetWorld()); It; ++It) {
 		if (It->IsWaypointRegistered()) {
 			const int32 SpawnerRef = AgentTrack.AddPoint(CrowdReplay::PathOf(It->GetRegisteredClass()), It->GetWaypointName());
 			if (const FReplaySpawnerTimer* Timer = AgentTrack.FindSpawnerTimer(SpawnerRef, Time)) {
-				It->SetSpawnTimerState({ Timer->InternalTimer, Timer->CurrentSpawnDelay, Timer->RandomSeed, Timer->bHasSeed });
+				// Recorded at the sample at or before Time: its timer has run on since, up to Now
+				const float SinceSample = float(FMath::Max(Now - Timer->Time, 0.0));
+				It->SetSpawnTimerState({ Timer->InternalTimer + SinceSample, Timer->CurrentSpawnDelay, Timer->RandomSeed, Timer->bHasSeed });
 			}
 		}
 	}
+}
+
+int32 UCrowdReplaySubsystem::SpawnRecordedAgents(TConstArrayView<FReplayAgentAtTime> Resumed, TArray<FMassEntityHandle>& Handles, int32& Lost) {
+	UWorld* World = GetWorld();
+	UMassSpawnerSubsystem* SpawnerSubsystem = World->GetSubsystem<UMassSpawnerSubsystem>();
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	Handles.Init(FMassEntityHandle(), Resumed.Num());
+	Lost = 0;
+	if (!SpawnerSubsystem) {
+		return 0;
+	}
+	FMassEntityManager& EntityManager = SpawnerSubsystem->GetEntityManagerChecked();
+	ResolvedPoints.Reset();
 
 	// Agents made again in groups that share a config, steps, spawner and profile, as their spawner made them
 	TConstArrayView<FReplayAgent> Recorded = AgentTrack.GetAgents();
-	TArray<FMassEntityHandle> Handles;
-	Handles.Init(FMassEntityHandle(), Resumed.Num());
 	TMap<CrowdReplay::FRestoreGroup, TArray<int32>> Groups;
 	for (int32 Index = 0; Index < Resumed.Num(); ++Index) {
 		const FReplayAgent& Agent = Recorded[Resumed[Index].AgentIndex];
@@ -490,7 +625,6 @@ bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage) {
 	}
 
 	int32 Made = 0;
-	int32 Lost = 0;
 	for (TPair<CrowdReplay::FRestoreGroup, TArray<int32>>& Group : Groups) {
 		const FReplayAgent& First = Recorded[Resumed[Group.Value[0]].AgentIndex];
 		UMassEntityConfigAsset* Config = ResolveConfig(First);
@@ -556,24 +690,211 @@ bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage) {
 		}
 	}
 	ResolvedPoints.Reset();
+	return Made;
+}
 
-	AgentTrack.Truncate(Time);
-	AgentTrack.RestoreAt(Time, Resumed, Handles);
-	Clock.RebaseAt(World->GetTimeSeconds(), Time);
-	EndTime = HeadTime = Time;
-	TimeSinceSample = 0.f;
-	bScrubbing = false;
-	bLiveCrowdStale = false;
+// Guided run
 
-	// Mass draws the new agents (and stops drawing the removed ones) only once it runs: until then the preview stands in
-	bUnhideOnPlay = true;
-	UnhideAfterFrame = 0;
-
-	OutMessage = FString::Printf(TEXT("Resumed from %.1f s with %d agents"), Time, Made);
-	if (Lost > 0) {
-		OutMessage += FString::Printf(TEXT(" (%d couldn't be brought back: their spawner or steps are gone)"), Lost);
+void UCrowdReplaySubsystem::AdvanceGuidedRun(float DeltaSeconds) {
+	if (!bGuiding) {
+		return;
 	}
-	return true;
+	const UMassEntitySubsystem* EntitySubsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+	if (EntitySubsystem && EntitySubsystem->GetEntityManager().IsProcessing()) {
+		return;
+	}
+	const double Now = GetSimTimeNow();
+
+	// The layout as recorded, unless the user changed it since the last time it was put so: then the rest of the
+	// recording no longer applies, and the free run goes on from the last moment it was followed, with the edit
+	TimeSinceFollow += DeltaSeconds;
+	if (TimeSinceFollow >= UCrowdReplaySettings::Get()->LayoutSampleInterval || Now >= EndTime) {
+		TimeSinceFollow = 0.f;
+		if (!TracksMatchRecordingAt(FollowTime)) {
+			FinishGuidedRun(FollowTime);
+			return;
+		}
+		FollowTime = FMath::Min(Now, EndTime);
+		if (!TracksMatchRecordingAt(FollowTime)) {
+			OnGuidedLayoutChanging.Broadcast();
+			for (const TSharedRef<IReplayTrack>& Track : Tracks) {
+				Track->Seek(FollowTime);
+			}
+			ResolvedPoints.Reset();	// The seek may have made waypoints again
+		}
+	}
+
+	// At the end: its last births and removals too, then the free run takes over from those agents
+	CorrectAgents(FMath::Min(Now, EndTime), DeltaSeconds);
+	if (Now >= EndTime) {
+		FinishGuidedRun(EndTime);
+	}
+}
+
+void UCrowdReplaySubsystem::CorrectAgents(double Time, float DeltaSeconds) {
+	UMassEntitySubsystem* EntitySubsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+	if (!EntitySubsystem) {
+		return;
+	}
+	FMassEntityManager& EntityManager = EntitySubsystem->GetMutableEntityManager();
+	// The share of the distance to the recorded position closed this frame: half of it every GuidedCorrectionTime
+	const double Pull = 1.0 - FMath::Pow(0.5, DeltaSeconds / FMath::Max(UCrowdReplaySettings::Get()->GuidedCorrectionTime, UE_KINDA_SMALL_NUMBER));
+
+	TArray<FReplayAgentAtTime> Recorded;
+	AgentTrack.GetAgentsAt(Time, Recorded);
+	TSet<int32> Alive;
+	Alive.Reserve(Recorded.Num());
+	TArray<FReplayAgentAtTime> ToMake;
+	TArray<FMassEntityHandle> ToDestroy;
+	for (const FReplayAgentAtTime& At : Recorded) {
+		Alive.Add(At.AgentIndex);
+		FGuidedAgent* Live = GuidedAgents.Find(At.AgentIndex);
+		if (!Live) {
+			ToMake.Add(At);	// Born now in the recording
+			continue;
+		}
+		FTransformFragment* Transform = nullptr;
+		FVector Error = FVector::ZeroVector;
+		switch (ClassifyGuidedAgent(EntityManager, At, *Live, Time, Transform, Error)) {
+		case EGuidedFix::Pull:
+			Transform->GetMutableTransform().AddToTranslation(Error * Pull);
+			break;
+		case EGuidedFix::Make:
+			if (EntityManager.IsEntityValid(Live->Handle)) {
+				ToDestroy.Add(Live->Handle);
+			}
+			ToMake.Add(At);
+			break;
+		case EGuidedFix::None:
+			break;
+		}
+	}
+
+	// Gone in the recording; then the ones made again, after their old entities are forgotten
+	TakeGuidedAgentsNotIn(Alive, ToDestroy);
+	DestroyAgents(ToDestroy);
+	MakeGuidedAgents(ToMake);
+}
+
+UCrowdReplaySubsystem::EGuidedFix UCrowdReplaySubsystem::ClassifyGuidedAgent(FMassEntityManager& EntityManager, const FReplayAgentAtTime& At,
+	FGuidedAgent& Live, double Time, FTransformFragment*& OutTransform, FVector& OutError) {
+	if (Live.bNotMade) {
+		return EGuidedFix::None;
+	}
+	const UCrowdReplaySettings* Settings = UCrowdReplaySettings::Get();
+	bool bDiffers = true;	// Despawned before the recording has it gone, unless found below
+	if (EntityManager.IsEntityValid(Live.Handle)) {
+		FMassEntityView View(EntityManager, Live.Handle);
+		OutTransform = View.GetFragmentDataPtr<FTransformFragment>();
+		if (!OutTransform) {
+			return EGuidedFix::None;
+		}
+		// Only across the floor: the height is the navmesh's (UCrowdGroundProcessor)
+		OutError = At.Location - OutTransform->GetTransform().GetLocation();
+		OutError.Z = 0.0;
+		if (OutError.SizeSquared() > FMath::Square(Settings->GuidedRebuildDistance)) {
+			return EGuidedFix::Make;
+		}
+		const FCrowdAgentFragment* Crowd = View.GetFragmentDataPtr<FCrowdAgentFragment>();
+		const FControllerIndexFragment* StepIndex = View.GetFragmentDataPtr<FControllerIndexFragment>();
+		bDiffers = At.State && Crowd && StepIndex
+			&& (StepIndex->Index != At.State->StepIndex || Crowd->TargetWaypoint.Get() != ResolvePoint(At.State->WaypointRef));
+	}
+
+	// Differing from the recording is put right once it has lasted GuidedStateGrace: an agent a moment early or late at
+	// a waypoint catches up by itself
+	if (!bDiffers) {
+		Live.MismatchSince = -1.0;
+	} else if (Live.MismatchSince < 0.0) {
+		Live.MismatchSince = Time;
+	}
+	if (bDiffers && Time - Live.MismatchSince >= Settings->GuidedStateGrace) {
+		return EGuidedFix::Make;
+	}
+	return OutTransform ? EGuidedFix::Pull : EGuidedFix::None;
+}
+
+void UCrowdReplaySubsystem::TakeGuidedAgentsNotIn(const TSet<int32>& Kept, TArray<FMassEntityHandle>& OutLive) {
+	const UMassEntitySubsystem* EntitySubsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+	for (auto It = GuidedAgents.CreateIterator(); It; ++It) {
+		if (!Kept.Contains(It.Key())) {
+			if (EntitySubsystem && EntitySubsystem->GetEntityManager().IsEntityValid(It.Value().Handle)) {
+				OutLive.Add(It.Value().Handle);
+			}
+			It.RemoveCurrent();
+		}
+	}
+}
+
+void UCrowdReplaySubsystem::MakeGuidedAgents(TConstArrayView<FReplayAgentAtTime> ToMake) {
+	if (ToMake.IsEmpty()) {
+		return;
+	}
+	// Born, or made again as recorded (the StateTree starts from its root, on the recorded step and target)
+	TArray<FMassEntityHandle> Handles;
+	int32 Lost = 0;
+	SpawnRecordedAgents(ToMake, Handles, Lost);
+	for (int32 Index = 0; Index < ToMake.Num(); ++Index) {
+		FGuidedAgent& Agent = GuidedAgents.FindOrAdd(ToMake[Index].AgentIndex);
+		Agent.Handle = Handles[Index];
+		Agent.MismatchSince = -1.0;
+		Agent.bNotMade = !Handles[Index].IsSet();	// Not tried again
+	}
+	if (Lost > 0) {
+		UE_LOG(LogCrowdReplay, Warning, TEXT("Following the recording: %d agents couldn't be made, their spawner or steps are gone"), Lost);
+	}
+}
+
+void UCrowdReplaySubsystem::DestroyAgents(TConstArrayView<FMassEntityHandle> Handles) {
+	UMassEntitySubsystem* EntitySubsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+	if (Handles.IsEmpty() || !EntitySubsystem) {
+		return;
+	}
+	EntitySubsystem->GetMutableEntityManager().BatchDestroyEntities(Handles);
+	if (UWaypointHandlerSubsystem* Waypoints = GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>()) {
+		Waypoints->ForgetDestroyedAgents();
+	}
+}
+
+void UCrowdReplaySubsystem::FinishGuidedRun(double Time) {
+	const UMassEntitySubsystem* EntitySubsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+
+	// The recorded agents at Time carry on as their live entities, so the recording goes on with them
+	TArray<FReplayAgentAtTime> Resumed;
+	AgentTrack.GetAgentsAt(Time, Resumed);
+	TArray<FMassEntityHandle> Handles;
+	Handles.Init(FMassEntityHandle(), Resumed.Num());
+	TSet<int32> Kept;
+	for (int32 Index = 0; Index < Resumed.Num(); ++Index) {
+		Kept.Add(Resumed[Index].AgentIndex);
+		const FGuidedAgent* Live = GuidedAgents.Find(Resumed[Index].AgentIndex);
+		if (Live && EntitySubsystem && EntitySubsystem->GetEntityManager().IsEntityValid(Live->Handle)) {
+			Handles[Index] = Live->Handle;
+		}
+	}
+	// Agents made for births after Time (an edit found between two follow steps): their spawners, put back as at Time
+	// below, make them again, so they mustn't be there twice
+	TArray<FMassEntityHandle> Later;
+	TakeGuidedAgentsNotIn(Kept, Later);
+	DestroyAgents(Later);
+
+	// Spawners were held: they go on with their timers as recorded, so their next batches are the recorded ones
+	RestoreSpawnerTimers(Time, GetSimTimeNow());
+	// Nothing after Time when it's the end; the rest of the recording when the layout was edited
+	BranchRecordingAt(Time, Resumed, Handles);
+	StopGuiding();
+}
+
+void UCrowdReplaySubsystem::StopGuiding() {
+	if (!bGuiding) {
+		return;
+	}
+	bGuiding = false;
+	GuidedAgents.Reset();
+	ResolvedPoints.Reset();
+	if (UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>()) {
+		Simulation->SetSpawningHeld(false);
+	}
 }
 
 void UCrowdReplaySubsystem::ReplayHeatmaps(double Time) {

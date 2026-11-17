@@ -5,6 +5,7 @@
 #include "ControllerFloorFragment.h"
 #include "ControllerLoopFragment.h"
 #include "ControllerQueueFragment.h"
+#include "CrowdReplaySubsystem.h"
 #include "CrowdPersonalityProfile.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
@@ -49,6 +50,11 @@ void AgentTools::AddLayoutTool(FMcpServer& Server, const TCHAR* Name, const TCHA
 	AddTool(Server, Name, Description, SchemaJson, [Run = MoveTemp(Run)](UWorld& World, const FJsonObject& Args, FLayoutAgentToolDone Done) {
 		FString Error;
 		if (ULayoutEditorSystem* Layout = GetLayout(World, Error)) {
+			// Replay playback seeks every frame, which would put back what the tool changes (and clear the undo history).
+			// Every tool stops it, reads too: simpler than sorting them, and an agent rarely works while the user watches one
+			if (UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&World)) {
+				Replay->StopPlayback();
+			}
 			Run(World, *Layout, Args, MoveTemp(Done));
 		} else {
 			Done(FLayoutAgentToolResult::Error(Error));

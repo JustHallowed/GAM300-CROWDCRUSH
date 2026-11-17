@@ -269,6 +269,50 @@ void FLayoutReplayTrack::Seek(double Time) {
 	SeekWarning = FString::Join(Warnings, TEXT("\n"));
 }
 
+bool FLayoutReplayTrack::MatchesRecordingAt(double Time) const {
+	const ULayoutEditorSystem* Layout = GetLayout();
+	if (!Layout) {
+		return true;
+	}
+	// What Seek(Time) would change, without changing it: an object it doesn't know (placed or pasted since), one it
+	// knows in another state, or one it bound that's gone (deleted since). What a seek leaves as it is doesn't count:
+	// objects of a type not in the palette (never recorded), map objects it won't delete or can't make again.
+	const TMap<int32, FLayoutReplayObject> Target = GetObjectsAt(Time);
+	const TArray<FLayoutObjectType>& Types = Layout->GetObjectTypes();
+	for (const FLayoutObject& Object : Layout->GetObjects()) {
+		if (!IsValid(Object.Actor) || !Types.IsValidIndex(Object.TypeIndex)) {
+			continue;
+		}
+		const int32* Id = IdOfActor.Find(Object.Actor.Get());
+		const FLayoutReplayObject* Recorded = Id ? Target.Find(*Id) : nullptr;
+		if (!Recorded) {
+			if (Id && Layout->IsLevelObject(Object.Actor)) {
+				continue;	// A map object deleted at Time: Seek keeps it
+			}
+			return false;
+		}
+		FLayoutObjectState Current;
+		Current.Refresh(*Object.Actor);
+		if (!(Current == Recorded->State)) {
+			return false;
+		}
+	}
+	for (const TPair<int32, FLayoutReplayObject>& Pair : Target) {
+		const TWeakObjectPtr<AActor>* Bound = ActorOfId.Find(Pair.Key);
+		if (!Bound || Bound->IsValid()) {
+			continue;
+		}
+		// A map object the recording deletes later can't come back for a time before that (Seek can't make it): not an edit
+		const bool bDeletedLaterInRecording = !Pair.Value.LevelActorName.IsEmpty() && Events.ContainsByPredicate([&Pair, Time](const FLayoutReplayEvent& Event) {
+			return Event.Id == Pair.Key && Event.Time > Time && !Event.Object.IsSet();
+		});
+		if (!bDeletedLaterInRecording) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void FLayoutReplayTrack::RestoreGateCounts(double Time) {
 	const double Now = World->GetTimeSeconds();
 	for (const TPair<int32, TWeakObjectPtr<AActor>>& Pair : ActorOfId) {

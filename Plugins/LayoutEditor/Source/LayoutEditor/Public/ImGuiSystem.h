@@ -15,6 +15,7 @@ class AStaticMeshActor;
 class AThroughputTrigger;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
+class UCrowdSimulationSubsystem;
 class ULayoutClipboard;
 class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
@@ -192,6 +193,9 @@ private:
 	 */
 	void DrawReplayTimeline(UCrowdReplaySubsystem& Replay);
 
+	/** Simulation speed slider (0.25x-8x steps) in the Simulation bar: the live simulation and replay playback */
+	void DrawSimulationSpeed(UCrowdSimulationSubsystem& Simulation);
+
 	/** "Replays" dialog (File > Save / Load Replay...): save the recording under a name, or load a saved one. */
 	void DrawReplayWindow();
 
@@ -259,6 +263,9 @@ private:
 
 	/** Selects only Actor and moves the transform gizmo onto it (or clears the selection and hides the gizmo when Actor is null). */
 	void SelectWithGizmo(AActor* Actor);
+
+	/** Stops replay playback before the selection or the layout changes: its next seek would undo the change */
+	void StopReplayPlayback();
 
 	/** Ctrl+click: adds Actor to the selection, or removes it if it is already selected. The gizmo goes to the last selected object. */
 	void ToggleSelectWithGizmo(AActor* Actor);

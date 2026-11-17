@@ -18,6 +18,7 @@
 #include "ControllerFloorFragment.h"
 #include "CrowdSpawnerMarker.h"
 #include "CrowdPersonalityProfile.h"
+#include "CrowdSimulationSubsystem.h"
 #include "MassMovementFragments.h"
 #include "UObject/CoreRedirects.h"
 
@@ -89,7 +90,10 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 	Super::Tick(DeltaTime);
 
 	// Paused by the user: no spawning, and the timer waits too
-	if (bSpawningPaused)  return; 
+	if (bSpawningPaused)  return;
+	// Held for the whole simulation (the crowd replay brings agents in from a recording)
+	const UCrowdSimulationSubsystem* simulation{ GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>() };
+	if (simulation && simulation->IsSpawningHeld())  return;
 
 	const UMassEntitySubsystem* entitySubsystem{ GetWorld()->GetSubsystem<UMassEntitySubsystem>() };
 	const bool bMassProcessing{ entitySubsystem && entitySubsystem->GetEntityManager().IsProcessing() };

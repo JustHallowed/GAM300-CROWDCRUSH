@@ -116,8 +116,17 @@ public:
 	/** Called every unpaused frame while live; record what changed (throttling is up to the track). bForce: record now, unthrottled. */
 	virtual void Record(double Time, float DeltaTime, bool bForce) = 0;
 
-	/** Make the world look as it did at Time. The game is paused. */
+	/**
+	 * Make the world look as it did at Time. Usually the game is paused; a run that follows the recording (Run from
+	 * Here) also seeks while running, every LayoutSampleInterval.
+	 */
 	virtual void Seek(double Time) = 0;
+
+	/**
+	 * True if the world is as recorded at Time (as after Seek(Time)): false once the user changed something the
+	 * recording after Time didn't have, which makes the rest of the recording no longer apply.
+	 */
+	virtual bool MatchesRecordingAt(double Time) const { return true; }
 
 	/** Time becomes the end of the recording: drop what came after, and record changes from the world as it is now. */
 	virtual void Truncate(double Time) = 0;

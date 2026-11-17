@@ -180,8 +180,9 @@ void UImGuiSystem::DrawSiteImportWindow() {
 	}
 
 	// --- Generate / Clear. Both may delete generated walls: take the gizmo off them first (the selection drops deleted
-	// objects by itself)
+	// objects by itself), and stop replay playback, whose next seek would put the old walls back
 	auto HideGizmoIfOnGeneratedWall = [this, Importer]() {
+		StopReplayPlayback();
 		const TArray<AActor*> Generated = Importer->GetGeneratedActors();
 		HideGizmoIf([&Generated](const AActor* GizmoTarget) { return Generated.Contains(GizmoTarget); });
 	};

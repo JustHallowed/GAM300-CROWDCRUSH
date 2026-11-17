@@ -31,6 +31,7 @@
 #include "CrowdAudioSpace.h"
 #include "CrowdAudioVoices.h"
 #include "CrowdSettingsSubsystem.h"
+#include "CrowdReplaySettings.h"
 #include "CrowdSimulationSubsystem.h"
 #include "DensityHeatmap.h"
 #include "Engine/Engine.h"
@@ -2616,6 +2617,60 @@ bool FCrowdCrushSpawnerPause::RunTest(const FString& Parameters) {
 	// And the pause didn't count as waiting: a timer that kept running while paused would spawn another batch now
 	Paused->Tick(0.1f);
 	TestEqual(TEXT("Then waits a full delay"), Paused->GetAgentCount(), Paused->batchCount);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSimulationSpeed, "CrowdCrush.Spawner.SimulationSpeed", CC_TEST_FLAGS)
+bool FCrowdCrushSimulationSpeed::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	UCrowdSimulationSubsystem* Simulation = World->GetSubsystem<UCrowdSimulationSubsystem>();
+	if (!TestNotNull(TEXT("Simulation subsystem exists"), Simulation)) return false;
+	AWorldSettings* WorldSettings = World->GetWorldSettings();
+	const float LevelMaxFrameTime = WorldSettings->MaxUndilatedFrameTime;
+
+	// The player's camera pawn and the gizmo it owns
+	APlayerController* Controller = World->SpawnActor<APlayerController>();
+	APawn* Pawn = World->SpawnActor<APawn>();
+	FActorSpawnParameters OwnedByPawn;
+	OwnedByPawn.Owner = Pawn;
+	AActor* Gizmo = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, OwnedByPawn);
+	if (!TestNotNull(TEXT("Player spawned"), Controller) || !TestNotNull(TEXT("Pawn spawned"), Pawn) || !TestNotNull(TEXT("Gizmo spawned"), Gizmo)) return false;
+	Controller->Possess(Pawn);
+	if (!TestTrue(TEXT("The pawn is the player's"), World->GetFirstPlayerController() && World->GetFirstPlayerController()->GetPawn() == Pawn)) return false;
+
+	TestEqual(TEXT("Real time to begin with"), Simulation->GetSpeed(), 1.f);
+	Simulation->SetSpeed(4.f);
+	TestEqual(TEXT("Four times faster"), Simulation->GetSpeed(), 4.f);
+	TestEqual(TEXT("As the world's time dilation"), WorldSettings->GetEffectiveTimeDilation(), 4.f);
+	TestEqual(TEXT("The camera keeps real time"), Pawn->CustomTimeDilation, 0.25f);
+	TestEqual(TEXT("And the gizmo"), Gizmo->CustomTimeDilation, 0.25f);
+	TestEqual(TEXT("A hitch frame simulates at most MaxSimStep with headroom"), WorldSettings->MaxUndilatedFrameTime * 4.f,
+		UCrowdSimulationSubsystem::HitchHeadroom * UCrowdSimulationSubsystem::MaxSimStep, 1e-5f);
+
+	// Slow frames hold it back so a frame stays within MaxSimStep; the camera follows
+	Simulation->SetSpeed(8.f);
+	Simulation->LimitSpeedFor(1.f / 30.f);
+	TestEqual(TEXT("30 fps: 3x"), Simulation->GetEffectiveSpeed(), 3.f, 1e-4f);
+	TestEqual(TEXT("Asked for stays 8x"), Simulation->GetSpeed(), 8.f);
+	TestEqual(TEXT("The camera follows the effective speed"), Pawn->CustomTimeDilation, 1.f / 3.f, 1e-4f);
+	Simulation->LimitSpeedFor(1.f / 60.f);
+	TestTrue(TEXT("A frame a bit slower than the last one isn't cut short"), WorldSettings->MaxUndilatedFrameTime >= 1.4f / 60.f);
+	Simulation->LimitSpeedFor(1.f / 120.f);
+	TestEqual(TEXT("120 fps: the full 8x"), Simulation->GetEffectiveSpeed(), 8.f);
+	Simulation->LimitSpeedFor(1.f);
+	TestEqual(TEXT("Never below real time"), Simulation->GetEffectiveSpeed(), 1.f);
+
+	// Back to real time: the level's own frame limit again
+	Simulation->SetSpeed(1.f);
+	TestEqual(TEXT("Level's frame limit back"), WorldSettings->MaxUndilatedFrameTime, LevelMaxFrameTime);
+	TestEqual(TEXT("Camera at 1 again"), Pawn->CustomTimeDilation, 1.f);
+	Simulation->SetSpeed(100.f);
+	TestEqual(TEXT("Clamped to the fastest"), Simulation->GetSpeed(), UCrowdSimulationSubsystem::MaxSpeed);
+	Simulation->SetSpeed(0.f);
+	TestEqual(TEXT("Clamped to the slowest"), Simulation->GetSpeed(), UCrowdSimulationSubsystem::MinSpeed);
+	Simulation->LimitSpeedFor(1.f);
+	TestEqual(TEXT("Slowed down isn't limited"), Simulation->GetEffectiveSpeed(), UCrowdSimulationSubsystem::MinSpeed);
 	return true;
 }
 
@@ -5351,12 +5406,15 @@ bool FCrowdCrushReplayResume::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Agents get different seeds"), TSet<FString>(SecondBatchSeeds).Num(), 3);
 	TestEqual(TEXT("Six agents recorded"), Run.Replay->GetAgentTrack().GetAgents().Num(), 6);
 
-	// Back to 1 s and run from there: the first batch again, the second never happened
+	// Back to 1 s, edit the layout there and run from there: the first batch again, the second never happened (the
+	// edit makes what was recorded after it not apply, so it's dropped)
 	Run.Replay->Seek(1.0);
 	TestTrue(TEXT("Scrubbing"), Run.Replay->IsScrubbing());
+	Run.Exit->SetActorLocation(FVector(1000, 50, 0));
 	FString Message;
 	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
 	TestFalse(TEXT("Live again"), Run.Replay->IsScrubbing());
+	TestFalse(TEXT("Edited at the head: not following the recording"), Run.Replay->IsGuiding());
 	TestEqual(TEXT("The recording ends there now"), Run.Replay->GetEndTime(), 1.0);
 
 	const TArray<FMassEntityHandle> Agents = CrowdCrushTests::FindStepAgents(World);
@@ -5393,7 +5451,273 @@ bool FCrowdCrushReplayResume::RunTest(const FString& Parameters) {
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLiveAfterSpawnerSeek, "CrowdCrush.Replay.Subsystem.LiveAfterSeekBeforeSpawner", CC_TEST_FLAGS)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayGuided, "CrowdCrush.Replay.Subsystem.RunFromHereFollowsRecording", CC_TEST_FLAGS)
+bool FCrowdCrushReplayGuided::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	UCrowdSimulationSubsystem* Simulation = World.GetSubsystem<UCrowdSimulationSubsystem>();
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Simulation exists"), Simulation)) return false;
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	if (!TestNotNull(TEXT("Spawner placed"), Run.Spawner)) return false;
+	FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+
+	// A batch recorded at 1 s, a second at 2 s, the recording ends at 3 s
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.SpawnBatch();
+	Run.Advance(2.0);
+	Run.Advance(3.0);
+
+	// Run from 1 s, nothing edited: the rest of the recording stays and is followed
+	Run.Replay->Seek(1.0);
+	FString Message;
+	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
+	TestTrue(TEXT("Following the recording"), Run.Replay->IsGuiding());
+	TestEqual(TEXT("The recording still ends at 3 s"), Run.Replay->GetEndTime(), 3.0);
+	TestEqual(TEXT("The head is the live moment"), Run.Replay->GetHeadTime(), 1.0, 1e-6);
+	TestEqual(TEXT("The three agents of 1 s"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+	TestTrue(TEXT("Spawning held"), Simulation->IsSpawningHeld());
+	Run.Spawner->Tick(Run.Spawner->spawnDelay + 0.1f);
+	Run.Spawner->Tick(Run.Spawner->spawnDelay + 0.1f);
+	TestEqual(TEXT("The spawner doesn't spawn"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+
+	// Births come from the recording: the second batch at 2 s
+	Run.Advance(1.5);
+	TestEqual(TEXT("Not born yet at 1.5 s"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+	Run.Advance(2.0);
+	TestTrue(TEXT("Still following"), Run.Replay->IsGuiding());
+	TArray<FMassEntityHandle> Agents = CrowdCrushTests::FindStepAgents(World);
+	TestEqual(TEXT("The second batch, from the recording"), Agents.Num(), 6);
+	TestEqual(TEXT("Counted as the spawner's"), Run.Spawner->GetAgentCount(), 6);
+	TestEqual(TEXT("No new agents recorded"), Run.Replay->GetAgentTrack().GetAgents().Num(), 6);
+
+	// An agent off its recorded place is pulled back: half the way in GuidedCorrectionTime
+	const float CorrectionTime = UCrowdReplaySettings::Get()->GuidedCorrectionTime;
+	TArray<FVector> RecordedPlaces;
+	for (const FMassEntityHandle Handle : Agents) {
+		RecordedPlaces.Add(Entities.GetFragmentDataPtr<FTransformFragment>(Handle)->GetTransform().GetLocation());
+	}
+	FTransformFragment* Moved = Entities.GetFragmentDataPtr<FTransformFragment>(Agents[0]);
+	if (!TestNotNull(TEXT("Agent has a transform"), Moved)) return false;
+	const FVector Recorded = Moved->GetTransform().GetLocation();
+	Moved->GetMutableTransform().AddToTranslation(FVector(100, 0, 0));
+	Run.Replay->AdvanceGuidedRun(CorrectionTime);
+	TestEqual(TEXT("Half way back"), Entities.GetFragmentDataPtr<FTransformFragment>(Agents[0])->GetTransform().GetLocation().X, Recorded.X + 50.0, 3.0);
+	// Too far off: made again at its recorded place
+	Entities.GetFragmentDataPtr<FTransformFragment>(Agents[0])->GetMutableTransform().AddToTranslation(FVector(UCrowdReplaySettings::Get()->GuidedRebuildDistance * 2.0, 0, 0));
+	Run.Replay->AdvanceGuidedRun(0.f);
+	TestFalse(TEXT("Made again"), Entities.IsEntityValid(Agents[0]));
+	Agents = CrowdCrushTests::FindStepAgents(World);
+	TestEqual(TEXT("Still six"), Agents.Num(), 6);
+	bool bAllAtRecordedPlaces = true;
+	for (const FMassEntityHandle Handle : Agents) {
+		const FVector Location = Entities.GetFragmentDataPtr<FTransformFragment>(Handle)->GetTransform().GetLocation();
+		bAllAtRecordedPlaces &= RecordedPlaces.ContainsByPredicate([&Location](const FVector& Place) { return FVector::Dist2D(Place, Location) < 5.0; });
+	}
+	TestTrue(TEXT("Every agent at its recorded place"), bAllAtRecordedPlaces);
+
+	// At the recording's end the free run takes over and records on, from the same agents
+	Run.Advance(3.0);
+	TestFalse(TEXT("Handed over"), Run.Replay->IsGuiding());
+	TestFalse(TEXT("Spawning released"), Simulation->IsSpawningHeld());
+	TestEqual(TEXT("Ends at 3 s"), Run.Replay->GetEndTime(), 3.0);
+	Run.Advance(4.0);
+	TestEqual(TEXT("Records on"), Run.Replay->GetEndTime(), 4.0);
+	TestEqual(TEXT("The same agents recorded on"), Run.Replay->GetAgentTrack().GetAgents().Num(), 6);
+	TestTrue(TEXT("Linked to the live entities"), Run.Replay->GetAgentTrack().FindLiveAgent(Agents.Last()) != INDEX_NONE);
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayGuidedEdit, "CrowdCrush.Replay.Subsystem.EditWhileFollowingDropsRest", CC_TEST_FLAGS)
+bool FCrowdCrushReplayGuidedEdit::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	UCrowdSimulationSubsystem* Simulation = World.GetSubsystem<UCrowdSimulationSubsystem>();
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Simulation exists"), Simulation)) return false;
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.SpawnBatch();
+	Run.Advance(2.0);
+	Run.Advance(3.0);
+
+	Run.Replay->Seek(1.0);
+	FString Message;
+	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
+	Run.Advance(1.5);
+	TestTrue(TEXT("Following"), Run.Replay->IsGuiding());
+
+	// The exit moved: what was recorded after now didn't have that, so it's dropped and the run goes on freely
+	Run.Exit->SetActorLocation(FVector(1000, 50, 0));
+	Run.Advance(2.0);
+	TestFalse(TEXT("No longer following"), Run.Replay->IsGuiding());
+	TestFalse(TEXT("Spawning released"), Simulation->IsSpawningHeld());
+	TestEqual(TEXT("The recording ends where it was last followed"), Run.Replay->GetEndTime(), 1.5, 1e-6);
+	TestEqual(TEXT("The second batch never came"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+	Run.Advance(2.5);
+	TestEqual(TEXT("Records on"), Run.Replay->GetEndTime(), 2.5, 1e-6);
+
+	// Looking back during a guided run leaves it without dropping anything
+	Run.Replay->Seek(1.0);
+	TestTrue(TEXT("Run from Here again"), Run.Replay->PlayFromHead(Message));
+	TestTrue(TEXT("Following again"), Run.Replay->IsGuiding());
+	Run.Replay->Seek(1.2);
+	TestFalse(TEXT("Scrubbing ends following"), Run.Replay->IsGuiding());
+	TestEqual(TEXT("Nothing dropped"), Run.Replay->GetEndTime(), 2.5, 1e-6);
+	TestTrue(TEXT("Live"), Run.Replay->ReturnToLive(Message));
+	TestEqual(TEXT("Live is the end's crowd"), Run.Replay->GetHeadTime(), 2.5, 1e-6);
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayGuidedFixes, "CrowdCrush.Replay.Subsystem.FollowingFixesAgents", CC_TEST_FLAGS)
+bool FCrowdCrushReplayGuidedFixes::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	UCrowdSimulationSubsystem* Simulation = World.GetSubsystem<UCrowdSimulationSubsystem>();
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Simulation exists"), Simulation)) return false;
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+	UWaypointHandlerSubsystem* Waypoints = World.GetSubsystem<UWaypointHandlerSubsystem>();
+
+	// Three agents from 1 s; one of them gone (despawned) between 3 s and 4 s; the recording ends at 6 s
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.Advance(2.0);
+	Run.Advance(3.0);
+	Entities.BatchDestroyEntities(MakeArrayView(CrowdCrushTests::FindStepAgents(World).GetData(), 1));
+	Waypoints->ForgetDestroyedAgents();
+	Run.Advance(4.0);
+	Run.Advance(6.0);
+
+	Run.Replay->Seek(1.0);
+	FString Message;
+	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
+	TestTrue(TEXT("Following"), Run.Replay->IsGuiding());
+	TArray<FMassEntityHandle> Agents = CrowdCrushTests::FindStepAgents(World);
+	if (!TestEqual(TEXT("Three agents"), Agents.Num(), 3)) return false;
+
+	// An agent on another step than recorded is left alone for GuidedStateGrace (1 s), then made again as recorded
+	const FMassEntityHandle OffStep = Agents[0];
+	Run.Advance(1.5);
+	Entities.GetFragmentDataPtr<FControllerIndexFragment>(OffStep)->Index = 1;
+	Run.Advance(1.6);
+	Run.Advance(2.0);
+	TestTrue(TEXT("Not made again within the grace"), Entities.IsEntityValid(OffStep));
+	Run.Advance(2.7);
+	TestFalse(TEXT("Made again after the grace"), Entities.IsEntityValid(OffStep));
+
+	TestEqual(TEXT("Still three before the recorded death"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+
+	// The recorded death: two agents from 4 s
+	Run.Advance(4.0);
+	Agents = CrowdCrushTests::FindStepAgents(World);
+	TestEqual(TEXT("The recorded death removed the live agent"), Agents.Num(), 2);
+	bool bAllOnFirstStep = true;
+	for (const FMassEntityHandle Handle : Agents) {
+		bAllOnFirstStep &= Entities.GetFragmentDataPtr<FControllerIndexFragment>(Handle)->Index == 0;
+	}
+	TestTrue(TEXT("Every agent on its recorded step"), bAllOnFirstStep);
+
+	// An agent despawned while the recording still has it comes back after the grace
+	Entities.BatchDestroyEntities(MakeArrayView(Agents.GetData(), 1));
+	Waypoints->ForgetDestroyedAgents();
+	Run.Advance(4.1);
+	TestEqual(TEXT("Gone early: not yet back"), CrowdCrushTests::FindStepAgents(World).Num(), 1);
+	Run.Advance(4.5);
+	TestEqual(TEXT("Still not back within the grace"), CrowdCrushTests::FindStepAgents(World).Num(), 1);
+	Run.Advance(5.2);
+	TestEqual(TEXT("Back after the grace"), CrowdCrushTests::FindStepAgents(World).Num(), 2);
+
+	// A new recording (Restart, a layout loaded) ends it and lets spawners spawn again
+	TestTrue(TEXT("Spawning held"), Simulation->IsSpawningHeld());
+	Run.Replay->ResetRecording();
+	TestFalse(TEXT("Not following"), Run.Replay->IsGuiding());
+	TestFalse(TEXT("Spawning released"), Simulation->IsSpawningHeld());
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayGuidedEditBetweenFollows, "CrowdCrush.Replay.Subsystem.EditBetweenFollowStepsNoDoubleBatch", CC_TEST_FLAGS)
+bool FCrowdCrushReplayGuidedEditBetweenFollows::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay)) return false;
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.SpawnBatch();
+	Run.Advance(2.0);
+	Run.Advance(3.0);
+
+	Run.Replay->Seek(1.0);
+	FString Message;
+	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
+	Run.Advance(1.9);	// Followed at 1.9 s
+
+	// The 2 s batch is made between two follow steps, then the layout is edited
+	World.TimeSeconds = Run.Replay->GetClock().SimToWorld(2.0);
+	Run.Replay->AdvanceGuidedRun(0.1f);
+	TestTrue(TEXT("Still following"), Run.Replay->IsGuiding());
+	TestEqual(TEXT("The 2 s batch made from the recording"), CrowdCrushTests::FindStepAgents(World).Num(), 6);
+	Run.Exit->SetActorLocation(FVector(1000, 50, 0));
+	Run.Replay->AdvanceGuidedRun(0.2f);
+
+	// Cut at 1.9 s: the batch after it goes, and the spawner, put back as at 1.9 s, makes it again, once
+	TestFalse(TEXT("No longer following"), Run.Replay->IsGuiding());
+	TestEqual(TEXT("Ends where it was last followed"), Run.Replay->GetEndTime(), 1.9, 1e-6);
+	TestEqual(TEXT("The later batch removed"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+	Run.SpawnBatch();
+	TestEqual(TEXT("Made again by its spawner, not doubled"), CrowdCrushTests::FindStepAgents(World).Num(), 6);
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayGuidedDeletedMapObject, "CrowdCrush.Replay.Subsystem.FollowsPastDeletedMapObject", CC_TEST_FLAGS)
+bool FCrowdCrushReplayGuidedDeletedMapObject::RunTest(const FString& Parameters) {
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!TestNotNull(TEXT("Cube mesh"), Cube)) return false;
+	// A map object, deleted at 2 s in the recording: a seek before then can't bring it back
+	CrowdCrushTests::FTestWorld TestWorld([Cube](UWorld& World) {
+		AStaticMeshActor* Block = World.SpawnActor<AStaticMeshActor>(FVector(0, 500, 0), FRotator::ZeroRotator);
+		Block->SetMobility(EComponentMobility::Movable);
+		Block->GetStaticMeshComponent()->SetStaticMesh(Cube);
+	});
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay)) return false;
+	AActor* Block = Run.Layout->GetObjects().IsEmpty() ? nullptr : Run.Layout->GetObjects()[0].Actor.Get();
+	if (!TestTrue(TEXT("Map object adopted"), Block && Run.Layout->IsLevelObject(Block))) return false;
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.Layout->DeleteObject(Block);
+	Run.Advance(2.0);
+	Run.Advance(3.0);
+
+	// Nothing edited: following the recording, not dropping it
+	Run.Replay->Seek(1.0);
+	FString Message;
+	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
+	TestTrue(TEXT("Following, despite the map object it can't show"), Run.Replay->IsGuiding());
+	Run.Advance(1.5);
+	TestTrue(TEXT("Still following"), Run.Replay->IsGuiding());
+	TestEqual(TEXT("The recording kept"), Run.Replay->GetEndTime(), 3.0);
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLiveAfterSpawnerSeek,"CrowdCrush.Replay.Subsystem.LiveAfterSeekBeforeSpawner", CC_TEST_FLAGS)
 bool FCrowdCrushReplayLiveAfterSpawnerSeek::RunTest(const FString& Parameters) {
 	CrowdCrushTests::FTestWorld TestWorld;
 	UWorld& World = *TestWorld.World;
@@ -5421,6 +5745,73 @@ bool FCrowdCrushReplayLiveAfterSpawnerSeek::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Its agents are back"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
 	TestEqual(TEXT("And its own again"), Spawner->GetAgentCount(), 3);
 	TestEqual(TEXT("The recording still ends at 2 s"), Run.Replay->GetEndTime(), 2.0);
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayPlayback, "CrowdCrush.Replay.Subsystem.Playback", CC_TEST_FLAGS)
+bool FCrowdCrushReplayPlayback::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	UCrowdSimulationSubsystem* Simulation = World.GetSubsystem<UCrowdSimulationSubsystem>();
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Simulation exists"), Simulation)) return false;
+
+	Run.Replay->StartPlayback();
+	TestFalse(TEXT("Nothing recorded: nothing to play"), Run.Replay->IsPlayingBack());
+
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.Advance(4.0);
+
+	// From the end it starts at the beginning
+	Run.Replay->StartPlayback();
+	TestTrue(TEXT("Playing"), Run.Replay->IsPlayingBack());
+	TestTrue(TEXT("Shows the past"), Run.Replay->IsScrubbing());
+	TestEqual(TEXT("From the start"), Run.Replay->GetHeadTime(), Run.Replay->GetStartTime());
+
+	// Real seconds times the speed asked for
+	Run.Replay->AdvancePlayback(0.05);
+	TestEqual(TEXT("0.05 s at speed 1"), Run.Replay->GetHeadTime(), 0.05, 1e-6);
+	Simulation->SetSpeed(4.f);
+	Run.Replay->AdvancePlayback(0.05);
+	TestEqual(TEXT("0.2 s on at speed 4"), Run.Replay->GetHeadTime(), 0.25, 1e-6);
+	// A slow frame doesn't skip ahead
+	Run.Replay->AdvancePlayback(2.0);
+	TestEqual(TEXT("A slow frame counts as MaxPlaybackStep"), Run.Replay->GetHeadTime(), 0.25 + UCrowdReplaySubsystem::MaxPlaybackStep * 4.0, 1e-6);
+	const double Head = Run.Replay->GetHeadTime();
+
+	// Stopped: the head stays; started again it carries on from there
+	Run.Replay->StopPlayback();
+	Run.Replay->AdvancePlayback(0.05);
+	TestEqual(TEXT("Stopped"), Run.Replay->GetHeadTime(), Head, 1e-6);
+	Run.Replay->StartPlayback();
+	TestEqual(TEXT("Carries on from the head"), Run.Replay->GetHeadTime(), Head, 1e-6);
+
+	// Stops at the end, still showing the past
+	for (int32 Frame = 0; Frame < 100 && Run.Replay->IsPlayingBack(); ++Frame) {
+		Run.Replay->AdvancePlayback(UCrowdReplaySubsystem::MaxPlaybackStep);
+	}
+	TestEqual(TEXT("At the end"), Run.Replay->GetHeadTime(), 4.0, 1e-6);
+	TestFalse(TEXT("Stopped at the end"), Run.Replay->IsPlayingBack());
+	TestTrue(TEXT("Still scrubbing"), Run.Replay->IsScrubbing());
+
+	// Leaving the past stops it: Live, Run from Here, a new recording
+	FString Message;
+	Run.Replay->Seek(1.0);
+	Run.Replay->StartPlayback();
+	TestTrue(TEXT("Live"), Run.Replay->ReturnToLive(Message));
+	TestFalse(TEXT("Live stops playback"), Run.Replay->IsPlayingBack());
+	Run.Replay->Seek(1.0);
+	Run.Replay->StartPlayback();
+	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
+	TestFalse(TEXT("Run from Here stops playback"), Run.Replay->IsPlayingBack());
+	Run.Advance(2.0);
+	Run.Replay->StartPlayback();
+	Run.Replay->ResetRecording();
+	TestFalse(TEXT("A new recording stops playback"), Run.Replay->IsPlayingBack());
 	UGameplayStatics::SetGamePaused(&World, false);
 	return true;
 }

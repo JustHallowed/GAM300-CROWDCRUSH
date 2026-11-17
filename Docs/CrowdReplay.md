@@ -21,9 +21,23 @@ The Simulation bar under the 3D view has a second row: the timeline and a `time 
 - **Click or drag the timeline**: the game pauses and shows that moment. The live crowd is hidden and the recorded
   one drawn in its place; the layout objects, gate counts and heatmaps go back to how they were. The status reads
   *Viewing the past*; hovering a ⚠ icon lists anything that couldn't be shown (see [Layout objects](#layout-objects)).
-- **Run from Here** (the Run button while viewing the past): the simulation carries on from that moment.
-  **What was recorded after it is dropped** (like branching off).
+- **Run from Here** (the Run button while viewing the past): the simulation carries on from that moment, **kept to
+  the recording up to its end** (a guided run, status *Following the recording*; see [Guided run](#guided-run)), then
+  simulates and records freely from there. If the layout was edited at that moment, or is edited during the guided
+  run, what was recorded after it no longer applies and **is dropped** (like branching off).
 - **Live**: back to the end of the recording, still paused. Edits made while viewing the past are undone by this.
+- **Play Replay** (while paused): plays the recording on the timeline, from the head (from the start when the head is
+  at the end), and stops at the end, still viewing the past. Each frame is a seek (`StartPlayback`, then
+  `AdvancePlayback` from the paused `Tick`, in real time from `FApp::GetDeltaTime`, at most `MaxPlaybackStep` a frame);
+  the cumulative heatmap is rebuilt when it stops. A seek puts the layout back as recorded, so anything that edits it
+  stops playback first: selecting an object, undo/redo, paste, floorplan Generate/Clear, every layout agent tool; also dragging the timeline,
+  Run from Here, Live and Restart.
+- **Speed slider** (0.25×–8×, after Play Replay): `UCrowdSimulationSubsystem::SetSpeed`, the world's time dilation,
+  so the live simulation runs faster or slower; Play Replay goes at the same speed. The timeline stays simulation time.
+  Above 1× it's a maximum: a frame never simulates more than `MaxSimStep` (0.1 s), since bigger steps let agents skip
+  through throughput gates; on slow frames the subsystem's `Tick` lowers the dilation (`GetEffectiveSpeed`, shown in
+  brackets on the slider; the full 8× needs 80 fps) and caps hitch frames through `MaxUndilatedFrameTime`
+  (`HitchHeadroom` 1.5× the last frame; the level's own limit while paused, so the camera keeps real time then).
 - **Restart Simulation** starts a new, empty recording, on the latest layout (it goes back to the end first). So does
   loading a layout or opening a project. Saving a layout while viewing the past saves the past layout.
 - **File → Save / Load Replay...** saves the recording as a `.ccreplay` file or loads one. A loaded replay replaces
@@ -67,12 +81,14 @@ moment can't be re-simulated from the start: it is rebuilt from what was recorde
   preview's mesh is the entity config's `UMassVisualizationTrait` static mesh, or `PreviewMeshFallback`. Each seek
   also puts the heatmaps' live map at that moment; letting go of the timeline (`SettleSeek`) rebuilds their
   cumulative map from the start up to it (`ADensityHeatmap::AddRecordedSample`, samples 0.2 s apart).
-- **Resume** (`PlayFromHead` → `RestoreAtHead`): tracks truncated at the head; every spawner agent destroyed; spawner
-  timers put back; agents alive at the head made again with `UMassSpawnerSubsystem::SpawnEntities` and the same
+- **Resume** (`PlayFromHead` → `RestoreAtHead`): tracks truncated at the head unless a guided run follows
+  (`CanKeepFuture`: there is a recording after the head and every track `MatchesRecordingAt` it); every spawner agent
+  destroyed; spawner timers put back (`RestoreSpawnerTimers`); agents alive at the head made again
+  (`SpawnRecordedAgents`) with `UMassSpawnerSubsystem::SpawnEntities` and the same
   set-up as spawning (`ASpawnerWaypoint::InitAgentSteps` and `PlaceAgent`, which `SpawnAgent` uses too) plus the
   recorded step, personality, profile, destination and target waypoint (`AddAgentToWaypoint`), and adopted by their
-  spawner (`AdoptAgents`) so Restart and deleting the spawner remove them. The agent track is cut at the head and
-  goes on with the new entities. Mass draws the new agents only once it runs, so the preview stays and the crowd
+  spawner (`AdoptAgents`) so Restart and deleting the spawner remove them. Without a guided run the agent track is
+  cut at the head and goes on with the new entities. Mass draws the new agents only once it runs, so the preview stays and the crowd
   hidden until the frame after the first one seen unpaused. The resume message counts the agents made again and any
   that couldn't be.
 - **Cap**: beyond `MaxRecordedMinutes` (plus 30 s) the oldest part is dropped (`TrimBefore`).
@@ -81,6 +97,44 @@ moment can't be re-simulated from the start: it is rebuilt from what was recorde
   any more (a deleted spawner destroys its agents), so the end is resumed from the recording instead. The cumulative
   heatmap is only rebuilt if a seek changed it.
 - If something unpauses the game while the past is shown (not through Run from Here), the shown moment becomes live.
+
+## Guided run
+
+Run from Here doesn't throw away the rest of the recording. The live simulation runs on from the head (StateTree,
+path following, avoidance), but `AdvanceGuidedRun` (from `Tick` instead of recording) keeps it to the recording until
+the recording's end:
+- **Nothing is recorded** meanwhile: the recording already holds this stretch. The timeline head shows the live moment.
+- **Births and deaths are the recording's.** Spawners are held (`UCrowdSimulationSubsystem::SetSpawningHeld`, checked
+  in `ASpawnerWaypoint::Tick`, so spawners placed meanwhile too). An agent that appears in the recording is made
+  (`SpawnRecordedAgents`); one gone from it is destroyed.
+- **Positions** (`CorrectAgents`, every frame): each agent is pulled across the floor towards its recorded position at
+  that moment (interpolated, like scrubbing), the distance halving every `GuidedCorrectionTime`. One more than
+  `GuidedRebuildDistance` off is made again there.
+- **Decisions**: an agent whose step or target waypoint has differed from the recording for `GuidedStateGrace`, or
+  that despawned while the recording still has it, is made again with the recorded state and seed (its StateTree
+  starts from the root, as on a resume). The grace lets an agent a moment early or late at a waypoint catch up by
+  itself. Agents are tracked by recorded index → live handle (`GuidedAgents`); `ClassifyGuidedAgent` decides per agent
+  (none, pull, make again). Agents that can't be made (spawner or steps gone) are logged and not tried again.
+- **The layout follows the recording**: every `LayoutSampleInterval` each track is first asked whether the world is
+  still as it put it (`IReplayTrack::MatchesRecordingAt`; the layout track compares every object's
+  `FLayoutObjectState`, the dry-run counterpart of `Seek`; map objects it can't bring back and types not in the
+  palette don't count). If the moment now differs (an edit recorded then), the editor drops its selection
+  (`OnGuidedLayoutChanging`) and the tracks are sought to it, so later recorded edits come back. Gates count live
+  crossings throughout.
+- **Handover** at the recording's end (`FinishGuidedRun`): the agents at the end are linked to their live entities
+  (`BranchRecordingAt`: `AgentTrack.Truncate` + `RestoreAt`, which drop nothing there), tracks truncated, spawner
+  timers and streams put as recorded then (run on by the time since that sample), spawning released; recording
+  carries on.
+- **Ends early**:
+  - The layout was edited (UI, undo, paste, layout agent): the recording is cut at the last moment it was followed
+    and the free run goes on with the edit. Agents born in the recording after that moment are removed, as their
+    spawners, put back as then, make them again.
+  - Scrubbing, Play Replay or loading a file: the run stops following without dropping anything. The live crowd is
+    then behind the end, so **Live** makes the end's crowd from the recording (`bLiveCrowdStale`), and Run from Here
+    starts a new guided run.
+  - Restart or a new recording.
+
+It's close to the recorded run, not identical: positions drift between corrections, and agents made again plan new paths.
 
 ## What a resume restores, and what it doesn't
 
@@ -152,7 +206,8 @@ shows the end. A replay recorded on another level loads with a warning. Imported
 
 Project Settings → Game → **Crowd Replay** (`UCrowdReplaySettings`, `DefaultGame.ini`):
 `AgentSampleRate` (10 Hz), `LayoutSampleInterval` (0.25 s), `MaxRecordedMinutes` (30), `PreviewMeshFallback`,
-`PreviewMaterial` (e.g. a tint for the scrubbed crowd), `bCompressFiles`.
+`PreviewMaterial` (e.g. a tint for the scrubbed crowd), `bCompressFiles`; for the [guided run](#guided-run)
+`GuidedCorrectionTime` (0.3 s), `GuidedRebuildDistance` (2 m), `GuidedStateGrace` (1 s).
 A mesh or material set here is loaded by soft path: put it somewhere `DirectoriesToAlwaysCook` covers.
 
 ## Randomness

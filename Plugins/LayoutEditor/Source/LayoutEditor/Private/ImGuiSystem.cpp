@@ -570,6 +570,10 @@ void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	if (ULayoutEditorSystem* Layout = InWorld.GetSubsystem<ULayoutEditorSystem>()) {
 		Layout->OnObjectTypeRemoved.AddUObject(this, &UImGuiSystem::HandleObjectTypeRemoved);
 	}
+	// A run following the recording is about to put recorded edits back, which may delete or make again objects
+	if (UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&InWorld)) {
+		Replay->OnGuidedLayoutChanging.AddUObject(this, &UImGuiSystem::ReleaseSelection);
+	}
 
 	if (!SelectionOutlineMaterial) {
 		UE_LOG(LogImGuiSystem, Warning, TEXT("M_SelectionOutline not found, selected objects won't be outlined"));
@@ -592,6 +596,9 @@ void UImGuiSystem::Deinitialize() {
 		}
 		if (ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>()) {
 			Layout->OnObjectTypeRemoved.RemoveAll(this);
+		}
+		if (UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(World)) {
+			Replay->OnGuidedLayoutChanging.RemoveAll(this);
 		}
 	}
 
@@ -975,6 +982,7 @@ void UImGuiSystem::PasteCopied() {
 	if (!Clipboard) {
 		return;
 	}
+	StopReplayPlayback();	// Its next seek would take the copies away again
 	const TArray<AActor*> Pasted = Clipboard->Paste();
 	if (Pasted.IsEmpty()) {
 		return;
@@ -986,6 +994,7 @@ void UImGuiSystem::PasteCopied() {
 }
 
 void UImGuiSystem::AddToSelectionWithGizmo(TConstArrayView<AActor*> Actors) {
+	StopReplayPlayback();
 	for (AActor* Actor : Actors) {
 		SelectedActors.Add(Actor);
 	}
@@ -1039,6 +1048,8 @@ void UImGuiSystem::UndoOrRedo(bool bUndo) {
 		return;
 	}
 
+	// Replay playback's next seek would put the layout back (and clear the history)
+	StopReplayPlayback();
 	// Objects may be destroyed or made again: take the gizmo and the selection off them first
 	const TArray<TWeakObjectPtr<AActor>> PreviousSelection = SelectedActors;
 	SelectWithGizmo(nullptr);
@@ -1263,6 +1274,7 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		} else {
 			SelectedActors.Reset();
 			if (ClickedObject) {
+				StopReplayPlayback();
 				SelectedActors.Add(ClickedObject);
 				// Usually BP_CCPawn has already put the gizmo on it, but not when this click also ended typing in a panel box
 				// (the panel put the gizmo back on the edited object). The gizmo must be on the selection: undo only watches that
@@ -2110,13 +2122,16 @@ void UImGuiSystem::DrawSimulationBar() {
 			const char* PlayLabel = bScrubbing ? ICON_FA_PLAY "  Run from Here###Run" : bPaused ? ICON_FA_PLAY "  Run Simulation###Run" : ICON_FA_PAUSE "  Pause Simulation###Run";
 			if (ImGuiTheme::AccentButton(PlayLabel)) {
 				if (bScrubbing) {
+					// Following the recording, the layout is put as recorded as it goes, which may delete or make again objects
+					ReleaseSelection();
 					bReplayFailed = !Replay->PlayFromHead(ReplayMessage);
 				} else {
 					Simulation->SetPaused(!bPaused);
 				}
 			}
 			if (bScrubbing) {
-				ImGui::SetItemTooltip("Runs the simulation on from this moment.\nWhat was recorded after it is dropped.");
+				ImGui::SetItemTooltip("Runs the simulation on from this moment, kept to what was recorded after it up to the\n"
+					"recording's end, then freely. Editing the layout (here or while it runs) drops the rest of the recording.");
 			}
 			ImGui::SameLine();
 			if (ImGui::Button(ICON_FA_ROTATE_RIGHT "  Restart Simulation")) {
@@ -2139,8 +2154,36 @@ void UImGuiSystem::DrawSimulationBar() {
 				ImGui::SetItemTooltip("Back to the end of the recording (still paused)");
 
 				ImGui::SameLine();
-				if (bScrubbing) {
+				const bool bPlayingBack = Replay->IsPlayingBack();
+				ImGui::BeginDisabled(!bPaused || Replay->GetEndTime() <= Replay->GetStartTime());
+				if (ImGui::Button(bPlayingBack ? ICON_FA_STOP "  Stop Replay###PlayReplay" : ICON_FA_FILM "  Play Replay###PlayReplay")) {
+					if (bPlayingBack) {
+						Replay->StopPlayback();
+					} else {
+						// Every frame of it is a seek, which may delete or make again objects (selecting one stops it)
+						ReleaseSelection();
+						Replay->StartPlayback();
+					}
+				}
+				ImGui::EndDisabled();
+				ImGui::SetItemTooltip("Plays the recording from the timeline's head (from the start when at the end), at the simulation speed.\n"
+					"Pause the simulation to use it; selecting or editing an object stops it.");
+			}
+
+			// The speed is the live simulation's too, so it's there without a replay; the replay's status follows it
+			ImGui::SameLine();
+			DrawSimulationSpeed(*Simulation);
+
+			if (Replay) {
+				ImGui::SameLine();
+				if (Replay->IsPlayingBack()) {
+					ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_FILM "  Playing the replay");
+				} else if (bScrubbing) {
 					ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_CLOCK_ROTATE_LEFT "  Viewing the past");
+				} else if (Replay->IsGuiding()) {
+					ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_ROUTE "  Following the recording");
+					ImGui::SetItemTooltip("Run from Here: the crowd is simulated but kept to what was recorded, up to the\n"
+						"recording's end, then simulates and records freely. Editing the layout drops the rest of the recording.");
 				} else if (!bPaused) {
 					ImGui::TextColored(ImGuiTheme::FailureColor, ICON_FA_CIRCLE);
 					ImGui::SameLine();
@@ -2170,6 +2213,34 @@ void UImGuiSystem::DrawSimulationBar() {
 	ImGui::End();
 }
 
+void UImGuiSystem::DrawSimulationSpeed(UCrowdSimulationSubsystem& Simulation) {
+	static constexpr float Speeds[] = { 0.25f, 0.5f, 1.f, 2.f, 4.f, 8.f };
+	static_assert(Speeds[0] >= UCrowdSimulationSubsystem::MinSpeed && Speeds[UE_ARRAY_COUNT(Speeds) - 1] <= UCrowdSimulationSubsystem::MaxSpeed);
+
+	// The step nearest the speed now (it may have been set elsewhere, e.g. by the layout agent)
+	const float Speed = Simulation.GetSpeed();
+	int32 Step = 0;
+	for (int32 i = 1; i < UE_ARRAY_COUNT(Speeds); ++i) {
+		if (FMath::Abs(Speeds[i] - Speed) < FMath::Abs(Speeds[Step] - Speed)) {
+			Step = i;
+		}
+	}
+	// Running live and held back by slow frames: what it reaches too
+	const float Effective = Simulation.GetEffectiveSpeed();
+	FString Label = UTF8_TO_TCHAR(ICON_FA_GAUGE_HIGH "  ") + FString::Printf(TEXT("%gx"), Speed);
+	if (!Simulation.IsPaused() && Effective < Speed * 0.95f) {
+		Label += FString::Printf(TEXT(" (%.1fx)"), Effective);
+	}
+	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.f);
+	if (ImGui::SliderInt("##SimulationSpeed", &Step, 0, UE_ARRAY_COUNT(Speeds) - 1, TCHAR_TO_UTF8(*Label), ImGuiSliderFlags_NoInput)) {
+		Simulation.SetSpeed(Speeds[Step]);
+	}
+	ImGui::SetItemTooltip("Simulation speed: how fast the live simulation and Play Replay run.\n"
+		"Sped up, a frame never simulates more than %.1f s, so agents don't skip through gates: below %.0f fps the live\n"
+		"simulation runs slower than asked (shown in brackets). The camera keeps real time.",
+		UCrowdSimulationSubsystem::MaxSimStep, Speed / UCrowdSimulationSubsystem::MaxSimStep);
+}
+
 void UImGuiSystem::DrawReplayTimeline(UCrowdReplaySubsystem& Replay) {
 	const ImGuiStyle& Style = ImGui::GetStyle();
 	const double Start = Replay.GetStartTime();
@@ -2192,6 +2263,7 @@ void UImGuiSystem::DrawReplayTimeline(UCrowdReplaySubsystem& Replay) {
 	const bool bHovered = ImGui::IsItemHovered();
 	if (ImGui::IsItemActivated()) {
 		ReleaseSelection();
+		Replay.StopPlayback(/*bSettleHeatmaps*/ false);	// The user takes the head; letting go settles
 	}
 	if (ImGui::IsItemActive() && End > Start) {
 		const double Time = XToTime(ImGui::GetIO().MousePos.x);
@@ -2663,15 +2735,23 @@ bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool
 void UImGuiSystem::SelectWithGizmo(AActor* Actor) {
 	SelectedActors.Reset();
 	if (Actor) {
+		StopReplayPlayback();
 		SelectedActors.Add(Actor);
 	}
 	MoveGizmoTo(Actor);
+}
+
+void UImGuiSystem::StopReplayPlayback() {
+	if (UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld())) {
+		Replay->StopPlayback();
+	}
 }
 
 void UImGuiSystem::ToggleSelectWithGizmo(AActor* Actor) {
 	if (!Actor) {
 		return;
 	}
+	StopReplayPlayback();
 
 	if (SelectedActors.Remove(Actor) == 0) {
 		SelectedActors.Add(Actor);

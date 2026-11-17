@@ -55,6 +55,7 @@ public:
 	virtual void Reset(double Time) override;
 	virtual void Record(double Time, float DeltaTime, bool bForce) override;
 	virtual void Seek(double Time) override;
+	virtual bool MatchesRecordingAt(double Time) const override;
 	virtual void Truncate(double Time) override;
 	virtual void TrimBefore(double Time) override;
 	virtual void Serialize(FArchive& Ar) override;

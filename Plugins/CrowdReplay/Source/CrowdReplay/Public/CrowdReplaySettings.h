@@ -40,6 +40,18 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Playback")
 	TSoftObjectPtr<UMaterialInterface> PreviewMaterial;
 
+	// Run from Here follows the recording up to its end: each agent's distance from its recorded position halves in this time
+	UPROPERTY(Config, EditAnywhere, Category = "Run from Here", meta = (ClampMin = "0.02", ClampMax = "5", Units = "s"))
+	float GuidedCorrectionTime = 0.3f;
+
+	// An agent further than this from its recorded position is made again there (path planned again) instead of pulled
+	UPROPERTY(Config, EditAnywhere, Category = "Run from Here", meta = (ClampMin = "10", Units = "cm"))
+	float GuidedRebuildDistance = 200.f;
+
+	// An agent whose step or target waypoint differs from the recording this long is made again with the recorded ones
+	UPROPERTY(Config, EditAnywhere, Category = "Run from Here", meta = (ClampMin = "0", ClampMax = "10", Units = "s"))
+	float GuidedStateGrace = 1.f;
+
 	// Compress replay files (zlib). They're about a quarter of the size
 	UPROPERTY(Config, EditAnywhere, Category = "Files")
 	bool bCompressFiles = true;

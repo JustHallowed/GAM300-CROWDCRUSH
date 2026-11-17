@@ -79,7 +79,13 @@ namespace {
 	TSharedRef<FJsonObject> DescribeState(const UWorld& World, const UCrowdSimulationSubsystem& Simulation) {
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
 		Json->SetBoolField(TEXT("paused"), Simulation.IsPaused());
+		Json->SetField(TEXT("speed"), Number(Simulation.GetSpeed(), 2));
+		Json->SetField(TEXT("effective_speed"), Number(Simulation.GetEffectiveSpeed(), 2));
 		Json->SetField(TEXT("time"), Number(World.GetTimeSeconds(), 2));
+		// Run from Here in the editor: the crowd follows the recording until its end, then simulates freely
+		if (const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&World)) {
+			Json->SetBoolField(TEXT("following_recording"), Replay->IsGuiding());
+		}
 		return Json;
 	}
 
@@ -89,6 +95,8 @@ namespace {
 		Json->SetField(TEXT("time"), Number(World.GetTimeSeconds(), 2));
 		if (const UCrowdSimulationSubsystem* Simulation = World.GetSubsystem<UCrowdSimulationSubsystem>()) {
 			Json->SetBoolField(TEXT("paused"), Simulation->IsPaused());
+			Json->SetField(TEXT("speed"), Number(Simulation->GetSpeed(), 2));
+			Json->SetField(TEXT("effective_speed"), Number(Simulation->GetEffectiveSpeed(), 2));
 		}
 
 		int32 TotalAgents = 0;
@@ -169,6 +177,13 @@ namespace {
 			Done(FLayoutAgentToolResult::Error(TEXT("'action' must be play, pause or restart.")));
 			return;
 		}
+		double Speed = 0.0;
+		const bool bSetSpeed = Args.TryGetNumberField(TEXT("speed"), Speed);
+		if (bSetSpeed && (Speed < UCrowdSimulationSubsystem::MinSpeed || Speed > UCrowdSimulationSubsystem::MaxSpeed)) {
+			Done(FLayoutAgentToolResult::Error(FString::Printf(TEXT("'speed' must be between %g and %g."),
+				UCrowdSimulationSubsystem::MinSpeed, UCrowdSimulationSubsystem::MaxSpeed)));
+			return;
+		}
 		if (ActiveRun) {
 			Done(FLayoutAgentToolResult::Error(TEXT("A run_simulation is in progress; wait for it to answer.")));
 			return;
@@ -178,6 +193,9 @@ namespace {
 		if (!Simulation) {
 			Done(FLayoutAgentToolResult::Error(Error));
 			return;
+		}
+		if (bSetSpeed) {
+			Simulation->SetSpeed(Speed);
 		}
 		if (Action == TEXT("restart")) {
 			LayoutSimulation::Restart(*Simulation);
@@ -269,20 +287,24 @@ void AgentTools::CancelActiveRun(const FString& Reason) {
 }
 
 void AgentTools::RegisterSimulationTools(FMcpServer& Server) {
-	AddLayoutTool(Server, TEXT("simulation"),
+	AddLayoutTool(Server, TEXT("simulation"), *FString::Printf(
 		TEXT("Plays, pauses or restarts the crowd simulation (the editor's Run / Pause / Restart Simulation). restart removes every "
 			"agent, restarts the spawners and resets the heatmaps, gate counts and replay recording, and keeps the pause state. "
-			"Layout edits work while paused; the navmesh rebuilds then too."),
-		TEXT(R"({"type":"object","required":["action"],"properties":{
-			"action":{"type":"string","enum":["play","pause","restart"]}
-		}})"),
+			"Layout edits work while paused; the navmesh rebuilds then too. speed (optional, with any action) sets the simulation "
+			"speed, the editor's speed slider: simulated seconds per real second, so run_simulation finishes sooner at higher speeds. "
+			"Above 1 it's a maximum: a frame never simulates more than %g s, so on a slow machine it runs slower than asked "
+			"(effective_speed) and gate counts stay reliable."), UCrowdSimulationSubsystem::MaxSimStep),
+		*FString::Printf(TEXT(R"({"type":"object","required":["action"],"properties":{
+			"action":{"type":"string","enum":["play","pause","restart"]},
+			"speed":{"type":"number","minimum":%g,"maximum":%g,"description":"Simulation speed (1 = real time). Kept until changed."}
+		}})"), UCrowdSimulationSubsystem::MinSpeed, UCrowdSimulationSubsystem::MaxSpeed),
 		RunSimulationTool);
 
 	AddLayoutTool(Server, TEXT("run_simulation"), *FString::Printf(
 		TEXT("Runs the simulation for some simulated seconds, then pauses it and returns get_metrics (with a density grid). "
 			"restart=true (default) starts a fresh crowd first, so the numbers are for this layout only. Spawners send a batch every "
 			"spawn_delay seconds, so give it long enough for agents to reach the far end (60-120 s for a station). Takes about as "
-			"long in real time; one run at a time, at most %.0f s. Stops early if the user pauses."), ULayoutAgentSettings::Get()->MaxRunSeconds),
+			"long in real time at speed 1 (see simulation's speed); one run at a time, at most %.0f s. Stops early if the user pauses."), ULayoutAgentSettings::Get()->MaxRunSeconds),
 		TEXT(R"({"type":"object","required":["seconds"],"properties":{
 			"seconds":{"type":"number","exclusiveMinimum":0},
 			"restart":{"type":"boolean"},
