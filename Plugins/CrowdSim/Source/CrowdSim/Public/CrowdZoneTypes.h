@@ -10,6 +10,8 @@ struct FCrowdZoneAgentSample {
 	FVector Location{ FVector::ZeroVector };
 	// Walking, not standing (or nudged about where it waits)
 	bool bMoving{ false };
+	// cm/s (zero where unknown)
+	FVector Velocity{ FVector::ZeroVector };
 };
 
 // Which ways a corridor zone's lanes go (hybrid navigation, ACrowdLaneZone). How agents are let through: CrowdZoneFlow

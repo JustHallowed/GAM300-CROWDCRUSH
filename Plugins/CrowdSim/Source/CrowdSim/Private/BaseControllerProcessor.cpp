@@ -96,13 +96,18 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	// The short path needs at least two portals
 	if (!CachedPath.Corridor->IsValid()) return false;
 
-	ShortPath.RequestShortPath(CachedPath.Corridor, /*NavCorridorStartIndex*/0, /*NumLeadingPoints*/0, 10.f);
-	CachedPath.NavPathNextStartIndex = (uint16)FMath::Max(
-		ShortPath.NumPoints - FMassNavMeshShortPathFragment::NumPointsBeyondUpdate - FMassNavMeshCachedPathFragment::NumLeadingPoints, 0);
+	StartShortPath(CachedPath, ShortPath, 10.f);
 
 	MoveTarget.DesiredSpeed.Set(DesiredSpeed);
 	MoveTarget.CreateNewAction(EMassMovementAction::Move, World);
 	return true;
+}
+
+void UBaseControllerProcessor::StartShortPath(FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath,
+	float EndReachedDistance) {
+	ShortPath.RequestShortPath(CachedPath.Corridor, /*NavCorridorStartIndex*/0, /*NumLeadingPoints*/0, EndReachedDistance);
+	CachedPath.NavPathNextStartIndex = (uint16)FMath::Max(
+		ShortPath.NumPoints - FMassNavMeshShortPathFragment::NumPointsBeyondUpdate - FMassNavMeshCachedPathFragment::NumLeadingPoints, 0);
 }
 
 void UBaseControllerProcessor::ContinuePath(float AgentRadius, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath) {

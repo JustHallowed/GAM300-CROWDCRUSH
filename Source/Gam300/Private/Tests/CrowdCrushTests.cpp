@@ -3554,6 +3554,13 @@ bool FCrowdCrushZonesGantryClaims::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Pushed into its mouth and out again: still routed through it"), Routed());
 	Zones->CountAgents({ { Agent, FVector(500., 0., 0.), true } });
 	TestTrue(TEXT("Going through it: routed through it"), Routed());
+	// Walking out by the end it leads to (+X): still in it, so it doesn't turn under it; standing there, waiting, isn't
+	Zones->CountAgents({ { Agent, FVector(950., 0., 0.), true, FVector(120., 0., 0.) } });
+	TestTrue(TEXT("Walking out by its far end: still routed through it"), Routed());
+	Zones->CountAgents({ { Agent, FVector(950., 0., 0.), true, FVector(-120., 0., 0.) } });
+	TestFalse(TEXT("At its far end not walking out (one waiting there for the other way, pushed in): not counted, its claims end"), Routed());
+	Zones->ClaimLanes(Agent, { { { Zone, 0 }, Later } });
+	Zones->CountAgents({ { Agent, FVector(500., 0., 0.), true } });
 	Zones->CountAgents({ { Agent, FVector(1100., 0., 0.), true } });
 	TestFalse(TEXT("Come out of it: its claims there end"), Routed());
 
@@ -3576,6 +3583,19 @@ bool FCrowdCrushZonesGantryClaims::RunTest(const FString& Parameters) {
 	const FMassEntityHandle Elsewhere(3, 1);
 	Zones->ReportStuck(Elsewhere, FVector(-5000., 0., 0.));
 	TestTrue(TEXT("Stuck nowhere near a zone: avoids none"), Zones->GetAvoidedZones(Elsewhere).IsEmpty());
+
+	// Lane-only (kept out of plain navmesh walks, closed to routes that can't take a lane): directional zones, a Max inside,
+	// belts; a plain two-way corridor isn't
+	FCrowdZoneSettings Plain;
+	TestFalse(TEXT("Lane-only: not a plain two-way corridor"), CrowdZoneFlow::IsLaneOnly(Plain));
+	TestTrue(TEXT("Lane-only: an alternating gantry"), CrowdZoneFlow::IsLaneOnly(Gantry));
+	FCrowdZoneSettings OneWayZone;
+	OneWayZone.Flow = ECrowdLaneFlow::OneWay;
+	FCrowdZoneSettings Gated, Belted;
+	Gated.MaxAgentsInside = 1;
+	Belted.BeltCmPerSecond = 50.f;
+	TestTrue(TEXT("Lane-only: one-way, a Max inside, a belt"), CrowdZoneFlow::IsLaneOnly(OneWayZone) && CrowdZoneFlow::IsLaneOnly(Gated)
+		&& CrowdZoneFlow::IsLaneOnly(Belted));
 
 	// The zone turns (any rebuild): those routed through it plan again, once
 	Zones->ClaimLanes(Agent, { { { Zone, 0 }, Later } });
@@ -5679,6 +5699,25 @@ bool FCrowdCrushZonesQueueNatural::RunTest(const FString& Parameters) {
 	Gate.AskToEnter(B, 1, 0.1, Ask(-150., 0.5f, 0.5f, 2), Single, Spot);
 	Gate.Update({ FCrowdGateOccupant{ A, 900., 100. } }, 1, 0., 0.2, Single);
 	TestTrue(TEXT("No pass depth: B waits until A is out"), Gate.IsQueued(B));
+	// Spacing: past the pass depth, B is still let in only once A is EntrySpacing ahead of it, wherever B stands (pushed up
+	// to the mouth, it waits longer than at its place)
+	FCrowdGateTuning Spaced{ Single };
+	Spaced.EntrySpacing = 150.f;
+	Gate.Reset();
+	Gate.AskToEnter(A, 1, 0., Ask(-50., 0.5f, 0.5f, 1), Spaced, Spot);
+	Gate.AskToEnter(B, 1, 0.1, Ask(-10., 0.5f, 0.5f, 2), Spaced, Spot);
+	Gate.Update({ FCrowdGateOccupant{ A, 120., 880. } }, 1, 100., 0.2, Spaced);
+	TestTrue(TEXT("A past the paddles, B at the mouth only 1.3 m behind it: B waits"), Gate.IsQueued(B));
+	Gate.AskToEnter(B, 1, 0.3, Ask(-10., 0.5f, 0.5f, 2), Spaced, Spot);
+	Gate.Update({ FCrowdGateOccupant{ A, 145., 855. } }, 1, 100., 0.3, Spaced);
+	TestTrue(TEXT("A 1.55 m ahead of B: B let in"), Gate.IsAdmitted(B));
+	Gate.Reset();
+	const FMassEntityHandle C(3, 1);
+	Gate.AskToEnter(A, 1, 0., Ask(-50., 0.5f, 0.5f, 1), Spaced, Spot);
+	Gate.Update({ FCrowdGateOccupant{ A, 120., 880. } }, 1, 100., 0.1, Spaced);
+	TestFalse(TEXT("Nobody queued, A past the paddles, C walking up right behind it: not let straight in"),
+		Gate.AskToEnter(C, 1, 0.2, Ask(-5., 0.5f, 0.5f, 3), Spaced, Spot));
+	TestTrue(TEXT("... but 1 m back, it is"), Gate.AskToEnter(B, 1, 0.2, Ask(-100., 0.5f, 0.5f, 2), Spaced, Spot) || Gate.IsQueued(B));
 
 	// The task's steps: it stays for a small gap, notices a bigger one, steps up after reacting, gives way at once
 	TestTrue(TEXT("A small gap: stays"), FQueueAtGateTask::DecideStep(10., 30., -1., 5.) == ECrowdQueueStep::Stay);

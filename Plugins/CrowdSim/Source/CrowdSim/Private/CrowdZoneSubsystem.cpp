@@ -394,15 +394,22 @@ void UCrowdZoneSubsystem::CountAgents(TConstArrayView<FCrowdZoneAgentSample> Age
 		TSet<FMassEntityHandle>& WellInside{ CountScratchSeen };
 		WellInside.Reset();
 		const double Entrance{ CrowdZones::EntranceDepthOf(Zone.BuiltCentreLine) };
+		// The way it goes now (flat), and its depth from the end it leads out by
+		const FVector Way{ Zone.BuiltCentreLine.Num() >= 2 ? (Zone.BuiltCentreLine.Last() - Zone.BuiltCentreLine[0]).GetSafeNormal2D() * double(Zone.BuiltDirection)
+			: FVector::ZeroVector };
 		for (const FCrowdZoneAgentSample& Agent : Agents) {
 			if (!CrowdZonesPerf::PassesBoundsReject(Zone, Agent.Location, 0., FloorTolerance)
-				|| !CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Agent.Location, FloorTolerance)
-				|| CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, 1) <= Entrance
-				|| CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, -1) <= Entrance) {
+				|| !CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Agent.Location, FloorTolerance)) {
 				continue;
 			}
-			// Past its entrances: agents waiting there are nudged in and out by the crowd, and one walking out that close is
-			// nearly out (agents coming in have claims)
+			// Past its entrances, or walking out by the end it leads to: agents waiting at its ends are nudged in and out by
+			// the crowd and don't count, but one still walking out does, or the zone turned with it 50 cm from the end and it
+			// came out against the new way, into those coming in (2026-11-17)
+			const bool bAtEntrance{ CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, 1) <= Entrance
+				|| CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, -1) <= Entrance };
+			const bool bWalkingOut{ Agent.bMoving && FVector::DotProduct(Agent.Velocity, Way) > 0.
+				&& CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Agent.Location, -Zone.BuiltDirection) <= Entrance };
+			if (bAtEntrance && !bWalkingOut) continue;
 			WellInside.Add(Agent.Entity);
 			// Going through it, not standing in it (lingering, at a waypoint)
 			if (Agent.bMoving) ++Zone.AgentsInside;

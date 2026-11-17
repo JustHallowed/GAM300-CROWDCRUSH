@@ -44,6 +44,10 @@ public:
 
 	static void ContinuePath(float AgentRadius, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath);
 
+	// Starts following CachedPath's corridor from its beginning (its first short path; the engine's path follower does the
+	// rest), as the engine's NavMesh Path Follow does. EndReachedDistance: how near its end counts as there (cm)
+	static void StartShortPath(FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, float EndReachedDistance);
+
 protected:
 	virtual void RegisterStationaryAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {};
 	virtual void UpdateAllAgents(FMassEntityManager&, FMassExecutionContext&, UWorld*, UNavigationSystemV1*) {};

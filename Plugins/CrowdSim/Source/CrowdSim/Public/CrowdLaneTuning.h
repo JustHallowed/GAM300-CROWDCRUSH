@@ -163,6 +163,12 @@ struct CROWDSIM_API FCrowdGateTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
 	float HoldDistance{ 100.f };
 
+	// How far (cm, centre to centre, along the zone) behind the agent ahead of it in the zone the next one is let in at the
+	// least, wherever it stands (on top of the zone's pass depth): let in once the one ahead was past the paddles, one the
+	// crowd had pushed up to the mouth went in practically touching it, one at its place a metre back with room (2026-11-17)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float EntrySpacing{ 150.f };
+
 	// Agents whose route goes into a zone join its queue this close to the back of the queue (or to the mouth, with nobody
 	// queued), along the zone or to the side of the line
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))

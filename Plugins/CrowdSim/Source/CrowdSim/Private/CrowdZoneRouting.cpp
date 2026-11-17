@@ -212,6 +212,28 @@ ECrowdRouteResult UCrowdZoneSubsystem::BuildRoute(const ANavigationData& NavData
 	return Wait(Route);
 }
 
+FNavPathSharedPtr UCrowdZoneSubsystem::KeepOutOfZones(const ANavigationData& NavData, const FNavAgentProperties& Properties,
+	const FNavPathSharedPtr& Path, FSharedConstNavQueryFilter& OutFilter) const {
+	OutFilter = NavData.GetDefaultQueryFilter();
+	if (!Path || Path->GetPathPoints().Num() < 2) return Path;
+	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	TArray<int32> KeptOut;
+	bool bRunsAlongOne{ false };
+	const TArray<FVector> Samples{ CrowdLaneRouting::SamplePath(CrowdZones::PathPoints(*Path)) };
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.bRemoved || !GetStorage(Pair.Key) || !CrowdZoneFlow::IsLaneOnly(Zone.BuiltSettings)) continue;
+		KeptOut.Add(Pair.Key);
+		FCrowdZoneRun Run;
+		bRunsAlongOne = bRunsAlongOne || CrowdLaneRouting::FindZoneRun(Samples, Zone.BuiltCentreLine, Zone.BuiltWidth,
+			Tuning.Routes.MinLaneStretch, Tuning.Layout.FloorTolerance, Run);
+	}
+	if (!bRunsAlongOne) return Path;
+	// Round all of them, not only the one it ran along: the way round one gantry is often through the next of its bank
+	const TArray<FNavPathPoint>& Points{ Path->GetPathPoints() };
+	return FindWayRound(NavData, FCrowdRouteAgent{ Properties }, Points[0].Location, Points.Last().Location, Path->IsPartial(), KeptOut, OutFilter);
+}
+
 FNavPathSharedPtr UCrowdZoneSubsystem::FindWayRound(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FVector& Start,
 	const FVector& End, bool bPartialAllowed, TConstArrayView<int32> LeftOut, FSharedConstNavQueryFilter& OutFilter) const {
 	// One list for both the filter and the check after
@@ -276,6 +298,12 @@ UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigat
 	const FNavigationPath* Current{ &NavPath };
 	double WalkedBefore{};	// how far the route has gone up to Current's start
 	FCrowdZoneHit Hit;
+	// The route can't go through this zone (its way closed, or none of its lanes takeable): BuildRoute goes round it or waits
+	const auto CloseZone = [&Attempt](const FCrowdZoneHit& Closing, bool bOnlyAsked) {
+		Attempt.ClosedZone = Closing.ZoneId;
+		Attempt.ClosedRun = Closing.Run;
+		Attempt.bOnlyAsked = bOnlyAsked;
+	};
 	while (UsedZones.Num() - Closed.Num() < Tuning.Routes.MaxZonesPerRoute && FindZoneHit(CrowdZones::PathPoints(*Current), UsedZones, Hit)) {
 		UsedZones.Add(Hit.ZoneId);
 		// Its way through the zone may be closed to it (one-way the other way, an alternating zone going the other way)
@@ -293,12 +321,32 @@ UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigat
 		if (Access != ECrowdZoneAccess::Allowed) {
 			UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d closed to this way (%d): %s"), Hit.ZoneId, Hit.Run.Direction,
 				Access == ECrowdZoneAccess::WrongWay ? TEXT("one-way the other way") : TEXT("going the other way for now"));
-			Attempt.ClosedZone = Hit.ZoneId;
-			Attempt.ClosedRun = Hit.Run;
-			Attempt.bOnlyAsked = bOnlyAsk;
+			CloseZone(Hit, bOnlyAsk);
 			return Attempt;
 		}
-		if (Hit.Lanes.IsEmpty()) continue;
+		// A zone only routes along its lanes may go through (a gantry, a one-way zone, an escalator), none of whose lanes it
+		// can take: closed to it (round it, or wait), not walked through on the navmesh, where nothing queues it, holds it at
+		// the gate or re-routes it when the zone turns (it went through gantries ungated, against their new way, 2026-11-17).
+		// Not one it starts in (pushed in: it walks out), nor one it goes through against its flow by choice
+		const bool bClosedIfUntaken{ CrowdZoneFlow::IsLaneOnly(Zone.BuiltSettings) && !bEndInIt && !AgainstFlow.Contains(Hit.ZoneId) };
+		// Logged once per zone at Log level: a lane blocked for good (an obstacle on it, a navmesh gap at its mouth) keeps the
+		// zone closed to every route through it
+		const auto CloseUntaken = [&]() {
+			UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d: no lane of it can be taken, closed to this route"), Hit.ZoneId);
+			if (!UntakenZonesLogged.Contains(Hit.ZoneId)) {
+				UntakenZonesLogged.Add(Hit.ZoneId);
+				UE_LOG(LogCrowdZones, Log, TEXT("Zone %d closed to a route because none of its lanes could be taken (blocked lane, or no navmesh at its mouth?)"),
+					Hit.ZoneId);
+			}
+			CloseZone(Hit, false);
+		};
+		if (Hit.Lanes.IsEmpty()) {
+			if (bClosedIfUntaken) {
+				CloseUntaken();
+				return Attempt;
+			}
+			continue;
+		}
 
 		const FZoneGraphStorage& Storage{ *GetStorage(Hit.ZoneId) };
 		// Cheapest for this agent first: near its path and with few other agents heading into it (its own last route's
@@ -348,6 +396,10 @@ UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigat
 			}
 			if (bTaken) break;
 			UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d lane %d: not clear, or can't be reached or left on the navmesh"), Crossing.ZoneId, Crossing.LaneIndex);
+		}
+		if (!bTaken && bClosedIfUntaken) {
+			CloseUntaken();
+			return Attempt;
 		}
 	}
 	AppendNavmesh(*Current);

@@ -55,6 +55,12 @@ namespace CrowdZoneFlow {
 	// It needs the agents in it counted (UCrowdZoneSubsystem::CountAgents): it only turns once it's empty
 	constexpr bool CountsAgentsInside(ECrowdLaneFlow Flow) { return CanTurn(Flow); }
 
+	// Only routes along its lanes may go through it (a plain navmesh walk, wandering, keeps out; a route none of whose lanes
+	// it can take treats it as closed): its flow is directional, it has a Max inside (a gantry) or a belt (an escalator)
+	inline bool IsLaneOnly(const FCrowdZoneSettings& Settings) {
+		return IsDirectional(Settings.Flow) || Settings.MaxAgentsInside > 0 || Settings.BeltCmPerSecond > 0.f;
+	}
+
 	// Lane claims on it are timed at the slowest walk (FCrowdLaneChoiceTuning::MinClaimSpeed), not the agent's own speed:
 	// claims keep it from turning while agents are on their way, so they mustn't run out before a slowed agent gets there
 	constexpr bool ClaimsAtCrowdPace(ECrowdLaneFlow Flow) { return CanTurn(Flow); }

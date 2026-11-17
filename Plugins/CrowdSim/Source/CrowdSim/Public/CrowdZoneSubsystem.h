@@ -288,6 +288,12 @@ public:
 	ECrowdRouteResult BuildRoute(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,
 		const FNavCorridorParams& Params, FNavCorridor& OutCorridor, FNavPathSharedPtr& OutNavPath);
 
+	// For a plain navmesh walk that takes no lanes (wandering, FCrowdPathFollowTask): Path as it is if it runs along no
+	// lane-only zone (CrowdZoneFlow::IsLaneOnly), otherwise the way round all of them, with OutFilter the filter it was found
+	// with (its corridor must be built with it too, or its portals can spread over the zones); null if there's no way round
+	FNavPathSharedPtr KeepOutOfZones(const ANavigationData& NavData, const FNavAgentProperties& Properties, const FNavPathSharedPtr& Path,
+		FSharedConstNavQueryFilter& OutFilter) const;
+
 	// The way a zone's lanes go now: -1 for an alternating zone built going against its line, otherwise +1 (also for no
 	// such zone)
 	int32 GetFlowDirection(int32 ZoneId) const {
@@ -380,6 +386,9 @@ private:
 	// The way from Start to End without the LeftOut zones, and the filter it was found with: null if there's none, it stops
 	// short (unless partial paths are fine), or it still runs along a left-out zone (they're left out by polygon centres,
 	// and a large polygon reaching into one can take the path along it)
+	// Lane-only zones a route has closed only because none of their lanes could be taken (logged once each)
+	TSet<int32> UntakenZonesLogged;
+
 	FNavPathSharedPtr FindWayRound(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FVector& Start, const FVector& End,
 		bool bPartialAllowed, TConstArrayView<int32> LeftOut, FSharedConstNavQueryFilter& OutFilter) const;
 	FRouteAttempt PlanAlong(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,

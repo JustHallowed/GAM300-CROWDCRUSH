@@ -59,7 +59,8 @@ struct FCrowdGateOccupant {
  *
  * As the zone makes room the front one goes in (Update, every frame, with the agents in it). An agent let in takes up room
  * until it's the zone's pass depth into it (FCrowdZoneSettings::PassDepth, the zone's own: past a gantry's paddles; 0 until
- * it's out): the next one follows it in a step behind, usually let in while still walking up. Nothing here is about
+ * it's out): the next one follows it in a step behind, usually let in while still walking up, and never closer behind it
+ * than FCrowdGateTuning::EntrySpacing (from wherever it stands), so the spacing is the same at every gantry. Nothing here is about
  * gantries: the zone says how deep its gate is. One let in that didn't get in in time, asking again, keeps its turn.
  *
  * Its load is the agents in it short of the pass depth (and any not let in, pushed in) plus those let in that haven't got in yet,
@@ -182,6 +183,10 @@ private:
 	double QueueDepth{};
 	// When its queue last moved: someone let in or come out, or the first agent started waiting
 	double LastMoved{};
+	// How deep (cm, from the end each went in by) the agent let in that's least far in is, per way in (WayIndex), as of the
+	// last Update; none: no agent let in is in it
+	TOptional<double> NearestInside[2];
+	static int32 WayIndex(int32 Direction) { return Direction >= 0 ? 0 : 1; }
 	// The time between letting queued agents in, smoothed (0: not measured yet)
 	double ServiceSeconds{};
 	// When a queued agent was last let in with others still waiting: the start of the next turn measured. 0 whenever the
@@ -193,6 +198,8 @@ private:
 	// Lets Agent (in the queue since Joined) in now; it has as long as it takes to walk to the mouth from where it asked,
 	// plus AdmitSeconds
 	void Admit(FMassEntityHandle Agent, const FCrowdGateAsk& Ask, double Joined, double Now, const FCrowdGateTuning& Tuning);
+	// Whether one asking as Ask is EntrySpacing behind the agent let in ahead of it (its way in), or there's none
+	bool HasSpacing(const FCrowdGateAsk& Ask, const FCrowdGateTuning& Tuning) const;
 
 	// A new agent in the queue at Now (joined at FirstAsked: earlier if it had a turn that lapsed): its turn (cutting in,
 	// FCrowdGateTuning::CutChance, unless it's taking up a lapsed turn), its sway and gap

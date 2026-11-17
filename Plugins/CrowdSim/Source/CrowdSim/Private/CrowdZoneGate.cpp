@@ -7,7 +7,7 @@ bool FCrowdZoneGate::AskToEnter(FMassEntityHandle Agent, int32 MaxInside, double
 	// through. It queues like the others
 	if (MaxInside <= 0 || Admitted.Contains(Agent)) return true;
 	// Room, and nobody waiting: in at once (no frame's wait). Otherwise it queues and Update lets it in in turn
-	if (Load < MaxInside && Queue.IsEmpty()) {
+	if (Load < MaxInside && Queue.IsEmpty() && HasSpacing(Ask, Tuning)) {
 		Admit(Agent, Ask, Now, Now, Tuning);
 		return true;
 	}
@@ -100,6 +100,16 @@ void FCrowdZoneGate::Update(TConstArrayView<FCrowdGateOccupant> InsideNow, int32
 	for (const TPair<FMassEntityHandle, FAdmission>& Admission : Admitted) {
 		if (!Inside.Contains(Admission.Key)) ++Load;
 	}
+	// The one let in least far in, per way in: the next one keeps its distance behind it
+	NearestInside[0].Reset();
+	NearestInside[1].Reset();
+	for (const FCrowdGateOccupant& Occupant : InsideNow) {
+		const FAdmission* Admission{ Admitted.Find(Occupant.Agent) };
+		if (!Admission) continue;
+		TOptional<double>& Nearest{ NearestInside[WayIndex(Admission->Direction)] };
+		const double Depth{ Admission->Direction >= 0 ? Occupant.DepthForward : Occupant.DepthBackward };
+		Nearest = Nearest ? FMath::Min(*Nearest, Depth) : Depth;
+	}
 	// The front of the queue (its turn first) while there's room
 	while (Load < MaxInside && !Queue.IsEmpty()) {
 		const FWaiting* Front{};
@@ -111,6 +121,7 @@ void FCrowdZoneGate::Update(TConstArrayView<FCrowdGateOccupant> InsideNow, int32
 			}
 		}
 		const FCrowdGateAsk Ask{ Front->Ask };
+		if (!HasSpacing(Ask, Tuning)) break;
 		const double Joined{ Front->FirstAsked };
 		Queue.Remove(First);
 		Admit(First, Ask, Joined, Now, Tuning);
@@ -227,6 +238,12 @@ void FCrowdZoneGate::Leave(FMassEntityHandle Agent) {
 	if (Admitted.Remove(Agent) > 0 && !Inside.Contains(Agent)) Load = FMath::Max(0, Load - 1);
 }
 
+bool FCrowdZoneGate::HasSpacing(const FCrowdGateAsk& Ask, const FCrowdGateTuning& Tuning) const {
+	// Along is negative before the mouth: the one ahead's depth plus how far before the mouth this one stands
+	const TOptional<double>& Ahead{ NearestInside[WayIndex(Ask.Direction)] };
+	return !Ahead || *Ahead - Ask.Along >= double(Tuning.EntrySpacing);
+}
+
 bool FCrowdZoneGate::IsAhead(const FWaiting& A, const FWaiting& B) {
 	return A.Turn < B.Turn || (A.Turn == B.Turn && A.JoinedAlong > B.JoinedAlong);
 }
@@ -241,4 +258,6 @@ void FCrowdZoneGate::Reset() {
 	Load = 0;
 	QueueDepth = 0.;
 	LastMoved = 0.;
+	NearestInside[0].Reset();
+	NearestInside[1].Reset();
 }

@@ -68,7 +68,7 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 		for (int32 i{}; i < ChunkContext.GetNumEntities(); ++i) {
 			FTransform& Transform{ Transforms[i].GetMutableTransform() };
 			const bool bMoving{ !Velocities.IsEmpty() && Velocities[i].Value.SizeSquared2D() > MinMovingSpeedSquared };
-			if (bCount) Samples.Add({ ChunkContext.GetEntity(i), Transform.GetLocation(), bMoving });
+			if (bCount) Samples.Add({ ChunkContext.GetEntity(i), Transform.GetLocation(), bMoving, Velocities.IsEmpty() ? FVector::ZeroVector : Velocities[i].Value });
 
 			// At a zone with a Max inside (a gantry taken): it joins the queue, or keeps its place in it, by asking every frame
 			// (FCrowdZoneGate::AskToEnter). How it queues (walking to its place, stepping up) is its StateTree's Queue At Gate,
