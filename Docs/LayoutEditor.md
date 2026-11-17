@@ -92,6 +92,21 @@ JSON, objects stored by type name; level objects by actor name (`LevelActor`). N
 
 File → **Import floorplan...** opens a floating *Import Floorplan* window (`UImGuiSystem::DrawSiteImportWindow`, `ImGuiSiteImport.cpp`): open a PNG/JPG/BMP (shown on the floor), set or measure the scale and the wall settings, **Generate walls** / **Clear generated**. Measuring takes world clicks before placing and selecting (`HandleScaleMeasureClick` in `HandleWorldInput`); Esc stops it. The walls are plain `Wall` objects placed through `USiteImportSubsystem`; generating or clearing takes the gizmo off first when it's on a generated wall (they may be deleted). How the picture becomes walls, undo and limits: [SiteImport.md](SiteImport.md).
 
+## Camera framing
+
+`FrameCameraOn(World, FCameraFramingRequest)` (`CameraFraming.h`) finds a camera place and rotation that sees a spot: the
+preferred view (a heading, an angle down, a distance; today's 51° at 19 m) when nothing is in the way, otherwise the
+clearest of other headings (±45° steps all round) and angles (±15°, 75°, 30°). For each it sweeps a sphere from the spot
+out towards the camera, so the camera stops short of walls, pillars and the slab of the floor above and is never inside
+geometry, then line-traces to the spot and a 3 m ring around it (ring points behind a wall next to the spot don't count)
+and scores what share it sees. Views closer than 4 m are dropped; an enclosed spot gets the best view there is. The
+result says how much is in sight (`Visibility`, `bFullyVisible`).
+- Traces use `ECC_Camera`: layout walls, floors, pillars and boxes block it; click-only volumes (throughput gates,
+  lane zones, spawner markers) only block Visibility, and the crowd has no collision. Imported models without
+  collision aren't seen.
+- Used by `UImGuiSystem::FocusCameraOn` (jumping to a congestion on the replay timeline, which then reports a partial
+  view), ignoring the pawn and its gizmo. Meant for screenshots too: place a scene capture with the result.
+
 ## Model import (`UModelImportSubsystem`)
 
 Users bring their own `.gltf`/`.glb` models in with Place / Edit → **Import model...** (Win32 `GetOpenFileNameW`, works in the `.exe`) or by dragging files from Explorer onto the game window. The drop target is an invisible Slate widget at the lowest Z order of the game viewport that handles only `FExternalDragOperation` and leaves mouse input alone. glTFRuntime (`Plugins/glTFRuntime`) loads the whole first scene as one static mesh with a centred pivot and complex-as-simple collision. That mesh becomes a new type in the palette (`ULayoutEditorSystem::AddObjectType`), and placing mode starts.

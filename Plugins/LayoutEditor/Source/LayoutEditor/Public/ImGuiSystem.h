@@ -16,6 +16,7 @@ class ACrowdEscalator;
 class ACrowdLaneZone;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
+struct FCameraFramingResult;
 class UCrowdSimulationSubsystem;
 class ULayoutClipboard;
 class ULayoutEditorSystem;
@@ -208,8 +209,8 @@ private:
 	/** Shows a timeline marker: seeks to Time (pausing) and, if the marker has one, looks at its focus */
 	void JumpToMarker(UCrowdReplaySubsystem& Replay, double Time, const TOptional<FVector>& Focus);
 
-	/** Moves the camera pawn up and back from Point (keeping its heading) and turns it to look down at Point */
-	void FocusCameraOn(const FVector& Point);
+	/** Moves the camera pawn to a clear view of Point (FrameCameraOn: near its heading, nothing in the way) and looks at it */
+	FCameraFramingResult FocusCameraOn(const FVector& Point);
 
 	/** Seconds before a marker's start that the previous / next buttons show, to see what led to it */
 	static constexpr double MarkerLeadSeconds = 3.0;

@@ -3,9 +3,11 @@
 
 #include "ImGuiSystem.h"
 #include "ImGuiTheme.h"
+#include "CameraFraming.h"
 #include "CongestionMarkerSubsystem.h"
 #include "CrowdReplaySubsystem.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "ThirdParty/IconsFontAwesome6.h"
@@ -231,26 +233,38 @@ void UImGuiSystem::JumpToMarker(UCrowdReplaySubsystem& Replay, double Time, cons
 	Replay.StopPlayback(/*bSettleTracks*/ false);	// Settled below, at the new head
 	Replay.Seek(Time);
 	Replay.SettleSeek();
+	ReplayMessage.Reset();
+	bReplayFailed = false;
 	if (Focus.IsSet()) {
-		FocusCameraOn(Focus.GetValue());
+		const FCameraFramingResult View = FocusCameraOn(Focus.GetValue());
+		if (!View.bFullyVisible) {
+			ReplayMessage = FString::Printf(TEXT("No clear view of that spot: %.0f%% of it in sight from the best place found"), View.Visibility * 100.f);
+		}
 	}
 }
 
-void UImGuiSystem::FocusCameraOn(const FVector& Point) {
+FCameraFramingResult UImGuiSystem::FocusCameraOn(const FVector& Point) {
 	APlayerController* PlayerController = GetWorld()->GetFirstPlayerController();
 	APawn* Pawn = PlayerController ? PlayerController->GetPawn() : nullptr;
 	if (!Pawn) {
-		return;
+		return FCameraFramingResult();
 	}
-	// Back along the camera's heading and up, looking down at the point (about 50 degrees)
-	constexpr double Back = 1200.0;
-	constexpr double Up = 1500.0;
-	const FRotator Heading(0.0, PlayerController->GetControlRotation().Yaw, 0.0);
-	const FVector Location = Point - Heading.Vector() * Back + FVector(0.0, 0.0, Up);
-	const FRotator LookAt = (Point - Location).Rotation();
-	Pawn->SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
-	Pawn->SetActorRotation(LookAt);
-	PlayerController->SetControlRotation(LookAt);
+	// A view with nothing in the way, as close as can be to the camera's own heading (no spinning round)
+	FCameraFramingRequest Request;
+	Request.Focus = Point;
+	Request.Yaw = PlayerController->GetControlRotation().Yaw;
+	// The pawn and what it owns (the gizmo) aren't in the way
+	Request.IgnoredActors.Add(Pawn);
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It) {
+		if (It->GetOwner() == Pawn) {
+			Request.IgnoredActors.Add(*It);
+		}
+	}
+	const FCameraFramingResult View = FrameCameraOn(*GetWorld(), Request);
+	Pawn->SetActorLocation(View.Location, false, nullptr, ETeleportType::TeleportPhysics);
+	Pawn->SetActorRotation(View.Rotation);
+	PlayerController->SetControlRotation(View.Rotation);
+	return View;
 }
 
 void UImGuiSystem::DrawReplayWindow() {

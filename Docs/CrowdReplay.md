@@ -157,7 +157,9 @@ they mean is up to whoever sets them:
   source that measured up to sample N sees a cut by `GetEndSample() <= N` or `GetSampleTime(N)` differing from the
   time it saw, and drops what it measured after the last sample whose time still matches.
 - In the Simulation bar: hovering a band shows its label and times; clicking it (without dragging) seeks to the moment
-  clicked and, if it has a focus, moves the camera above that point (`UImGuiSystem::JumpToMarker`, `FocusCameraOn`).
+  clicked and, if it has a focus, moves the camera to a clear view of that point (`UImGuiSystem::JumpToMarker`, `FocusCameraOn`, using
+  `FrameCameraOn`: see [LayoutEditor.md](LayoutEditor.md#camera-framing)). With no clear view, the replay message says how much
+  of the spot is in sight.
 - The one source today is **congestion** (`UCongestionMarkerSubsystem`, LayoutEditor): every recorded sample is
   measured with an `FDensityProbe` per heatmap (CrowdHeatmap), and runs above the chosen Fruin level for at least
   `MinCongestionSeconds` become red bands with their densest spot as the focus. The level combo and the ◀ ▶ buttons
