@@ -3,6 +3,7 @@
 #include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
 #include "CrowdPersonalityProfile.h"
+#include "CrowdReplayTypes.h"
 #include "ThroughputTrigger.h"
 
 namespace {
@@ -136,6 +137,39 @@ void FLayoutObjectState::ApplyLaneZoneSettings(ACrowdLaneZone& Zone) const {
 	}
 	if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&Zone)) {
 		Escalator->SetRunsDown(bEscalatorDown);	// Does nothing if it already runs that way
+	}
+}
+
+void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
+	FString PersonalityPath = Personality.ToString();
+	Ar << Transform << WaypointName;
+	ReplayArchive::SerializeArray(Ar, WaypointSets, sizeof(int32));
+	Ar << PlaneSize << BatchCount << SpawnDelay << SpawnLength << SpawnWidth << PersonalityPath;
+
+	TArray<FControllerEntryPaths> StepPaths;
+	if (Ar.IsSaving()) {
+		for (const FControllerEntry& Step : Steps) {
+			StepPaths.Add(FControllerEntryPaths::FromEntry(Step));
+		}
+	}
+	ReplayArchive::SerializeSteps(Ar, StepPaths);
+	if (Ar.IsLoading() && !Ar.IsError()) {
+		Personality = FSoftObjectPath(PersonalityPath);
+		Steps.Reset();
+		for (const FControllerEntryPaths& Step : StepPaths) {
+			FControllerEntry Entry;
+			if (Step.ToEntry(Entry)) {
+				Steps.Add(MoveTemp(Entry));
+			}
+		}
+	}
+	// Format 2: lane zones' settings (escalators, gantries), so a replay puts them back as they were
+	if (FileVersion >= 2) {
+		uint8 Flow = uint8(LaneFlow);
+		Ar << Flow << bFlowMandatory << LaneCount << BeltSpeed << MaxHoldSeconds << MaxAgentsInside << bEscalatorDown;
+		if (Ar.IsLoading()) {
+			LaneFlow = ECrowdLaneFlow(FMath::Min<uint8>(Flow, uint8(ECrowdLaneFlow::Alternating)));
+		}
 	}
 }
 

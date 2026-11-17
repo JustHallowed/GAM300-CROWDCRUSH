@@ -75,4 +75,22 @@ struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment {
 	// none was found. ST_Crowd waits in its Retry state instead
 	UPROPERTY()
 	float PathRetryTimeLeft{};
+
+	// The agent's own random numbers: every random choice ST_Crowd makes for it (linger and wander rolls, durations, the
+	// waypoint of a SET step, the point in a waypoint's area) draws from here, never FMath. Seeded by its spawner
+	// (ASpawnerWaypoint::SpawnRandom). Its seed is mutable, so a const fragment can draw too
+	UPROPERTY()
+	FRandomStream Random;
+
+	// Random's seed at the agent's last decision point (MarkDecisionPoint): when it claimed or released a waypoint, or
+	// spawned. The replay records it, and Run from Here, which restarts the StateTree from its root, puts Random back to
+	// it, so the agent makes the same choices again from there
+	UPROPERTY()
+	int32 DecisionSeed{};
+
+	// Call after changing what the replay records of an agent (step, target, destination), once its random draws are done
+	void MarkDecisionPoint() { DecisionSeed = Random.GetCurrentSeed(); }
+
+	// Seeds Random and starts a decision point there (spawning, restoring)
+	void SeedRandom(int32 Seed) { Random.Initialize(Seed); MarkDecisionPoint(); }
 };

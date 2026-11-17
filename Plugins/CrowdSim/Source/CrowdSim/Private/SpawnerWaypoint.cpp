@@ -18,6 +18,8 @@
 #include "ControllerFloorFragment.h"
 #include "CrowdSpawnerMarker.h"
 #include "CrowdPersonalityProfile.h"
+#include "MassMovementFragments.h"
+#include "UObject/CoreRedirects.h"
 
 // Sets default values
 ASpawnerWaypoint::ASpawnerWaypoint()
@@ -50,6 +52,8 @@ void ASpawnerWaypoint::BeginPlay()
 	CrowdSpawnerMarker::ApplyTint(*marker);
 	// A layout sets the area before BeginPlay; the Blueprint only redraws on Tick, which doesn't run while paused
 	UpdateSpawnAreaDisplay();
+
+	spawnRandom.Initialize(FMath::Rand32());
 
 	// Spawners placed at runtime have no level settings: use the project's crowd agent
 	if (!entityConfig) {
@@ -99,7 +103,7 @@ void ASpawnerWaypoint::Tick(float DeltaTime)
 
 		// The next delay: spawnDelay, give or take up to spawnDelayVariance (never below MinSpawnDelay, or it would spawn every frame)
 		internalTimer = internalTimer - currentSpawnDelay;
-		currentSpawnDelay = FMath::Max(spawnDelay + FMath::RandRange(-spawnDelayVariance, spawnDelayVariance), MinSpawnDelay);
+		currentSpawnDelay = FMath::Max(spawnDelay + spawnRandom.FRandRange(-spawnDelayVariance, spawnDelayVariance), MinSpawnDelay);
 	}
 
 	// if the spawn delay variable has been changed (e.g. in the layout editor), the current wait changes by as much
@@ -133,6 +137,23 @@ void ASpawnerWaypoint::RestartSpawning()
 	internalTimer = 0.f;
 	currentSpawnDelay = FMath::Max(spawnDelay, MinSpawnDelay);	//Wait spawnDelay before next spawn, but never below MinSpawnDelay
 	oldSpawnDelay = spawnDelay;
+	spawnRandom.Initialize(FMath::Rand32());
+}
+
+void ASpawnerWaypoint::AdoptAgents(TConstArrayView<FMassEntityHandle> agents)
+{
+	spawnedAgents.Append(agents.GetData(), agents.Num());
+}
+
+void ASpawnerWaypoint::SetSpawnTimerState(const FSpawnTimerState& state)
+{
+	internalTimer = FMath::Max(state.InternalTimer, 0.f);
+	currentSpawnDelay = FMath::Max(state.CurrentSpawnDelay, MinSpawnDelay);
+	// The delay already follows the current spawnDelay: Tick mustn't shift it again
+	oldSpawnDelay = spawnDelay;
+	if (state.bHasRandomSeed) {
+		spawnRandom.Initialize(state.RandomSeed);
+	}
 }
 
 void ASpawnerWaypoint::UpdateSpawnAreaDisplay()
@@ -189,44 +210,98 @@ void ASpawnerWaypoint::SpawnAgent()
 	spawnedAgents.RemoveAll([&entityManager](const FMassEntityHandle handle) { return !entityManager.IsEntityValid(handle); });
 	spawnedAgents.Append(entities);
 
-	// Add the first controller into the entity
-	entityManager.BatchAddElementToEntities(entities, controllers[0].Fragment.GetScriptStruct());
-	entityManager.BatchAddElementToEntities(entities, FControllerIndexFragment::StaticStruct());
-
-	FControllerStorageFragment controllerStorage; controllerStorage.ControllerList = controllers;
-	FConstSharedStruct shared{ entityManager.GetOrCreateConstSharedFragment(controllerStorage) };
-	for (FMassEntityHandle handle : entities) {
-		entityManager.AddConstSharedFragmentToEntity(handle, shared);
-	}
+	InitAgentSteps(entityManager, entities, controllers);
 
 	float halfwid = spawnWidth * 50.f;
 	float halflen = spawnLength * 50.f;
-	
+
 	for (FMassEntityHandle handle : entities) {
 		FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, handle) };
 		if (!entityView.IsValid()) continue;
 
-		FTransformFragment& transform{ entityView.GetFragmentData<FTransformFragment>() };
-		FMassMoveTargetFragment& moveTarget{ entityView.GetFragmentData<FMassMoveTargetFragment>() };
-
-		// Each agent rolls its own personality from this spawner's profile (neutral values if none is assigned)
+		// Each agent rolls its own personality from this spawner's profile (neutral values if none is assigned), and gets
+		// its own random stream. All drawn from spawnRandom, so a replay's Run from Here spawns the same batches again
 		if (FCrowdAgentFragment * crowd{ entityView.GetFragmentDataPtr<FCrowdAgentFragment>() }) {
-			crowd->Personality = personality ? personality->Roll() : FCrowdPersonality{};
+			crowd->Personality = personality ? personality->Roll(spawnRandom) : FCrowdPersonality{};
 			crowd->PersonalityProfile = personality;
+			crowd->SeedRandom(int32(spawnRandom.GetUnsignedInt()));
 		}
 
-		// Randomly setting spawnpoint based on spawn area width and length
-		FVector disp = { FMath::RandRange(-halflen,halflen), FMath::RandRange(-halfwid, halfwid), 0 };
+		// Randomly setting spawnpoint based on spawn area width and length (two statements: argument order is unspecified)
+		const double dispX = spawnRandom.FRandRange(-halflen, halflen);
+		const double dispY = spawnRandom.FRandRange(-halfwid, halfwid);
+		FVector disp = { dispX, dispY, 0 };
 
 		// Turned and scaled with the spawner, like the area the Blueprint draws
 		const FVector spawnPoint{ GetActorTransform().TransformPosition(disp) };
-		transform.GetMutableTransform().SetLocation(spawnPoint);
-
-		// Be stationary on spawn (where it stands: standing agents steer back to Center while they wait for a path)
-		moveTarget.Center = spawnPoint;
-		moveTarget.DistanceToGoal = 0.f;
-		moveTarget.CreateNewAction(EMassMovementAction::Stand, *world);
+		const FTransform& current{ entityView.GetFragmentData<FTransformFragment>().GetTransform() };
+		PlaceAgent(entityView, FTransform(current.GetRotation(), spawnPoint, current.GetScale3D()), *world);
 	}
+}
+
+void ASpawnerWaypoint::InitAgentSteps(FMassEntityManager& entityManager, TConstArrayView<FMassEntityHandle> agents, const TArray<FControllerEntry>& steps)
+{
+	check(!steps.IsEmpty());
+	// Only the first step's fragment is added; the step index and the shared list say which step an agent is on
+	entityManager.BatchAddElementToEntities(agents, steps[0].Fragment.GetScriptStruct());
+	entityManager.BatchAddElementToEntities(agents, FControllerIndexFragment::StaticStruct());
+
+	FControllerStorageFragment controllerStorage; controllerStorage.ControllerList = steps;
+	const FConstSharedStruct shared{ entityManager.GetOrCreateConstSharedFragment(controllerStorage) };
+	for (const FMassEntityHandle handle : agents) {
+		entityManager.AddConstSharedFragmentToEntity(handle, shared);
+	}
+}
+
+void ASpawnerWaypoint::PlaceAgent(FMassEntityView& agent, const FTransform& transform, const UWorld& world)
+{
+	agent.GetFragmentData<FTransformFragment>().GetMutableTransform() = transform;
+	if (FMassVelocityFragment* velocity{ agent.GetFragmentDataPtr<FMassVelocityFragment>() }) {
+		velocity->Value = FVector::ZeroVector;
+	}
+	// Be stationary on spawn (where it stands: standing agents steer back to Center while they wait for a path)
+	if (FMassMoveTargetFragment* moveTarget{ agent.GetFragmentDataPtr<FMassMoveTargetFragment>() }) {
+		moveTarget->Center = transform.GetLocation();
+		moveTarget->DistanceToGoal = 0.f;
+		moveTarget->CreateNewAction(EMassMovementAction::Stand, world);
+	}
+}
+
+FControllerEntryPaths FControllerEntryPaths::FromEntry(const FControllerEntry& Entry)
+{
+	FControllerEntryPaths Paths;
+	Paths.StepType = Entry.Fragment.GetScriptStruct() ? Entry.Fragment.GetScriptStruct()->GetPathName() : FString();
+	Paths.TargetClass = Entry.ActorClass ? Entry.ActorClass->GetPathName() : FString();
+	Paths.Mode = StaticEnum<EControllerNameMode>()->GetNameStringByValue(int64(Entry.Mode));
+	Paths.Name = Entry.Name;
+	return Paths;
+}
+
+UClass* FControllerEntryPaths::LoadRedirectedClass(const FString& Path)
+{
+	if (Path.IsEmpty()) return nullptr;
+	const FString Redirected{ FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Class, FCoreRedirectObjectName(Path)).ToString() };
+	return LoadObject<UClass>(nullptr, *Redirected);
+}
+
+bool FControllerEntryPaths::ToEntry(FControllerEntry& OutEntry) const
+{
+	const FString StructPath{ FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Struct, FCoreRedirectObjectName(StepType)).ToString() };
+	const UScriptStruct* StepStruct{ StepType.IsEmpty() ? nullptr : LoadObject<UScriptStruct>(nullptr, *StructPath) };
+	if (!StepStruct || !StepStruct->IsChildOf(FControllerBaseFragment::StaticStruct()) || StepStruct == FControllerBaseFragment::StaticStruct()) {
+		UE_LOG(LogTemp, Warning, TEXT("Spawner step %s isn't a step type, left out"), *StepType);
+		return false;
+	}
+	OutEntry.Fragment.InitializeAsScriptStruct(StepStruct);
+	UClass* Class{ LoadRedirectedClass(TargetClass) };
+	OutEntry.ActorClass = Class && Class->IsChildOf(ABaseWaypoint::StaticClass()) ? Class : nullptr;
+	if (!TargetClass.IsEmpty() && !OutEntry.ActorClass) {
+		UE_LOG(LogTemp, Warning, TEXT("Spawner step target class %s isn't a waypoint class, the step is kept without its target"), *TargetClass);
+	}
+	const int64 ModeValue{ StaticEnum<EControllerNameMode>()->GetValueByNameString(Mode) };
+	OutEntry.Mode = ModeValue == INDEX_NONE ? EControllerNameMode::NAME : EControllerNameMode(ModeValue);
+	OutEntry.Name = Name;
+	return true;
 }
 
 bool ASpawnerWaypoint::HasWalkWithoutTarget() const

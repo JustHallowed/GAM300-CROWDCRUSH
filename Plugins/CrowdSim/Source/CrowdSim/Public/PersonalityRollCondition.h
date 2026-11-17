@@ -33,6 +33,7 @@ struct CROWDSIM_API FPersonalityRollCondition: public FMassStateTreeConditionBas
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
 	virtual bool Link(FStateTreeLinker& Linker) override;
 	virtual bool TestCondition(FStateTreeExecutionContext& Context) const override;
+	virtual void GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const override;
 
 	// Whether the roll passes for this agent, Roll a random number in [0, 1): with a chance by its trait, never after a
 	// failed walk if bNotAfterFailedWalk

@@ -54,11 +54,18 @@ public:
 	//When it settles somewhere new, Tick calls UWaypointHandlerSubsystem::MovedWaypoint so agents heading here follow
 	const FVector& GetSettledLocation() const { return settledLocation; }
 
-	// Get a random location within it's despawn radius
+	// Get a random location within it's despawn radius, drawn from Random (an agent's FCrowdAgentFragment::Random)
+	FVector GetRandomDespawnLocation(const FRandomStream& Random) const {
+		const float halfWid = despawnWidth * 50.f;
+		const float halfLen = despawnLength * 50.f;
+		const float x = Random.FRandRange(-halfLen, halfLen);
+		const float y = Random.FRandRange(-halfWid, halfWid);
+		return settledLocation + FVector{ x, y, 0 };
+	}
+
+	// Same, unseeded (the disabled UControllerFloorProcessor, a moved waypoint's shared new destination)
 	FVector GetRandomDespawnLocation() const {
-		float halfWid = despawnWidth * 50.f; 
-		float halfLen = despawnLength * 50.f;
-		return settledLocation + FVector{FMath::RandRange(-halfLen,halfLen), FMath::RandRange(-halfWid, halfWid), 0};
+		return GetRandomDespawnLocation(FRandomStream(FMath::Rand32()));
 	}
 
 	inline bool IsWithin(const FVector& Location, const FVector& Destination, float multiplier = 1.f) const { 

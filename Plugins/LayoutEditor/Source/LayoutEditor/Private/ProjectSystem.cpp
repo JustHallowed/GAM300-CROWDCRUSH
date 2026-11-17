@@ -248,6 +248,7 @@ bool UProjectSystem::RevertToTeamLayout(FString& OutMessage) {
 		return false;
 	}
 	IFileManager::Get().DeleteDirectory(*FLayoutSaveLoad::GetModelDirectoryForFile(CurrentLayoutFile), false, true);
+	IFileManager::Get().DeleteDirectory(*FLayoutSaveLoad::GetReferenceDirectoryForFile(CurrentLayoutFile), false, true);
 	// Opened from the station map, it keeps Back to Map
 	UStationBrowserSubsystem::NotifyStationReopening(GetGameInstance()->GetWorld());
 	EnterProject(CurrentProject);

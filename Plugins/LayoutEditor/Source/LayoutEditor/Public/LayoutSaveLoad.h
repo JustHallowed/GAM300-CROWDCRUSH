@@ -3,6 +3,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "FloorplanImage.h"
+#include "SiteImportSubsystem.h"
 #include "LayoutSaveLoad.generated.h"
 
 class ULayoutEditorSystem;
@@ -93,6 +95,9 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	int32 EscalatorDown = -1;	//Escalators only: 1 runs down, 0 up. Negative keeps the default (up)
+
+	UPROPERTY()
+	bool bFromFloorplan = false;	//Walls made by the floorplan importer: generating again replaces them (USiteImportSubsystem)
 };
 
 /**
@@ -114,6 +119,28 @@ struct FLayoutSaveModel {
 };
 
 /**
+ * The floorplan picture the layout's walls were generated from (USiteImportSubsystem), and the settings used, so the
+ * station reopens with the picture under its walls and can be generated again. The picture is copied to <name>_Reference
+ * next to the layout file.
+ */
+USTRUCT()
+struct FLayoutSaveFloorplan {
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString File;	//The picture in the layout's reference folder, e.g. "Punggol.png". Empty: the layout has no floorplan picture
+
+	UPROPERTY()
+	FFloorplanSettings Settings;	//What the walls were generated with (scale, threshold, angle...); applied on load even without a picture
+
+	UPROPERTY()
+	float Opacity = USiteImportSubsystem::DefaultPictureOpacity;	//How the picture is shown under the walls (AFloorplanUnderlay)
+
+	UPROPERTY()
+	bool bShowPicture = true;
+};
+
+/**
  * Everything in a layout file. Unreal's reflection (UPROPERTY) converts this to JSON and back,
  * so adding a field to the file is just adding a UPROPERTY here.
  */
@@ -122,13 +149,16 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 12;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, lane zone MaxAgentsInside. 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason)
+	int32 Version = 12;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason)
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;
 
 	UPROPERTY()
 	TArray<FLayoutSaveModel> Models;
+
+	UPROPERTY()
+	FLayoutSaveFloorplan Floorplan;
 };
 
 /**
@@ -174,6 +204,9 @@ public:
 
 	/** Folder the imported models of the layout file at FilePath are copied to: the file's path without .json, plus _Models */
 	static FString GetModelDirectoryForFile(const FString& FilePath);
+
+	/** Folder the floorplan picture of the layout file at FilePath is copied to: the file's path without .json, plus _Reference */
+	static FString GetReferenceDirectoryForFile(const FString& FilePath);
 
 	/** The named layout's file in the first of Directories that has it, or empty if none has. */
 	static FString FindLayoutFile(const FString& LayoutName, const TArray<FString>& Directories);

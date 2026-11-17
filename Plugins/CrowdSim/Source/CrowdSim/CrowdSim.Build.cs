@@ -20,9 +20,9 @@ public class CrowdSim : ModuleRules
 		});
 
 		// Only the .cpp files: movement, LOD and representation fragments, actor and signal subsystems, Detour (the navmesh query
-		// filter that keeps routes out of zones closed to them)
+		// filter that keeps routes out of zones closed to them), finding the personality profiles (AssetRegistry)
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MassMovement", "MassRepresentation", "MassActors", "MassSignals", "MassLOD", "Navmesh"
+			"MassMovement", "MassRepresentation", "MassActors", "MassSignals", "MassLOD", "Navmesh", "AssetRegistry"
 		});
 	}
 }

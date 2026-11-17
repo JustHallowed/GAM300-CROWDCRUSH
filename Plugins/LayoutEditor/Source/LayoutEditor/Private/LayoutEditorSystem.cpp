@@ -73,7 +73,7 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	static ConstructorHelpers::FClassFinder<ASpawnerWaypoint> SpawnerClass(TEXT("/Game/CustomBlueprints/spawnerwaypointbp"));
 
 	//Unreal buildin cube, ccylinder shapes
-	AddObjectType(TEXT("Wall"), CubeMesh.Object, FVector(4.0, 0.2, 3.0));
+	WallTypeIndex = AddObjectType(TEXT("Wall"), CubeMesh.Object, FVector(4.0, 0.2, 3.0));
 	AddObjectType(TEXT("Pillar"), CylinderMesh.Object, FVector(0.6, 0.6, 3.0));
 	AddObjectType(TEXT("Barrier"), CubeMesh.Object, FVector(2.0, 0.1, 1.0));
 	AddObjectType(TEXT("Box"), CubeMesh.Object, FVector(1.0, 1.0, 1.0));
@@ -464,6 +464,17 @@ FVector ULayoutEditorSystem::GetDefaultSize(int32 TypeIndex) const {
 	}
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 	return GetMeshSize(*Type.Mesh) * Type.Scale.GetAbs() / 100.0;
+}
+
+double ULayoutEditorSystem::GetPivotHeightAboveBase(const AActor& Actor) {
+	if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
+		return Gate->GetPlaneHalfHeight() * Actor.GetActorScale3D().Z;
+	}
+	if (const AStaticMeshActor* Block = Cast<AStaticMeshActor>(&Actor)) {
+		const UStaticMesh* Mesh = Block->GetStaticMeshComponent() ? Block->GetStaticMeshComponent()->GetStaticMesh() : nullptr;
+		return Mesh ? GetPivotHeightAboveBottom(*Mesh, Actor.GetActorScale3D().Z) : 0.0;
+	}
+	return 0.0;
 }
 
 FVector ULayoutEditorSystem::GetBlockSize(const AStaticMeshActor& Block) {

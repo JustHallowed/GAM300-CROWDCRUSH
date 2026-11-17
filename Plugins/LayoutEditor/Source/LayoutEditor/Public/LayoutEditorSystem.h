@@ -181,11 +181,20 @@ public:
 	int32 GetWaypointType() const { return WaypointTypeIndex; }
 	int32 GetSpawnerType() const { return SpawnerTypeIndex; }
 
+	/** The Wall type (what generated floorplan walls are placed as), or INDEX_NONE. */
+	int32 GetWallType() const { return WallTypeIndex; }
+
 	/** Smallest width, length or height a block can be given, in metres. */
 	static constexpr double MinBlockSize = 0.05;
 
 	/** Size in metres (X = length, Y = width, Z = height) of a new object of a mesh type, or zero for other types. */
 	FVector GetDefaultSize(int32 TypeIndex) const;
+
+	/**
+	 * Height in cm of Actor's pivot above the point it stands on, as SpawnObject lifts it: a block's bottom, half a gate's
+	 * plane, zero for waypoints and spawners. Ignores pitch and roll.
+	 */
+	static double GetPivotHeightAboveBase(const AActor& Actor);
 
 	/** Size of a block in metres (its mesh's size times its scale), or zero if it has no mesh. */
 	static FVector GetBlockSize(const AStaticMeshActor& Block);
@@ -243,6 +252,7 @@ private:
 	TArray<int32> NextIdPerType;
 
 	int32 LevelObjectTypeIndex = INDEX_NONE;
+	int32 WallTypeIndex = INDEX_NONE;
 	int32 WaypointTypeIndex = INDEX_NONE;
 	int32 GateTypeIndex = INDEX_NONE;
 	int32 SpawnerTypeIndex = INDEX_NONE;

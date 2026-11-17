@@ -10,17 +10,18 @@ public class Gam300 : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "MassEntity", "MassCommon", "MassActors", "MassRepresentation" });
 
 		// Our feature plugins
-		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap", "LayoutEditor" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "CrowdSim", "CrowdAnalytics", "CrowdAudio", "StationMap", "LayoutEditor", "SiteImport", "CrowdReplay", "LayoutAgent" });
 
 		// What the tests use directly: Mass queries over the agents (MassEntity, MassCore, MassCommon, MassNavigation), layout
 		// JSON (Json, JsonUtilities), the station map's meshes (ProceduralMeshComponent), an ImGui context for the theme's
 		// fonts (ImGui), lane routes and the path follower's short path (MassNavMeshNavigation, NavCorridor, ZoneGraph), the
-		// runtime navmesh built round placed objects (NavigationSystem)
+		// runtime navmesh built round placed objects (NavigationSystem), encoding a test floorplan PNG (ImageWrapper, ImageCore)
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"MassEntity", "MassCore", "MassCommon", "MassNavigation", "MassNavMeshNavigation", "NavCorridor", "ZoneGraph", "Json", "JsonUtilities", "ProceduralMeshComponent", "ImGui", "NavigationSystem"
+			"MassEntity", "MassCore", "MassCommon", "MassNavigation", "MassNavMeshNavigation", "NavCorridor", "ZoneGraph", "Json", "JsonUtilities",
+			"ProceduralMeshComponent", "ImGui", "NavigationSystem", "ImageWrapper", "ImageCore"
 		});
 	}
 }

@@ -6,6 +6,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Algo/Count.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/ArrowComponent.h"
 #include "Components/BoxComponent.h"
@@ -32,6 +33,13 @@
 #include "MassNavMeshNavigationFragments.h"
 #include "NavCorridor.h"
 #include "ZoneGraphSubsystem.h"
+#include "ControllerStorageFragment.h"
+#include "CrowdReplaySubsystem.h"
+#include "Kismet/GameplayStatics.h"
+#include "LayoutReplayTrack.h"
+#include "ReplayAgentTrack.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "WalkToDestinationTask.h"
 #include "CrowdAudioSettings.h"
 #include "CrowdAudioSpace.h"
@@ -42,14 +50,21 @@
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "FloorplanImage.h"
+#include "FloorplanUnderlay.h"
+#include "EngineUtils.h"
 #include "FolderUtils.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
+#include "IImageWrapperModule.h"
+#include "ImageCore.h"
 #include "ImGuiTheme.h"
 #include "JsonObjectConverter.h"
+#include "LayoutAgentTools.h"
 #include "LayoutClipboard.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutObjectState.h"
@@ -63,16 +78,22 @@
 #include "MassEntitySubsystem.h"
 #include "MassNavigationFragments.h"
 #include "MassTypeManager.h"
+#include "McpServer.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "ModelImportSubsystem.h"
+#include "Modules/ModuleManager.h"
+#include "OccupancyGrid.h"
 #include "OsmMapActor.h"
 #include "ProceduralMeshComponent.h"
 #include "ProjectFiles.h"
 #include "Sound/SoundBase.h"
+#include "SiteImportSubsystem.h"
 #include "SpawnerWaypoint.h"
 #include "StationMapSettings.h"
 #include "Waypoint.h"
@@ -3924,6 +3945,13 @@ bool FCrowdCrushPersonalityRoll::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("... not over it"), FPersonalityRollCondition::Passes(Agent, Roll, 0.6f));
 	Agent.bLastWalkFailed = true;
 	TestFalse(TEXT("After a failed walk: never"), FPersonalityRollCondition::Passes(Agent, Roll, 0.f));
+	// Seeded: the same stream state rolls the same personality (a spawner resumed by the replay rolls its agents again)
+	const FCrowdPersonality First = Profile->Roll(FRandomStream(1234));
+	const FCrowdPersonality Again = Profile->Roll(FRandomStream(1234));
+	TestTrue(TEXT("Same seed, same personality"), First.WalkSpeed == Again.WalkSpeed && First.PersonalSpace == Again.PersonalSpace
+		&& First.Curiosity == Again.Curiosity && First.Patience == Again.Patience);
+	TestTrue(TEXT("Another seed, another personality"), Profile->Roll(FRandomStream(98765)).WalkSpeed != First.WalkSpeed);
+
 	TestEqual(TEXT("Display name from the asset name"), Profile->GetDisplayName(), FString(TEXT("Tester")));
 	Profile->DisplayName = TEXT("Test passenger");
 	TestEqual(TEXT("Display name when set"), Profile->GetDisplayName(), FString(TEXT("Test passenger")));
@@ -5309,7 +5337,9 @@ bool FCrowdCrushStationLayouts::RunTest(const FString& Parameters) {
 			for (const FControllerEntry& Step : Spawner->controllers) {
 				if (Step.ActorClass) {
 					++TargetsLoaded;
-					TestNotNull(FString::Printf(TEXT("%s: %s's step finds %s"), *Station, *Spawner->GetWaypointName(), *Step.Name), Waypoints->GetWaypointByName(Step.ActorClass, Step.Name));
+					// A SET step's name is a set's (a member is picked, as agents do), a NAME step's a waypoint's
+					TestNotNull(FString::Printf(TEXT("%s: %s's step finds %s"), *Station, *Spawner->GetWaypointName(), *Step.Name),
+						Step.Mode == EControllerNameMode::SET ? Waypoints->ChooseRandomWaypoint(Step) : Waypoints->GetWaypointByName(Step.ActorClass, Step.Name));
 				}
 			}
 		}
@@ -5736,5 +5766,1850 @@ bool FCrowdCrushZonesQueueNatural::RunTest(const FString& Parameters) {
 	return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Site import (SiteImport plugin, USiteImportSubsystem): floorplan pictures to walls
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace CrowdCrushTests {
+	/** Every solid cell of Grid is in exactly one of Rects, and Rects cover no free cell. */
+	bool RectsCoverExactly(const FOccupancyGrid& Grid, const TArray<FGridRect>& Rects) {
+		TArray<int32> Covered;
+		Covered.SetNumZeroed(Grid.GetWidth() * Grid.GetHeight());
+		for (const FGridRect& Rect : Rects) {
+			if (Rect.Width <= 0 || Rect.Height <= 0) return false;
+			for (int32 Y = Rect.Y; Y < Rect.Y + Rect.Height; ++Y) {
+				for (int32 X = Rect.X; X < Rect.X + Rect.Width; ++X) {
+					if (!Grid.IsSolid(X, Y)) return false;
+					++Covered[Grid.Index(X, Y)];
+				}
+			}
+		}
+		for (int32 Y = 0; Y < Grid.GetHeight(); ++Y) {
+			for (int32 X = 0; X < Grid.GetWidth(); ++X) {
+				if (Covered[Grid.Index(X, Y)] != (Grid.IsSolid(X, Y) ? 1 : 0)) return false;
+			}
+		}
+		return true;
+	}
+
+	/** A floorplan picture of Width x Height white pixels. */
+	FGrayImage WhiteImage(int32 Width, int32 Height) {
+		FGrayImage Image;
+		Image.Width = Width;
+		Image.Height = Height;
+		Image.Pixels.Init(255, Width * Height);
+		return Image;
+	}
+
+	void PaintRect(FGrayImage& Image, const FGridRect& Rect, uint8 Value) {
+		for (int32 Y = Rect.Y; Y < Rect.Y + Rect.Height; ++Y) {
+			for (int32 X = Rect.X; X < Rect.X + Rect.Width; ++X) {
+				Image.Pixels[Y * Image.Width + X] = Value;
+			}
+		}
+	}
+
+	/**
+	 * A room as drawn on a plan: a black frame Thickness px thick round the whole picture, with a doorway DoorWidth px wide
+	 * in the middle of the bottom wall.
+	 */
+	FGrayImage RoomImage(int32 Width, int32 Height, int32 Thickness, int32 DoorWidth) {
+		FGrayImage Image = WhiteImage(Width, Height);
+		PaintRect(Image, { 0, 0, Width, Thickness }, 0);
+		PaintRect(Image, { 0, Height - Thickness, Width, Thickness }, 0);
+		PaintRect(Image, { 0, 0, Thickness, Height }, 0);
+		PaintRect(Image, { Width - Thickness, 0, Thickness, Height }, 0);
+		PaintRect(Image, { (Width - DoorWidth) / 2, Height - Thickness, DoorWidth, Thickness }, 255);
+		return Image;
+	}
+
+	/** Floor area of the walls, in m². */
+	double WallArea(const TArray<FWallBox>& Walls) {
+		double Area = 0.0;
+		for (const FWallBox& Wall : Walls) {
+			Area += Wall.Size.X * Wall.Size.Y;
+		}
+		return Area;
+	}
+
+	/** Walls at least MinLength metres long (their longer side). */
+	int32 CountLongWalls(const TArray<FWallBox>& Walls, double MinLength) {
+		return int32(Algo::CountIf(Walls, [MinLength](const FWallBox& Wall) { return FMath::Max(Wall.Size.X, Wall.Size.Y) >= MinLength; }));
+	}
+
+	/** True if a wall's footprint contains Point (metres; Z ignored), taking each wall's yaw into account. */
+	bool AnyWallAt(const TArray<FWallBox>& Walls, const FVector2D& Point) {
+		return Walls.ContainsByPredicate([&Point](const FWallBox& Wall) {
+			double Sin, Cos;
+			FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Wall.Yaw));
+			const FVector2D Offset = Point - FVector2D(Wall.BottomCentre.X, Wall.BottomCentre.Y);
+			const double AlongX = Offset.X * Cos + Offset.Y * Sin;
+			const double AlongY = -Offset.X * Sin + Offset.Y * Cos;
+			return FMath::Abs(AlongX) <= Wall.Size.X * 0.5 && FMath::Abs(AlongY) <= Wall.Size.Y * 0.5;
+		});
+	}
+
+	/**
+	 * A room drawn turned by AngleDegrees (a world yaw), centred in a Size x Size picture: a black frame Thickness px thick
+	 * around a HalfLength x HalfWidth (half sizes along its own X and Y, in px) rectangle. Pixel centres are placed on
+	 * world axes the way the importer reads them (top of the picture +X, right +Y).
+	 */
+	FGrayImage TurnedRoomImage(int32 Size, double AngleDegrees, double HalfLength, double HalfWidth, double Thickness) {
+		FGrayImage Image = WhiteImage(Size, Size);
+		double Sin, Cos;
+		FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(AngleDegrees));
+		for (int32 Y = 0; Y < Size; ++Y) {
+			for (int32 X = 0; X < Size; ++X) {
+				const double WorldX = Size * 0.5 - (Y + 0.5);
+				const double WorldY = (X + 0.5) - Size * 0.5;
+				const double Along = FMath::Abs(WorldX * Cos + WorldY * Sin);
+				const double Across = FMath::Abs(-WorldX * Sin + WorldY * Cos);
+				const bool bInside = Along <= HalfLength && Across <= HalfWidth;
+				const bool bInRoom = Along <= HalfLength - Thickness && Across <= HalfWidth - Thickness;
+				if (bInside && !bInRoom) {
+					Image.Pixels[Y * Size + X] = 0;
+				}
+			}
+		}
+		return Image;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportRects, "CrowdCrush.SiteImport.Grid.Rects", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportRects::RunTest(const FString& Parameters) {
+	TestEqual(TEXT("Empty grid: no rects"), SiteImport::ExtractRects(FOccupancyGrid()).Num(), 0);
+	TestEqual(TEXT("All free: no rects"), SiteImport::ExtractRects(FOccupancyGrid(10, 10)).Num(), 0);
+
+	// A straight wall is one rect
+	FOccupancyGrid Straight(12, 6);
+	Straight.FillRect({ 1, 2, 8, 2 });
+	const TArray<FGridRect> StraightRects = SiteImport::ExtractRects(Straight);
+	TestEqual(TEXT("Straight wall: one rect"), StraightRects.Num(), 1);
+	TestTrue(TEXT("Straight wall: exactly covered"), CrowdCrushTests::RectsCoverExactly(Straight, StraightRects));
+
+	// A vertical wall too, whichever way it's grown
+	FOccupancyGrid Vertical(6, 20);
+	Vertical.FillRect({ 2, 1, 2, 18 });
+	TestEqual(TEXT("Vertical wall: one rect"), SiteImport::ExtractRects(Vertical).Num(), 1);
+
+	// An L and a T are a couple each
+	FOccupancyGrid Shapes(30, 30);
+	Shapes.FillRect({ 0, 0, 10, 2 });
+	Shapes.FillRect({ 0, 0, 2, 10 });
+	Shapes.FillRect({ 15, 15, 12, 2 });
+	Shapes.FillRect({ 20, 15, 2, 12 });
+	const TArray<FGridRect> ShapeRects = SiteImport::ExtractRects(Shapes);
+	TestTrue(TEXT("L and T: at most 4 rects"), ShapeRects.Num() <= 4);
+	TestTrue(TEXT("L and T: exactly covered"), CrowdCrushTests::RectsCoverExactly(Shapes, ShapeRects));
+
+	// Noise: whatever the shapes, every solid cell exactly once
+	FOccupancyGrid Noise(40, 30);
+	FRandomStream Random(1234);
+	for (int32 Y = 0; Y < Noise.GetHeight(); ++Y) {
+		for (int32 X = 0; X < Noise.GetWidth(); ++X) {
+			Noise.SetSolid(X, Y, Random.FRand() < 0.4f);
+		}
+	}
+	const TArray<FGridRect> NoiseRects = SiteImport::ExtractRects(Noise);
+	TestTrue(TEXT("Noise: exactly covered"), CrowdCrushTests::RectsCoverExactly(Noise, NoiseRects));
+
+	// A limit stops it early, one past the limit so the caller can tell
+	TestTrue(TEXT("Noise makes more than 10 rects"), NoiseRects.Num() > 10);
+	TestEqual(TEXT("Stops after MaxRects + 1"), SiteImport::ExtractRects(Noise, 10).Num(), 11);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportGridOps, "CrowdCrush.SiteImport.Grid.MarksGapsDownsample", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportGridOps::RunTest(const FString& Parameters) {
+	// Small marks go; long ones (walls, thin dimension lines) stay
+	FOccupancyGrid Marks(50, 50);
+	Marks.FillRect({ 5, 5, 40, 2 });	// wall
+	Marks.FillRect({ 30, 30, 3, 3 });	// a letter
+	Marks.FillRect({ 45, 10, 1, 20 });	// a thin line
+	Marks.SetSolid(10, 40, true);		// a speck
+	TestEqual(TEXT("Two small marks removed"), SiteImport::RemoveSmallMarks(Marks, 5), 2);
+	TestEqual(TEXT("Wall and line kept"), Marks.CountSolid(), int64(40 * 2 + 20));
+	TestFalse(TEXT("Letter gone"), Marks.IsSolid(31, 31));
+	TestEqual(TEXT("MinExtent 1 does nothing"), SiteImport::RemoveSmallMarks(Marks, 1), 0);
+
+	// Closing fills a 2-cell gap, keeps an 8-cell doorway, doesn't thicken walls or shrink one on the edge
+	FOccupancyGrid Gaps(60, 30);
+	Gaps.FillRect({ 0, 10, 20, 2 });
+	Gaps.FillRect({ 22, 10, 20, 2 });	// gap at 20, 21
+	Gaps.FillRect({ 50, 10, 10, 2 });	// doorway 42..49
+	Gaps.FillRect({ 0, 0, 60, 2 });		// along the top edge
+	SiteImport::CloseGaps(Gaps, 1);
+	TestTrue(TEXT("Gap filled"), Gaps.IsSolid(20, 10) && Gaps.IsSolid(21, 11));
+	TestFalse(TEXT("Doorway open"), Gaps.IsSolid(45, 10) || Gaps.IsSolid(43, 11));
+	TestFalse(TEXT("Wall not thicker"), Gaps.IsSolid(5, 9) || Gaps.IsSolid(5, 12));
+	TestTrue(TEXT("Edge wall not shrunk"), Gaps.IsSolid(0, 0) && Gaps.IsSolid(59, 1));
+	TestTrue(TEXT("Wall ends not grown"), Gaps.IsSolid(41, 10) && !Gaps.IsSolid(42, 10));
+
+	// Partial one-cell layers along a wall's edges go; the wall, a thin line meeting it and a wall's own end stay
+	FOccupancyGrid Layers(40, 30);
+	Layers.FillRect({ 0, 10, 40, 4 });		// wall, rows 10-13
+	Layers.FillRect({ 5, 9, 6, 1 });		// partial layer on top
+	Layers.FillRect({ 20, 14, 10, 1 });		// and underneath
+	Layers.FillRect({ 15, 0, 1, 9 });		// a thin line ending on top of the wall (rows 0-8, a gap at row 9)
+	Layers.FillRect({ 35, 14, 1, 10 });		// a thin line hanging from the wall's underside
+	Layers.FillRect({ 0, 20, 8, 3 });		// a separate short wall
+	const int64 Before = Layers.CountSolid();
+	SiteImport::TrimEdgeLayers(Layers);
+	TestFalse(TEXT("Layer on top trimmed"), Layers.IsSolid(7, 9));
+	TestFalse(TEXT("Layer underneath trimmed"), Layers.IsSolid(25, 14));
+	TestTrue(TEXT("Wall kept"), Layers.IsSolid(0, 10) && Layers.IsSolid(39, 13));
+	TestTrue(TEXT("Thin line kept"), Layers.IsSolid(15, 0) && Layers.IsSolid(15, 8));
+	TestTrue(TEXT("Hanging line kept where it meets the wall"), Layers.IsSolid(35, 14) && Layers.IsSolid(35, 23));
+	TestTrue(TEXT("Short wall kept"), Layers.IsSolid(0, 20) && Layers.IsSolid(7, 22));
+	TestEqual(TEXT("Only the two layers"), Before - Layers.CountSolid(), int64(6 + 10));
+
+	// Downsampling keeps a single cell (thin walls aren't lost), with partial blocks at the end
+	FOccupancyGrid Fine(10, 10);
+	Fine.SetSolid(9, 9, true);
+	const FOccupancyGrid Coarse = SiteImport::Downsample(Fine, 4);
+	TestEqual(TEXT("Coarse width"), Coarse.GetWidth(), 3);
+	TestEqual(TEXT("Coarse height"), Coarse.GetHeight(), 3);
+	TestTrue(TEXT("The cell survives"), Coarse.IsSolid(2, 2));
+	TestEqual(TEXT("Only that one"), Coarse.CountSolid(), int64(1));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportFloorplan, "CrowdCrush.SiteImport.Floorplan.BuildWalls", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportFloorplan::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::AnyWallAt;
+	// 400 x 200 px at 5 cm: a 20 m (Y) x 10 m (X) room, 40 cm walls, a 2 m doorway at the bottom
+	FGrayImage Image = CrowdCrushTests::RoomImage(400, 200, 8, 40);
+	CrowdCrushTests::PaintRect(Image, { 40, 40, 20, 20 }, 0);	// a 1 m pillar near the top-left corner
+	CrowdCrushTests::PaintRect(Image, { 100, 100, 5, 5 }, 40);	// a 25 cm letter, dark grey
+
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	const FFloorplanResult Result = SiteImport::BuildWallsFromImage(Image, Settings);
+	TestTrue(TEXT("Automatic threshold between the letter and the paper"), Result.Threshold >= 40 && Result.Threshold < 255);
+	TestEqual(TEXT("The letter is ignored"), Result.MarksRemoved, 1);
+	TestTrue(TEXT("Plan size"), Result.PlanSizeMetres.Equals(FVector2D(10.0, 20.0), 1e-6));
+	TestEqual(TEXT("Grid at 10 cm"), Result.CellSize, 0.1, 1e-9);
+	TestTrue(TEXT("A few walls, not one per cell"), Result.Walls.Num() >= 5 && Result.Walls.Num() <= 8);
+
+	// Frame (minus doorway) plus pillar, in m²
+	const double ExpectedArea = ((400.0 * 200.0 - 384.0 * 184.0) - 40.0 * 8.0 + 20.0 * 20.0) * 0.05 * 0.05;
+	TestEqual(TEXT("Walls cover the drawn walls"), CrowdCrushTests::WallArea(Result.Walls), ExpectedArea, 0.01);
+	TestFalse(TEXT("Walls stand on the ground, 3 m tall"), Result.Walls.ContainsByPredicate([](const FWallBox& Wall) {
+		return Wall.BottomCentre.Z != 0.0 || !FMath::IsNearlyEqual(Wall.Size.Z, 3.0);
+	}));
+
+	// Orientation: the top of the picture is +X, its right +Y, centred on the origin
+	TestTrue(TEXT("Top wall at +X"), AnyWallAt(Result.Walls, FVector2D(4.8, 0.0)));
+	TestFalse(TEXT("Doorway open at -X"), AnyWallAt(Result.Walls, FVector2D(-4.8, 0.0)));
+	TestTrue(TEXT("Wall beside the doorway"), AnyWallAt(Result.Walls, FVector2D(-4.8, 1.5)));
+	TestTrue(TEXT("Pillar top-left: +X, -Y"), AnyWallAt(Result.Walls, FVector2D(2.5, -7.5)));
+	TestFalse(TEXT("Not mirrored"), AnyWallAt(Result.Walls, FVector2D(2.5, 7.5)));
+	TestFalse(TEXT("Middle of the room is free"), AnyWallAt(Result.Walls, FVector2D(0.0, 0.0)));
+
+	// The same drawn light on dark, with Invert
+	FGrayImage Negative = Image;
+	for (uint8& Pixel : Negative.Pixels) Pixel = 255 - Pixel;
+	FFloorplanSettings Inverted = Settings;
+	Inverted.bInvert = true;
+	Inverted.Threshold = 128;
+	TestEqual(TEXT("Inverted: same walls"), CrowdCrushTests::WallArea(SiteImport::BuildWallsFromImage(Negative, Inverted).Walls), ExpectedArea, 0.01);
+
+	// A coarser grid: the room still has its doorway
+	FFloorplanSettings Coarse = Settings;
+	Coarse.CellSize = 0.4;
+	const FFloorplanResult CoarseResult = SiteImport::BuildWallsFromImage(Image, Coarse);
+	TestEqual(TEXT("Coarse grid cell"), CoarseResult.CellSize, 0.4, 1e-9);
+	TestFalse(TEXT("Coarse: doorway still open"), AnyWallAt(CoarseResult.Walls, FVector2D(-4.8, 0.0)));
+
+	TestEqual(TEXT("Blank paper: no walls"), SiteImport::BuildWallsFromImage(CrowdCrushTests::WhiteImage(50, 50), Settings).Walls.Num(), 0);
+	TestEqual(TEXT("No image: no walls"), SiteImport::BuildWallsFromImage(FGrayImage(), Settings).Walls.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDecode, "CrowdCrush.SiteImport.Floorplan.Decode", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDecode::RunTest(const FString& Parameters) {
+	TestTrue(TEXT("PNG is an image"), SiteImport::IsFloorplanImageFile(TEXT("C:/Plans/Punggol.PNG")));
+	TestTrue(TEXT("JPEG is an image"), SiteImport::IsFloorplanImageFile(TEXT("plan.jpeg")));
+	TestFalse(TEXT("PDF isn't"), SiteImport::IsFloorplanImageFile(TEXT("plan.pdf")));
+	FString CheckError;
+	TestTrue(TEXT("PNG passes the check"), SiteImport::CheckFloorplanFile(TEXT("plan.png"), CheckError));
+	TestFalse(TEXT("PDF: told to export"), SiteImport::CheckFloorplanFile(TEXT("plan.pdf"), CheckError) || !CheckError.Contains(TEXT("PNG")));
+	CheckError.Reset();
+	TestFalse(TEXT("DWG: told what to do"), SiteImport::CheckFloorplanFile(TEXT("plan.dwg"), CheckError) || CheckError.IsEmpty());
+	FGrayImage NotLoaded;
+	TestFalse(TEXT("LoadGrayImage checks first"), SiteImport::LoadGrayImage(TEXT("C:/does/not/exist.pdf"), NotLoaded, CheckError) || !CheckError.Contains(TEXT("PDF")));
+
+	// 8 x 4 colour picture: left half black, right half white, one transparent pixel (paper)
+	FImage Source(8, 4, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+	TArrayView64<FColor> Colors = Source.AsBGRA8();
+	for (int32 Y = 0; Y < 4; ++Y) {
+		for (int32 X = 0; X < 8; ++X) {
+			Colors[Y * 8 + X] = X < 4 ? FColor(0, 0, 0, 255) : FColor(255, 255, 255, 255);
+		}
+	}
+	Colors[1 * 8 + 1] = FColor(0, 0, 0, 0);
+	IImageWrapperModule& ImageWrapper = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+	TArray64<uint8> Png;
+	if (!TestTrue(TEXT("Test PNG encoded"), ImageWrapper.CompressImage(Png, EImageFormat::PNG, Source))) return false;
+
+	FGrayImage Decoded;
+	FString Error;
+	if (!TestTrue(TEXT("PNG decodes"), SiteImport::DecodeGrayImage(Png, Decoded, Error))) return false;
+	TestEqual(TEXT("Width"), Decoded.Width, 8);
+	TestEqual(TEXT("Height"), Decoded.Height, 4);
+	TestEqual(TEXT("Black stays black"), int32(Decoded.Get(0, 0)), 0);
+	TestEqual(TEXT("White stays white"), int32(Decoded.Get(7, 3)), 255);
+	TestEqual(TEXT("Transparent is paper"), int32(Decoded.Get(1, 1)), 255);
+	const int32 Threshold = SiteImport::FindThreshold(Decoded);
+	TestTrue(TEXT("Black-and-white threshold in the middle"), Threshold > 64 && Threshold < 192);
+
+	TArray64<uint8> Garbage;
+	Garbage.Init(0x5A, 64);
+	TestFalse(TEXT("Garbage doesn't decode"), SiteImport::DecodeGrayImage(Garbage, Decoded, Error));
+	TestFalse(TEXT("With a reason"), Error.IsEmpty());
+	TestFalse(TEXT("Empty doesn't decode"), SiteImport::DecodeGrayImage(TArray64<uint8>(), Decoded, Error));
+	TestTrue(TEXT("Failed decode leaves no image"), Decoded.IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportGenerate, "CrowdCrush.SiteImport.GenerateAndUndo", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportGenerate::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	const int32 Wall = Layout->GetWallType();
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+
+
+	// Height of the first generated wall, or -1 if there's none
+	auto GeneratedHeight = [Importer]() {
+		const TArray<AActor*> Generated = Importer->GetGeneratedActors();
+		return Generated.IsEmpty() ? -1.0 : ULayoutEditorSystem::GetBlockSize(*CastChecked<AStaticMeshActor>(Generated[0])).Z;
+	};
+
+	FString Message;
+	FFloorplanSettings Settings = Importer->GetSettings();
+	TestFalse(TEXT("Nothing to generate from"), Importer->Generate(Message));
+	TestEqual(TEXT("Nothing placed"), Layout->GetPlacedObjectCount(), 0);
+
+	// 10 x 5 m room at 5 cm per pixel
+	Importer->SetFloorplan(CrowdCrushTests::RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	TestTrue(TEXT("Has a floorplan"), Importer->HasFloorplan());
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	const TArray<AActor*> First = Importer->GetGeneratedActors();
+	const int32 NumWalls = First.Num();
+	if (!TestTrue(TEXT("Some walls"), NumWalls > 0)) return false;
+	TestEqual(TEXT("Every generated wall is in the layout"), Layout->GetPlacedObjectCount(), NumWalls);
+	TestEqual(TEXT("Count matches the list"), Importer->GetGeneratedCount(), NumWalls);
+	double Area = 0.0;
+	bool bAllWalls = true;
+	for (AActor* Actor : First) {
+		bAllWalls &= Layout->GetObjects()[Layout->FindObject(Actor)].TypeIndex == Wall;
+		const FVector Size = ULayoutEditorSystem::GetBlockSize(*CastChecked<AStaticMeshActor>(Actor));
+		Area += Size.X * Size.Y;
+		bAllWalls &= FMath::IsNearlyEqual(Size.Z, 3.0, 1e-3);
+	}
+	TestTrue(TEXT("Placed as 3 m Walls"), bAllWalls);
+	const double ExpectedArea = ((200.0 * 100.0 - 184.0 * 84.0) - 40.0 * 8.0) * 0.05 * 0.05;
+	TestEqual(TEXT("Placed walls have the plan's sizes"), Area, ExpectedArea, 0.01);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Generating is one undo step"), UndoRedoSystem->GetUndoStepCount(), 1);
+
+	// Generating again replaces them, in one step
+	Settings.WallHeight = 2.0;
+	Importer->SetSettings(Settings);
+	TestTrue(TEXT("Generates again"), Importer->Generate(Message));
+	TestEqual(TEXT("Replaced, not added"), Layout->GetPlacedObjectCount(), NumWalls);
+	TestEqual(TEXT("Same number of walls"), Importer->GetGeneratedCount(), NumWalls);
+	TestEqual(TEXT("New height"), GeneratedHeight(), 2.0, 1e-3);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Replacing is one step"), UndoRedoSystem->GetUndoStepCount(), 2);
+
+	// One Ctrl+Z brings the first walls back, still known as generated (new actors, same undo ids); redo the second again
+	TestTrue(TEXT("Undo replace"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("Old walls back, new ones gone"), Layout->GetPlacedObjectCount(), NumWalls);
+	TestEqual(TEXT("Restored walls are tracked"), Importer->GetGeneratedCount(), NumWalls);
+	TestEqual(TEXT("They're the 3 m ones"), GeneratedHeight(), 3.0, 1e-3);
+	TestTrue(TEXT("Redo replace"), UndoRedoSystem->Redo().bApplied);
+	TestEqual(TEXT("Redone walls are tracked"), Importer->GetGeneratedCount(), NumWalls);
+	TestEqual(TEXT("They're the 2 m ones"), GeneratedHeight(), 2.0, 1e-3);
+
+	// Generate after undo and redo still replaces: one set, never two on top of each other
+	TestTrue(TEXT("Undo"), UndoRedoSystem->Undo().bApplied);
+	TestTrue(TEXT("Redo"), UndoRedoSystem->Redo().bApplied);
+	Settings.WallHeight = 4.0;
+	Importer->SetSettings(Settings);
+	TestTrue(TEXT("Generates after undo/redo"), Importer->Generate(Message));
+	TestEqual(TEXT("Still one set"), Layout->GetPlacedObjectCount(), NumWalls);
+	TestEqual(TEXT("The new one"), GeneratedHeight(), 4.0, 1e-3);
+
+	// Clear is one step, and undoing it brings tracked walls back
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	const int32 StepsBeforeClear = UndoRedoSystem->GetUndoStepCount();
+	TestEqual(TEXT("Clear removes them all"), Importer->ClearGenerated(), NumWalls);
+	TestEqual(TEXT("None left"), Layout->GetPlacedObjectCount(), 0);
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Clear is one step"), UndoRedoSystem->GetUndoStepCount(), StepsBeforeClear + 1);
+	TestTrue(TEXT("Undo clear"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("Cleared walls back and tracked"), Importer->GetGeneratedCount(), NumWalls);
+
+	// Clearing the undo history (removing a model, loading a layout) keeps them tracked: the next Generate still replaces them
+	UndoRedoSystem->ClearHistory();
+	TestEqual(TEXT("Still tracked after ClearHistory"), Importer->GetGeneratedCount(), NumWalls);
+	TestTrue(TEXT("Generates after ClearHistory"), Importer->Generate(Message));
+	TestEqual(TEXT("After ClearHistory: still one set"), Layout->GetPlacedObjectCount(), NumWalls);
+
+	// A hand-placed wall isn't generated: Generate leaves it alone
+	AActor* HandPlaced = Layout->SpawnObject(Wall, FVector::ZeroVector);
+	UndoRedoSystem->RecordPlaced(HandPlaced);
+	TestTrue(TEXT("Generates with a hand-placed wall"), Importer->Generate(Message));
+	TestEqual(TEXT("Hand-placed wall kept"), Layout->GetPlacedObjectCount(), NumWalls + 1);
+	TestTrue(TEXT("It's the same actor"), IsValid(HandPlaced) && Layout->FindObject(HandPlaced) != INDEX_NONE);
+
+	// A plan kilometres wide (wrong scale) is refused before anything changes
+	Settings.MetresPerPixel = 25.0;	// 200 px = 5 km
+	Importer->SetSettings(Settings);
+	TestFalse(TEXT("Huge plan refused"), Importer->Generate(Message));
+	TestTrue(TEXT("Says to check the scale"), Message.Contains(TEXT("scale")));
+	TestEqual(TEXT("Huge plan: nothing changed"), Layout->GetPlacedObjectCount(), NumWalls + 1);
+
+	// A setting that would make tens of thousands of walls is refused, placing and removing nothing
+	FGrayImage Checkerboard = CrowdCrushTests::WhiteImage(300, 300);
+	for (int32 Y = 0; Y < 300; ++Y) {
+		for (int32 X = (Y % 2); X < 300; X += 2) Checkerboard.Pixels[Y * 300 + X] = 0;
+	}
+	Importer->SetFloorplan(MoveTemp(Checkerboard), TEXT("Noise.png"));
+	Settings.MetresPerPixel = 0.1;
+	Settings.MinMarkSize = 0.0;
+	Settings.MaxGapWidth = 0.0;
+	Importer->SetSettings(Settings);
+	TestFalse(TEXT("Too many walls refused"), Importer->Generate(Message));
+	TestEqual(TEXT("Too many: nothing changed"), Layout->GetPlacedObjectCount(), NumWalls + 1);
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportWallAngle, "CrowdCrush.SiteImport.Floorplan.WallAngle", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportWallAngle::RunTest(const FString& Parameters) {
+	using CrowdCrushTests::AnyWallAt;
+	// A 15 x 22 m room (half sizes 150 and 220 px at 5 cm), 50 cm walls, drawn turned by 12 degrees
+	constexpr double Angle = 12.0;
+	const FGrayImage Turned = CrowdCrushTests::TurnedRoomImage(600, Angle, 150.0, 220.0, 10.0);
+	const double Found = SiteImport::FindWallAngle(Turned, 128, false);
+	TestEqual(TEXT("Finds the room's angle"), Found, Angle, 0.3);
+	TestEqual(TEXT("Same the other way round"), SiteImport::FindWallAngle(CrowdCrushTests::TurnedRoomImage(600, -20.0, 150.0, 220.0, 10.0), 128, false), -20.0, 0.3);
+	TestEqual(TEXT("A straight room: 0"), SiteImport::FindWallAngle(CrowdCrushTests::RoomImage(400, 200, 8, 40), 128, false), 0.0, 1e-9);
+	TestEqual(TEXT("Blank paper: 0"), SiteImport::FindWallAngle(CrowdCrushTests::WhiteImage(100, 100), 128, false), 0.0, 1e-9);
+
+	// Built straight, the turned walls are staircases of many small walls; built at the angle, one long wall per side (and a few
+	// small pieces at the corners, where the turned edges meet)
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	const FFloorplanResult Staircase = SiteImport::BuildWallsFromImage(Turned, Settings);
+	Settings.WallAngle = Angle;
+	const FFloorplanResult Straightened = SiteImport::BuildWallsFromImage(Turned, Settings);
+	TestTrue(TEXT("Straight build: a staircase"), Staircase.Walls.Num() > 40);
+	TestTrue(TEXT("At the angle: a few walls"), Straightened.Walls.Num() <= 12);
+	TestTrue(TEXT("One straight wall the length of each side"), CrowdCrushTests::CountLongWalls(Straightened.Walls, 14.0) == 4);
+	TestFalse(TEXT("They're turned by the angle"), Straightened.Walls.ContainsByPredicate([](const FWallBox& Wall) { return !FMath::IsNearlyEqual(Wall.Yaw, Angle); }));
+	const double DrawnArea = (300.0 * 440.0 - 280.0 * 420.0) * 0.05 * 0.05;
+	// Grown by half a cell before turning (so thin lines survive), the walls come out about a cell thicker than drawn
+	const double Area = CrowdCrushTests::WallArea(Straightened.Walls);
+	TestTrue(TEXT("They cover the drawn walls, a little thicker"), Area >= DrawnArea * 0.95 && Area <= DrawnArea * 1.35);
+
+	// Where the walls are: the middle of the room's +X side, 7.25 m out along its own X, and the free middle
+	double Sin, Cos;
+	FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Angle));
+	TestTrue(TEXT("Wall on the room's turned side"), AnyWallAt(Straightened.Walls, FVector2D(7.25 * Cos, 7.25 * Sin)));
+	TestFalse(TEXT("Middle free"), AnyWallAt(Straightened.Walls, FVector2D(0.0, 0.0)));
+	TestFalse(TEXT("Outside free"), AnyWallAt(Straightened.Walls, FVector2D(9.0 * Cos, 9.0 * Sin)));
+
+	// A plan drawn in thin lines (1 and 2 px, under half the 10 cm cell) still gives its walls at an angle: one long wall per side,
+	// and a few small pieces where they meet
+	for (const double LineWidth : { 1.0, 2.0 }) {
+		const FGrayImage Lines = CrowdCrushTests::TurnedRoomImage(600, Angle, 150.0, 220.0, LineWidth);
+		const FFloorplanResult Thin = SiteImport::BuildWallsFromImage(Lines, Settings);
+		const FString Width = FString::Printf(TEXT("%.0f px lines: "), LineWidth);
+		TestTrue(Width + TEXT("a few walls"), Thin.Walls.Num() >= 4 && Thin.Walls.Num() <= 16);
+		TestEqual(Width + TEXT("one straight wall along each side"), CrowdCrushTests::CountLongWalls(Thin.Walls, 14.0), 4);
+		const double Edge = (150.0 - LineWidth * 0.5) * 0.05;	// the middle of the +X side, along the room's own X
+		const double Side = (220.0 - LineWidth * 0.5) * 0.05;	// and of the +Y side, along its own Y
+		TestTrue(Width + TEXT("wall on the +X side"), AnyWallAt(Thin.Walls, FVector2D(Edge * Cos, Edge * Sin)));
+		TestTrue(Width + TEXT("wall on the +Y side"), AnyWallAt(Thin.Walls, FVector2D(-Side * Sin, Side * Cos)));
+		TestFalse(Width + TEXT("middle free"), AnyWallAt(Thin.Walls, FVector2D(0.0, 0.0)));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportShrinkPng, "CrowdCrush.SiteImport.Floorplan.ShrinkAndPng", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportShrinkPng::RunTest(const FString& Parameters) {
+	// 10 x 4, left half black: shrunk to at most 4 wide is 4 x 2 (blocks of 3, the last one partial), averaged
+	FGrayImage Image = CrowdCrushTests::WhiteImage(10, 4);
+	CrowdCrushTests::PaintRect(Image, { 0, 0, 5, 4 }, 0);
+	const FGrayImage Small = SiteImport::ShrinkImage(Image, 4);
+	TestEqual(TEXT("Shrunk width"), Small.Width, 4);
+	TestEqual(TEXT("Shrunk height"), Small.Height, 2);
+	TestEqual(TEXT("Black block"), int32(Small.Get(0, 0)), 0);
+	TestEqual(TEXT("Mixed block averaged"), int32(Small.Get(1, 0)), 85);	// 2 black, 1 white column
+	TestEqual(TEXT("White block"), int32(Small.Get(2, 1)), 255);
+	TestEqual(TEXT("Small enough: unchanged"), SiteImport::ShrinkImage(Image, 10).Pixels, Image.Pixels);
+
+	// Written as a PNG and read back: the same picture
+	CrowdCrushTests::FTempLayoutFiles Temp;
+	const FString Path = Temp.Directory / TEXT("Picture/Plan.png");
+	FString Error;
+	if (!TestTrue(TEXT("PNG written"), SiteImport::SaveGrayImageAsPng(Image, Path, Error))) return false;
+	FGrayImage ReadBack;
+	TestTrue(TEXT("PNG read back"), SiteImport::LoadGrayImage(Path, ReadBack, Error));
+	TestEqual(TEXT("Same size"), FIntPoint(ReadBack.Width, ReadBack.Height), FIntPoint(10, 4));
+	TestEqual(TEXT("Same pixels"), ReadBack.Pixels, Image.Pixels);
+	TestFalse(TEXT("No picture: nothing written"), SiteImport::SaveGrayImageAsPng(FGrayImage(), Path, Error));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportUnderlay, "CrowdCrush.SiteImport.UnderlayAndScale", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportUnderlay::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	TestNull(TEXT("No picture: nothing on the floor"), Importer->GetUnderlay());
+
+	// 200 x 100 px at 5 cm: a 10 x 5 m picture on the floor (X along its height)
+	FFloorplanSettings Scaled;
+	Scaled.MetresPerPixel = 0.05;
+	Importer->SetSettings(Scaled);
+	Importer->SetFloorplan(CrowdCrushTests::RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	AFloorplanUnderlay* Underlay = Importer->GetUnderlay();
+	if (!TestNotNull(TEXT("Picture on the floor"), Underlay)) return false;
+	TestTrue(TEXT("Its size"), Underlay->GetPlanSize().Equals(FVector2D(5.0, 10.0), 1e-9));
+	UTexture2D* Texture = Underlay->GetTexture();
+	if (!TestNotNull(TEXT("Has its texture"), Texture)) return false;
+	TestEqual(TEXT("Texture is the picture's size"), FIntPoint(Texture->GetSizeX(), Texture->GetSizeY()), FIntPoint(200, 100));
+	TestFalse(TEXT("Doesn't collide (clicks, navmesh)"), Underlay->GetActorEnableCollision());
+	TestTrue(TEXT("Not a layout object"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->FindObject(Underlay) == INDEX_NONE);
+
+	Importer->SetPictureOpacity(0.3f);
+	TestEqual(TEXT("Opacity passed on"), Underlay->GetOpacity(), 0.3f);
+	Importer->SetShowPicture(false);
+	TestTrue(TEXT("Hidden"), Underlay->IsHidden());
+	Importer->SetShowPicture(true);
+	TestFalse(TEXT("Shown again"), Underlay->IsHidden());
+
+	// Measuring: 5 m on the floor is 100 px at 5 cm; calling those 100 px 20 m makes it 20 cm per pixel
+	TestEqual(TEXT("Pixels between two points"), Importer->GetPixelsBetween(FVector(0, 0, 0), FVector(300, 400, 50)), 100.0, 1e-9);
+	TestTrue(TEXT("Scale from a measurement"), Importer->SetScaleFromMeasurement(100.0, 20.0));
+	TestEqual(TEXT("New scale"), Importer->GetSettings().MetresPerPixel, 0.2, 1e-12);
+	TestTrue(TEXT("The picture follows"), Underlay->GetPlanSize().Equals(FVector2D(20.0, 40.0), 1e-9));
+	TestFalse(TEXT("Nothing measured: refused"), Importer->SetScaleFromMeasurement(0.0, 20.0));
+	TestFalse(TEXT("Out of range: refused"), Importer->SetScaleFromMeasurement(1.0, 1000.0));
+	TestEqual(TEXT("Refused: scale kept"), Importer->GetSettings().MetresPerPixel, 0.2, 1e-12);
+
+	Importer->ClearFloorplan();
+	TestFalse(TEXT("Picture forgotten"), Importer->HasFloorplan());
+	TestNull(TEXT("Nothing on the floor"), Importer->GetUnderlay());
+	TestFalse(TEXT("The actor is gone"), IsValid(Underlay));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportSaveLoad, "CrowdCrush.SiteImport.SaveAndLoadWithLayout", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportSaveLoad::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTempLayoutFiles Files;
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+
+	// A picture made in memory (no file to copy), walls from it, and one wall placed by hand
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	Settings.WallHeight = 2.5;
+	Settings.MinMarkSize = 0.7;
+	Importer->SetSettings(Settings);
+	Importer->SetPictureOpacity(0.3f);
+	Importer->SetFloorplan(CrowdCrushTests::RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	FString Message;
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	const int32 NumWalls = Importer->GetGeneratedCount();
+	Layout->SpawnObject(Layout->GetWallType(), FVector(0, 0, 0));
+
+	const FString Name = Files.Reserve(TEXT("FloorplanTest"));
+	TestTrue(TEXT("Saved"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("Says the picture is saved"), Message.Contains(TEXT("floorplan picture")));
+	const FString ReferenceDir = FLayoutSaveLoad::GetReferenceDirectoryForFile(FLayoutSaveLoad::GetLayoutFilePath(Name));
+	TestTrue(TEXT("Picture written next to the layout"), FPaths::FileExists(ReferenceDir / TEXT("Floorplan.png")));
+	FString Json;
+	FFileHelper::LoadFileToString(Json, *FLayoutSaveLoad::GetLayoutFilePath(Name));
+	FLayoutSaveFile SavedFile;
+	if (!TestTrue(TEXT("File reads back"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &SavedFile))) return false;
+	TestEqual(TEXT("Picture in the file"), SavedFile.Floorplan.File, FString(TEXT("Floorplan.png")));
+	TestEqual(TEXT("Settings in the file"), SavedFile.Floorplan.Settings.WallHeight, 2.5);
+	TestEqual(TEXT("Generated walls marked"), int32(Algo::CountIf(SavedFile.Objects, [](const FLayoutSaveObject& Object) { return Object.bFromFloorplan; })), NumWalls);
+
+	// Changed or gone before loading: loading brings it all back
+	Importer->ClearFloorplan();
+	Importer->SetSettings(FFloorplanSettings());
+	Importer->SetPictureOpacity(1.f);
+	TestTrue(TEXT("Loaded"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Picture back"), Importer->HasFloorplan());
+	TestEqual(TEXT("Its size"), Importer->GetFloorplanSize(), FIntPoint(200, 100));
+	TestNotNull(TEXT("On the floor"), Importer->GetUnderlay());
+	TestEqual(TEXT("Scale back"), Importer->GetSettings().MetresPerPixel, 0.05, 1e-12);
+	TestEqual(TEXT("Wall height back"), Importer->GetSettings().WallHeight, 2.5, 1e-12);
+	TestEqual(TEXT("Ignore marks back"), Importer->GetSettings().MinMarkSize, 0.7, 1e-12);
+	TestEqual(TEXT("Opacity back"), Importer->GetPictureOpacity(), 0.3f);
+	TestEqual(TEXT("Loaded generated walls still count as generated"), Importer->GetGeneratedCount(), NumWalls);
+	TestTrue(TEXT("Generates after loading"), Importer->Generate(Message));
+	TestEqual(TEXT("Replaced, the hand-placed wall kept"), Layout->GetPlacedObjectCount(), NumWalls + 1);
+
+	// Loaded from its own copy and saved again: kept as it is. Saved under another name: copied there
+	TestTrue(TEXT("Saved again"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("Still there"), FPaths::FileExists(ReferenceDir / TEXT("Floorplan.png")));
+	const FString OtherName = Files.Reserve(TEXT("FloorplanCopy"));
+	TestTrue(TEXT("Saved as another layout"), FLayoutSaveLoad::Save(*Layout, OtherName, Message));
+	const FString OtherReferenceDir = FLayoutSaveLoad::GetReferenceDirectoryForFile(FLayoutSaveLoad::GetLayoutFilePath(OtherName));
+	TestTrue(TEXT("Copied to the other layout"), FPaths::FileExists(OtherReferenceDir / TEXT("Floorplan.png")));
+
+	// Without a picture: the layout saves none and its reference folder goes; loading it takes the picture away
+	Importer->ClearFloorplan();
+	TestTrue(TEXT("Saved without a picture"), FLayoutSaveLoad::Save(*Layout, OtherName, Message));
+	TestFalse(TEXT("Reference folder removed"), FPaths::DirectoryExists(OtherReferenceDir));
+	TestTrue(TEXT("Loaded the one with a picture"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Picture shown"), Importer->HasFloorplan());
+	TestTrue(TEXT("Loaded the one without"), FLayoutSaveLoad::Load(*Layout, OtherName, Message));
+	TestFalse(TEXT("Picture taken away"), Importer->HasFloorplan());
+
+	// A picture missing from the folder: the layout still loads, and says so
+	IFileManager::Get().Delete(*(ReferenceDir / TEXT("Floorplan.png")));
+	TestTrue(TEXT("Loads without its picture"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Says it's missing"), Message.Contains(TEXT("missing")));
+	TestFalse(TEXT("No picture"), Importer->HasFloorplan());
+
+	// A picture that's there but can't be read: the layout loads without it, and saving again keeps the file
+	const FString BrokenPicture = ReferenceDir / TEXT("Floorplan.png");
+	FFileHelper::SaveStringToFile(TEXT("not a picture"), *BrokenPicture);
+	TestTrue(TEXT("Loads with a broken picture"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Says it couldn't be read"), Message.Contains(TEXT("couldn't be read")));
+	TestFalse(TEXT("Nothing shown"), Importer->HasFloorplan());
+	TestTrue(TEXT("Saved again"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("The broken picture is kept"), FPaths::FileExists(BrokenPicture));
+	FFileHelper::LoadFileToString(Json, *FLayoutSaveLoad::GetLayoutFilePath(Name));
+	FJsonObjectConverter::JsonObjectStringToUStruct(Json, &SavedFile);
+	TestEqual(TEXT("And still named in the file"), SavedFile.Floorplan.File, FString(TEXT("Floorplan.png")));
+	// Remove forgets it: the next save drops it
+	Importer->ClearFloorplan();
+	TestTrue(TEXT("Saved after Remove"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestFalse(TEXT("Picture gone"), FPaths::FileExists(BrokenPicture));
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Crowd replay (CrowdReplay plugin, layout track in LayoutEditor)
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace CrowdCrushTests {
+	/** A recorded agent spawned in the current sample of Track, at Location, on step StepIndex */
+	int32 AddReplayAgent(FReplayAgentTrack& Track, FMassEntityHandle Handle, const FVector& Location, double Time, int32 StepIndex = 0) {
+		const int32 Index = Track.AddAgent(FReplayAgent(), Handle);
+		Track.AddPose(Index, FReplayPose::Encode(Location, 90.0, Track.GetOrigin()));
+		FReplayAgentState State;
+		State.Time = Time;
+		State.StepIndex = StepIndex;
+		Track.AddState(Index, State);
+		return Index;
+	}
+
+	/** The only placed object of the type name, or null */
+	AActor* FindOnlyObjectOfTypeName(const ULayoutEditorSystem& Layout, const TCHAR* TypeName) {
+		return FindOnlyObjectOfType(Layout, Layout.FindObjectType(TypeName));
+	}
+
+	/** Spawner agents (entities with steps) in the world */
+	TArray<FMassEntityHandle> FindStepAgents(UWorld& World) {
+		FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+		TArray<FMassEntityHandle> Handles;
+		FMassEntityQuery Query;
+		Query.Initialize(Entities.AsShared());
+		Query.AddRequirement<FControllerIndexFragment>(EMassFragmentAccess::ReadOnly);
+		FMassExecutionContext Context = Entities.CreateExecutionContext(0.f);
+		Query.ForEachEntityChunk(Context, [&Handles](FMassExecutionContext& Chunk) {
+			Handles.Append(Chunk.GetEntities().GetData(), Chunk.GetNumEntities());
+		});
+		return Handles;
+	}
+
+	/**
+	 * A run to record: a waypoint "Exit" and a spawner (batches of 3) walking there then despawning. Nothing ticks by
+	 * itself in a test world: SpawnBatch runs the spawner past its delay, Advance moves world time and lets the replay record.
+	 */
+	struct FReplayRun {
+		UWorld& World;
+		ULayoutEditorSystem* Layout = nullptr;
+		UCrowdReplaySubsystem* Replay = nullptr;
+		ABaseWaypoint* Exit = nullptr;
+		ASpawnerWaypoint* Spawner = nullptr;
+
+		explicit FReplayRun(UWorld& InWorld) : World(InWorld) {
+			Layout = World.GetSubsystem<ULayoutEditorSystem>();
+			Replay = UCrowdReplaySubsystem::Get(&World);
+		}
+
+		void PlaceExit() {
+			Exit = Cast<ABaseWaypoint>(Layout->SpawnObjectAt(Layout->GetWaypointType(), FTransform(FVector(1000, 0, 0)), [](AActor& Actor) {
+				Cast<ABaseWaypoint>(&Actor)->WaypointName = TEXT("Exit");
+			}));
+		}
+
+		void PlaceSpawner() {
+			Spawner = Cast<ASpawnerWaypoint>(Layout->SpawnObjectAt(Layout->GetSpawnerType(), FTransform::Identity, [this](AActor& Actor) {
+				ASpawnerWaypoint& NewSpawner = *Cast<ASpawnerWaypoint>(&Actor);
+				NewSpawner.WaypointName = TEXT("Entrance");
+				NewSpawner.batchCount = 3;
+				FControllerEntry& Walk = NewSpawner.controllers.AddDefaulted_GetRef();
+				Walk.Fragment.InitializeAs<FControllerFloorFragment>();
+				Walk.ActorClass = Exit->GetRegisteredClass();
+				Walk.Mode = EControllerNameMode::NAME;
+				Walk.Name = TEXT("Exit");
+				NewSpawner.controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+			}));
+		}
+
+		/** One batch now; agents get the exit as their target, as Claim Waypoint would give them */
+		void SpawnBatch() {
+			// The timer is checked before the tick counts, so a fresh spawner needs two ticks, a running one just one
+			const int32 Before = Spawner->GetAgentCount();
+			Spawner->Tick(Spawner->spawnDelay + 0.1f);
+			if (Spawner->GetAgentCount() == Before) {
+				Spawner->Tick(Spawner->spawnDelay + 0.1f);
+			}
+			FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+			for (const FMassEntityHandle Handle : FindStepAgents(World)) {
+				if (FCrowdAgentFragment* Crowd = Entities.GetFragmentDataPtr<FCrowdAgentFragment>(Handle); Crowd && !Crowd->TargetWaypoint.IsValid()) {
+					Crowd->TargetWaypoint = Exit;
+					Crowd->Destination = Exit->GetActorLocation();
+				}
+			}
+		}
+
+		/** World time moves on to Seconds (on the replay's axis) and the replay records, layout included */
+		void Advance(double Seconds) {
+			World.TimeSeconds = Replay->GetClock().SimToWorld(Seconds);
+			Replay->Tick(1.f);
+		}
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayPose, "CrowdCrush.Replay.PoseRoundTrip", CC_TEST_FLAGS)
+bool FCrowdCrushReplayPose::RunTest(const FString& Parameters) {
+	const FVector Origin(1000.0, -2000.0, 50.0);
+	const FVector Location(1234.5, -1987.6, 151.0);
+	const FReplayPose Pose = FReplayPose::Encode(Location, 123.4, Origin);
+	TestTrue(TEXT("Location within 1 cm"), Pose.GetLocation(Origin).Equals(Location, 1.0));
+	TestEqual(TEXT("Yaw within 0.01 degree"), Pose.GetYaw(), 123.4, 0.01);
+	TestEqual(TEXT("Negative yaw wraps to 0..360"), FReplayPose::Encode(Location, -90.0, Origin).GetYaw(), 270.0, 0.01);
+
+	// Beyond +-655 m it's clamped, not wrapped round
+	const FReplayPose Far = FReplayPose::Encode(Origin + FVector(100000.0, 0.0, 0.0), 0.0, Origin);
+	TestTrue(TEXT("Far away clamps to the edge"), Far.GetLocation(Origin).X > Origin.X + 60000.0);
+
+	// Interpolation turns the short way round (350 -> 10 passes through 0, not 180)
+	FVector Mid;
+	double MidYaw = 0.0;
+	FReplayPose::Lerp(FReplayPose::Encode(Origin, 350.0, Origin), FReplayPose::Encode(Origin + FVector(200, 0, 0), 10.0, Origin), 0.5, Origin, Mid, MidYaw);
+	TestTrue(TEXT("Halfway"), Mid.Equals(Origin + FVector(100, 0, 0), 1.0));
+	TestTrue(TEXT("Short way round"), FMath::IsNearlyEqual(MidYaw, 0.0, 0.1) || FMath::IsNearlyEqual(MidYaw, 360.0, 0.1));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplaySeek, "CrowdCrush.Replay.AgentTrack.Seek", CC_TEST_FLAGS)
+bool FCrowdCrushReplaySeek::RunTest(const FString& Parameters) {
+	FReplayAgentTrack Track;
+	const FMassEntityHandle A(1, 1), B(2, 1), C(3, 1);
+
+	// Sample 0 at 0 s: A and B. Sample 1 at 1 s: A has walked 1 m, B has despawned, C has spawned
+	Track.BeginSample(0.0);
+	const int32 AgentA = CrowdCrushTests::AddReplayAgent(Track, A, FVector(0, 0, 0), 0.0);
+	CrowdCrushTests::AddReplayAgent(Track, B, FVector(500, 0, 0), 0.0);
+	Track.FinishSample();
+	Track.BeginSample(1.0);
+	Track.AddPose(AgentA, FReplayPose::Encode(FVector(100, 0, 0), 90.0, Track.GetOrigin()));
+	CrowdCrushTests::AddReplayAgent(Track, C, FVector(0, 300, 0), 1.0);
+	Track.FinishSample();
+
+	TestEqual(TEXT("B is no longer live"), Track.FindLiveAgent(B), int32(INDEX_NONE));
+	TestEqual(TEXT("A is still live"), Track.FindLiveAgent(A), AgentA);
+
+	TArray<FReplayAgentAtTime> At;
+	Track.GetAgentsAt(0.5, At);
+	TestEqual(TEXT("Halfway: only A (B gone, C not yet)"), At.Num(), 1);
+	if (At.Num() == 1) {
+		TestTrue(TEXT("A halfway along"), At[0].Location.Equals(FVector(50, 0, 0), 1.0));
+		TestNotNull(TEXT("A's state"), At[0].State);
+	}
+
+	Track.GetAgentsAt(1.0, At);
+	TestEqual(TEXT("At the last sample: A and C"), At.Num(), 2);
+	Track.GetAgentsAt(5.0, At);
+	TestEqual(TEXT("After the end: as at the end"), At.Num(), 2);
+	Track.GetAgentsAt(-1.0, At);
+	TestEqual(TEXT("Before the start: nobody"), At.Num(), 0);
+
+	TArray<FVector> Positions;
+	Track.GetPositionsAtSample(0, Positions);
+	TestEqual(TEXT("Both agents of sample 0 for the heatmap"), Positions.Num(), 2);
+
+	// The one-pass walk gives the same agents per sample
+	TArray<int32> Counts;
+	Track.ForEachSamplePositions(0, 1, [](int32) { return true; }, [&Counts](int32, TConstArrayView<FVector> SamplePositions) {
+		Counts.Add(SamplePositions.Num());
+	});
+	TestEqual(TEXT("Every sample visited"), Counts.Num(), 2);
+	if (Counts.Num() == 2) {
+		TestEqual(TEXT("Sample 0: A and B"), Counts[0], 2);
+		TestEqual(TEXT("Sample 1: A and C"), Counts[1], 2);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayTruncate, "CrowdCrush.Replay.AgentTrack.TruncateAndResume", CC_TEST_FLAGS)
+bool FCrowdCrushReplayTruncate::RunTest(const FString& Parameters) {
+	FReplayAgentTrack Track;
+	const FMassEntityHandle A(1, 1), B(2, 1);
+	int32 AgentA = INDEX_NONE;
+	for (int32 Sample = 0; Sample < 3; ++Sample) {
+		Track.BeginSample(Sample);
+		if (Sample == 0) {
+			AgentA = CrowdCrushTests::AddReplayAgent(Track, A, FVector::ZeroVector, 0.0);
+		} else {
+			Track.AddPose(AgentA, FReplayPose::Encode(FVector(100.0 * Sample, 0, 0), 0.0, Track.GetOrigin()));
+			FReplayAgentState State;
+			State.Time = Sample;
+			State.StepIndex = Sample;
+			Track.AddState(AgentA, State);
+		}
+		if (Sample == 2) {
+			CrowdCrushTests::AddReplayAgent(Track, B, FVector(0, 100, 0), 2.0);
+		}
+		Track.FinishSample();
+	}
+
+	// Resume at 1.5 s: A goes on as a new entity, B (spawned at 2 s) never happened
+	TArray<FReplayAgentAtTime> Resumed;
+	Track.GetAgentsAt(1.5, Resumed);
+	TestEqual(TEXT("Only A alive at 1.5 s"), Resumed.Num(), 1);
+	if (Resumed.Num() != 1) return false;
+	TestEqual(TEXT("A's step at 1.5 s"), Resumed[0].State->StepIndex, 1);
+
+	Track.Truncate(1.5);
+	TestEqual(TEXT("Samples after 1.5 s dropped"), Track.GetSampleTimes().Num(), 2);
+	TestEqual(TEXT("B dropped"), Track.GetAgents().Num(), 1);
+	TestEqual(TEXT("A's later state dropped"), Track.GetAgents()[0].States.Last().StepIndex, 1);
+
+	const FMassEntityHandle NewA(7, 1);
+	Track.RestoreAt(1.5, Resumed, { NewA });
+	TestEqual(TEXT("A sample at the resumed moment"), Track.GetEndTime(), 1.5);
+	TestEqual(TEXT("A has a pose there"), Track.GetAgents()[0].Poses.Num(), 3);
+	TestEqual(TEXT("A recorded from its new entity"), Track.FindLiveAgent(NewA), 0);
+
+	// Recording goes on with the new entity
+	Track.BeginSample(2.0);
+	Track.AddPose(0, FReplayPose::Encode(FVector(200, 0, 0), 0.0, Track.GetOrigin()));
+	Track.FinishSample();
+	TestEqual(TEXT("Still live after the next sample"), Track.FindLiveAgent(NewA), 0);
+	TestEqual(TEXT("Poses carry on"), Track.GetAgents()[0].Poses.Num(), 4);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayTrim, "CrowdCrush.Replay.AgentTrack.Trim", CC_TEST_FLAGS)
+bool FCrowdCrushReplayTrim::RunTest(const FString& Parameters) {
+	FReplayAgentTrack Track;
+	const FMassEntityHandle A(1, 1), B(2, 1);
+	int32 AgentA = INDEX_NONE, AgentB = INDEX_NONE;
+	for (int32 Sample = 0; Sample < 10; ++Sample) {
+		Track.BeginSample(Sample);
+		if (Sample == 0) {
+			AgentA = CrowdCrushTests::AddReplayAgent(Track, A, FVector::ZeroVector, 0.0);
+			AgentB = CrowdCrushTests::AddReplayAgent(Track, B, FVector(0, 100, 0), 0.0);
+		} else {
+			Track.AddPose(AgentA, FReplayPose::Encode(FVector(10.0 * Sample, 0, 0), 0.0, Track.GetOrigin()));
+			if (Sample <= 3) {
+				Track.AddPose(AgentB, FReplayPose::Encode(FVector(0, 100, 0), 0.0, Track.GetOrigin()));
+			}
+		}
+		Track.FinishSample();
+	}
+
+	Track.TrimBefore(5.0);
+	TestEqual(TEXT("Oldest kept sample"), Track.GetStartTime(), 5.0);
+	TestEqual(TEXT("Absolute numbering kept"), Track.GetBaseSample(), 5);
+	TestEqual(TEXT("B, gone by then, dropped"), Track.GetAgents().Num(), 1);
+	TestEqual(TEXT("A starts at the cut"), Track.GetAgents()[0].FirstSample, 5);
+	TestEqual(TEXT("A still live"), Track.FindLiveAgent(A), 0);
+
+	TArray<FReplayAgentAtTime> At;
+	Track.GetAgentsAt(6.5, At);
+	TestEqual(TEXT("A found after trimming"), At.Num(), 1);
+	if (At.Num() == 1) {
+		TestTrue(TEXT("A where it was"), At[0].Location.Equals(FVector(65, 0, 0), 1.0));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplaySerialize, "CrowdCrush.Replay.AgentTrack.Serialize", CC_TEST_FLAGS)
+bool FCrowdCrushReplaySerialize::RunTest(const FString& Parameters) {
+	FReplayAgentTrack Track;
+	Track.SetOriginIfUnset(FVector(100, 200, 0));
+
+	// A Walk to step and a Despawn step, as a spawner gives them
+	TArray<FControllerEntry> Entries;
+	FControllerEntry& Walk = Entries.AddDefaulted_GetRef();
+	Walk.Fragment.InitializeAs<FControllerFloorFragment>();
+	Walk.ActorClass = AWaypoint::StaticClass();
+	Walk.Mode = EControllerNameMode::SET;
+	Walk.Name = TEXT("Gates");
+	Entries.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
+
+	Track.BeginSample(0.0);
+	FReplayAgent Agent;
+	Agent.StepListRef = Track.AddStepList(FReplayStepList::FromEntries(Entries));
+	Agent.ConfigRef = Track.AddString(TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent"));
+	Agent.SpawnerRef = Track.AddPoint(TEXT("/Script/CrowdSim.SpawnerWaypoint"), TEXT("Entrance"));
+	Agent.Personality.WalkSpeed = 142.f;
+	const int32 Index = Track.AddAgent(MoveTemp(Agent), FMassEntityHandle(1, 1));
+	Track.AddPose(Index, FReplayPose::Encode(FVector(150, 250, 0), 45.0, Track.GetOrigin()));
+	FReplayAgentState State;
+	State.StepIndex = 1;
+	State.WaypointRef = Track.AddPoint(TEXT("/Script/CrowdSim.Waypoint"), TEXT("Gate A"));
+	State.Destination = FVector3f(10, 20, 30);
+	State.bWander = true;
+	State.DecisionSeed = -123456;
+	Track.AddState(Index, State);
+	const int32 SpawnerRef = Track.GetAgents()[Index].SpawnerRef;
+	Track.AddSpawnerTimer({ 0.0, SpawnerRef, 1.5f, 5.f, 424242 });
+	Track.FinishSample();
+
+	TArray<uint8> Bytes;
+	FMemoryWriter Writer(Bytes);
+	Track.Serialize(Writer);
+	FReplayAgentTrack Loaded;
+	FMemoryReader Reader(Bytes);
+	Loaded.Serialize(Reader);
+	TestFalse(TEXT("Read without error"), Reader.IsError());
+
+	TestEqual(TEXT("Origin"), Loaded.GetOrigin(), Track.GetOrigin());
+	TestEqual(TEXT("Samples"), Loaded.GetSampleTimes().Num(), Track.GetSampleTimes().Num());
+	if (!TestEqual(TEXT("Agents"), Loaded.GetAgents().Num(), 1)) return false;
+	const FReplayAgent& Read = Loaded.GetAgents()[0];
+	TestTrue(TEXT("Pose"), Read.Poses[0] == Track.GetAgents()[0].Poses[0]);
+	TestEqual(TEXT("Personality"), Read.Personality.WalkSpeed, 142.f);
+	TestEqual(TEXT("Config path"), Loaded.GetString(Read.ConfigRef), FString(TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent")));
+	TestEqual(TEXT("State step"), Read.States[0].StepIndex, 1);
+	TestTrue(TEXT("State wander"), Read.States[0].bWander);
+	TestEqual(TEXT("Decision seed"), Read.States[0].DecisionSeed, -123456);
+	TestTrue(TEXT("Has a seed"), Read.States[0].bHasSeed);
+	const FReplaySpawnerTimer* Timer = Loaded.FindSpawnerTimer(SpawnerRef, 0.0);
+	TestTrue(TEXT("Spawner seed"), Timer && Timer->RandomSeed == 424242 && Timer->bHasSeed);
+	TestFalse(TEXT("Not live after loading"), Read.LiveHandle.IsSet());
+
+	// A state and timer as a version 1 file (before seeds) has them: read without seeds, so a restore seeds afresh
+	{
+		TArray<uint8> OldBytes;
+		FMemoryWriter OldWriter(OldBytes);
+		FReplayAgentState OldState = State;
+		FReplayAgentState::Serialize(OldWriter, OldState, 1);
+		FReplaySpawnerTimer OldTimer{ 0.0, SpawnerRef, 1.5f, 5.f, 424242 };
+		FReplaySpawnerTimer::Serialize(OldWriter, OldTimer, 1);
+		FMemoryReader OldReader(OldBytes);
+		FReplayAgentState ReadState;
+		FReplayAgentState::Serialize(OldReader, ReadState, 1);
+		FReplaySpawnerTimer ReadTimer;
+		FReplaySpawnerTimer::Serialize(OldReader, ReadTimer, 1);
+		TestFalse(TEXT("Version 1 read without error"), OldReader.IsError());
+		TestTrue(TEXT("Version 1 at its end"), OldReader.AtEnd());
+		TestEqual(TEXT("Version 1 state"), ReadState.StepIndex, 1);
+		TestFalse(TEXT("Version 1 state has no seed"), ReadState.bHasSeed);
+		TestFalse(TEXT("Version 1 timer has no seed"), ReadTimer.bHasSeed);
+	}
+	TestEqual(TEXT("Tables looked up again after loading"), Loaded.AddPoint(TEXT("/Script/CrowdSim.Waypoint"), TEXT("Gate A")), State.WaypointRef);
+
+	// Steps come back as the same entries, the mode by name
+	TArray<FControllerEntry> Steps;
+	const FReplayStepList* StepList = Loaded.GetStepList(Read.StepListRef);
+	TestTrue(TEXT("Steps resolve"), StepList && StepList->ToEntries(Steps));
+	if (TestEqual(TEXT("Both steps"), Steps.Num(), 2)) {
+		TestTrue(TEXT("Walk step"), Steps[0].IsStep<FControllerFloorFragment>());
+		TestEqual(TEXT("Walk target"), Steps[0].Name, FString(TEXT("Gates")));
+		TestTrue(TEXT("Walk mode"), Steps[0].Mode == EControllerNameMode::SET);
+		TestTrue(TEXT("Walk target class"), Steps[0].ActorClass == AWaypoint::StaticClass());
+		TestTrue(TEXT("Despawn step"), Steps[1].IsStep<FControllerEndFragment>());
+	}
+
+	// A damaged copy (cut short, or a huge count) is refused and leaves the track as it was
+	FReplayAgentTrack Kept;
+	{
+		FMemoryReader Whole(Bytes);
+		Kept.Serialize(Whole);
+	}
+	TArray<uint8> Short(Bytes.GetData(), Bytes.Num() / 2);
+	FMemoryReader ShortReader(Short);
+	Kept.Serialize(ShortReader);
+	TestTrue(TEXT("A file cut short is an error"), ShortReader.IsError());
+	TestEqual(TEXT("And changes nothing"), Kept.GetAgents().Num(), 1);
+
+	TArray<uint8> Huge = Bytes;
+	const int32 Count = MAX_int32 / 2;
+	// The sample count: after the version (4 bytes), the origin (24), bHasOrigin (a bool is 4 bytes in an archive) and the base sample (4)
+	FMemory::Memcpy(Huge.GetData() + 4 + 24 + 4 + 4, &Count, sizeof(Count));
+	FMemoryReader HugeReader(Huge);
+	Kept.Serialize(HugeReader);
+	TestTrue(TEXT("A huge count is an error, not an allocation"), HugeReader.IsError());
+	TestEqual(TEXT("And changes nothing either"), Kept.GetAgents().Num(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutMove, "CrowdCrush.Replay.Layout.MoveAndSeekBack", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLayoutMove::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	AActor* Wall = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+	const FVector Start = Wall->GetActorLocation();
+
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	Wall->SetActorLocation(Start + FVector(500, 0, 0));
+	Track.Record(1.0, 0.f, true);
+	TestEqual(TEXT("The move was recorded"), Track.GetEventCount(), 2);	// Placed at the start, moved at 1 s
+
+	Track.Seek(0.5);
+	TestTrue(TEXT("Back where it was"), Wall->GetActorLocation().Equals(Start, 0.1));
+	TestEqual(TEXT("Same actor, not a new one"), CrowdCrushTests::FindOnlyObjectOfTypeName(*Layout, TEXT("Wall")), Wall);
+	TestFalse(TEXT("A wall doesn't disturb the crowd"), Track.HasSeekDisturbedSimulation());
+
+	Track.Seek(1.0);
+	TestTrue(TEXT("Moved again"), Wall->GetActorLocation().Equals(Start + FVector(500, 0, 0), 0.1));
+
+	// Nothing changed since: recording again adds nothing
+	Track.Record(2.0, 0.f, true);
+	TestEqual(TEXT("No spurious change"), Track.GetEventCount(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutStart, "CrowdCrush.Replay.Layout.SetUpAfterReset", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLayoutStart::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	// An object that turns up just after the reset (adopted from the level later in the same BeginPlay) was there from the start
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	AActor* Late = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector::ZeroVector);
+	Track.Record(0.25, 0.f, true);
+	Track.Seek(0.0);
+	TestTrue(TEXT("Still there at the very start"), IsValid(Late) && CrowdCrushTests::FindOnlyObjectOfTypeName(*Layout, TEXT("Wall")) == Late);
+
+	// Later on, a new object is placed at its own time
+	AActor* Placed = Layout->SpawnObject(Layout->FindObjectType(TEXT("Pillar")), FVector(500, 0, 0));
+	Track.Record(3.0, 0.f, true);
+	Track.Seek(1.0);
+	TestFalse(TEXT("Not there before it was placed"), IsValid(Placed));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutDelete, "CrowdCrush.Replay.Layout.DeleteAndSeekBack", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLayoutDelete::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	const int32 WaypointType = Layout->GetWaypointType();
+	AActor* Placed = Layout->SpawnObjectAt(WaypointType, FTransform(FVector(300, 0, 0)), [](AActor& Actor) {
+		Cast<ABaseWaypoint>(&Actor)->WaypointName = TEXT("Gate A");
+	});
+	if (!TestNotNull(TEXT("Waypoint placed"), Placed)) return false;
+
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	Layout->DeleteObject(Placed);
+	Track.Record(1.0, 0.f, true);
+
+	Track.Seek(0.5);
+	const ABaseWaypoint* Back = Cast<ABaseWaypoint>(CrowdCrushTests::FindOnlyObjectOfType(*Layout, WaypointType));
+	if (!TestNotNull(TEXT("Made again"), Back)) return false;
+	TestEqual(TEXT("Under its old name, so steps find it"), Back->GetWaypointName(), FString(TEXT("Gate A")));
+	TestTrue(TEXT("Where it was"), Back->GetActorLocation().Equals(FVector(300, 0, 0), 0.1));
+	TestTrue(TEXT("Making a waypoint again disturbs the live crowd"), Track.HasSeekDisturbedSimulation());
+
+	Track.Seek(1.0);
+	TestNull(TEXT("Deleted again"), CrowdCrushTests::FindOnlyObjectOfType(*Layout, WaypointType));
+
+	// Resuming at 0.5 s: the deletion never happened, and recording again finds nothing new
+	Track.Seek(0.5);
+	Track.Truncate(0.5);
+	TestFalse(TEXT("Resuming makes the world consistent again"), Track.HasSeekDisturbedSimulation());
+	const int32 EventsAfterTruncate = Track.GetEventCount();
+	Track.Record(0.6, 0.f, true);
+	TestEqual(TEXT("Deletion dropped"), EventsAfterTruncate, 1);
+	TestEqual(TEXT("No spurious change after resuming"), Track.GetEventCount(), EventsAfterTruncate);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutFile, "CrowdCrush.Replay.Layout.Serialize", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLayoutFile::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	AActor* Wall = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	Wall->SetActorLocation(FVector(0, 800, Wall->GetActorLocation().Z));
+	Track.Record(1.0, 0.f, true);
+
+	TArray<uint8> Bytes;
+	FMemoryWriter Writer(Bytes);
+	Track.Serialize(Writer);
+	TestTrue(TEXT("Its own data can be loaded"), Track.CanLoad(Bytes));
+	TArray<uint8> Short(Bytes.GetData(), Bytes.Num() - 10);
+	TestFalse(TEXT("Cut short can't"), Track.CanLoad(Short));
+
+	// Another layout in the world when the file is loaded: the file's objects replace it
+	Layout->DeleteObject(Wall);
+	Layout->SpawnObject(Layout->FindObjectType(TEXT("Pillar")), FVector(-500, 0, 0));
+
+	FLayoutReplayTrack Loaded(*TestWorld.World);
+	FMemoryReader Reader(Bytes);
+	Loaded.Serialize(Reader);
+	TestFalse(TEXT("Read without error"), Reader.IsError());
+	Loaded.Seek(1.0);
+
+	const AActor* LoadedWall = CrowdCrushTests::FindOnlyObjectOfTypeName(*Layout, TEXT("Wall"));
+	if (!TestNotNull(TEXT("The wall from the file"), LoadedWall)) return false;
+	TestEqual(TEXT("At its recorded position"), LoadedWall->GetActorLocation().Y, 800.0, 0.1);
+	TestNull(TEXT("The other layout's pillar gone"), CrowdCrushTests::FindOnlyObjectOfTypeName(*Layout, TEXT("Pillar")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayGateCounts, "CrowdCrush.Replay.Layout.GateCounts", CC_TEST_FLAGS)
+bool FCrowdCrushReplayGateCounts::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Throughput Gate")), FVector::ZeroVector));
+	if (!TestNotNull(TEXT("Gate placed"), Gate)) return false;
+
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	// Five crossings by 1 s, then Reset counts at 2 s
+	const double Now = TestWorld.World->GetTimeSeconds();
+	Gate->RestoreCounts(5, { Now, Now, Now, Now, Now }, Now);
+	Track.Record(1.0, 0.f, true);
+	Gate->ResetCounts();
+	Track.Record(2.0, 0.f, true);
+
+	Track.Seek(1.5);
+	TestEqual(TEXT("Count as it was at 1.5 s"), Gate->GetCount(), 5);
+	TestTrue(TEXT("Its crossings are in the flow rate"), Gate->GetFlowRate() > 0.f);
+	TestEqual(TEXT("Recorded count at 0.5 s"), Track.GetGateCountAt(Track.FindId(Gate), 0.5), 0);
+
+	Track.Seek(2.5);
+	TestEqual(TEXT("Reset again at 2.5 s"), Gate->GetCount(), 0);
+	TestEqual(TEXT("No flow after the reset"), Gate->GetFlowRate(), 0.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayHeatmap, "CrowdCrush.Replay.Heatmap.RecordedSamples", CC_TEST_FLAGS)
+bool FCrowdCrushReplayHeatmap::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ADensityHeatmap* Heatmap = TestWorld.World->SpawnActor<ADensityHeatmap>(FVector::ZeroVector, FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Heatmap spawned"), Heatmap)) return false;
+
+	// 1 m² cells: 1 s with one agent in a cell, then 1 s with nobody, averages 0.5 people/m²
+	const FVector CellCentre(50, 50, 0);
+	Heatmap->Mode = EHeatmapMode::Cumulative;
+	Heatmap->AddRecordedSample({ CellCentre }, 1.0);
+	Heatmap->AddRecordedSample({}, 1.0);
+	Heatmap->RefreshDisplay();
+	TestEqual(TEXT("Cumulative from recorded samples"), Heatmap->GetDensityAt(CellCentre), 0.5f, 0.01f);
+
+	// The live map shows the last sample as it is, unsmoothed; a 0 s sample leaves the average alone
+	Heatmap->Mode = EHeatmapMode::Live;
+	Heatmap->AddRecordedSample({ CellCentre, CellCentre }, 0.0);
+	Heatmap->RefreshDisplay();
+	TestEqual(TEXT("Live shows the moment"), Heatmap->GetDensityAt(CellCentre), 2.f, 0.01f);
+	TestEqual(TEXT("Peak follows"), Heatmap->GetPeakDensity(), 2.f, 0.01f);
+	Heatmap->Mode = EHeatmapMode::Cumulative;
+	TestEqual(TEXT("Average unchanged by a 0 s sample"), Heatmap->GetDensityAt(CellCentre), 0.5f, 0.01f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayResume, "CrowdCrush.Replay.Subsystem.RunFromHere", CC_TEST_FLAGS)
+bool FCrowdCrushReplayResume::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Layout exists"), Run.Layout)) return false;
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	if (!TestNotNull(TEXT("Exit placed"), Run.Exit) || !TestNotNull(TEXT("Spawner placed"), Run.Spawner)) return false;
+
+	FMassEntityManager& Entities = World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+	// Each agent's seed and spawn point, sorted (handles change on a restore)
+	auto SeedsAndPlaces = [&Entities](TConstArrayView<FMassEntityHandle> Handles) {
+		TArray<FString> Out;
+		for (const FMassEntityHandle Handle : Handles) {
+			const FCrowdAgentFragment* Crowd = Entities.GetFragmentDataPtr<FCrowdAgentFragment>(Handle);
+			const FTransformFragment* Transform = Entities.GetFragmentDataPtr<FTransformFragment>(Handle);
+			if (Crowd && Transform) {
+				Out.Add(FString::Printf(TEXT("%d %s %.3f"), Crowd->DecisionSeed, *Transform->GetTransform().GetLocation().ToString(), Crowd->Personality.WalkSpeed));
+			}
+		}
+		Out.Sort();
+		return Out;
+	};
+
+	// One batch recorded at 1 s, a second at 2 s
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	const TArray<FMassEntityHandle> FirstBatch = CrowdCrushTests::FindStepAgents(World);
+	const TArray<FString> FirstBatchSeeds = SeedsAndPlaces(FirstBatch);
+	const int32 SpawnerSeedAt1 = Run.Spawner->GetSpawnTimerState().RandomSeed;
+	Run.SpawnBatch();
+	Run.Advance(2.0);
+	TestEqual(TEXT("Six agents live"), CrowdCrushTests::FindStepAgents(World).Num(), 6);
+	TArray<FMassEntityHandle> SecondBatch = CrowdCrushTests::FindStepAgents(World);
+	SecondBatch.RemoveAll([&FirstBatch](FMassEntityHandle Handle) { return FirstBatch.Contains(Handle); });
+	const TArray<FString> SecondBatchSeeds = SeedsAndPlaces(SecondBatch);
+	TestEqual(TEXT("Agents get different seeds"), TSet<FString>(SecondBatchSeeds).Num(), 3);
+	TestEqual(TEXT("Six agents recorded"), Run.Replay->GetAgentTrack().GetAgents().Num(), 6);
+
+	// Back to 1 s and run from there: the first batch again, the second never happened
+	Run.Replay->Seek(1.0);
+	TestTrue(TEXT("Scrubbing"), Run.Replay->IsScrubbing());
+	FString Message;
+	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
+	TestFalse(TEXT("Live again"), Run.Replay->IsScrubbing());
+	TestEqual(TEXT("The recording ends there now"), Run.Replay->GetEndTime(), 1.0);
+
+	const TArray<FMassEntityHandle> Agents = CrowdCrushTests::FindStepAgents(World);
+	TestEqual(TEXT("The three agents of 1 s"), Agents.Num(), 3);
+	TestEqual(TEXT("Counted as the spawner's"), Run.Spawner->GetAgentCount(), 3);
+	UWaypointHandlerSubsystem* Waypoints = World.GetSubsystem<UWaypointHandlerSubsystem>();
+	TestEqual(TEXT("Heading to the exit again"), Waypoints->GetNumAgentsOf(Run.Exit), 3);
+	for (const FMassEntityHandle Handle : Agents) {
+		const FCrowdAgentFragment* Crowd = Entities.GetFragmentDataPtr<FCrowdAgentFragment>(Handle);
+		TestTrue(TEXT("Its target restored"), Crowd && Crowd->TargetWaypoint.Get() == Run.Exit);
+		TestTrue(TEXT("Its steps restored"), Entities.GetConstSharedFragmentDataPtr<FControllerStorageFragment>(Handle) != nullptr);
+		TestTrue(TEXT("Its random stream is at its decision point"), Crowd && Crowd->Random.GetCurrentSeed() == Crowd->DecisionSeed);
+	}
+	TestTrue(TEXT("Recorded from the new entities"), Run.Replay->GetAgentTrack().FindLiveAgent(Agents[0]) != INDEX_NONE);
+
+	// Seeded: the resumed agents have their seeds back (and the places they were recorded at, to 2 cm)
+	const TArray<FString> ResumedSeeds = SeedsAndPlaces(Agents);
+	TestEqual(TEXT("Resumed agents"), ResumedSeeds.Num(), FirstBatchSeeds.Num());
+	for (int32 Index = 0; Index < ResumedSeeds.Num() && Index < FirstBatchSeeds.Num(); ++Index) {
+		TestEqual(TEXT("Resumed seed"), FCString::Atoi(*ResumedSeeds[Index]), FCString::Atoi(*FirstBatchSeeds[Index]));
+	}
+	// and the spawner its stream, so the batch it spawns next is the second batch again: same seeds, places, personalities
+	TestEqual(TEXT("The spawner's stream restored"), Run.Spawner->GetSpawnTimerState().RandomSeed, SpawnerSeedAt1);
+	Run.SpawnBatch();
+	TArray<FMassEntityHandle> NextBatch = CrowdCrushTests::FindStepAgents(World);
+	NextBatch.RemoveAll([&Agents](FMassEntityHandle Handle) { return Agents.Contains(Handle); });
+	TestEqual(TEXT("The second batch again, exactly"), SeedsAndPlaces(NextBatch), SecondBatchSeeds);
+
+	// Restart clears everything
+	Run.Spawner->RestartSpawning();
+	TestEqual(TEXT("Restart removes the resumed agents too"), CrowdCrushTests::FindStepAgents(World).Num(), 0);
+	TestNotEqual(TEXT("Restart seeds the spawner afresh"), Run.Spawner->GetSpawnTimerState().RandomSeed, SpawnerSeedAt1);
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLiveAfterSpawnerSeek, "CrowdCrush.Replay.Subsystem.LiveAfterSeekBeforeSpawner", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLiveAfterSpawnerSeek::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay)) return false;
+	Run.PlaceExit();
+
+	// The spawner is placed at 1 s; its agents are out by 2 s
+	Run.Advance(1.0);
+	Run.PlaceSpawner();
+	if (!TestNotNull(TEXT("Spawner placed"), Run.Spawner)) return false;
+	Run.Advance(1.5);
+	Run.SpawnBatch();
+	Run.Advance(2.0);
+
+	// Looking at 0.5 s deletes the spawner (and its live agents with it); Live must bring both back
+	Run.Replay->Seek(0.5);
+	TestNull(TEXT("No spawner at 0.5 s"), CrowdCrushTests::FindOnlyObjectOfTypeName(*Run.Layout, TEXT("Spawner")));
+	FString Message;
+	TestTrue(TEXT("Live"), Run.Replay->ReturnToLive(Message));
+	TestFalse(TEXT("Not scrubbing"), Run.Replay->IsScrubbing());
+
+	ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(CrowdCrushTests::FindOnlyObjectOfTypeName(*Run.Layout, TEXT("Spawner")));
+	if (!TestNotNull(TEXT("The spawner is back"), Spawner)) return false;
+	TestEqual(TEXT("Its agents are back"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+	TestEqual(TEXT("And its own again"), Spawner->GetAgentCount(), 3);
+	TestEqual(TEXT("The recording still ends at 2 s"), Run.Replay->GetEndTime(), 2.0);
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayFile, "CrowdCrush.Replay.Subsystem.SaveAndLoad", CC_TEST_FLAGS)
+bool FCrowdCrushReplayFile::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay)) return false;
+
+	const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushReplay_") + FGuid::NewGuid().ToString());
+	UCrowdReplaySubsystem::SetReplayDirectoryOverride(Directory);
+	ON_SCOPE_EXIT {
+		UCrowdReplaySubsystem::SetReplayDirectoryOverride(FString());
+		IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	};
+
+	FString Message;
+	TestFalse(TEXT("Nothing recorded: nothing to save"), Run.Replay->SaveToFile(UCrowdReplaySubsystem::GetReplayFilePath(TEXT("Empty")), Message));
+	TestFalse(TEXT("A missing file isn't loaded"), Run.Replay->LoadFromFile(UCrowdReplaySubsystem::GetReplayFilePath(TEXT("Missing")), Message));
+	TestFalse(TEXT("Not scrubbing after a failed load"), Run.Replay->IsScrubbing());
+
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.Advance(2.0);
+	const FString File = UCrowdReplaySubsystem::GetReplayFilePath(TEXT("Rush hour"));
+	if (!TestTrue(TEXT("Saved"), Run.Replay->SaveToFile(File, Message))) return false;
+	TestEqual(TEXT("Listed"), UCrowdReplaySubsystem::FindSavedReplays(), TArray<FString>{ TEXT("Rush hour") });
+
+	// A damaged copy changes nothing: the live crowd and the recording stay
+	TArray<uint8> Bytes;
+	FFileHelper::LoadFileToArray(Bytes, *File);
+	const FString Damaged = UCrowdReplaySubsystem::GetReplayFilePath(TEXT("Damaged"));
+	FFileHelper::SaveArrayToFile(TArrayView<const uint8>(Bytes.GetData(), Bytes.Num() / 2), *Damaged);
+	AddExpectedError(TEXT("Failed to uncompress memory"), EAutomationExpectedErrorFlags::Contains, 1);	// The engine logs it as an error
+	TestFalse(TEXT("A damaged file isn't loaded"), Run.Replay->LoadFromFile(Damaged, Message));
+	TestFalse(TEXT("Not scrubbing"), Run.Replay->IsScrubbing());
+	TestEqual(TEXT("The live crowd is untouched"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+	TestEqual(TEXT("The recording is untouched"), Run.Replay->GetEndTime(), 2.0);
+
+	// Loading the good one: shown paused at its end, the live crowd removed; running from its start brings the crowd back
+	Run.Replay->ResetRecording();
+	if (!TestTrue(TEXT("Loaded"), Run.Replay->LoadFromFile(File, Message))) return false;
+	TestTrue(TEXT("Shown scrubbed"), Run.Replay->IsScrubbing());
+	TestEqual(TEXT("Its end"), Run.Replay->GetEndTime(), 2.0);
+	TestEqual(TEXT("Its agents"), Run.Replay->GetAgentTrack().GetAgents().Num(), 3);
+	TestEqual(TEXT("The live crowd removed"), CrowdCrushTests::FindStepAgents(World).Num(), 0);
+	TestTrue(TEXT("Live from its end"), Run.Replay->ReturnToLive(Message));
+	TestEqual(TEXT("Its crowd made again"), CrowdCrushTests::FindStepAgents(World).Num(), 3);
+
+	TestEqual(TEXT("File names cleaned"), UCrowdReplaySubsystem::CleanReplayName(TEXT("  rush hour?.  ")), FString(TEXT("rush hour")));
+	UGameplayStatics::SetGamePaused(&World, false);
+	return true;
+}
+
+/**
+ * Guards the replay against new agent state being added without it: every field of the agents' own fragments must be
+ * either recorded by the replay (and restored by Run from Here) or deliberately left out. A field it doesn't know about
+ * fails here, so whoever adds it decides, instead of resumed agents silently losing it.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayAgentFields, "CrowdCrush.Replay.Contracts.AgentFieldsKnown", CC_TEST_FLAGS)
+bool FCrowdCrushReplayAgentFields::RunTest(const FString& Parameters) {
+	struct FFragmentFields {
+		const UScriptStruct* Fragment;
+		TSet<FName> Recorded;	// Recorded in FReplayAgentState / FReplayAgent and restored in UCrowdReplaySubsystem::RestoreAtHead
+		TSet<FName> NotRecorded;	// Left out on purpose, with the reason in the comment
+	};
+	const FFragmentFields Fragments[] = {
+		{ FCrowdAgentFragment::StaticStruct(),
+			// Random is restored from DecisionSeed (its stream at the last decision point), not saved itself
+			{ TEXT("Personality"), TEXT("PersonalityProfile"), TEXT("bArrivedInCrowd"), TEXT("bWander"), TEXT("Destination"), TEXT("TargetWaypoint"),
+				TEXT("Random"), TEXT("DecisionSeed"), TEXT("bLastWalkFailed") },
+			// The old ACrowdSpawner and the disabled UCrowdAgentProcessor / UControllerFloorProcessor only; NextRouteAttempt only
+			// paces planning again after a blocked route (Walk To Destination): a restored agent's walk starts afresh and sets it
+			// again if its way is still closed
+			{ TEXT("Spawner"), TEXT("CrowdID"), TEXT("CurrentWaypoint"), TEXT("IdleTimeLeft"), TEXT("bMovingToWaypoint"), TEXT("PathVersion"), TEXT("PathRetryTimeLeft"),
+				TEXT("NextRouteAttempt") } },
+		{ FControllerIndexFragment::StaticStruct(),
+			{ TEXT("Index") },
+			{ TEXT("bDone") } },	// The disabled UControllerFloorProcessor only
+		{ FCrowdGroundFragment::StaticStruct(),
+			{},
+			// Caches UCrowdGroundProcessor / UCrowdCollisionProcessor rebuild from the navmesh on the agent's first frames
+			{ TEXT("LastGround"), TEXT("LostTime"), TEXT("bHasGround"), TEXT("Walls"), TEXT("WallsOrigin"), TEXT("WallsRadius"), TEXT("WallsNavGeneration"),
+				TEXT("GroundNavGeneration") } },
+	};
+
+	for (const FFragmentFields& Fields : Fragments) {
+		TSet<FName> Found;
+		for (TFieldIterator<FProperty> It(Fields.Fragment); It; ++It) {
+			const FName Name = It->GetFName();
+			Found.Add(Name);
+			if (!Fields.Recorded.Contains(Name) && !Fields.NotRecorded.Contains(Name)) {
+				AddError(FString::Printf(TEXT("%s has a field the crowd replay doesn't know about: %s. If agents need it after Run from Here, ")
+					TEXT("record and restore it (Docs/CrowdReplay.md, \"New crowd behaviour and the replay\"); then add it to this test's ")
+					TEXT("Recorded list, or to NotRecorded with the reason."), *Fields.Fragment->GetName(), *Name.ToString()));
+			}
+		}
+		// A renamed or removed field must be updated here too, so the lists stay true
+		for (const TSet<FName>* Listed : { &Fields.Recorded, &Fields.NotRecorded }) {
+			for (const FName Name : *Listed) {
+				TestTrue(FString::Printf(TEXT("%s still has %s (update this test's lists)"), *Fields.Fragment->GetName(), *Name.ToString()), Found.Contains(Name));
+			}
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplaySubsystem, "CrowdCrush.Replay.Subsystem.Registered", CC_TEST_FLAGS)
+bool FCrowdCrushReplaySubsystem::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(TestWorld.World);
+	if (!TestNotNull(TEXT("Every game world records"), Replay)) return false;
+	ULayoutReplaySubsystem* LayoutReplay = TestWorld.World->GetSubsystem<ULayoutReplaySubsystem>();
+	TestTrue(TEXT("The layout track is registered"), LayoutReplay && LayoutReplay->GetTrack());
+	TestFalse(TEXT("Not scrubbing at the start"), Replay->IsScrubbing());
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Layout agent (LayoutAgent plugin: the MCP server's protocol and tools, driven without HTTP)
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace LayoutAgentTests {
+	/** One JSON-RPC exchange: the HTTP status and the parsed response (null for an empty one, or no answer yet). */
+	struct FExchange {
+		int32 Status = 0;
+		TSharedPtr<FJsonObject> Response;
+	};
+
+	/** Sends Body; the exchange fills in when the server answers (at once, except for run_simulation) */
+	TSharedRef<FExchange> SendAsync(FMcpServer& Server, const FString& Body) {
+		TSharedRef<FExchange> Exchange = MakeShared<FExchange>();
+		Server.HandleMessage(Body, [Exchange](int32 Status, const FString& ResponseBody) {
+			Exchange->Status = Status;
+			FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ResponseBody), Exchange->Response);
+		});
+		return Exchange;
+	}
+
+	FExchange Send(FMcpServer& Server, const FString& Body) {
+		return *SendAsync(Server, Body);
+	}
+
+	FString ToolCallBody(const FString& Name, const FString& ArgsJson) {
+		return FString::Printf(TEXT("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s}}"), *Name, *ArgsJson);
+	}
+
+	/** A server for World with every tool */
+	TUniquePtr<FMcpServer> MakeServer(UWorld* World) {
+		TUniquePtr<FMcpServer> Server = MakeUnique<FMcpServer>([World]() { return World; });
+		LayoutAgentTools::RegisterAll(*Server);
+		return Server;
+	}
+
+	/** What a tools/call returned: whether it answered with a result, isError, and the tool's JSON (its last text item) or message. */
+	struct FToolCall {
+		bool bAnswered = false;
+		bool bIsError = false;
+		TSharedPtr<FJsonObject> Json;
+		FString Text;
+	};
+
+	FToolCall ReadToolCall(const FExchange& Exchange) {
+		FToolCall Call;
+		const TSharedPtr<FJsonObject>* Result = nullptr;
+		if (!Exchange.Response || !Exchange.Response->TryGetObjectField(TEXT("result"), Result)) {
+			return Call;
+		}
+		Call.bAnswered = true;
+		(*Result)->TryGetBoolField(TEXT("isError"), Call.bIsError);
+		for (const TSharedPtr<FJsonValue>& Item : (*Result)->GetArrayField(TEXT("content"))) {
+			if (Item->AsObject()->GetStringField(TEXT("type")) == TEXT("text")) {
+				Call.Text = Item->AsObject()->GetStringField(TEXT("text"));
+			}
+		}
+		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Call.Text), Call.Json);
+		return Call;
+	}
+
+	FToolCall CallTool(FMcpServer& Server, const FString& Name, const FString& ArgsJson = TEXT("{}")) {
+		return ReadToolCall(Send(Server, ToolCallBody(Name, ArgsJson)));
+	}
+
+	/** True if the call answered with an error result (a failed tool, not a protocol error or no answer) */
+	bool FailedWithError(const FToolCall& Call) {
+		return Call.bAnswered && Call.bIsError;
+	}
+
+	/** Answered without an error, with JSON */
+	bool Succeeded(const FToolCall& Call) {
+		return Call.bAnswered && !Call.bIsError && Call.Json;
+	}
+
+	FVector ReadVector(const FJsonObject& Json, const TCHAR* Field) {
+		const TArray<TSharedPtr<FJsonValue>>& Values = Json.GetArrayField(Field);
+		return FVector(Values[0]->AsNumber(), Values[1]->AsNumber(), Values.Num() > 2 ? Values[2]->AsNumber() : 0.0);
+	}
+
+	/** The object with this id or waypoint name in get_layout's list, or null */
+	TSharedPtr<FJsonObject> FindInLayout(FMcpServer& Server, const FString& Id) {
+		const FToolCall Layout = CallTool(Server, TEXT("get_layout"));
+		if (Layout.Json) {
+			for (const TSharedPtr<FJsonValue>& Object : Layout.Json->GetArrayField(TEXT("objects"))) {
+				if (Object->AsObject()->GetStringField(TEXT("id")) == Id || Object->AsObject()->GetStringField(TEXT("name")) == Id) {
+					return Object->AsObject();
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	/** The id of the Index-th object place_objects placed, or empty */
+	FString PlacedId(const FToolCall& Call, int32 Index) {
+		const TArray<TSharedPtr<FJsonValue>>* Placed = nullptr;
+		return Call.Json && Call.Json->TryGetArrayField(TEXT("placed"), Placed) && Placed->IsValidIndex(Index)
+			? (*Placed)[Index]->AsObject()->GetStringField(TEXT("id")) : FString();
+	}
+
+	/** The layout object whose list name is Id, or null */
+	const FLayoutObject* FindLayoutObject(const ULayoutEditorSystem& Layout, const FString& Id) {
+		return Layout.GetObjects().FindByPredicate([&Id](const FLayoutObject& Object) { return Object.Name == Id; });
+	}
+
+	/** The spawner registered under Name, or null */
+	ASpawnerWaypoint* FindSpawner(UWorld* World, const FString& Name) {
+		for (TActorIterator<ASpawnerWaypoint> It(World); It; ++It) {
+			if (It->GetWaypointName() == Name) {
+				return *It;
+			}
+		}
+		return nullptr;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentProtocol, "CrowdCrush.LayoutAgent.Protocol", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentProtocol::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FExchange Init = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}"));
+	TestEqual(TEXT("initialize answers 200"), Init.Status, 200);
+	if (!TestNotNull(TEXT("initialize has a response"), Init.Response.Get())) return false;
+	const TSharedPtr<FJsonObject> Result = Init.Response->GetObjectField(TEXT("result"));
+	TestEqual(TEXT("It speaks the client's version"), Result->GetStringField(TEXT("protocolVersion")), FString(TEXT("2025-06-18")));
+	TestTrue(TEXT("It offers tools"), Result->GetObjectField(TEXT("capabilities"))->HasField(TEXT("tools")));
+
+	const FExchange OldClient = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\"}}"));
+	if (!TestNotNull(TEXT("initialize with an unknown version has a response"), OldClient.Response.Get())) return false;
+	TestEqual(TEXT("An unknown version gets the newest"), OldClient.Response->GetObjectField(TEXT("result"))->GetStringField(TEXT("protocolVersion")),
+		FMcpServer::GetSupportedProtocolVersions()[0]);
+
+	const FExchange Notification = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
+	TestEqual(TEXT("A notification gets 202"), Notification.Status, 202);
+	TestNull(TEXT("... and no body"), Notification.Response.Get());
+
+	const FExchange List = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}"));
+	if (!TestNotNull(TEXT("tools/list has a response"), List.Response.Get())) return false;
+	TArray<FString> Names;
+	for (const TSharedPtr<FJsonValue>& Tool : List.Response->GetObjectField(TEXT("result"))->GetArrayField(TEXT("tools"))) {
+		Names.Add(Tool->AsObject()->GetStringField(TEXT("name")));
+		TestTrue(TEXT("Every tool has an object schema"), Tool->AsObject()->GetObjectField(TEXT("inputSchema"))->GetStringField(TEXT("type")) == TEXT("object"));
+	}
+	for (const TCHAR* Expected : { TEXT("get_layout"), TEXT("place_objects"), TEXT("update_objects"), TEXT("delete_objects"), TEXT("configure_spawner"),
+		TEXT("validate_layout"), TEXT("run_simulation"), TEXT("get_metrics"), TEXT("capture_view"), TEXT("save_layout"), TEXT("open_project") }) {
+		TestTrue(FString::Printf(TEXT("tools/list has %s"), Expected), Names.Contains(Expected));
+	}
+
+	const FExchange Unknown = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nope\"}"));
+	TestTrue(TEXT("An unknown method is JSON-RPC error -32601"), Unknown.Response && Unknown.Response->GetObjectField(TEXT("error"))->GetIntegerField(TEXT("code")) == -32601);
+	const FExchange NoMethod = Send(*Server, TEXT("{\"jsonrpc\":\"2.0\",\"id\":5}"));
+	TestTrue(TEXT("A request without a method is JSON-RPC error -32600"), NoMethod.Response && NoMethod.Response->GetObjectField(TEXT("error"))->GetIntegerField(TEXT("code")) == -32600);
+	TestEqual(TEXT("A body that isn't JSON is a bad request"), Send(*Server, TEXT("not json")).Status, 400);
+	const FExchange UnknownTool = Send(*Server, ToolCallBody(TEXT("no_such_tool"), TEXT("{}")));
+	TestTrue(TEXT("An unknown tool is JSON-RPC error -32602"), UnknownTool.Response && UnknownTool.Response->GetObjectField(TEXT("error"))->GetIntegerField(TEXT("code")) == -32602);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentOrigin, "CrowdCrush.LayoutAgent.Origin", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentOrigin::RunTest(const FString& Parameters) {
+	TestTrue(TEXT("No Origin (an MCP client) is allowed"), FMcpServer::IsAllowedOrigin(FString()));
+	TestTrue(TEXT("localhost with a port"), FMcpServer::IsAllowedOrigin(TEXT("http://localhost:3000")));
+	TestTrue(TEXT("127.0.0.1"), FMcpServer::IsAllowedOrigin(TEXT("http://127.0.0.1")));
+	TestTrue(TEXT("[::1] with a port"), FMcpServer::IsAllowedOrigin(TEXT("http://[::1]:8100")));
+	TestFalse(TEXT("Another site is refused"), FMcpServer::IsAllowedOrigin(TEXT("https://evil.example")));
+	TestFalse(TEXT("A localhost look-alike is refused"), FMcpServer::IsAllowedOrigin(TEXT("http://localhost.evil.example")));
+	TestFalse(TEXT("The 'null' origin is refused"), FMcpServer::IsAllowedOrigin(TEXT("null")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentPlace, "CrowdCrush.LayoutAgent.PlaceAndRead", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentPlace::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[
+		{"type":"Wall","location":[2,3,0.5],"yaw":90,"size":[6,0.3,2.5]},
+		{"type":"Waypoint","location":[10,0],"name":"Exit_A","sets":["Exits"]},
+		{"type":"Throughput Gate","location":[5,5,0],"plane_size":[3,2]},
+		{"type":"Teleporter","location":[0,0]},
+		{"type":"Waypoint","location":[0,0],"size":[1,1,1]}
+	]})"));
+	if (!TestTrue(TEXT("Placing succeeds"), Succeeded(Placed))) return false;
+	TestEqual(TEXT("Three are placed"), Placed.Json->GetArrayField(TEXT("placed")).Num(), 3);
+	TestEqual(TEXT("The unknown type and the sized waypoint are errors"), Placed.Json->GetArrayField(TEXT("errors")).Num(), 2);
+	TestEqual(TEXT("... and the sized waypoint wasn't placed"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->GetPlacedObjectCount(), 3);
+
+	const TSharedPtr<FJsonObject> Wall = FindInLayout(*Server, PlacedId(Placed, 0));
+	if (TestNotNull(TEXT("The wall is in the layout"), Wall.Get())) {
+		TestTrue(TEXT("It stands on its location"), ReadVector(*Wall, TEXT("location")).Equals(FVector(2.0, 3.0, 0.5), 0.01));
+		TestTrue(TEXT("It has its size"), ReadVector(*Wall, TEXT("size")).Equals(FVector(6.0, 0.3, 2.5), 0.01));
+		TestEqual(TEXT("It has its yaw"), Wall->GetNumberField(TEXT("yaw")), 90.0, 0.01);
+		TestEqual(TEXT("It's a block"), Wall->GetStringField(TEXT("kind")), FString(TEXT("block")));
+	}
+	const TSharedPtr<FJsonObject> Waypoint = FindInLayout(*Server, TEXT("Exit_A"));	// Found by its waypoint name too
+	if (TestNotNull(TEXT("The waypoint is found by its name"), Waypoint.Get())) {
+		TestTrue(TEXT("It stands on the floor (z 0 when only x, y are given)"), ReadVector(*Waypoint, TEXT("location")).Equals(FVector(10.0, 0.0, 0.0), 0.01));
+		TestEqual(TEXT("It's in its set"), Waypoint->GetArrayField(TEXT("sets"))[0]->AsString(), FString(TEXT("Exits")));
+	}
+	const TSharedPtr<FJsonObject> Gate = FindInLayout(*Server, PlacedId(Placed, 2));
+	if (TestNotNull(TEXT("The gate is in the layout"), Gate.Get())) {
+		TestTrue(TEXT("The gate stands on the floor, its plane above it"), ReadVector(*Gate, TEXT("location")).Equals(FVector(5.0, 5.0, 0.0), 0.01));
+		TestEqual(TEXT("It has its plane size"), Gate->GetArrayField(TEXT("plane_size"))[0]->AsNumber(), 3.0, 0.01);
+	}
+
+	ULayoutUndoRedoSystem* Undo = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	TestEqual(TEXT("One undo step for the whole batch"), Undo->GetUndoStepCount(), 1);
+	TestTrue(TEXT("Nothing to place is an error"), FailedWithError(CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":"wall"})"))));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentUpdateUndo, "CrowdCrush.LayoutAgent.UpdateDeleteUndo", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentUpdateUndo::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Box","location":[1,1,2]},{"type":"Pillar","location":[4,4,0]}]})"));
+	const FString Box = PlacedId(Placed, 0);
+	const FString Pillar = PlacedId(Placed, 1);
+	if (!TestFalse(TEXT("Both are placed"), Box.IsEmpty() || Pillar.IsEmpty())) return false;
+
+	const FToolCall Updated = CallTool(*Server, TEXT("update_objects"),
+		FString::Printf(TEXT(R"({"objects":[{"id":"%s","location":[7,8],"size":[2,2,0.5]},{"id":"%s","yaw":45,"sets":["X"]},{"id":"Nobody"}]})"), *Box, *Pillar));
+	if (!TestTrue(TEXT("Updating succeeds"), Succeeded(Updated))) return false;
+	TestEqual(TEXT("The pillar's sets and the missing id are errors"), Updated.Json->GetArrayField(TEXT("errors")).Num(), 2);
+	TSharedPtr<FJsonObject> BoxJson = FindInLayout(*Server, Box);
+	if (!TestNotNull(TEXT("The box is still there"), BoxJson.Get())) return false;
+	TestTrue(TEXT("The box moved in x, y and kept its height"), ReadVector(*BoxJson, TEXT("location")).Equals(FVector(7.0, 8.0, 2.0), 0.01));
+	TestTrue(TEXT("The box was resized, standing on the same point"), ReadVector(*BoxJson, TEXT("size")).Equals(FVector(2.0, 2.0, 0.5), 0.01));
+	const TSharedPtr<FJsonObject> PillarJson = FindInLayout(*Server, Pillar);
+	TestTrue(TEXT("The pillar with an error didn't turn either"), PillarJson && FMath::IsNearlyZero(PillarJson->GetNumberField(TEXT("yaw")), 0.01));
+
+	TestFalse(TEXT("Undo works"), CallTool(*Server, TEXT("undo")).bIsError);
+	BoxJson = FindInLayout(*Server, Box);
+	if (!TestNotNull(TEXT("The box is there after undo"), BoxJson.Get())) return false;
+	TestTrue(TEXT("Undo puts the box back"), ReadVector(*BoxJson, TEXT("location")).Equals(FVector(1.0, 1.0, 2.0), 0.01));
+	TestTrue(TEXT("... at its old size"), ReadVector(*BoxJson, TEXT("size")).Equals(FVector(1.0, 1.0, 1.0), 0.01));
+	TestFalse(TEXT("Redo works"), CallTool(*Server, TEXT("redo")).bIsError);
+	BoxJson = FindInLayout(*Server, Box);
+	TestTrue(TEXT("Redo moves it again"), BoxJson && ReadVector(*BoxJson, TEXT("location")).Equals(FVector(7.0, 8.0, 2.0), 0.01));
+
+	const FToolCall Deleted = CallTool(*Server, TEXT("delete_objects"), FString::Printf(TEXT(R"({"ids":["%s"]})"), *Pillar));
+	if (!TestTrue(TEXT("Deleting succeeds"), Succeeded(Deleted))) return false;
+	TestEqual(TEXT("The pillar is deleted"), Deleted.Json->GetArrayField(TEXT("deleted")).Num(), 1);
+	TestNull(TEXT("It's gone from the layout"), FindInLayout(*Server, Pillar).Get());
+	const FToolCall Undone = CallTool(*Server, TEXT("undo"));
+	TestTrue(TEXT("Undo brings it back"), Succeeded(Undone) && Undone.Json->GetBoolField(TEXT("applied")) && Undone.Json->GetArrayField(TEXT("changed")).Num() == 1);
+
+	TestTrue(TEXT("ids and all together are refused"), FailedWithError(CallTool(*Server, TEXT("delete_objects"), FString::Printf(TEXT(R"({"ids":["%s"],"all":true})"), *Box))));
+	CallTool(*Server, TEXT("delete_objects"), TEXT(R"({"all":true})"));
+	TestEqual(TEXT("all deletes every placed object"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->GetPlacedObjectCount(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentChangeWithSelection, "CrowdCrush.LayoutAgent.ChangeWithSelection", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentChangeWithSelection::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+	ULayoutUndoRedoSystem* Undo = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Box","location":[0,0,0]},{"type":"Box","location":[5,0,0]}]})"));
+	const FLayoutObject* A = FindLayoutObject(*TestWorld.World->GetSubsystem<ULayoutEditorSystem>(), PlacedId(Placed, 0));
+	if (!TestNotNull(TEXT("Box A is placed"), A)) return false;
+	AActor* ActorA = A->Actor;
+	const CrowdCrushTests::FSelection SelectedA = { ActorA };
+
+	// The user moves the selected A and the agent moves B before A's move has settled: two steps, A's first
+	CrowdCrushTests::SettleUndo(*Undo, SelectedA);
+	const int32 StepsBefore = Undo->GetUndoStepCount();
+	ActorA->AddActorWorldOffset(FVector(100.0, 0.0, 0.0));
+	Undo->Update(SelectedA, false);
+	CallTool(*Server, TEXT("update_objects"), FString::Printf(TEXT(R"({"objects":[{"id":"%s","location":[5,3,0]}]})"), *PlacedId(Placed, 1)));
+	TestEqual(TEXT("The user's move and the agent's move are two steps"), Undo->GetUndoStepCount(), StepsBefore + 2);
+	CrowdCrushTests::SettleUndo(*Undo, SelectedA);
+	TestEqual(TEXT("... and the watcher doesn't record either again"), Undo->GetUndoStepCount(), StepsBefore + 2);
+
+	// The agent moves the selected A: one step, not recorded again by the watcher
+	CallTool(*Server, TEXT("update_objects"), FString::Printf(TEXT(R"({"objects":[{"id":"%s","location":[0,6,0]}]})"), *PlacedId(Placed, 0)));
+	CrowdCrushTests::SettleUndo(*Undo, SelectedA);
+	TestEqual(TEXT("An agent edit of a selected object is one step"), Undo->GetUndoStepCount(), StepsBefore + 3);
+	Undo->Undo();
+	TestTrue(TEXT("Undo puts it back where the user left it"), ActorA->GetActorLocation().Equals(FVector(100.0, 0.0, ActorA->GetActorLocation().Z), 1.0));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentSpawner, "CrowdCrush.LayoutAgent.ConfigureSpawner", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentSpawner::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[
+		{"type":"Spawner","location":[0,0],"name":"Entrance"},
+		{"type":"Waypoint","location":[10,0],"name":"Gantry_1","sets":["Gantries"]},
+		{"type":"Waypoint","location":[10,4],"name":"Gantry_2","sets":["Gantries"]},
+		{"type":"Waypoint","location":[20,0],"name":"Platform"}
+	]})"));
+	if (!TestTrue(TEXT("Placing succeeds"), Succeeded(Placed))) return false;
+	TestEqual(TEXT("All four are placed"), Placed.Json->GetArrayField(TEXT("placed")).Num(), 4);
+
+	const FToolCall Configured = CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","batch_count":3,"spawn_delay":2.5,
+		"spawn_area":[2,4],"steps":[{"type":"walk","mode":"SET","target":"Gantries"},{"type":"walk","target":"Platform"},{"type":"end"}]})"));
+	if (!TestTrue(TEXT("Configuring succeeds"), Succeeded(Configured))) return false;
+	TestEqual(TEXT("No problems: every target exists"), Configured.Json->GetArrayField(TEXT("problems")).Num(), 0);
+	TestEqual(TEXT("No warnings: it ends"), Configured.Json->GetArrayField(TEXT("warnings")).Num(), 0);
+
+	ASpawnerWaypoint* Spawner = FindSpawner(TestWorld.World, TEXT("Entrance"));
+	if (!TestNotNull(TEXT("The spawner is found by its name"), Spawner)) return false;
+	TestEqual(TEXT("Batch count"), Spawner->batchCount, 3);
+	TestEqual(TEXT("Spawn delay"), Spawner->spawnDelay, 2.5f);
+	TestEqual(TEXT("Spawn area length"), Spawner->spawnLength, 2.f);
+	TestEqual(TEXT("Spawn area width"), Spawner->spawnWidth, 4.f);
+	if (TestEqual(TEXT("Three steps"), Spawner->controllers.Num(), 3)) {
+		const FControllerEntryPaths First = FControllerEntryPaths::FromEntry(Spawner->controllers[0]);
+		TestEqual(TEXT("Step 1 walks"), First.StepType, FString(TEXT("/Script/CrowdSim.ControllerFloorFragment")));
+		TestEqual(TEXT("... to a set"), First.Mode, FString(TEXT("SET")));
+		TestEqual(TEXT("... of waypoints"), First.TargetClass, FString(TEXT("/Script/CrowdSim.Waypoint")));
+		TestEqual(TEXT("Step 2 targets by name"), FControllerEntryPaths::FromEntry(Spawner->controllers[1]).Mode, FString(TEXT("NAME")));
+		TestTrue(TEXT("Step 3 despawns"), Spawner->controllers[2].IsStep<FControllerEndFragment>());
+	}
+
+	// Undo and redo of the whole configuration (RecordChange)
+	ULayoutUndoRedoSystem* Undo = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	Undo->Undo();
+	TestEqual(TEXT("Undo puts the batch count back"), Spawner->batchCount, 1);
+	TestEqual(TEXT("... and the steps"), Spawner->controllers.Num(), 0);
+	Undo->Redo();
+	TestEqual(TEXT("Redo sets them again"), Spawner->controllers.Num(), 3);
+
+	const FToolCall Limits = CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","batch_count":100000,"spawn_delay":0.01,"spawn_area":[500,500]})"));
+	TestTrue(TEXT("Out-of-range settings are accepted"), Succeeded(Limits));
+	TestEqual(TEXT("... with the batch clamped to the editor's limit"), Spawner->batchCount, ASpawnerWaypoint::MaxBatchCount);
+	TestEqual(TEXT("... the delay too"), Spawner->spawnDelay, ASpawnerWaypoint::MinEditableSpawnDelay);
+	TestEqual(TEXT("... and the area"), Spawner->spawnLength, ASpawnerWaypoint::MaxSpawnAreaSize);
+
+	const FToolCall Missing = CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","steps":[{"type":"walk","target":"Nowhere"}]})"));
+	if (!TestTrue(TEXT("A target that doesn't exist yet is allowed"), Succeeded(Missing))) return false;
+	TestEqual(TEXT("... as a problem"), Missing.Json->GetArrayField(TEXT("problems")).Num(), 1);
+	TestEqual(TEXT("... and a warning (no end step)"), Missing.Json->GetArrayField(TEXT("warnings")).Num(), 1);
+
+	// get_layout's steps can be sent back as they are, including one without a target yet
+	Spawner->AddWalkStep();
+	const TSharedPtr<FJsonObject> SpawnerJson = FindInLayout(*Server, TEXT("Entrance"));
+	if (!TestNotNull(TEXT("The spawner is in the layout"), SpawnerJson.Get())) return false;
+	TSharedRef<FJsonObject> RoundTrip = MakeShared<FJsonObject>();
+	RoundTrip->SetStringField(TEXT("id"), TEXT("Entrance"));
+	RoundTrip->SetArrayField(TEXT("steps"), SpawnerJson->GetArrayField(TEXT("steps")));
+	FString RoundTripJson;
+	FJsonSerializer::Serialize(RoundTrip, TJsonWriterFactory<>::Create(&RoundTripJson));
+	TestTrue(TEXT("Steps round-trip"), Succeeded(CallTool(*Server, TEXT("configure_spawner"), RoundTripJson)));
+	TestEqual(TEXT("... unchanged"), Spawner->controllers.Num(), 2);
+
+	TestTrue(TEXT("A bad step type is refused"), FailedWithError(CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","steps":[{"type":"fly"}]})"))));
+	TestEqual(TEXT("... and changes nothing"), Spawner->controllers.Num(), 2);
+	TestTrue(TEXT("A waypoint isn't a spawner"), FailedWithError(CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Platform"})"))));
+	TestTrue(TEXT("An unknown personality is refused"), FailedWithError(CallTool(*Server, TEXT("configure_spawner"), TEXT(R"({"id":"Entrance","personality":"Nobody"})"))));
+
+	const FToolCall Validated = CallTool(*Server, TEXT("validate_layout"));
+	if (!TestTrue(TEXT("validate_layout runs"), Succeeded(Validated))) return false;
+	TestFalse(TEXT("... and finds problems (no navmesh, missing target)"), Validated.Json->GetBoolField(TEXT("ok")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentSimulation, "CrowdCrush.LayoutAgent.Simulation", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentSimulation::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+	CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Spawner","location":[0,0],"name":"Entrance"},{"type":"Throughput Gate","location":[5,0]}]})"));
+
+	const FToolCall Metrics = CallTool(*Server, TEXT("get_metrics"));
+	if (!TestTrue(TEXT("get_metrics answers"), Succeeded(Metrics))) return false;
+	TestEqual(TEXT("It lists the spawner"), Metrics.Json->GetArrayField(TEXT("spawners")).Num(), 1);
+	TestEqual(TEXT("... and the gate"), Metrics.Json->GetArrayField(TEXT("gates")).Num(), 1);
+	TestTrue(TEXT("... and the agents"), Metrics.Json->HasField(TEXT("agents")));
+
+	// The test world has no game mode, so the engine's game pause doesn't take: only the answer is checked
+	const FToolCall Paused = CallTool(*Server, TEXT("simulation"), TEXT(R"({"action":"pause"})"));
+	TestTrue(TEXT("pause answers with the pause state"), Succeeded(Paused) && Paused.Json->HasField(TEXT("paused")));
+	const FToolCall Played = CallTool(*Server, TEXT("simulation"), TEXT(R"({"action":"play"})"));
+	TestTrue(TEXT("play answers, not paused"), Succeeded(Played) && !Played.Json->GetBoolField(TEXT("paused")));
+	TestTrue(TEXT("An unknown action is refused"), FailedWithError(CallTool(*Server, TEXT("simulation"), TEXT(R"({"action":"rewind"})"))));
+	TestTrue(TEXT("A run without seconds is refused"), FailedWithError(CallTool(*Server, TEXT("run_simulation"))));
+	TestTrue(TEXT("A run too long is refused"), FailedWithError(CallTool(*Server, TEXT("run_simulation"), TEXT(R"({"seconds":100000})"))));
+
+	// A run answers later; a second one meanwhile is refused; stopping the server ends the first with an error
+	const TSharedRef<FExchange> Run = SendAsync(*Server, ToolCallBody(TEXT("run_simulation"), TEXT(R"({"seconds":30})")));
+	TestFalse(TEXT("A run doesn't answer at once"), ReadToolCall(*Run).bAnswered);
+	TestTrue(TEXT("A second run is refused"), FailedWithError(CallTool(*Server, TEXT("run_simulation"), TEXT(R"({"seconds":5})"))));
+	TestTrue(TEXT("... and so is restarting meanwhile"), FailedWithError(CallTool(*Server, TEXT("simulation"), TEXT(R"({"action":"restart"})"))));
+	LayoutAgentTools::CancelPendingCalls(TEXT("Test over."));
+	TestTrue(TEXT("Cancelling answers the run with an error"), FailedWithError(ReadToolCall(*Run)));
+	TestTrue(TEXT("A new run can start after"), !ReadToolCall(*SendAsync(*Server, ToolCallBody(TEXT("run_simulation"), TEXT(R"({"seconds":1})")))).bAnswered);
+	LayoutAgentTools::CancelPendingCalls(TEXT("Test over."));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentSave, "CrowdCrush.LayoutAgent.SaveAndLoad", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentSave::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	{
+		CrowdCrushTests::FTestWorld TestWorld;
+		TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+		CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Floor","location":[0,0,0],"size":[20,10,0.2]},{"type":"Waypoint","location":[3,0],"name":"Exit"}]})"));
+		TestTrue(TEXT("Saving without a name or open project fails"), FailedWithError(CallTool(*Server, TEXT("save_layout"))));
+		TestTrue(TEXT("Saving under a name works"), Succeeded(CallTool(*Server, TEXT("save_layout"), TEXT(R"({"name":"AgentLayout"})"))));
+		const FToolCall Listed = CallTool(*Server, TEXT("list_layouts"));
+		if (!TestTrue(TEXT("list_layouts answers"), Succeeded(Listed))) return false;
+		bool bListed = false;
+		for (const TSharedPtr<FJsonValue>& Name : Listed.Json->GetArrayField(TEXT("layouts"))) {
+			bListed |= Name->AsString() == TEXT("AgentLayout");
+		}
+		TestTrue(TEXT("It's listed"), bListed);
+	}
+
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+	TestTrue(TEXT("Loading it works"), Succeeded(CallTool(*Server, TEXT("load_layout"), TEXT(R"({"name":"AgentLayout"})"))));
+	TestEqual(TEXT("Both objects come back"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->GetPlacedObjectCount(), 2);
+	const TSharedPtr<FJsonObject> Waypoint = FindInLayout(*Server, TEXT("Exit"));
+	TestTrue(TEXT("The waypoint keeps its name and place"), Waypoint && ReadVector(*Waypoint, TEXT("location")).Equals(FVector(3.0, 0.0, 0.0), 0.01));
+	TestTrue(TEXT("An unknown layout fails"), FailedWithError(CallTool(*Server, TEXT("load_layout"), TEXT(R"({"name":"NoSuchLayout"})"))));
+	return true;
+}
 
 #endif	// WITH_DEV_AUTOMATION_TESTS
