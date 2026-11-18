@@ -58,7 +58,7 @@ void UCrowdSimulationSubsystem::KeepPlayerToolsRunning() {
 	if (Pawn && Pawn->InputComponent) {
 		SetExecuteWhenPaused(*Pawn->InputComponent);
 	}
-	ForEachPlayerTool([](AActor& Actor) { SetTickableWhenPaused(Actor); });
+	ForEachPlayerTool(*GetWorld(), [](AActor& Actor) { SetTickableWhenPaused(Actor); });
 	// Tools spawned since the speed was set
 	KeepPlayerToolsAtRealTime(true);
 }
@@ -118,7 +118,7 @@ void UCrowdSimulationSubsystem::KeepPlayerToolsAtRealTime(bool bFindTools) {
 	if (bFindTools || Pawn != PlayerToolsPawn.Get()) {
 		PlayerToolsPawn = Pawn;
 		PlayerTools.Reset();
-		ForEachPlayerTool([this](AActor& Actor) { PlayerTools.Add(&Actor); });
+		ForEachPlayerTool(*GetWorld(), [this](AActor& Actor) { PlayerTools.Add(&Actor); });
 	}
 	// The effective dilation (cinematic dilation included) is what their ticks are scaled by
 	const AWorldSettings* WorldSettings{ GetWorld()->GetWorldSettings() };
@@ -130,14 +130,14 @@ void UCrowdSimulationSubsystem::KeepPlayerToolsAtRealTime(bool bFindTools) {
 	}
 }
 
-void UCrowdSimulationSubsystem::ForEachPlayerTool(TFunctionRef<void(AActor&)> Visit) const {
-	const APlayerController* Controller{ GetWorld()->GetFirstPlayerController() };
+void UCrowdSimulationSubsystem::ForEachPlayerTool(const UWorld& World, TFunctionRef<void(AActor&)> Visit) {
+	const APlayerController* Controller{ World.GetFirstPlayerController() };
 	APawn* Pawn{ Controller ? Controller->GetPawn() : nullptr };
 	if (!Pawn) return;
 
 	Visit(*Pawn);
 	// The transform gizmo is spawned by the pawn with the pawn as its owner
-	for (TActorIterator<AActor> It(GetWorld()); It; ++It) {
+	for (TActorIterator<AActor> It(&World); It; ++It) {
 		if (It->GetOwner() == Pawn) {
 			Visit(**It);
 		}

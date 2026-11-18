@@ -6,12 +6,12 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
-#include "Containers/Ticker.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "ImGuiTextureLifetime.h"
 #include "LayoutEditorSystem.h"
 #include "Misc/ScopeExit.h"
 #include "PreviewScene.h"
@@ -26,35 +26,13 @@ namespace {
 
 	/** The camera looks down at the object from the front-left, so walls (long along X) show their face and top */
 	const FVector ViewDirection = FVector(0.55, 0.75, -0.45).GetSafeNormal();
-
-	/**
-	 * Lets go of a picture a few frames from now instead of straight away. ImGui only keeps a raw pointer to it in the
-	 * frame it has just built, which Slate draws later; if a garbage collection ran in between (e.g. when Play stops)
-	 * it would draw a destroyed texture. Rooted rather than strongly referenced, so a release still pending when the
-	 * application exits is harmless.
-	 */
-	void ReleaseAfterDrawn(UTexture2D* Texture) {
-		if (!Texture) {
-			return;
-		}
-
-		Texture->AddToRoot();
-		const uint64 ReleaseFrame = GFrameCounter + 3;
-		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Texture, ReleaseFrame](float) {
-			if (GFrameCounter < ReleaseFrame) {
-				return true;
-			}
-			Texture->RemoveFromRoot();
-			return false;
-		}));
-	}
 }
 
 FLayoutThumbnails::FLayoutThumbnails() = default;
 
 FLayoutThumbnails::~FLayoutThumbnails() {
 	for (const TPair<int32, FThumbnail>& Pair : Thumbnails) {
-		ReleaseAfterDrawn(Pair.Value.Texture);
+		ImGuiTextureLifetime::ReleaseAfterDrawn(Pair.Value.Texture);
 	}
 }
 
@@ -79,7 +57,7 @@ UTexture2D* FLayoutThumbnails::FindOrRender(int32 TypeIndex, const FLayoutObject
 	if (!Thumbnail) {
 		Thumbnail = &Thumbnails.Add(TypeIndex);
 	}
-	ReleaseAfterDrawn(Thumbnail->Texture);
+	ImGuiTextureLifetime::ReleaseAfterDrawn(Thumbnail->Texture);
 	Thumbnail->Mesh = Type.Mesh;
 	Thumbnail->ActorClass = Type.ActorClass.Get();
 	Thumbnail->Scale = Type.Scale;
@@ -91,7 +69,7 @@ UTexture2D* FLayoutThumbnails::FindOrRender(int32 TypeIndex, const FLayoutObject
 void FLayoutThumbnails::Remove(int32 TypeIndex) {
 	FThumbnail Thumbnail;
 	if (Thumbnails.RemoveAndCopyValue(TypeIndex, Thumbnail)) {
-		ReleaseAfterDrawn(Thumbnail.Texture);
+		ImGuiTextureLifetime::ReleaseAfterDrawn(Thumbnail.Texture);
 	}
 }
 

@@ -917,15 +917,30 @@ void UCrowdReplaySubsystem::SetLiveCrowdHidden(bool bHidden) {
 	}
 }
 
-void UCrowdReplaySubsystem::EnsurePreview() {
-	if (IsValid(Preview)) {
-		return;
+void UCrowdReplaySubsystem::GetCrowdDrawingActors(TArray<AActor*>& Out, const AActor* Except) const {
+	// The same visualizers SetLiveCrowdHidden hides
+	for (TActorIterator<AMassVisualizer> It(GetWorld()); It; ++It) {
+		Out.Add(*It);
 	}
+	for (TActorIterator<AReplayPreviewActor> It(GetWorld()); It; ++It) {
+		if (*It != Except) {
+			Out.Add(*It);
+		}
+	}
+}
+
+void UCrowdReplaySubsystem::EnsurePreview() {
+	if (!IsValid(Preview)) {
+		Preview = SpawnPreviewActor(true);
+	}
+}
+
+AReplayPreviewActor* UCrowdReplaySubsystem::SpawnPreviewActor(bool bWithPreviewMaterial) {
 	FActorSpawnParameters Params;
 	Params.ObjectFlags |= RF_Transient;
-	Preview = GetWorld()->SpawnActor<AReplayPreviewActor>(Params);
-	if (!Preview) {
-		return;
+	AReplayPreviewActor* NewPreview = GetWorld()->SpawnActor<AReplayPreviewActor>(Params);
+	if (!NewPreview) {
+		return nullptr;
 	}
 
 	// The agents' own mesh, from the first recorded agent's entity config (all spawners use the project's agent)
@@ -959,7 +974,8 @@ void UCrowdReplaySubsystem::EnsurePreview() {
 	if (!Mesh && !AgentTrack.GetAgents().IsEmpty()) {
 		UE_LOG(LogCrowdReplay, Warning, TEXT("No static mesh in the agents' entity config and no PreviewMeshFallback set: the scrubbed crowd isn't drawn"));
 	}
-	Preview->SetMesh(Mesh, LocalTransform, Materials, Settings->PreviewMaterial.LoadSynchronous());
+	NewPreview->SetMesh(Mesh, LocalTransform, Materials, bWithPreviewMaterial ? Settings->PreviewMaterial.LoadSynchronous() : nullptr);
+	return NewPreview;
 }
 
 void UCrowdReplaySubsystem::DestroyPreview() {

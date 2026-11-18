@@ -3,13 +3,12 @@
 
 #include "Components/DecalComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "CrowdSimulationSubsystem.h"
 #include "DensityHeatmap.h"
 #include "Engine/SceneCapture2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
-#include "GameFramework/Pawn.h"
-#include "GameFramework/PlayerController.h"
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
 #include "LayoutEditorSystem.h"
@@ -35,18 +34,7 @@ namespace {
 
 	/** The editor camera (free-fly pawn) and what it owns (the gizmo): kept out of the picture. */
 	void HidePlayerTools(UWorld& World, USceneCaptureComponent2D& Capture) {
-		for (FConstPlayerControllerIterator It = World.GetPlayerControllerIterator(); It; ++It) {
-			APawn* Pawn = It->IsValid() ? (*It)->GetPawn() : nullptr;
-			if (!Pawn) {
-				continue;
-			}
-			Capture.HiddenActors.Add(Pawn);
-			for (TActorIterator<AActor> ActorIt(&World); ActorIt; ++ActorIt) {
-				if (ActorIt->GetOwner() == Pawn) {
-					Capture.HiddenActors.Add(*ActorIt);
-				}
-			}
-		}
+		UCrowdSimulationSubsystem::ForEachPlayerTool(World, [&Capture](AActor& Actor) { Capture.HiddenActors.Add(&Actor); });
 	}
 
 	/** Renders Capture into a Width x Height target and returns its pixels, or false (no renderer, e.g. -nullrhi). */

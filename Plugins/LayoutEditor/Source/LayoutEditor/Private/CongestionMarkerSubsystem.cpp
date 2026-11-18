@@ -186,6 +186,7 @@ void UCongestionMarkerSubsystem::Rescan(UCrowdReplaySubsystem& Replay) {
 			Marker.End = Breach.End;
 			Marker.Color = CongestionMarkers::MarkerColor;
 			Marker.Focus = Breach.PeakLocation;
+			Marker.FocusTime = Breach.PeakTime;	// Its worst moment, for the hover picture
 			Marker.Label = FString::Printf(TEXT("Congestion: peak %.1f people/m² (%c) for %.1f s"),
 				Breach.PeakDensity, FruinLOS::GetLevel(Breach.PeakDensity), Breach.End - Breach.Start);
 		}

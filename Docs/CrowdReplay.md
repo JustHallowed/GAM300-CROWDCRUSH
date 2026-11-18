@@ -156,14 +156,41 @@ they mean is up to whoever sets them:
   goes on from there, reusing those indices at other times (the first may be a new sample at the cut time). So a
   source that measured up to sample N sees a cut by `GetEndSample() <= N` or `GetSampleTime(N)` differing from the
   time it saw, and drops what it measured after the last sample whose time still matches.
-- In the Simulation bar: hovering a band shows its label and times; clicking it (without dragging) seeks to the moment
-  clicked and, if it has a focus, moves the camera to a clear view of that point (`UImGuiSystem::JumpToMarker`, `FocusCameraOn`, using
-  `FrameCameraOn`: see [LayoutEditor.md](LayoutEditor.md#camera-framing)). With no clear view, the replay message says how much
-  of the spot is in sight.
+- In the Simulation bar: hovering a band shows its label, times and, for a marker with a `FocusTime` and `Focus`
+  (congestion: its worst moment), a picture of that moment (`UImGuiSystem::DrawMarkerTooltip`, `UReplaySnapshotSubsystem`,
+  see below); clicking it (without dragging) seeks to the moment clicked and, if it has a focus, moves the camera to a
+  clear view of that point (`UImGuiSystem::JumpToMarker`, `FocusCameraOn`, using `FrameCameraOn`: see
+  [LayoutEditor.md](LayoutEditor.md#camera-framing)). With no clear view, the replay message says how much of the spot
+  is in sight (nothing is said when there's no pawn to move).
 - The one source today is **congestion** (`UCongestionMarkerSubsystem`, LayoutEditor): every recorded sample is
   measured with an `FDensityProbe` per heatmap (CrowdHeatmap), and runs above the chosen Fruin level for at least
   `MinCongestionSeconds` become red bands with their densest spot as the focus. The level combo and the ◀ ▶ buttons
   (previous / next congestion) sit after the speed slider. See [CrowdHeatmap.md](CrowdHeatmap.md).
+- **Pictures of a marker's moment** (`UReplaySnapshotSubsystem`, LayoutEditor; `FindOrRender(Marker)`):
+  - When: once the pointer has rested on a band for `UImGuiSystem::SnapshotHoverDelay`, so sweeping across the timeline
+    renders nothing. The delay is keyed on the marker's source and start, which stay while a live congestion's band
+    grows (its end doesn't).
+  - Cache: `Width` × `Height` pictures, up to `MaxCached`, least recently used dropped; all dropped, and the picture's
+    crowd actor made again (its mesh comes from the recording), when the recording is replaced
+    (`GetRecordingRevision`). Dropped textures are let go a few frames later (`ImGuiTextureLifetime::ReleaseAfterDrawn`,
+    shared with the Add palette's thumbnails), as ImGui may still draw them.
+  - Throttling: every new picture waits for the GPU. A live congestion's worst moment and spot move as its peak rises, so
+    a band (same `Start`) that had a picture made less than `LiveBandRefreshSeconds` ago gets that one back; a band whose
+    picture couldn't be made returns null for `FailureRetrySeconds` before it's tried again.
+  - How: one scene capture (`SCS_FinalColorLDR`) with `bCameraCutThisFrame`, so exposure starts afresh rather than
+    adapting from the last picture (the project's auto exposure is off, `r.DefaultFeature.AutoExposure=False`; this
+    only matters in a level whose post-process volume turns it on), and post-process materials off (the layout
+    editor's selection outline is one, in an unbound volume). Read back into an opaque `UTexture2D` for `ImGui::Image`:
+    scene captures leave alpha empty, and the picture would be drawn see-through.
+  - What: the view `FrameCameraOn` finds for the focus from `MakePlayerFramingRequest` (along the player's heading,
+    pawn and gizmo not in the way). It shows the recorded crowd at `FocusTime` (a preview actor from
+    `UCrowdReplaySubsystem::SpawnPreviewActor`, visible to scene captures only and emptied right after, so other
+    captures such as the layout agent's never see it) in the layout as it is when the picture is taken. Left out: every
+    other crowd (`UCrowdReplaySubsystem::GetCrowdDrawingActors`: the live Mass visualizers and the scrubbed crowd), the
+    heatmap overlays, the player's pawn and gizmo; the ImGui panels and HUD are never in a scene capture.
+  - Caveat: the picture is taken the first time it's shown and then cached, with the layout and the player's heading of
+    that time: a layout edited since that moment shows as it was when the picture was taken, not as it was then, and
+    the view may differ from a later jump's. Meant to grow into report screenshots.
 
 ## What a resume restores, and what it doesn't
 

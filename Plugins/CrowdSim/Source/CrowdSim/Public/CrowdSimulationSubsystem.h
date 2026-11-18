@@ -74,6 +74,13 @@ public:
 	void SetSpawningHeld(bool bHeld) { bSpawningHeld = bHeld; }
 	bool IsSpawningHeld() const { return bSpawningHeld; }
 
+	/**
+	 * Calls Visit for the first player's pawn (the free-fly camera) and every actor it owns (the transform gizmo); nothing
+	 * without a pawn. Walks every actor. Shared by whatever must treat the player's tools apart, e.g. keep them out of a
+	 * screenshot or of camera traces.
+	 */
+	static void ForEachPlayerTool(const UWorld& World, TFunctionRef<void(AActor&)> Visit);
+
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
@@ -89,9 +96,6 @@ private:
 	 * bFindTools: look for them again (walks every actor); otherwise only when the pawn changed.
 	 */
 	void KeepPlayerToolsAtRealTime(bool bFindTools);
-
-	/** Calls Visit for the player's pawn and every actor it owns (the transform gizmo); nothing without a pawn */
-	void ForEachPlayerTool(TFunctionRef<void(AActor&)> Visit) const;
 
 	float Speed = 1.f;
 	bool bSpawningHeld = false;

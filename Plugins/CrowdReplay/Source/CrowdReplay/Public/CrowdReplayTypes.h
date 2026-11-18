@@ -178,10 +178,11 @@ struct FReplayTimelineMarker {
 	FString Label;
 	FLinearColor Color = FLinearColor::Red;
 	TOptional<FVector> Focus;	// Where to look, if anywhere
+	TOptional<double> FocusTime;	// The moment to show, if any (e.g. the worst moment of the span), for a picture of it
 
 	/** Every field the same (the label case-sensitively) */
 	bool operator==(const FReplayTimelineMarker& Other) const {
 		return Start == Other.Start && End == Other.End && Label.Equals(Other.Label, ESearchCase::CaseSensitive) && Color == Other.Color
-			&& Focus == Other.Focus;
+			&& Focus == Other.Focus && FocusTime == Other.FocusTime;
 	}
 };

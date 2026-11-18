@@ -17,6 +17,7 @@ class ACrowdLaneZone;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
 struct FCameraFramingResult;
+struct FReplayTimelineMarker;
 class UCrowdSimulationSubsystem;
 class ULayoutClipboard;
 class ULayoutEditorSystem;
@@ -201,6 +202,13 @@ private:
 	void DrawReplayTimeline(UCrowdReplaySubsystem& Replay);
 
 	/**
+	 * The tooltip of a timeline marker's band under the pointer (Source: who set the marker): its label and span, the
+	 * picture of its moment once the pointer has rested on it (UReplaySnapshotSubsystem), and what a click shows
+	 * (MouseTime, the time under the pointer).
+	 */
+	void DrawMarkerTooltip(FName Source, const FReplayTimelineMarker& Marker, double MouseTime);
+
+	/**
 	 * Congestion controls in the Simulation bar (UCongestionMarkerSubsystem): the level that counts as congestion, and
 	 * buttons jumping to the previous / next congestion marker.
 	 */
@@ -209,11 +217,17 @@ private:
 	/** Shows a timeline marker: seeks to Time (pausing) and, if the marker has one, looks at its focus */
 	void JumpToMarker(UCrowdReplaySubsystem& Replay, double Time, const TOptional<FVector>& Focus);
 
-	/** Moves the camera pawn to a clear view of Point (FrameCameraOn: near its heading, nothing in the way) and looks at it */
-	FCameraFramingResult FocusCameraOn(const FVector& Point);
+	/**
+	 * Moves the camera pawn to a clear view of Point (FrameCameraOn: near its heading, nothing in the way) and looks at it.
+	 * Unset if there's no pawn to move.
+	 */
+	TOptional<FCameraFramingResult> FocusCameraOn(const FVector& Point);
 
 	/** Seconds before a marker's start that the previous / next buttons show, to see what led to it */
 	static constexpr double MarkerLeadSeconds = 3.0;
+
+	/** Seconds the pointer rests on a marker's band before its picture is rendered and shown */
+	static constexpr double SnapshotHoverDelay = 0.4;
 
 	/** "Replays" dialog (File > Save / Load Replay...): save the recording under a name, or load a saved one. */
 	void OpenReplayWindow();
@@ -474,4 +488,11 @@ private:
 	bool bMarkerPressed = false;
 	double PressedMarkerTime = 0.0;	// Where on the marker it was clicked
 	TOptional<FVector> PressedMarkerFocus;
+
+	/**
+	 * The marker whose band the pointer is on (none: unset), by its source and start (which stay while a live
+	 * congestion's band grows), and since when (real seconds), for SnapshotHoverDelay
+	 */
+	TOptional<TPair<FName, double>> HoveredMarkerKey;
+	double HoverMarkerSince = 0.0;
 };

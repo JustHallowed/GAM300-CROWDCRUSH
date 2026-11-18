@@ -96,16 +96,25 @@ File → **Import floorplan...** opens a floating *Import Floorplan* window (`UI
 
 `FrameCameraOn(World, FCameraFramingRequest)` (`CameraFraming.h`) finds a camera place and rotation that sees a spot: the
 preferred view (a heading, an angle down, a distance; today's 51° at 19 m) when nothing is in the way, otherwise the
-clearest of other headings (±45° steps all round) and angles (±15°, 75°, 30°). For each it sweeps a sphere from the spot
-out towards the camera, so the camera stops short of walls, pillars and the slab of the floor above and is never inside
-geometry, then line-traces to the spot and a 3 m ring around it (ring points behind a wall next to the spot don't count)
-and scores what share it sees. Views closer than 4 m are dropped; an enclosed spot gets the best view there is. The
-result says how much is in sight (`Visibility`, `bFullyVisible`).
+clearest of other headings (±45° steps all round) and angles (±15°, 75°, 30°, and 20° for low ceilings; angles made from
+the caller's are kept within 20–85°). For each it sweeps a sphere from the spot out towards the camera, so the camera
+stops short of walls, pillars and the slab of the floor above, then line-traces to the spot and a 3 m ring around it
+(ring points behind a wall next to the spot don't count) and scores what share it sees (named weights in the
+`CameraFraming` namespace). Views closer than 4 m are dropped; an enclosed spot gets the best view there is, straight down
+from under whatever is above it. The result says how much is in sight (`Visibility`, `bFullyVisible`).
+- A spot whose target point (1 m up) is inside geometry or within the camera's radius of it (a congestion at a pillar or
+  against a wall) is first moved to the nearest free point, in 25 cm steps up to 2 m, up first then sideways towards the
+  preferred camera; the views are of that point. The camera is never left inside geometry when there is free space
+  within that distance.
 - Traces use `ECC_Camera`: layout walls, floors, pillars and boxes block it; click-only volumes (throughput gates,
   lane zones, spawner markers) only block Visibility, and the crowd has no collision. Imported models without
   collision aren't seen.
+- `MakePlayerFramingRequest(World, Focus)` makes the request from the player's view: the first player controller's yaw,
+  and the pawn and the actors it owns (the gizmo) ignored. That pair of actors comes from
+  `UCrowdSimulationSubsystem::ForEachPlayerTool(World, Visit)` (CrowdSim), also used to keep them out of the layout
+  agent's `capture_view` and to keep them running while paused.
 - Used by `UImGuiSystem::FocusCameraOn` (jumping to a congestion on the replay timeline, which then reports a partial
-  view), ignoring the pawn and its gizmo. Meant for screenshots too: place a scene capture with the result.
+  view) and for the replay timeline's hover pictures (`UReplaySnapshotSubsystem`, [CrowdReplay.md](CrowdReplay.md#timeline-markers)), both through `MakePlayerFramingRequest`; meant for report screenshots too.
 
 ## Model import (`UModelImportSubsystem`)
 

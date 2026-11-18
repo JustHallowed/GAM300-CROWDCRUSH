@@ -39,6 +39,12 @@ namespace CameraFramingTests {
 		FHitResult Hit;
 		return !World.LineTraceSingleByChannel(Hit, From, To, Channel);
 	}
+
+	/** Whether a camera at Location would be inside (or touching) geometry */
+	bool IsInsideGeometry(const UWorld& World, const FVector& Location) {
+		FCollisionQueryParams Params;
+		return World.OverlapAnyTestByChannel(Location, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(20.f), Params);
+	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCameraFramingOpen, "CrowdCrush.Camera.Framing.OpenFloor", CC_TEST_FLAGS)
@@ -137,6 +143,71 @@ bool FCrowdCrushCameraFramingClickVolumes::RunTest(const FString& Parameters) {
 	const FCameraFramingResult View = FrameCameraOn(World, Request);
 	TestTrue(TEXT("Still fully visible"), View.bFullyVisible);
 	TestTrue(TEXT("Still the preferred place"), View.Location.Equals(Preferred, 1.0));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCameraFramingInsidePillar, "CrowdCrush.Camera.Framing.FocusInsidePillar", CC_TEST_FLAGS)
+bool FCrowdCrushCameraFramingInsidePillar::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CameraFramingTests::SpawnFloor(World);
+	// A pillar 60 cm across standing on the spot, up to the next floor's slab (underside 4 m up, wider than any view)
+	constexpr double SlabBottom = 400.0;
+	CameraFramingTests::SpawnBlock(World, FVector(0, 0, SlabBottom / 2), FVector(60, 60, SlabBottom));
+	CameraFramingTests::SpawnBlock(World, FVector(0, 0, SlabBottom + 50), FVector(8000, 8000, 100));
+
+	// The target is inside the pillar: the view is taken of free space next to it
+	FCameraFramingRequest Request;
+	TestTrue(TEXT("The target is inside the pillar"), CameraFramingTests::IsInsideGeometry(World, FVector(0, 0, Request.TargetHeight)));
+	const FCameraFramingResult View = FrameCameraOn(World, Request);
+	TestFalse(TEXT("Not inside geometry"), CameraFramingTests::IsInsideGeometry(World, View.Location));
+	TestTrue(TEXT("Under the slab"), View.Location.Z < SlabBottom);
+	TestTrue(TEXT("Sees something"), View.Visibility > 0.f);
+
+	// Some point just beside the pillar (50 cm out from its faces) is in sight
+	bool bSeesPillarSide = false;
+	for (const FVector& Side : { FVector(80, 0, 0), FVector(-80, 0, 0), FVector(0, 80, 0), FVector(0, -80, 0) }) {
+		bSeesPillarSide |= CameraFramingTests::IsLineClear(World, View.Location, Side + FVector(0, 0, Request.TargetHeight));
+	}
+	TestTrue(TEXT("Sees beside the pillar"), bSeesPillarSide);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCameraFramingLowCeiling, "CrowdCrush.Camera.Framing.LowCeiling", CC_TEST_FLAGS)
+bool FCrowdCrushCameraFramingLowCeiling::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CameraFramingTests::SpawnFloor(World);
+	// A ceiling 2.5 m up: 1.2 m of room over the target for the camera, which a 20° view reaches about 3.5 m out
+	constexpr double SlabBottom = 250.0;
+	CameraFramingTests::SpawnBlock(World, FVector(0, 0, SlabBottom + 50), FVector(8000, 8000, 100));
+
+	// With the default 4 m minimum no view fits: 3 m lets the low view count
+	FCameraFramingRequest Request;
+	Request.MinDistance = 300.0;
+	const FCameraFramingResult View = FrameCameraOn(World, Request);
+	TestFalse(TEXT("Not inside geometry"), CameraFramingTests::IsInsideGeometry(World, View.Location));
+	TestTrue(TEXT("Under the ceiling"), View.Location.Z < SlabBottom);
+	TestTrue(TEXT("A low view, not straight down"), View.Rotation.Pitch > -40.0);
+	TestTrue(TEXT("Not too close"), FVector::Dist(View.Location, FVector(0, 0, Request.TargetHeight)) >= Request.MinDistance);
+	TestTrue(TEXT("Sees the spot"), CameraFramingTests::IsLineClear(World, View.Location, FVector(0, 0, Request.TargetHeight)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCameraFramingPlayerRequest, "CrowdCrush.Camera.Framing.PlayerRequestWithoutPlayer", CC_TEST_FLAGS)
+bool FCrowdCrushCameraFramingPlayerRequest::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+
+	// No player controller or pawn: no preferred heading, nothing ignored, the defaults otherwise
+	const FVector Focus(120, -340, 15);
+	const FCameraFramingRequest Request = MakePlayerFramingRequest(World, Focus);
+	const FCameraFramingRequest Defaults;
+	TestTrue(TEXT("Focus"), Request.Focus.Equals(Focus));
+	TestEqual(TEXT("Yaw"), Request.Yaw, 0.0);
+	TestEqual(TEXT("No ignored actors"), Request.IgnoredActors.Num(), 0);
+	TestEqual(TEXT("Default pitch"), Request.Pitch, Defaults.Pitch);
+	TestEqual(TEXT("Default distance"), Request.Distance, Defaults.Distance);
 	return true;
 }
 

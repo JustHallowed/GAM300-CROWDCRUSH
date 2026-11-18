@@ -1,15 +1,18 @@
-// The replay parts of UImGuiSystem: the timeline in the Simulation bar with its markers, the congestion controls, jumping
-// to a marker, and the Replays dialog (File > Save / Load Replay). Kept out of ImGuiSystem.cpp, which is long enough.
+// The replay parts of UImGuiSystem: the timeline in the Simulation bar with its markers and their hover pictures
+// (UReplaySnapshotSubsystem), the congestion controls, jumping to a marker, and the Replays dialog (File > Save / Load
+// Replay). Kept out of ImGuiSystem.cpp, which is long enough.
 
 #include "ImGuiSystem.h"
-#include "ImGuiTheme.h"
+
 #include "CameraFraming.h"
 #include "CongestionMarkerSubsystem.h"
 #include "CrowdReplaySubsystem.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "ImGuiTheme.h"
+#include "ReplaySnapshotSubsystem.h"
 #include "ThirdParty/IconsFontAwesome6.h"
 
 #include <imgui.h>
@@ -55,6 +58,7 @@ void UImGuiSystem::DrawReplayTimeline(UCrowdReplaySubsystem& Replay) {
 	// Markers (e.g. congestion) clipped to the recording, as bands; at least MinMarkerWidth wide so short ones can be clicked
 	constexpr float MinMarkerWidth = 4.f;
 	struct FMarkerBand {
+		FName Source;
 		const FReplayTimelineMarker* Marker;
 		float X0;
 		float X1;
@@ -66,7 +70,7 @@ void UImGuiSystem::DrawReplayTimeline(UCrowdReplaySubsystem& Replay) {
 			const double BandEnd = FMath::Min(Marker.End, End);
 			if (BandEnd >= BandStart) {
 				const float X0 = TimeToX(BandStart);
-				Bands.Add({ &Marker, X0, FMath::Max(TimeToX(BandEnd), X0 + MinMarkerWidth) });
+				Bands.Add({ Source.Key, &Marker, X0, FMath::Max(TimeToX(BandEnd), X0 + MinMarkerWidth) });
 			}
 		}
 	}
@@ -155,18 +159,45 @@ void UImGuiSystem::DrawReplayTimeline(UCrowdReplaySubsystem& Replay) {
 	if (bHovered && !ImGui::IsItemActive()) {
 		DrawList->AddLine(ImVec2(MouseX, Min.y), ImVec2(MouseX, Max.y), ImGui::GetColorU32(ImGuiCol_Text, 0.4f));
 		if (HoveredBand) {
-			const FReplayTimelineMarker& Marker = *HoveredBand->Marker;
-			ImGui::SetTooltip("%s\n%s - %s\nClick to see the simulation at %s%s", TCHAR_TO_UTF8(*Marker.Label),
-				TCHAR_TO_UTF8(*FormatReplayTime(Marker.Start)), TCHAR_TO_UTF8(*FormatReplayTime(Marker.End)),
-				TCHAR_TO_UTF8(*FormatReplayTime(XToTime(MouseX))), Marker.Focus.IsSet() ? ", looking at where it happened" : "");
+			DrawMarkerTooltip(HoveredBand->Source, *HoveredBand->Marker, XToTime(MouseX));
 		} else {
+			HoveredMarkerKey.Reset();
 			ImGui::SetTooltip("%s\nClick to see the simulation at this moment", TCHAR_TO_UTF8(*FormatReplayTime(XToTime(MouseX))));
 		}
+	} else {
+		HoveredMarkerKey.Reset();
 	}
 
 	ImGui::SameLine();
 	ImGui::AlignTextToFramePadding();
 	ImGui::TextUnformatted(TCHAR_TO_UTF8(*Readout));
+}
+
+void UImGuiSystem::DrawMarkerTooltip(FName Source, const FReplayTimelineMarker& Marker, double MouseTime) {
+	ImGui::BeginTooltip();
+	ImGui::Text("%s\n%s - %s", TCHAR_TO_UTF8(*Marker.Label),
+		TCHAR_TO_UTF8(*FormatReplayTime(Marker.Start)), TCHAR_TO_UTF8(*FormatReplayTime(Marker.End)));
+
+	// A picture of its moment (the worst, for congestion), rendered once and cached. Only once the pointer has rested on
+	// the band a moment: sweeping across the timeline doesn't render a picture for every band it passes. Keyed on the
+	// start, not the end, which a live congestion keeps moving.
+	const double Now = FPlatformTime::Seconds();
+	const TPair<FName, double> MarkerKey(Source, Marker.Start);
+	const bool bNewMarker = !HoveredMarkerKey.IsSet() || !(HoveredMarkerKey.GetValue() == MarkerKey);
+	if (bNewMarker) {
+		HoveredMarkerKey = MarkerKey;
+		HoverMarkerSince = Now;
+	}
+	UReplaySnapshotSubsystem* Snapshots = GetWorld()->GetSubsystem<UReplaySnapshotSubsystem>();
+	const bool bRested = (Now - HoverMarkerSince) >= SnapshotHoverDelay;
+	if (UTexture2D* Picture = (Snapshots && bRested) ? Snapshots->FindOrRender(Marker) : nullptr) {
+		ImGui::Image(Picture, ImVec2(UReplaySnapshotSubsystem::Width, UReplaySnapshotSubsystem::Height));
+		ImGui::TextDisabled("At %s", TCHAR_TO_UTF8(*FormatReplayTime(Marker.FocusTime.GetValue())));
+	}
+
+	ImGui::Text("Click to see the simulation at %s%s", TCHAR_TO_UTF8(*FormatReplayTime(MouseTime)),
+		Marker.Focus.IsSet() ? ", looking at where it happened" : "");
+	ImGui::EndTooltip();
 }
 
 void UImGuiSystem::DrawCongestionControls(UCrowdReplaySubsystem& Replay) {
@@ -236,31 +267,22 @@ void UImGuiSystem::JumpToMarker(UCrowdReplaySubsystem& Replay, double Time, cons
 	ReplayMessage.Reset();
 	bReplayFailed = false;
 	if (Focus.IsSet()) {
-		const FCameraFramingResult View = FocusCameraOn(Focus.GetValue());
-		if (!View.bFullyVisible) {
-			ReplayMessage = FString::Printf(TEXT("No clear view of that spot: %.0f%% of it in sight from the best place found"), View.Visibility * 100.f);
+		const TOptional<FCameraFramingResult> View = FocusCameraOn(Focus.GetValue());
+		if (View.IsSet() && !View->bFullyVisible) {
+			ReplayMessage = FString::Printf(TEXT("No clear view of that spot: %.0f%% of it in sight from the best place found"), View->Visibility * 100.f);
 		}
 	}
 }
 
-FCameraFramingResult UImGuiSystem::FocusCameraOn(const FVector& Point) {
+TOptional<FCameraFramingResult> UImGuiSystem::FocusCameraOn(const FVector& Point) {
 	APlayerController* PlayerController = GetWorld()->GetFirstPlayerController();
 	APawn* Pawn = PlayerController ? PlayerController->GetPawn() : nullptr;
 	if (!Pawn) {
-		return FCameraFramingResult();
+		return {};
 	}
-	// A view with nothing in the way, as close as can be to the camera's own heading (no spinning round)
-	FCameraFramingRequest Request;
-	Request.Focus = Point;
-	Request.Yaw = PlayerController->GetControlRotation().Yaw;
-	// The pawn and what it owns (the gizmo) aren't in the way
-	Request.IgnoredActors.Add(Pawn);
-	for (TActorIterator<AActor> It(GetWorld()); It; ++It) {
-		if (It->GetOwner() == Pawn) {
-			Request.IgnoredActors.Add(*It);
-		}
-	}
-	const FCameraFramingResult View = FrameCameraOn(*GetWorld(), Request);
+	// A view with nothing in the way, as close as can be to the camera's own heading (no spinning round); the pawn and
+	// what it owns (the gizmo) aren't in the way
+	const FCameraFramingResult View = FrameCameraOn(*GetWorld(), MakePlayerFramingRequest(*GetWorld(), Point));
 	Pawn->SetActorLocation(View.Location, false, nullptr, ETeleportType::TeleportPhysics);
 	Pawn->SetActorRotation(View.Rotation);
 	PlayerController->SetControlRotation(View.Rotation);

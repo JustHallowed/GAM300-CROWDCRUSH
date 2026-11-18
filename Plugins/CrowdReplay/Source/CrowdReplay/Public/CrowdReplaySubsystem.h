@@ -6,6 +6,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "CrowdReplaySubsystem.generated.h"
 
+class AActor;
 class AReplayPreviewActor;
 class UMassEntityConfigAsset;
 struct FMassEntityManager;
@@ -71,6 +72,20 @@ public:
 
 	const FReplayClock& GetClock() const { return Clock; }
 	const FReplayAgentTrack& GetAgentTrack() const { return AgentTrack; }
+
+	/**
+	 * A new actor that draws recorded agents with the agents' own mesh (AReplayPreviewActor::ShowAgents), transient and
+	 * owned by the caller, e.g. for a picture of a past moment. bWithPreviewMaterial: tinted like the scrubbed crowd
+	 * (UCrowdReplaySettings::PreviewMaterial) instead of the agents' own materials.
+	 */
+	AReplayPreviewActor* SpawnPreviewActor(bool bWithPreviewMaterial);
+
+	/**
+	 * Adds to Out every actor that draws a crowd: the live Mass agents' visualizers (hidden while scrubbing) and every
+	 * AReplayPreviewActor (the scrubbed crowd, and those made with SpawnPreviewActor) but Except. E.g. to leave every
+	 * crowd but one's own out of a scene capture.
+	 */
+	void GetCrowdDrawingActors(TArray<AActor*>& Out, const AActor* Except = nullptr) const;
 
 	/** Pauses, records this moment, hides the live crowd and shows the recorded one. Seek calls it if needed. */
 	void BeginScrub();
