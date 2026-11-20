@@ -63,24 +63,34 @@ namespace {
 	/** Name of the floorplan picture in the reference folder when it has no file to copy (made in memory, e.g. by the tests) */
 	const TCHAR* const WrittenPictureName = TEXT("Floorplan.png");
 
-	/** A floorplan picture bigger than this gets a warning when saved: StationLayouts is in git (GitHub warns at 50 MB) */
-	constexpr int64 LargePictureBytes = 20 * 1024 * 1024;
+	/** A floorplan file bigger than this gets a warning when saved: StationLayouts is in git (GitHub warns at 50 MB) */
+	constexpr int64 LargeFloorplanBytes = 20 * 1024 * 1024;
+
+	/** GitHub refuses a push with a file bigger than this: a stronger warning */
+	constexpr int64 GitHubFileLimitBytes = 100 * 1024 * 1024;
 
 	/**
-	 * Fills OutSaved with the floorplan importer's settings and puts its picture in ReferenceDir: its file copied as it is
-	 * (kept if it already is the copy there), or written as a PNG if it has none. OutSaved.File stays empty if there's no
-	 * picture. Deletes nothing (CleanReferenceDirectory does, once the layout file is written). False, with OutError, if
-	 * the picture couldn't be put there.
+	 * Fills OutSaved with the floorplan importer's settings and puts its picture or drawing in ReferenceDir: its file
+	 * copied as it is (kept if it already is the copy there), or a picture written as a PNG if it has none. OutSaved.File
+	 * stays empty if there's no floorplan. Deletes nothing (CleanReferenceDirectory does, once the layout file is
+	 * written). False, with OutError, if the floorplan couldn't be put there, or a drawing's file is gone.
 	 */
-	bool WriteFloorplanPicture(const USiteImportSubsystem& SiteImport, const FString& ReferenceDir, FLayoutSaveFloorplan& OutSaved, FString& OutError) {
+	bool WriteFloorplan(const USiteImportSubsystem& SiteImport, const FString& ReferenceDir, FLayoutSaveFloorplan& OutSaved, FString& OutError) {
 		OutSaved.Settings = SiteImport.GetSettings();
+		OutSaved.Drawing = SiteImport.GetDrawingSettings();
 		OutSaved.Opacity = SiteImport.GetPictureOpacity();
 		OutSaved.bShowPicture = SiteImport.IsShowingPicture();
 
-		// A picture that couldn't be read when the layout was loaded has a file but no image: it's kept all the same
+		// A floorplan that couldn't be read when the layout was loaded has a file but no image: it's kept all the same. A
+		// drawing is only ever saved as its .dxf (its picture on the floor is made from it)
 		const FString& SourceFile = SiteImport.GetSourceFile();
 		const bool bHasSourceFile = !SourceFile.IsEmpty() && FPaths::FileExists(SourceFile);
-		if (!bHasSourceFile && !SiteImport.HasFloorplan()) {
+		if (!bHasSourceFile && SiteImport.IsDrawing() && SiteImport.HasFloorplan()) {
+			// Moved or deleted since it was opened: say so, rather than saving the station without its drawing
+			OutError = FString::Printf(TEXT("its file %s is gone; open it again"), *SiteImport.GetFloorplanName());
+			return false;
+		}
+		if (!bHasSourceFile && (!SiteImport.HasFloorplan() || SiteImport.IsDrawing())) {
 			return true;
 		}
 		const FString FileName = bHasSourceFile ? FPaths::GetCleanFilename(SourceFile) : FString(WrittenPictureName);
@@ -117,13 +127,14 @@ namespace {
 	}
 
 	/**
-	 * Gives the floorplan importer the layout's settings and picture (read from ReferenceDir), or takes its picture away if
-	 * the layout has none. False, with OutError, if the saved picture is missing or can't be read; a picture that's there
-	 * but unreadable is still remembered, so the next save keeps it.
+	 * Gives the floorplan importer the layout's settings and picture or drawing (read from ReferenceDir), or takes its
+	 * floorplan away if the layout has none. False, with OutError, if the saved file is missing or can't be read; one
+	 * that's there but unreadable is still remembered, so the next save keeps it.
 	 */
-	bool ReadFloorplanPicture(USiteImportSubsystem& SiteImport, const FString& ReferenceDir, const FLayoutSaveFloorplan& Saved, FString& OutError) {
+	bool ReadFloorplan(USiteImportSubsystem& SiteImport, const FString& ReferenceDir, const FLayoutSaveFloorplan& Saved, FString& OutError) {
 		SiteImport.ClearFloorplan();
 		SiteImport.SetSettings(Saved.Settings);
+		SiteImport.SetDrawingSettings(Saved.Drawing);
 		SiteImport.SetPictureOpacity(Saved.Opacity);
 		SiteImport.SetShowPicture(Saved.bShowPicture);
 		if (Saved.File.IsEmpty()) {
@@ -132,13 +143,23 @@ namespace {
 		// Only a file inside the layout's own folder, so a layout from someone else can't point at other files
 		const FString Path = FPaths::ConvertRelativePathToFull(ReferenceDir / Saved.File);
 		if (!FPaths::IsUnderDirectory(Path, ReferenceDir) || !FPaths::FileExists(Path)) {
-			OutError = FString::Printf(TEXT("its floorplan picture %s is missing"), *Saved.File);
+			OutError = FString::Printf(TEXT("its floorplan %s is missing"), *Saved.File);
 			return false;
 		}
-		FGrayImage Image;
 		FString ReadError;
+		if (SiteImport::IsDxfFile(Path)) {
+			FDxfDrawing Drawing;
+			if (!SiteImport::LoadDxf(Path, Drawing, ReadError)) {
+				SiteImport.KeepUnreadableFloorplan(Path);
+				OutError = FString::Printf(TEXT("its floorplan drawing %s couldn't be read: %s"), *Saved.File, *ReadError);
+				return false;
+			}
+			SiteImport.SetDrawing(MoveTemp(Drawing), Saved.File, Path, &Saved.Drawing);
+			return true;
+		}
+		FGrayImage Image;
 		if (!SiteImport::LoadGrayImage(Path, Image, ReadError)) {
-			SiteImport.KeepUnreadablePicture(Path);
+			SiteImport.KeepUnreadableFloorplan(Path);
 			OutError = FString::Printf(TEXT("its floorplan picture %s couldn't be read: %s"), *Saved.File, *ReadError);
 			return false;
 		}
@@ -375,7 +396,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 	// pictures there are only deleted once the layout file is written, so a failed save leaves the old file and its picture
 	FString FloorplanError;
 	const FString ReferenceDir = GetReferenceDirectoryForFile(FilePath);
-	const bool bFloorplanSaved = !SiteImport || WriteFloorplanPicture(*SiteImport, ReferenceDir, SaveFile.Floorplan, FloorplanError);
+	const bool bFloorplanSaved = !SiteImport || WriteFloorplan(*SiteImport, ReferenceDir, SaveFile.Floorplan, FloorplanError);
 
 	// Unreal's reflection converts the whole struct to JSON in one call
 	FString JsonText;
@@ -424,15 +445,21 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		OutMessage += FString::Printf(TEXT(", with %d imported models in %s"), CopiedCount, *ModelDirName);
 	}
 	if (!SaveFile.Floorplan.File.IsEmpty()) {
-		OutMessage += TEXT(", and its floorplan picture");
-		const int64 PictureBytes = IFileManager::Get().FileSize(*(ReferenceDir / SaveFile.Floorplan.File));
-		if (PictureBytes > LargePictureBytes) {
-			OutMessage += FString::Printf(TEXT(" (%lld MB: large for git; a smaller PNG of the plan is enough)"), PictureBytes / (1024 * 1024));
+		const bool bDrawing = SiteImport::IsDxfFile(SaveFile.Floorplan.File);
+		OutMessage += bDrawing ? TEXT(", and its floorplan drawing") : TEXT(", and its floorplan picture");
+		const int64 FloorplanBytes = IFileManager::Get().FileSize(*(ReferenceDir / SaveFile.Floorplan.File));
+		const TCHAR* const Smaller = bDrawing ? TEXT("purge unused layers and blocks in CAD, or save only the floor's plan")
+			: TEXT("a smaller PNG of the plan is enough");
+		if (FloorplanBytes > GitHubFileLimitBytes) {
+			OutMessage += FString::Printf(TEXT(" (%lld MB: GitHub refuses files over 100 MB, so a team station can't be pushed with it: %s)"),
+				FloorplanBytes / (1024 * 1024), Smaller);
+		} else if (FloorplanBytes > LargeFloorplanBytes) {
+			OutMessage += FString::Printf(TEXT(" (%lld MB: large for git; %s)"), FloorplanBytes / (1024 * 1024), Smaller);
 		}
 	}
 	if (!bFloorplanSaved) {
-		// Shown as a failure, like models not copied: the station would reopen without its picture
-		OutMessage += FString::Printf(TEXT(". The floorplan picture wasn't saved with it: %s"), *FloorplanError);
+		// Shown as a failure, like models not copied: the station would reopen without its floorplan
+		OutMessage += FString::Printf(TEXT(". The floorplan wasn't saved with it: %s"), *FloorplanError);
 	}
 	if (!ModelsNotCopied.IsEmpty()) {
 		// The layout is saved; shown as a failure so the user notices these models aren't in it
@@ -624,7 +651,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 	FString FloorplanError;
 	bool bFloorplanLoaded = true;
 	if (USiteImportSubsystem* SiteImport = UWorld::GetSubsystem<USiteImportSubsystem>(Layout.GetWorld())) {
-		bFloorplanLoaded = ReadFloorplanPicture(*SiteImport, GetReferenceDirectoryForFile(FilePath), SaveFile.Floorplan, FloorplanError);
+		bFloorplanLoaded = ReadFloorplan(*SiteImport, GetReferenceDirectoryForFile(FilePath), SaveFile.Floorplan, FloorplanError);
 		SiteImport->MarkGenerated(GeneratedWalls);
 	}
 

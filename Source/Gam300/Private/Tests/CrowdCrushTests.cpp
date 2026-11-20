@@ -6035,9 +6035,11 @@ bool FCrowdCrushSiteImportDecode::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("PNG passes the check"), SiteImport::CheckFloorplanFile(TEXT("plan.png"), CheckError));
 	TestFalse(TEXT("PDF: told to export"), SiteImport::CheckFloorplanFile(TEXT("plan.pdf"), CheckError) || !CheckError.Contains(TEXT("PNG")));
 	CheckError.Reset();
-	TestFalse(TEXT("DWG: told what to do"), SiteImport::CheckFloorplanFile(TEXT("plan.dwg"), CheckError) || CheckError.IsEmpty());
+	TestFalse(TEXT("DWG: told to convert to DXF"), SiteImport::CheckFloorplanFile(TEXT("plan.dwg"), CheckError) || !CheckError.Contains(TEXT("DXF")));
+	TestTrue(TEXT("DXF passes the check"), SiteImport::CheckFloorplanFile(TEXT("plan.DXF"), CheckError));
 	FGrayImage NotLoaded;
 	TestFalse(TEXT("LoadGrayImage checks first"), SiteImport::LoadGrayImage(TEXT("C:/does/not/exist.pdf"), NotLoaded, CheckError) || !CheckError.Contains(TEXT("PDF")));
+	TestFalse(TEXT("A DXF isn't a picture"), SiteImport::LoadGrayImage(TEXT("C:/does/not/exist.dxf"), NotLoaded, CheckError));
 
 	// 8 x 4 colour picture: left half black, right half white, one transparent pixel (paper)
 	FImage Source(8, 4, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
@@ -6402,6 +6404,727 @@ bool FCrowdCrushSiteImportSaveLoad::RunTest(const FString& Parameters) {
 	Importer->ClearFloorplan();
 	TestTrue(TEXT("Saved after Remove"), FLayoutSaveLoad::Save(*Layout, Name, Message));
 	TestFalse(TEXT("Picture gone"), FPaths::FileExists(BrokenPicture));
+	return true;
+}
+
+// DXF drawings (SiteImport DxfSource.h): CAD floorplans to walls
+
+namespace CrowdCrushTests {
+	/** A DXF file's text: a header with the units ($INSUNITS; negative: no header), then the blocks and entities given as group lines */
+	FString DxfDocument(const FString& Entities, int32 Units = 4, const FString& Blocks = FString()) {
+		FString Text;
+		if (Units >= 0) {
+			Text += FString::Printf(TEXT("  0\r\nSECTION\r\n  2\r\nHEADER\r\n  9\r\n$INSUNITS\r\n 70\r\n%d\r\n  0\r\nENDSEC\r\n"), Units);
+		}
+		if (!Blocks.IsEmpty()) {
+			Text += TEXT("0\nSECTION\n2\nBLOCKS\n") + Blocks + TEXT("0\nENDSEC\n");
+		}
+		return Text + TEXT("0\nSECTION\n2\nENTITIES\n") + Entities + TEXT("0\nENDSEC\n0\nEOF\n");
+	}
+
+	FString DxfLine(const TCHAR* Layer, double X0, double Y0, double X1, double Y1) {
+		return FString::Printf(TEXT("0\nLINE\n8\n%s\n10\n%.6f\n20\n%.6f\n11\n%.6f\n21\n%.6f\n"), Layer, X0, Y0, X1, Y1);
+	}
+
+	/** An LWPOLYLINE through the points (X, Y, and the bulge to the next point as Z) */
+	FString DxfPolyline(const TCHAR* Layer, const TArray<FVector>& Points, bool bClosed) {
+		FString Text = FString::Printf(TEXT("0\nLWPOLYLINE\n8\n%s\n90\n%d\n70\n%d\n"), Layer, Points.Num(), bClosed ? 1 : 0);
+		for (const FVector& Point : Points) {
+			Text += FString::Printf(TEXT("10\n%.6f\n20\n%.6f\n"), Point.X, Point.Y);
+			if (Point.Z != 0.0) {
+				Text += FString::Printf(TEXT("42\n%.6f\n"), Point.Z);
+			}
+		}
+		return Text;
+	}
+
+	/**
+	 * A room Length x Width (mm, along the drawing's X and Y) drawn as both faces of its walls, Thickness apart: two closed
+	 * polylines, turned by AngleDegrees about the drawing's origin.
+	 */
+	FString DxfDoubleRoom(const TCHAR* Layer, double Length, double Width, double Thickness, double AngleDegrees = 0.0) {
+		const FVector2D Corners[4] = { { 0.0, 0.0 }, { 1.0, 0.0 }, { 1.0, 1.0 }, { 0.0, 1.0 } };
+		auto Face = [&](double Inset) {
+			TArray<FVector> Points;
+			for (const FVector2D& Corner : Corners) {
+				const FVector2D P(Inset + Corner.X * (Length - 2.0 * Inset), Inset + Corner.Y * (Width - 2.0 * Inset));
+				const FVector2D Turned = P.GetRotated(AngleDegrees);
+				Points.Emplace(Turned.X, Turned.Y, 0.0);
+			}
+			return DxfPolyline(Layer, Points, true);
+		};
+		return Face(0.0) + Face(Thickness);
+	}
+
+	/** Two yaws (degrees) give the same wall direction, within a tenth of a degree, a half turn either way */
+	bool SameWallYaw(double Yaw, double Expected) {
+		return FMath::Abs(FRotator::NormalizeAxis(2.0 * (Yaw - Expected))) < 0.2;
+	}
+
+	/** The wall as a box (world X, Y in metres) has its long axis at Yaw */
+	bool HasYaw(const FWallBox& Wall, double Yaw) {
+		return SameWallYaw(Wall.Yaw, Yaw);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfParse, "CrowdCrush.SiteImport.Dxf.Parse", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfParse::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FDxfDrawing Drawing;
+	FString Error;
+
+	// Lines by layer, units from the header (CRLF lines, indented codes), text skipped and counted
+	const FString Text = TEXT("0\nTEXT\n8\nA-TEXT\n10\n0\n20\n0\n1\nPlatform\n");
+	if (!TestTrue(TEXT("Lines parse"), SiteImport::ParseDxf(DxfDocument(DxfLine(TEXT("A-WALL"), 0, 0, 1000, 0) + DxfLine(TEXT("a-wall"), 0, 0, 0, 1000)
+		+ DxfLine(TEXT("A-DOOR"), 0, 0, 500, 500) + Text), Drawing, Error))) return false;
+	TestEqual(TEXT("Two layers with lines (case ignored, text has none)"), Drawing.Layers.Num(), 2);
+	TestEqual(TEXT("Wall layer has two lines"), Drawing.Layers.IsValidIndex(0) ? Drawing.Layers[0].NumSegments : -1, 2);
+	TestEqual(TEXT("Units: mm"), Drawing.FileUnits, 4);
+	TestEqual(TEXT("mm in metres"), SiteImport::GetMetresPerUnit(Drawing.FileUnits), 0.001);
+	TestEqual(TEXT("Unitless read as mm"), SiteImport::GetMetresPerUnit(0), 0.001);
+	TestEqual(TEXT("Text skipped"), Drawing.EntitiesSkipped, 1);
+	TestTrue(TEXT("Line end read"), Drawing.Segments.Num() == 3 && Drawing.Segments[0].B.Equals(FVector2D(1000, 0)));
+
+	// Polylines: a closed rectangle is 4 lines; a half-circle bulge becomes 12 chords of 15 degrees on its circle
+	TestTrue(TEXT("Polylines parse"), SiteImport::ParseDxf(DxfDocument(
+		DxfPolyline(TEXT("W"), { FVector(0, 0, 0), FVector(100, 0, 0), FVector(100, 50, 0), FVector(0, 50, 0) }, true)
+		+ DxfPolyline(TEXT("ARC"), { FVector(0, 0, 1.0), FVector(2000, 0, 0) }, false)), Drawing, Error));
+	TestEqual(TEXT("Closed rectangle: 4 lines"), Drawing.Layers.IsValidIndex(0) ? Drawing.Layers[0].NumSegments : -1, 4);
+	TestEqual(TEXT("Half circle: 12 chords"), Drawing.Layers.IsValidIndex(1) ? Drawing.Layers[1].NumSegments : -1, 12);
+	double MinY = 0.0;
+	bool bOnCircle = true;
+	for (const FDxfSegment& Segment : Drawing.Segments) {
+		if (Segment.Layer == 1) {
+			MinY = FMath::Min(MinY, Segment.B.Y);
+			bOnCircle &= FMath::IsNearlyEqual(FVector2D::Distance(Segment.B, FVector2D(1000, 0)), 1000.0, 1e-6);
+		}
+	}
+	TestTrue(TEXT("Chords end on the circle"), bOnCircle);
+	TestEqual(TEXT("Positive bulge turns counter-clockwise (below the chord)"), MinY, -1000.0, 1e-6);
+
+	// Old-style POLYLINE / VERTEX / SEQEND, closed triangle
+	TestTrue(TEXT("POLYLINE parses"), SiteImport::ParseDxf(DxfDocument(TEXT("0\nPOLYLINE\n8\nW\n66\n1\n70\n1\n")
+		TEXT("0\nVERTEX\n8\nW\n10\n0\n20\n0\n0\nVERTEX\n8\nW\n10\n100\n20\n0\n0\nVERTEX\n8\nW\n10\n0\n20\n100\n0\nSEQEND\n8\nW\n")), Drawing, Error));
+	TestEqual(TEXT("Triangle: 3 lines"), Drawing.Segments.Num(), 3);
+
+	// Blocks: moved, scaled, turned; layer 0 inside takes the insert's layer; nested; mirrored (extrusion -Z); one that
+	// inserts itself stops; paper space skipped
+	const FString Blocks = TEXT("0\nBLOCK\n8\n0\n2\nDOOR\n70\n0\n10\n0\n20\n0\n")
+		+ DxfLine(TEXT("0"), 0, 0, 100, 0) + DxfLine(TEXT("FIX"), 0, 0, 0, 100) + TEXT("0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\nPAIR\n70\n0\n10\n0\n20\n0\n0\nINSERT\n8\n0\n2\nDOOR\n10\n500\n20\n0\n0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\nLOOP\n70\n0\n10\n0\n20\n0\n0\nINSERT\n8\n0\n2\nLOOP\n10\n1\n20\n0\n") + DxfLine(TEXT("LOOPED"), 0, 0, 10, 0) + TEXT("0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\n*Paper_Space\n70\n0\n10\n0\n20\n0\n") + DxfLine(TEXT("PAPER"), 0, 0, 10, 0) + TEXT("0\nENDBLK\n8\n0\n");
+	const FString Inserts = TEXT("0\nINSERT\n8\nA-WALL\n2\nDOOR\n10\n1000\n20\n2000\n41\n2\n42\n2\n50\n90\n")
+		TEXT("0\nINSERT\n8\nL2\n2\nPAIR\n10\n0\n20\n0\n")
+		TEXT("0\nINSERT\n8\nMIRROR\n2\nDOOR\n10\n100\n20\n0\n230\n-1\n")
+		TEXT("0\nINSERT\n8\nL3\n2\nLOOP\n10\n0\n20\n0\n")
+		TEXT("0\nLINE\n8\nPAPER\n67\n1\n10\n0\n20\n0\n11\n5\n21\n5\n");
+	if (!TestTrue(TEXT("Blocks parse"), SiteImport::ParseDxf(DxfDocument(Inserts, 6, Blocks), Drawing, Error))) return false;
+	auto HasSegment = [&Drawing](const TCHAR* Layer, const FVector2D& A, const FVector2D& B) {
+		const int32 LayerIndex = Drawing.Layers.IndexOfByPredicate([Layer](const FDxfLayer& Found) { return Found.Name.Equals(Layer, ESearchCase::IgnoreCase); });
+		return Drawing.Segments.ContainsByPredicate([&](const FDxfSegment& Segment) {
+			return Segment.Layer == LayerIndex && ((Segment.A.Equals(A, 1e-6) && Segment.B.Equals(B, 1e-6)) || (Segment.A.Equals(B, 1e-6) && Segment.B.Equals(A, 1e-6)));
+		});
+	};
+	TestTrue(TEXT("Layer-0 line: scaled, turned, moved, on the insert's layer"), HasSegment(TEXT("A-WALL"), FVector2D(1000, 2000), FVector2D(1000, 2200)));
+	TestTrue(TEXT("Line on its own layer keeps it"), HasSegment(TEXT("FIX"), FVector2D(1000, 2000), FVector2D(800, 2000)));
+	TestTrue(TEXT("Nested block: layer 0 all the way takes the outer insert's"), HasSegment(TEXT("L2"), FVector2D(500, 0), FVector2D(600, 0)));
+	TestTrue(TEXT("Mirrored insert"), HasSegment(TEXT("MIRROR"), FVector2D(-100, 0), FVector2D(-200, 0)));
+	const int32 LoopedLines = int32(Algo::CountIf(Drawing.Segments, [&](const FDxfSegment& Segment) { return Drawing.Layers[Segment.Layer].Name == TEXT("LOOPED"); }));
+	TestEqual(TEXT("A block inserting itself is drawn once"), LoopedLines, 1);
+	TestFalse(TEXT("No paper space"), Drawing.Layers.ContainsByPredicate([](const FDxfLayer& Layer) { return Layer.Name == TEXT("PAPER"); }));
+	TestEqual(TEXT("Units: m"), Drawing.FileUnits, 6);
+
+	// A block whose base point isn't 0, inserted as a 2 x 2 array; a mirrored polyline; a line with an unreadable number
+	const FString ArrayBlock = TEXT("0\nBLOCK\n8\n0\n2\nPOST\n70\n0\n10\n100\n20\n100\n") + DxfLine(TEXT("0"), 100, 100, 110, 100) + TEXT("0\nENDBLK\n8\n0\n");
+	const FString ArrayEntities = TEXT("0\nINSERT\n8\nPOSTS\n2\nPOST\n10\n1000\n20\n0\n70\n2\n71\n2\n44\n500\n45\n300\n")
+		TEXT("0\nLWPOLYLINE\n8\nMIRRORED\n90\n2\n70\n0\n10\n10\n20\n5\n10\n20\n20\n5\n230\n-1\n")
+		TEXT("0\nLINE\n8\nBAD\n10\n1e999\n20\n0\n11\n1\n21\n0\n");
+	if (!TestTrue(TEXT("Arrays parse"), SiteImport::ParseDxf(DxfDocument(ArrayEntities, 4, ArrayBlock), Drawing, Error))) return false;
+	TestTrue(TEXT("Array: first cell, base point at the insert point"), HasSegment(TEXT("POSTS"), FVector2D(1000, 0), FVector2D(1010, 0)));
+	TestTrue(TEXT("Array: next column"), HasSegment(TEXT("POSTS"), FVector2D(1500, 0), FVector2D(1510, 0)));
+	TestTrue(TEXT("Array: next row"), HasSegment(TEXT("POSTS"), FVector2D(1000, 300), FVector2D(1010, 300)));
+	TestTrue(TEXT("Array: last cell"), HasSegment(TEXT("POSTS"), FVector2D(1500, 300), FVector2D(1510, 300)));
+	TestTrue(TEXT("Mirrored polyline"), HasSegment(TEXT("MIRRORED"), FVector2D(-10, 5), FVector2D(-20, 5)));
+	TestTrue(TEXT("Unreadable line skipped"), Drawing.Segments.Num() == 5 && Drawing.EntitiesSkipped == 1);
+
+	// Not DXF, or not readable
+	TestFalse(TEXT("Garbage refused"), SiteImport::ParseDxf(TEXT("hello\nworld\n"), Drawing, Error));
+	TestFalse(TEXT("No sections refused"), SiteImport::ParseDxf(TEXT("0\nEOF\n"), Drawing, Error));
+	const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushDxf_") + FGuid::NewGuid().ToString());
+	const FString Binary = Directory / TEXT("Binary.dxf");
+	FFileHelper::SaveStringToFile(TEXT("AutoCAD Binary DXF\r\n"), *Binary);
+	TestFalse(TEXT("Binary DXF refused"), SiteImport::LoadDxf(Binary, Drawing, Error));
+	TestTrue(TEXT("Says to save as ASCII"), Error.Contains(TEXT("ASCII")));
+	const FString Empty = Directory / TEXT("Empty.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(Text), *Empty);
+	TestFalse(TEXT("A drawing without lines refused"), SiteImport::LoadDxf(Empty, Drawing, Error));
+	TestFalse(TEXT("DWG refused"), SiteImport::LoadDxf(Directory / TEXT("Plan.dwg"), Drawing, Error) || !Error.Contains(TEXT("DXF")));
+	const FString Good = Directory / TEXT("Good.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(DxfLine(TEXT("W"), 0, 0, 10, 0)), *Good);
+	TestTrue(TEXT("A file loads"), SiteImport::LoadDxf(Good, Drawing, Error) && Drawing.Segments.Num() == 1);
+	IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfWalls, "CrowdCrush.SiteImport.Dxf.Walls", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfWalls::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FDxfSettings Settings;
+	Settings.WallLayers = { TEXT("A-WALL") };
+	auto Build = [&Settings](const FString& Entities, int32 Units = 4, int32 MaxWalls = MAX_int32 - 1) {
+		FDxfDrawing Drawing;
+		FString Error;
+		SiteImport::ParseDxf(DxfDocument(Entities, Units), Drawing, Error);
+		return SiteImport::BuildWallsFromDxf(Drawing, Settings, MaxWalls);
+	};
+
+	// One line, 10 m along the drawing's X (world Y): one wall of the single-line thickness, half of it longer at each end
+	FDxfResult Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0));
+	if (!TestEqual(TEXT("Single line: one wall"), Result.Walls.Num(), 1)) return false;
+	TestEqual(TEXT("From a single line"), Result.SingleLineWalls, 1);
+	TestEqual(TEXT("Its length"), Result.Walls[0].Size.X, 10.15, 1e-6);
+	TestEqual(TEXT("Its thickness"), Result.Walls[0].Size.Y, 0.15, 1e-6);
+	TestEqual(TEXT("Its height"), Result.Walls[0].Size.Z, 3.0, 1e-6);
+	TestTrue(TEXT("Along world Y"), HasYaw(Result.Walls[0], 90.0));
+	TestTrue(TEXT("Centred on the origin"), Result.Walls[0].BottomCentre.Equals(FVector::ZeroVector, 1e-6));
+	TestEqual(TEXT("Plan size"), Result.PlanSizeMetres.Y, 10.0, 1e-6);
+
+	// Units: the file's metres, or set by hand over the file's mm
+	TestEqual(TEXT("File in metres"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10, 0), 6).Walls[0].Size.X, 10.15, 1e-6);
+	Settings.Units = 5;
+	TestEqual(TEXT("Units set to cm"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 1000, 0)).Walls[0].Size.X, 10.15, 1e-6);
+	Settings.Units = -1;
+
+	// Two faces 20 cm apart: one wall that thick, between them
+	Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 10000, 200, 0, 200));
+	if (!TestEqual(TEXT("Double line: one wall"), Result.Walls.Num(), 1)) return false;
+	TestEqual(TEXT("From a pair"), Result.PairedWalls, 1);
+	TestEqual(TEXT("As thick as the gap"), Result.Walls[0].Size.Y, 0.2, 1e-6);
+	TestEqual(TEXT("As long as the faces"), Result.Walls[0].Size.X, 10.0, 1e-6);
+	TestTrue(TEXT("Between them"), Result.Walls[0].BottomCentre.Equals(FVector::ZeroVector, 1e-6));
+
+	// Wider than MaxPairGap: two single walls
+	TestEqual(TEXT("1 m apart: not a pair"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 1000, 10000, 1000)).SingleLineWalls, 2);
+
+	// End caps (lines across the wall's ends) are dropped
+	Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 5000, 0) + DxfLine(TEXT("A-WALL"), 0, 200, 5000, 200)
+		+ DxfLine(TEXT("A-WALL"), 0, 0, 0, 200) + DxfLine(TEXT("A-WALL"), 5000, 0, 5000, 200));
+	TestEqual(TEXT("Capped wall: one wall"), Result.Walls.Num(), 1);
+
+	// Pieces of one line (a polyline's segments, a line drawn twice) are one wall
+	TestEqual(TEXT("Touching pieces joined"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 3000, 0) + DxfLine(TEXT("A-WALL"), 3000, 0, 6000, 0)
+		+ DxfLine(TEXT("A-WALL"), 10000, 0, 6000, 0)).Walls.Num(), 1);
+	TestEqual(TEXT("Duplicate joined"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 2000, 0, 8000, 0)).Walls.Num(), 1);
+
+	// A room drawn as both faces of its walls: four walls, corners filled
+	Result = Build(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200));
+	TestEqual(TEXT("Room: four walls"), Result.Walls.Num(), 4);
+	TestEqual(TEXT("All from pairs"), Result.PairedWalls, 4);
+	TestTrue(TEXT("Outer corner filled"), AnyWallAt(Result.Walls, FVector2D(2.98, 4.98)) && AnyWallAt(Result.Walls, FVector2D(-2.98, -4.98)));
+	TestFalse(TEXT("Room is empty"), AnyWallAt(Result.Walls, FVector2D(0.0, 0.0)) || AnyWallAt(Result.Walls, FVector2D(2.7, 4.7)));
+	TestEqual(TEXT("Area of the frame (corners counted twice)"), WallArea(Result.Walls), 2.0 * 10.0 * 0.2 + 2.0 * 6.0 * 0.2, 1e-3);
+
+	// The same room turned 30 degrees: four walls at its angle, not staircases
+	Result = Build(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200, 30.0));
+	TestEqual(TEXT("Turned room: four walls"), Result.Walls.Num(), 4);
+	TestTrue(TEXT("At the room's angle"), Result.Walls.Num() == 4 && Algo::AllOf(Result.Walls, [](const FWallBox& Wall) { return HasYaw(Wall, 60.0) || HasYaw(Wall, -30.0); }));
+	TestEqual(TEXT("Same area"), WallArea(Result.Walls), 2.0 * 10.0 * 0.2 + 2.0 * 6.0 * 0.2, 1e-3);
+
+	// A T-junction: the outer face runs on past where the side wall meets the inner one; that bit is filled
+	Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 200, 4900, 200) + DxfLine(TEXT("A-WALL"), 5100, 200, 10000, 200)
+		+ DxfLine(TEXT("A-WALL"), 4900, 200, 4900, 3000) + DxfLine(TEXT("A-WALL"), 5100, 200, 5100, 3000));
+	TestEqual(TEXT("T: three walls"), Result.Walls.Num(), 3);
+	TestEqual(TEXT("T: no single lines"), Result.SingleLineWalls, 0);
+	TestTrue(TEXT("Junction filled"), AnyWallAt(Result.Walls, FVector2D(-1.4, 0.0)));
+
+	// Only the wall layers; nothing on them, nothing made
+	TestEqual(TEXT("Door layer ignored"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-DOOR"), 0, 3000, 1000, 3000)).Walls.Num(), 1);
+	TestEqual(TEXT("No wall layer: no walls"), Build(DxfLine(TEXT("A-DOOR"), 0, 0, 10000, 0)).Walls.Num(), 0);
+	TestEqual(TEXT("Short lines ignored"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 3000, 30, 3000)).Walls.Num(), 1);
+
+	// Stops after MaxWalls
+	FString Many;
+	for (int32 Index = 0; Index < 20; ++Index) {
+		Many += DxfLine(TEXT("A-WALL"), 0, Index * 2000.0, 1000, Index * 2000.0);
+	}
+	Result = Build(Many, 4, 5);
+	TestTrue(TEXT("Too many walls"), Result.bTooManyWalls);
+	TestEqual(TEXT("Stopped at MaxWalls + 1"), Result.Walls.Num(), 6);
+
+	// A fixed origin: that drawing point goes to the world origin, whatever the wall layers cover
+	Settings.Origin = FVector2D::ZeroVector;
+	Settings.bHasOrigin = true;
+	Settings.WallLayers = { TEXT("A-WALL"), TEXT("A-FAR") };
+	Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-FAR"), 0, 80000, 1000, 80000));
+	TestTrue(TEXT("Origin kept, however far the other wall layer reaches"), Result.Walls.Num() == 2 && Result.Walls[0].BottomCentre.Equals(FVector(0, 5, 0), 1e-6));
+	Settings.WallLayers = { TEXT("A-WALL") };
+
+	// A curve drawn in fine pieces (0.3 m chords on a 100 m radius: each touches the next within the join tolerance)
+	// stays a curve, not one straight wall cutting across it
+	TArray<FVector> Arc;
+	for (int32 Index = 0; Index <= 200; ++Index) {
+		const double Angle = Index * 0.003;
+		Arc.Emplace(100000.0 * FMath::Cos(Angle), 100000.0 * FMath::Sin(Angle), 0.0);
+	}
+	Result = Build(DxfPolyline(TEXT("A-WALL"), Arc, false));
+	TestTrue(TEXT("Arc: several walls"), Result.Walls.Num() > 1);
+	TestTrue(TEXT("Arc: every wall on the curve"), Algo::AllOf(Result.Walls, [](const FWallBox& Wall) {
+		return FMath::Abs(FVector2D(Wall.BottomCentre.X, Wall.BottomCentre.Y).Size() - 100.0) < 0.05;
+	}));
+
+	// Lines 1 degree apart are only a pair where they're really close enough: here J is 0.72 - 0.75 m from I along I
+	// (more than MaxPairGap), though its offsets over its whole length average under it. Both stay walls of their own
+	const FVector2D JEnd(30000.0, 230.0 + 30000.0 * FMath::Tan(FMath::DegreesToRadians(1.0)));
+	Result = Build(DxfLine(TEXT("A-WALL"), 28000, 0, 30000, 0) + DxfLine(TEXT("A-WALL"), 0, 230, JEnd.X, JEnd.Y));
+	TestEqual(TEXT("Skewed lines: not a pair"), Result.PairedWalls, 0);
+	const double JAt29m = 230.0 + 29000.0 * FMath::Tan(FMath::DegreesToRadians(1.0));
+	TestTrue(TEXT("The far line keeps its wall where the near one is"), AnyWallAt(Result.Walls, FVector2D(JAt29m / 1000.0, 29.0)));
+
+	// A small round column (a 0.3 m polyline circle: 4 cm chords) and a wall drawn in 2.5 cm pieces aren't lost as short lines
+	TestEqual(TEXT("Small round column kept"), Build(DxfPolyline(TEXT("A-WALL"), { FVector(0, 0, 1.0), FVector(300, 0, 1.0) }, true)).Walls.Num(), 24);
+	FString Pieces;
+	for (int32 Index = 0; Index < 40; ++Index) {
+		Pieces += DxfLine(TEXT("A-WALL"), Index * 25.0, 0, (Index + 1) * 25.0, 0);
+	}
+	Result = Build(Pieces);
+	TestTrue(TEXT("Wall in tiny pieces: joined into one"), Result.Walls.Num() == 1 && FMath::IsNearlyEqual(Result.Walls[0].Size.X, 1.15, 1e-6));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfRaster, "CrowdCrush.SiteImport.Dxf.Raster", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfRaster::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200)
+		+ DxfLine(TEXT("A-DOOR"), 2000, 3000, 3000, 3000)), Drawing, Error))) return false;
+	FDxfSettings Settings;
+	Settings.WallLayers = { TEXT("A-WALL") };
+
+	// 10 x 6 m and half a metre round it, at 1 cm per pixel (the finest)
+	double MetresPerPixel = 0.0;
+	const FGrayImage Image = SiteImport::RasterizeDxf(Drawing, Settings, 4096, MetresPerPixel);
+	TestEqual(TEXT("1 cm per pixel"), MetresPerPixel, 0.01, 1e-9);
+	TestEqual(TEXT("Width"), Image.Width, 1100);
+	TestEqual(TEXT("Height"), Image.Height, 700);
+	if (Image.Width != 1100 || Image.Height != 700) return false;
+	// Darkest pixel around one (lines land on a pixel give or take rounding)
+	auto DarkestNear = [&Image](int32 X, int32 Y) {
+		int32 Darkest = 255;
+		for (int32 DY = -1; DY <= 1; ++DY) {
+			for (int32 DX = -1; DX <= 1; ++DX) {
+				Darkest = FMath::Min(Darkest, int32(Image.Get(X + DX, Y + DY)));
+			}
+		}
+		return Darkest;
+	};
+	TestEqual(TEXT("Wall line black (bottom left corner)"), DarkestNear(50, 650), 0);
+	TestEqual(TEXT("Wall line black (bottom middle)"), DarkestNear(550, 650), 0);
+	TestEqual(TEXT("Other layer grey"), DarkestNear(300, 350), 170);
+	TestEqual(TEXT("Paper white"), DarkestNear(600, 300), 255);
+
+	// Kept within MaxSize
+	const FGrayImage Small = SiteImport::RasterizeDxf(Drawing, Settings, 100, MetresPerPixel);
+	TestTrue(TEXT("Within MaxSize"), Small.Width <= 100 && Small.Height <= 100 && Small.Width >= 99);
+	TestEqual(TEXT("Its scale"), MetresPerPixel, 0.11, 1e-9);
+	TestTrue(TEXT("Nothing drawn: no picture"), SiteImport::RasterizeDxf(FDxfDrawing(), Settings, 100, MetresPerPixel).IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfGenerate, "CrowdCrush.SiteImport.Dxf.GenerateAndSave", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfGenerate::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTempLayoutFiles Files;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	SettleUndo(*UndoRedoSystem);
+
+	// A drawing on disk: a room turned 30 degrees on A-WALL, a door line on A-DOOR
+	const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushDxf_") + FGuid::NewGuid().ToString());
+	const FString DrawingFile = Directory / TEXT("Room.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200, 30.0) + DxfLine(TEXT("A-DOOR"), 2000, 3000, 3000, 3000)
+		+ DxfLine(TEXT("A-FAR"), 50000, 50000, 51000, 50000)), *DrawingFile);
+	FString Message;
+	TestFalse(TEXT("A DWG is refused, saying what to do"), Importer->LoadFloorplan(Directory / TEXT("Room.dwg"), Message) || !Message.Contains(TEXT("DXF")));
+
+	// A drawing in metres marked as mm is 1000 times too small: refused, saying to check the units
+	const FString TinyFile = Directory / TEXT("Tiny.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 10, 6, 0.2)), *TinyFile);
+	if (!TestTrue(TEXT("Tiny drawing opens"), Importer->LoadFloorplan(TinyFile, Message))) return false;
+	TestFalse(TEXT("Too small: refused"), Importer->Generate(Message));
+	TestTrue(TEXT("Says to check the units"), Message.Contains(TEXT("units")));
+	TestEqual(TEXT("Too small: nothing placed"), Layout->GetPlacedObjectCount(), 0);
+	if (!TestTrue(TEXT("Drawing opens"), Importer->LoadFloorplan(DrawingFile, Message))) return false;
+	TestTrue(TEXT("It's a drawing"), Importer->IsDrawing() && Importer->HasFloorplan());
+	const TArray<FString> WallLayers = { TEXT("A-WALL") };
+	TestTrue(TEXT("The layer named WALL is ticked, the door isn't"), Importer->GetDrawingSettings().WallLayers == WallLayers);
+	TestNotNull(TEXT("Shown on the floor"), Importer->GetUnderlay());
+
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestEqual(TEXT("Four walls"), Importer->GetGeneratedCount(), 4);
+	bool bTurned = true;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		const double Yaw = Wall->GetActorRotation().Yaw;
+		bTurned &= SameWallYaw(Yaw, 60.0) || SameWallYaw(Yaw, -30.0);
+		bTurned &= Layout->GetObjects()[Layout->FindObject(Wall)].TypeIndex == Layout->GetWallType();
+	}
+	TestTrue(TEXT("Placed as Walls at the room's angle"), bTurned);
+	SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("One undo step"), UndoRedoSystem->GetUndoStepCount(), 1);
+
+	FDxfSettings Settings = Importer->GetDrawingSettings();
+	Settings.WallHeight = 2.5;
+	Importer->SetDrawingSettings(Settings);
+	TestTrue(TEXT("Generates again"), Importer->Generate(Message));
+	TestEqual(TEXT("Replaced, not added"), Layout->GetPlacedObjectCount(), 4);
+	SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Replacing is one step"), UndoRedoSystem->GetUndoStepCount(), 2);
+
+	// Ticking a layer far away doesn't move the plan: its origin was fixed when it was opened
+	TArray<FVector> RoomWalls;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		RoomWalls.Add(Wall->GetActorLocation());
+	}
+	Settings.WallLayers = { TEXT("A-WALL"), TEXT("A-FAR") };
+	Importer->SetDrawingSettings(Settings);
+	TestTrue(TEXT("Generates with the far layer"), Importer->Generate(Message));
+	TArray<FVector> WithFar;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		WithFar.Add(Wall->GetActorLocation());
+	}
+	TestTrue(TEXT("The room's walls stay where they were"), WithFar.Num() == 5 && Algo::AllOf(RoomWalls, [&WithFar](const FVector& Location) {
+		return WithFar.ContainsByPredicate([&Location](const FVector& Other) { return Other.Equals(Location, 0.5); });
+	}));
+	Settings.WallLayers = { TEXT("A-WALL") };
+	Importer->SetDrawingSettings(Settings);
+	TestTrue(TEXT("Generates without it again"), Importer->Generate(Message));
+
+	// No wall layer ticked: refused, nothing changed
+	Settings.WallLayers.Reset();
+	Importer->SetDrawingSettings(Settings);
+	TestFalse(TEXT("No wall layers: refused"), Importer->Generate(Message));
+	TestEqual(TEXT("Nothing changed"), Layout->GetPlacedObjectCount(), 4);
+	Settings.WallLayers = { TEXT("A-WALL") };
+	Importer->SetDrawingSettings(Settings);
+
+	// Saved with the layout: the .dxf copied, the settings in the file
+	const FString Name = Files.Reserve(TEXT("DxfTest"));
+	TestTrue(TEXT("Saved"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	const FString ReferenceDir = FLayoutSaveLoad::GetReferenceDirectoryForFile(FLayoutSaveLoad::GetLayoutFilePath(Name));
+	TestTrue(TEXT("Drawing copied next to the layout"), FPaths::FileExists(ReferenceDir / TEXT("Room.dxf")));
+	FString Json;
+	FFileHelper::LoadFileToString(Json, *FLayoutSaveLoad::GetLayoutFilePath(Name));
+	FLayoutSaveFile SavedFile;
+	if (!TestTrue(TEXT("File reads back"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &SavedFile))) return false;
+	TestEqual(TEXT("Drawing in the file"), SavedFile.Floorplan.File, FString(TEXT("Room.dxf")));
+	TestTrue(TEXT("Wall layers in the file"), SavedFile.Floorplan.Drawing.WallLayers == WallLayers);
+	TestEqual(TEXT("Wall height in the file"), SavedFile.Floorplan.Drawing.WallHeight, 2.5);
+
+	// Gone before loading: loading brings back the drawing, its settings and the generated walls
+	Importer->ClearFloorplan();
+	Importer->SetDrawingSettings(FDxfSettings());
+	TestTrue(TEXT("Loaded"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Drawing back"), Importer->IsDrawing() && Importer->HasFloorplan());
+	TestTrue(TEXT("Wall layers back"), Importer->GetDrawingSettings().WallLayers == WallLayers);
+	TestEqual(TEXT("Wall height back"), Importer->GetDrawingSettings().WallHeight, 2.5);
+	TestEqual(TEXT("Loaded walls count as generated"), Importer->GetGeneratedCount(), 4);
+	TestTrue(TEXT("Generates after loading"), Importer->Generate(Message));
+	TestEqual(TEXT("Replaced after loading"), Layout->GetPlacedObjectCount(), 4);
+
+	// Opening a picture afterwards: it's a picture again
+	Importer->SetFloorplan(RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	TestFalse(TEXT("A picture isn't a drawing"), Importer->IsDrawing());
+
+	// A drawing that's there but can't be read: the layout loads without it, and saving again keeps the file
+	const FString BrokenDrawing = ReferenceDir / TEXT("Room.dxf");
+	FFileHelper::SaveStringToFile(TEXT("not a drawing"), *BrokenDrawing);
+	TestTrue(TEXT("Loads with a broken drawing"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Says it couldn't be read"), Message.Contains(TEXT("couldn't be read")));
+	TestFalse(TEXT("Nothing shown"), Importer->HasFloorplan());
+	TestTrue(TEXT("Still known as a drawing (the panel shows no picture settings)"), Importer->IsDrawing());
+	TestTrue(TEXT("Saved again"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("The broken drawing is kept"), FPaths::FileExists(BrokenDrawing));
+
+	// A drawing whose file was moved away since it was opened: the save says so instead of dropping it quietly
+	const FString MovedFile = Directory / TEXT("Moved.dxf");
+	IFileManager::Get().Copy(*MovedFile, *DrawingFile);
+	TestTrue(TEXT("Moved drawing opens"), Importer->LoadFloorplan(MovedFile, Message));
+	IFileManager::Get().Delete(*MovedFile);
+	TestFalse(TEXT("Save reports the drawing gone"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("Says it's gone"), Message.Contains(TEXT("gone")));
+	IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	return true;
+}
+
+// Filters: only walls come in (keep area, thin lines on pictures, blocks in drawings)
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportThinAndKeep, "CrowdCrush.SiteImport.Grid.ThinAndKeep", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportThinAndKeep::RunTest(const FString& Parameters) {
+	// A wall 5 cells thick along the top edge, a 1-cell line hanging from it, a 2-cell line across the grid
+	FOccupancyGrid Grid(20, 20);
+	Grid.FillRect({ 0, 0, 20, 5 });
+	Grid.FillRect({ 10, 5, 1, 10 });
+	Grid.FillRect({ 0, 15, 20, 2 });
+	TestEqual(TEXT("Thin lines cleared"), SiteImport::RemoveThin(Grid, 1), int64(10 + 40));
+	TestEqual(TEXT("The wall is kept exactly"), Grid.CountSolid(), int64(100));
+	TestTrue(TEXT("Wall still there"), Grid.IsSolid(10, 2) && Grid.IsSolid(0, 4) && Grid.IsSolid(19, 4));
+	TestFalse(TEXT("Line touching the wall gone"), Grid.IsSolid(10, 10) || Grid.IsSolid(10, 5));
+	TestFalse(TEXT("Two-cell line gone"), Grid.IsSolid(5, 15) || Grid.IsSolid(5, 16));
+	TestEqual(TEXT("Radius 0 does nothing"), SiteImport::RemoveThin(Grid, 0), int64(0));
+
+	FOccupancyGrid Full(10, 10);
+	Full.FillRect({ 0, 0, 10, 10 });
+	TestEqual(TEXT("Keep only: the rest cleared"), SiteImport::KeepOnly(Full, { 2, 3, 4, 5 }), int64(80));
+	TestTrue(TEXT("Inside kept"), Full.CountSolid() == 20 && Full.IsSolid(2, 3) && Full.IsSolid(5, 7) && !Full.IsSolid(6, 7) && !Full.IsSolid(2, 8));
+	return true;
+}
+
+namespace CrowdCrushTests {
+	/**
+	 * A 300 x 100 px plan: a room (frame 8 px thick) over the left 200 px, a 1 px line hanging 30 px from its top wall (a
+	 * door swing), and a 20 px square beside it (a table)
+	 */
+	FGrayImage PlanWithExtras() {
+		FGrayImage Image = WhiteImage(300, 100);
+		PaintRect(Image, { 0, 0, 200, 8 }, 0);
+		PaintRect(Image, { 0, 92, 200, 8 }, 0);
+		PaintRect(Image, { 0, 0, 8, 100 }, 0);
+		PaintRect(Image, { 192, 0, 8, 100 }, 0);
+		PaintRect(Image, { 100, 8, 1, 30 }, 0);
+		PaintRect(Image, { 240, 40, 20, 20 }, 0);
+		return Image;
+	}
+
+	/** Where pixel (X, Y) of Image is on the floor (metres), at MetresPerPixel: the top of the picture +X, its right +Y */
+	FVector2D PixelOnFloor(const FGrayImage& Image, double X, double Y, double MetresPerPixel) {
+		return FVector2D((Image.Height * 0.5 - (Y + 0.5)) * MetresPerPixel, ((X + 0.5) - Image.Width * 0.5) * MetresPerPixel);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportPictureFilters, "CrowdCrush.SiteImport.Floorplan.Filters", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportPictureFilters::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	const FGrayImage Image = PlanWithExtras();
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	const FVector2D Swing = PixelOnFloor(Image, 100, 25, 0.05);
+	const FVector2D Table = PixelOnFloor(Image, 250, 50, 0.05);
+
+	// No filters: the door swing and the table become walls too
+	FFloorplanResult Result = SiteImport::BuildWallsFromImage(Image, Settings);
+	TestTrue(TEXT("Unfiltered: swing and table are walls"), AnyWallAt(Result.Walls, Swing) && AnyWallAt(Result.Walls, Table));
+
+	// Lines thinner than 15 cm (3 px) dropped, the 40 cm walls kept
+	Settings.MinLineThickness = 0.15;
+	Result = SiteImport::BuildWallsFromImage(Image, Settings);
+	TestFalse(TEXT("Thin swing gone"), AnyWallAt(Result.Walls, Swing));
+	TestTrue(TEXT("Thick table kept by the thin filter"), AnyWallAt(Result.Walls, Table));
+	TestEqual(TEXT("Thickness used"), Result.ThinLineWidth, 0.15, 1e-9);
+
+	// Keep area over the room only: the table is cut away; the walls stay where they were
+	Settings.KeepArea = FBox2D(FVector2D(0.0, 0.0), FVector2D(200.0 / 300.0, 1.0));
+	Result = SiteImport::BuildWallsFromImage(Image, Settings);
+	TestFalse(TEXT("Table outside the keep area gone"), AnyWallAt(Result.Walls, Table));
+	TestEqual(TEXT("Only the room's frame"), WallArea(Result.Walls), (200.0 * 100.0 - 184.0 * 84.0) * 0.05 * 0.05, 0.01);
+	TestTrue(TEXT("Room's walls in place"), AnyWallAt(Result.Walls, PixelOnFloor(Image, 4, 50, 0.05)));
+	TestEqual(TEXT("Keep area in pixels"), SiteImport::GetKeepAreaPixels(Image, Settings.KeepArea).Width, 200);
+
+	// A turned plan: walls along its angle are judged by their real thickness, not as the 1.37x thinner a straight square
+	// sees them at 30 degrees. 0.2 m walls with 0.15 m set, 0.5 m walls with 0.4 m set: all four sides stay
+	FFloorplanSettings Turned;
+	Turned.MetresPerPixel = 0.05;
+	Turned.WallAngle = 30.0;
+	for (const FVector2D& Case : { FVector2D(4.0, 0.15), FVector2D(10.0, 0.4) }) {
+		Turned.MinLineThickness = Case.Y;
+		const FFloorplanResult TurnedResult = SiteImport::BuildWallsFromImage(TurnedRoomImage(600, 30.0, 150.0, 220.0, Case.X), Turned);
+		TestEqual(FString::Printf(TEXT("Turned %.0f px walls with %.2f m set: all kept"), Case.X, Case.Y), CountLongWalls(TurnedResult.Walls, 14.0), 4);
+	}
+
+	// Sanitize: a keep area off the picture is none; one reaching past it is clipped
+	FFloorplanSettings Odd;
+	Odd.KeepArea = FBox2D(FVector2D(2.0, 2.0), FVector2D(3.0, 3.0));
+	Odd.Sanitize();
+	TestFalse(TEXT("Off the picture: no keep area"), Odd.KeepArea.bIsValid);
+	Odd.KeepArea = FBox2D(FVector2D(-1.0, 0.5), FVector2D(0.5, 2.0));
+	Odd.Sanitize();
+	TestTrue(TEXT("Clipped to the picture"), Odd.KeepArea.bIsValid && Odd.KeepArea.Min.Equals(FVector2D(0.0, 0.5)) && Odd.KeepArea.Max.Equals(FVector2D(0.5, 1.0)));
+	Odd.KeepArea = FBox2D(FVector2D(0.8, 0.8), FVector2D(0.2, 0.2));
+	Odd.KeepArea.bIsValid = true;
+	Odd.Sanitize();
+	TestFalse(TEXT("Inverted on both axes: no keep area"), Odd.KeepArea.bIsValid);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfFilters, "CrowdCrush.SiteImport.Dxf.Filters", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfFilters::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	// A door block (a leaf block nested in it) inserted on the wall layer; a block of text only; a wall line
+	const FString Blocks = TEXT("0\nBLOCK\n8\n0\n2\nLEAF\n70\n0\n10\n0\n20\n0\n") + DxfLine(TEXT("0"), 0, 0, 0, 900) + TEXT("0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\nDOOR-900\n70\n0\n10\n0\n20\n0\n") + DxfLine(TEXT("0"), 0, 0, 900, 0)
+		+ TEXT("0\nINSERT\n8\n0\n2\nLEAF\n10\n0\n20\n0\n0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\nTAG\n70\n0\n10\n0\n20\n0\n0\nTEXT\n8\n0\n10\n0\n20\n0\n1\nA1\n0\nENDBLK\n8\n0\n");
+	const FString Entities = DxfLine(TEXT("A-WALL"), 0, 3000, 10000, 3000)
+		+ TEXT("0\nINSERT\n8\nA-WALL\n2\nDOOR-900\n10\n5000\n20\n0\n")
+		+ TEXT("0\nINSERT\n8\nA-WALL\n2\nTAG\n10\n0\n20\n0\n");
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, Blocks), Drawing, Error))) return false;
+	if (!TestEqual(TEXT("One block listed (the nested leaf is the door's, the text-only block has no lines)"), Drawing.Blocks.Num(), 1)) return false;
+	TestEqual(TEXT("Its name"), Drawing.Blocks[0].Name, FString(TEXT("DOOR-900")));
+	TestEqual(TEXT("Placed once"), Drawing.Blocks[0].NumInserts, 1);
+	TestEqual(TEXT("Its lines, the leaf's too"), Drawing.Blocks[0].NumSegments, 2);
+	TestTrue(TEXT("The wall line isn't from a block"), Drawing.Segments.ContainsByPredicate([](const FDxfSegment& Segment) { return Segment.Block == INDEX_NONE; }));
+	TestTrue(TEXT("Door blocks are guessed out"), SiteImport::GuessExcludedBlocks(Drawing) == TArray<FString>{ TEXT("DOOR-900") });
+
+	FDxfSettings Settings;
+	Settings.WallLayers = { TEXT("A-WALL") };
+	Settings.Origin = FVector2D::ZeroVector;
+	Settings.bHasOrigin = true;
+	TestEqual(TEXT("Door on the wall layer: walls without the block filter"), SiteImport::BuildWallsFromDxf(Drawing, Settings).Walls.Num(), 3);
+	Settings.ExcludedBlocks = { TEXT("door-900") };
+	const FDxfResult Filtered = SiteImport::BuildWallsFromDxf(Drawing, Settings);
+	TestEqual(TEXT("Door block left out (case ignored)"), Filtered.Walls.Num(), 1);
+	TestFalse(TEXT("A door line isn't a wall line"), Drawing.Segments.ContainsByPredicate([&](const FDxfSegment& Segment) {
+		return Segment.Block != INDEX_NONE && SiteImport::IsWallSegment(Drawing, Settings, Segment);
+	}));
+
+	// On the floor: what becomes walls black, the rest grey (the darkest pixel near a drawing point)
+	auto ShadeAt = [](const FDxfDrawing& Plan, const FDxfSettings& PlanSettings, const FVector2D& Point) {
+		double MetresPerPixel = 0.0;
+		const FGrayImage Image = SiteImport::RasterizeDxf(Plan, PlanSettings, 4096, MetresPerPixel);
+		const FVector2D Origin = SiteImport::GetDxfOrigin(Plan, PlanSettings);
+		const double PixelsPerUnit = 0.001 / MetresPerPixel;
+		const int32 X = FMath::FloorToInt(Image.Width * 0.5 + (Point.X - Origin.X) * PixelsPerUnit);
+		const int32 Y = FMath::FloorToInt(Image.Height * 0.5 - (Point.Y - Origin.Y) * PixelsPerUnit);
+		int32 Darkest = 255;
+		for (int32 DY = -1; DY <= 1; ++DY) {
+			for (int32 DX = -1; DX <= 1; ++DX) {
+				if (X + DX >= 0 && Y + DY >= 0 && X + DX < Image.Width && Y + DY < Image.Height) {
+					Darkest = FMath::Min(Darkest, int32(Image.Get(X + DX, Y + DY)));
+				}
+			}
+		}
+		return Darkest;
+	};
+	TestEqual(TEXT("Door left out: drawn grey"), ShadeAt(Drawing, Settings, FVector2D(5450, 0)), 170);
+	TestEqual(TEXT("The wall: black"), ShadeAt(Drawing, Settings, FVector2D(5000, 3000)), 0);
+	FDxfSettings WithDoors = Settings;
+	WithDoors.ExcludedBlocks.Reset();
+	TestEqual(TEXT("Door kept: black"), ShadeAt(Drawing, WithDoors, FVector2D(5450, 0)), 0);
+
+	// Keep area: the wall line cut to it, a line wholly outside it left out, the plan size the kept part's
+	FDxfDrawing Lines;
+	SiteImport::ParseDxf(DxfDocument(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 50000, 1000, 50000)), Lines, Error);
+	FDxfSettings Keep;
+	Keep.WallLayers = { TEXT("A-WALL") };
+	Keep.Origin = FVector2D::ZeroVector;
+	Keep.bHasOrigin = true;
+	Keep.KeepArea = FBox2D(FVector2D(2000, -100), FVector2D(6000, 100));
+	const FDxfResult Kept = SiteImport::BuildWallsFromDxf(Lines, Keep);
+	if (!TestEqual(TEXT("One wall inside the keep area"), Kept.Walls.Num(), 1)) return false;
+	TestEqual(TEXT("Cut to it"), Kept.Walls[0].Size.X, 4.15, 1e-6);
+	TestTrue(TEXT("In place"), Kept.Walls[0].BottomCentre.Equals(FVector(0, 4, 0), 1e-6));
+	TestEqual(TEXT("Plan size of the kept part"), SiteImport::GetDxfPlanSizeMetres(Lines, Keep).Y, 4.0, 1e-6);
+	TestEqual(TEXT("The picture still shows all of it"), SiteImport::GetDxfPlanBounds(Lines, Keep, false).Max.Y, 50000.0, 1e-6);
+	TestEqual(TEXT("Part inside the keep area: black"), ShadeAt(Lines, Keep, FVector2D(4000, 0)), 0);
+	TestEqual(TEXT("Part outside it: grey"), ShadeAt(Lines, Keep, FVector2D(1000, 0)), 170);
+	FDxfSettings Empty = Keep;
+	Empty.KeepArea = FBox2D(FVector2D(2000, 1000), FVector2D(6000, 2000));
+	TestFalse(TEXT("No wall line in the keep area: no plan box"), SiteImport::GetDxfPlanBounds(Lines, Empty).bIsValid);
+	TestTrue(TEXT("Picture settings change: redraw"), SiteImport::ChangesDrawingPicture(Keep, Empty) && !SiteImport::ChangesDrawingPicture(Keep, Keep));
+	FDxfSettings Cleared = Keep;
+	Cleared.KeepArea = FBox2D(ForceInit);
+	TestTrue(TEXT("Clearing the keep area is a change too (FBox2D's == ignores bIsValid)"), SiteImport::ChangesDrawingPicture(Keep, Cleared));
+	FDxfSettings Unreadable = Keep;
+	Unreadable.KeepArea = FBox2D(FVector2D(5, 5), FVector2D(5, 9));
+	Unreadable.Sanitize();
+	TestFalse(TEXT("A keep area with no width is none"), Unreadable.KeepArea.bIsValid);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportKeepArea, "CrowdCrush.SiteImport.KeepArea", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportKeepArea::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTempLayoutFiles Files;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+
+	TestFalse(TEXT("No floorplan: no keep area"), Importer->SetKeepAreaFromWorld(FVector(0, 0, 0), FVector(100, 100, 0)));
+	FString Error;
+
+	// A 300 x 100 px picture at 5 cm: 15 m along Y, 5 m along X. Two corners clicked on the floor (cm)
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	Settings.MinLineThickness = 0.15;
+	Importer->SetSettings(Settings);
+	Importer->SetFloorplan(PlanWithExtras(), TEXT("Plan.png"));
+	TestFalse(TEXT("Two clicks on one spot aren't an area"), Importer->SetKeepAreaFromWorld(FVector(0, 0, 0), FVector(5, 0, 0)));
+	if (!TestTrue(TEXT("Keep area set"), Importer->SetKeepAreaFromWorld(FVector(250, -750, 0), FVector(-250, 250, 0)))) return false;
+	const FBox2D& Area = Importer->GetSettings().KeepArea;
+	TestTrue(TEXT("In fractions of the picture"), Area.Min.Equals(FVector2D(0.0, 0.0), 1e-9) && Area.Max.Equals(FVector2D(200.0 / 300.0, 1.0), 1e-9));
+	TArray<FVector> Corners;
+	TestTrue(TEXT("Corners back on the floor"), Importer->GetKeepAreaWorldCorners(Corners) && Corners.Num() == 4
+		&& Corners[0].Equals(FVector(250, -750, AFloorplanUnderlay::HeightAboveGround), 1e-6)
+		&& Corners[2].Equals(FVector(-250, 250, AFloorplanUnderlay::HeightAboveGround), 1e-6));
+	TestFalse(TEXT("An area wholly off the picture is refused"), Importer->SetKeepAreaFromWorld(FVector(5000, 5000, 0), FVector(6000, 6000, 0)));
+	TestTrue(TEXT("...keeping the one there was"), Importer->HasKeepArea() && Importer->GetSettings().KeepArea.Max.Equals(FVector2D(200.0 / 300.0, 1.0), 1e-9));
+
+	// Generating keeps the room's walls only
+	FString Message;
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestTrue(TEXT("The message says so"), Message.Contains(TEXT("keep area")) && Message.Contains(TEXT("lines under")));
+	bool bAllInside = true;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		bAllInside &= Wall->GetActorLocation().Y <= 260.0;
+	}
+	TestTrue(TEXT("No wall beside the room (the table)"), bAllInside);
+
+	// The scale changes: the area stays on the same part of the picture
+	Settings = Importer->GetSettings();
+	Settings.MetresPerPixel = 0.1;
+	Importer->SetSettings(Settings);
+	TestTrue(TEXT("Still the same fractions"), Importer->GetSettings().KeepArea.Max.Equals(FVector2D(200.0 / 300.0, 1.0), 1e-9));
+	TestTrue(TEXT("Twice as far on the floor"), Importer->GetKeepAreaWorldCorners(Corners) && Corners[0].Equals(FVector(500, -1500, AFloorplanUnderlay::HeightAboveGround), 1e-6));
+
+	// Saved and loaded with the layout, like the other settings
+	const FString Name = Files.Reserve(TEXT("KeepAreaTest"));
+	TestTrue(TEXT("Saved"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	Importer->ClearKeepArea();
+	TestFalse(TEXT("Cleared"), Importer->HasKeepArea());
+	TestTrue(TEXT("Loaded"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Keep area back"), Importer->HasKeepArea() && Importer->GetSettings().KeepArea.Max.Equals(FVector2D(200.0 / 300.0, 1.0), 1e-9));
+	TestEqual(TEXT("Thin-line setting back"), Importer->GetSettings().MinLineThickness, 0.15, 1e-12);
+
+	// Opening another picture: its own whole plan (the keep area was in the last one's fractions); the other settings stay
+	const FString OtherPicture = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushKeep_") + FGuid::NewGuid().ToString()) / TEXT("Other.png");
+	if (!TestTrue(TEXT("Other picture written"), SiteImport::SaveGrayImageAsPng(RoomImage(200, 100, 8, 40), OtherPicture, Error))) return false;
+	TestTrue(TEXT("Other picture opens"), Importer->LoadFloorplan(OtherPicture, Message));
+	TestFalse(TEXT("It starts without a keep area"), Importer->HasKeepArea());
+	TestEqual(TEXT("The thin-line setting carries over, like the scale"), Importer->GetSettings().MinLineThickness, 0.15, 1e-12);
+	IFileManager::Get().DeleteDirectory(*FPaths::GetPath(OtherPicture), false, true);
+
+	// A drawing: the area in its units about its origin, and back
+	FDxfDrawing Drawing;
+	SiteImport::ParseDxf(DxfDocument(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 4000, 10000, 4000)), Drawing, Error);
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Lines.dxf"), FString());
+	TestFalse(TEXT("A new drawing has no keep area"), Importer->HasKeepArea());
+	if (!TestTrue(TEXT("Drawing keep area set"), Importer->SetKeepAreaFromWorld(FVector(-100, -300, 0), FVector(100, 300, 0)))) return false;
+	const FBox2D& DrawingArea = Importer->GetDrawingSettings().KeepArea;
+	TestTrue(TEXT("In drawing units about the origin (5000, 2000)"), DrawingArea.Min.Equals(FVector2D(2000, 1000), 1e-6) && DrawingArea.Max.Equals(FVector2D(8000, 3000), 1e-6));
+	TestTrue(TEXT("Drawing corners back on the floor"), Importer->GetKeepAreaWorldCorners(Corners) && Corners[0].Equals(FVector(-100, -300, AFloorplanUnderlay::HeightAboveGround), 1e-6));
+	TestFalse(TEXT("Neither line inside: nothing to generate"), Importer->Generate(Message));
+	TestTrue(TEXT("...and it says the keep area is why"), Message.Contains(TEXT("keep area")));
+	TestFalse(TEXT("An area wholly off the drawing is refused"), Importer->SetKeepAreaFromWorld(FVector(100000, 100000, 0), FVector(100500, 100500, 0)));
+	TestTrue(TEXT("...keeping the one there was"), Importer->HasKeepArea());
+	Importer->ClearKeepArea();
+	TestTrue(TEXT("Whole drawing again"), !Importer->HasKeepArea() && Importer->Generate(Message));
 	return true;
 }
 

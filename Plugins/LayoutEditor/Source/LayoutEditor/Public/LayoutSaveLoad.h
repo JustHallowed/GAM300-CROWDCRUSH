@@ -119,19 +119,22 @@ struct FLayoutSaveModel {
 };
 
 /**
- * The floorplan picture the layout's walls were generated from (USiteImportSubsystem), and the settings used, so the
- * station reopens with the picture under its walls and can be generated again. The picture is copied to <name>_Reference
- * next to the layout file.
+ * The floorplan the layout's walls were generated from (USiteImportSubsystem): a picture or a DXF drawing, and the
+ * settings used, so the station reopens with it under its walls and can be generated again. The file is copied to
+ * <name>_Reference next to the layout file.
  */
 USTRUCT()
 struct FLayoutSaveFloorplan {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	FString File;	//The picture in the layout's reference folder, e.g. "Punggol.png". Empty: the layout has no floorplan picture
+	FString File;	//The picture or .dxf in the layout's reference folder, e.g. "Punggol.png". Empty: the layout has no floorplan
 
 	UPROPERTY()
-	FFloorplanSettings Settings;	//What the walls were generated with (scale, threshold, angle...); applied on load even without a picture
+	FFloorplanSettings Settings;	//What a picture's walls were generated with (scale, threshold, angle...); applied on load even without a picture
+
+	UPROPERTY()
+	FDxfSettings Drawing;	//What a drawing's walls were generated with (wall layers, units, origin, ...). An older build keeps the .dxf (unread) but drops these when it re-saves; loading then guesses them again
 
 	UPROPERTY()
 	float Opacity = USiteImportSubsystem::DefaultPictureOpacity;	//How the picture is shown under the walls (AFloorplanUnderlay)

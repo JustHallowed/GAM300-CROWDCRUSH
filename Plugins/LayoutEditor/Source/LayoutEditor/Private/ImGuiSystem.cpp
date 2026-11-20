@@ -1168,9 +1168,8 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	}
 
 	if (!IO.WantTextInput && ImGui::IsKeyPressed(/*ImGuiKey_Escape*/ ImGuiKey_GraveAccent, false)) {
-		if (bMeasuringScale) {
-			bMeasuringScale = false;
-			MeasurePoints.Reset();
+		if (IsTakingFloorplanClicks()) {
+			StopFloorplanClicks();
 		} else if (PlacingTypeIndex != INDEX_NONE) {
 			StartPlacing(Layout, INDEX_NONE);
 		} else {
@@ -1192,8 +1191,8 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		return;
 	}
 
-	// Measuring the scale on the floorplan picture takes the clicks
-	if (HandleScaleMeasureClick()) {
+	// Measuring the scale or drawing the keep area on the floorplan takes the clicks
+	if (HandleFloorplanClick()) {
 		return;
 	}
 
