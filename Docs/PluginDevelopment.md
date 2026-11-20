@@ -18,7 +18,7 @@ Plugins/
   CrowdAnalytics/  density heatmap, throughput gate
   CrowdAudio/      crowd ambience, footsteps, space reverb
   StationMap/      OSM street map, station markers, station browser
-  SiteImport/      floorplans (later LiDAR scans) to walls: occupancy grid, wall boxes; no UI
+  SiteImport/      floorplans to walls: occupancy grid, wall boxes; no UI
   CrowdReplay/     recording, replay timeline (scrub, run on from the past), replay files
   LayoutEditor/    layout editor, save/load, projects + start menu, model import, ImGui panels,
                    runtime navmesh/heatmap subsystems, the layout's replay track

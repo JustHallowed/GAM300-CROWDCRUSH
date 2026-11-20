@@ -1,4 +1,4 @@
-# Site import: floorplans (and later LiDAR scans) to walls
+# Site import: floorplans to walls
 
 Users build a station from a floorplan instead of placing every wall by hand. A station is a layout (Wall, Waypoint,
 Spawner... objects on the empty level), so the importer only **places ordinary Wall objects**. Editing, undo,
@@ -12,45 +12,23 @@ Built in phases, each pushed on its own:
 | 2 | The picture shown under the walls, scale measured by clicking two points, wall angle (straight walls from a turned plan), picture and settings saved with the layout | **Done** (2026-11-16) |
 | 3 | DXF (CAD) floorplans: exact wall lines from the layers the user picks. DWG: the user converts it to DXF (free ODA File Converter, or Save As DXF in AutoCAD) | **Done** (2026-11-20) |
 | 3b | Filters so only walls come in: a keep area drawn on the plan (both), *Ignore lines thinner than* (pictures), leaving out blocks such as doors (DXF) | **Done** (2026-11-20) |
-| 4 | Phone LiDAR scans (`.glb` via the model import, PLY, OBJ): slice the points above the floor into walls | Planned |
-| 5 | Survey point clouds (LAS/LAZ/E57/XYZ/TXT/PTS) via the engine's LidarPointCloud plugin | Planned |
-| 6 | Hands-on test of every source in the packaged `.exe` | Planned |
+| 4 | Hands-on test of every source (picture, DXF) in the packaged `.exe` | Planned |
 
-PDF floorplans: export the page as PNG. Built-in PDF and IFC (BIM) reading aren't planned.
+Phone LiDAR scans and survey point clouds (the old Phases 4–5) were dropped on 2026-11-20: not needed for the MVP, and a
+phone scan (about 5 m range) can't capture a whole station. PDF floorplans: export the page as PNG. Built-in PDF and
+IFC (BIM) reading aren't planned.
 
-## Remaining phases
+## Remaining phase
 
-Each one builds, passes the tests, gets the two-reviewer feature review (CLAUDE.md) and its doc update, and can be pushed on
-its own. A later phase isn't needed for an earlier one to work.
+It gets the two-reviewer feature review (CLAUDE.md) if it changes code, and its doc update, and can be pushed on its own.
 
 Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-becomes-walls-buildwallsfromdxf).
 
-### Phase 4: Phone LiDAR scans (meshes) + PLY/OBJ
-- A `.glb` scan (Polycam, Scaniverse, 3D Scanner App) loads through the existing model import (`UModelImportSubsystem::ImportModel`)
-  and is shown as a model; its vertices come from the static mesh's CPU data (`bAllowCPUAccess` is already kept).
-- PLY (ASCII and binary little-endian) and OBJ (`v` lines) readers of our own. Options: which axis is up (phone apps are often
-  Y-up), unit scale.
-- `PointCloudSource`:
-  - the floor is the lowest dense peak of a Z histogram;
-  - points between about 0.3 m and 2 m above it mark grid cells solid (a minimum number per cell); walls then come from
-    `ExtractRects`, as for pictures;
-  - several floor peaks are listed as storeys and the user picks one.
-- Slicing runs on a worker thread (`UE::Tasks`), with progress in the panel: scans can have millions of points.
-- Tests: PLY/OBJ readers, floor detection and slicing on made-up points.
-
-### Phase 5: Survey point clouds (LAS/LAZ/E57/XYZ/TXT/PTS)
-- `LidarPointCloud` (engine Enterprise plugin; its Runtime module reads these formats in UE 5.8) added to SiteImport's
-  `.uplugin` and `LidarPointCloudRuntime` to its `Build.cs`. `Gam300.uproject` stays unchanged. Full build.
-- Load with `ULidarPointCloud::CreateFromFile` (async), read the points with `GetPointsAsCopies`, slice them as in Phase 4.
-  A subsample option for files of several GB.
-- The cloud shown on the floor as the reference (`ALidarPointCloudActor`), saved with the layout in `_Reference`.
-- Package a Development `.exe` (`PackageProject.bat`) to check the plugin ships and loads.
-
-### Phase 6: Packaged `.exe` test and polish
-- Every source in a packaged build (image, DXF, `.glb`, PLY, LAS/E57): generate, edit, add start and end points, run the
-  simulation, save as a station, reopen it from the menu.
+### Phase 4: Packaged `.exe` test and polish
+- Every source in a packaged build (picture, DXF): generate, edit, add start and end points, run the simulation, save as a
+  station, reopen it from the menu.
 - Check the underlay's engine material (`Widget3DPassThrough_Translucent`) is cooked into the `.exe` (CLAUDE.md open item 4).
-- Files of these types dragged onto the game window open the Import Floorplan panel (like models today).
+- Floorplan files (`.png`, `.jpg`, `.bmp`, `.dxf`) dragged onto the game window open the Import Floorplan panel (like models today).
 - Fix what the test finds; final pass over this doc and CLAUDE.md (open items, MVP table).
 
 ## Code
@@ -58,7 +36,7 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
 - **`SiteImport` plugin** (`Plugins/SiteImport`): the conversion only, no UI, no dependency on our other plugins. LayoutEditor depends on it.
   - `OccupancyGrid.h`: `FOccupancyGrid` (top-down solid/free cells, image order: X right, Y down), plus `SiteImport::RemoveSmallMarks`,
     `CloseGaps`, `Grow`, `TrimEdgeLayers`, `Downsample` and `ExtractRects` (solid cells → rectangles that don't overlap).
-    Pictures (and scans later) go through this grid; DXF drawings don't (their lines become walls directly).
+    Pictures go through this grid; DXF drawings don't (their lines become walls directly).
   - `DxfSource.h`: `LoadDxf`/`ParseDxf` → `FDxfDrawing` (`FDxfLayer`s, lines with block transforms applied, units), `FDxfSettings`
     (wall layers, units, origin, pair gap, single-line thickness, ...; a `USTRUCT` saved with the layout), `GuessWallLayers`,
     `BuildWallsFromDxf` → `FWallBox`es, `RasterizeDxf` (the drawing as a picture for the floor), `GetDxfPlanBounds`/`GetDxfOrigin`/
@@ -279,7 +257,7 @@ something whose length you know (a platform, a gantry line) on the picture, type
   Fix them with the gizmo or delete them; or draw a keep area, set *Ignore lines thinner than*, raise *Ignore marks* / lower
   *Close gaps* and generate again. Furniture and hatching as thick as the walls can't be told from walls on a picture.
 - One wall angle per plan: a plan with walls in two directions that aren't at right angles gets straight walls in one and staircases in the other.
-- One storey per picture. For a second floor, move the walls up afterwards (multi-storey import comes with the scan phases).
+- One storey per picture. For a second floor, move the walls up afterwards (multi-storey import isn't planned).
 - Generating is synchronous: a very large picture freezes the app for a moment (the log has the time).
 - DXF: walls drawn as `ARC`s or `SPLINE`s aren't made (only polyline bulges are curves); the layers' on/off and frozen state is
   ignored (tick the layers instead); a wall drawn with its centre line on the wall layer too gets a half-thick wall plus a
