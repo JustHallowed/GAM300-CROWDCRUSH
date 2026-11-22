@@ -55,6 +55,14 @@ bool FWalkToDestinationTask::IsAtDestination(FStateTreeExecutionContext& Context
 	return TargetWaypoint && (Crowd.bArrivedInCrowd || TargetWaypoint->IsWithin(Context.GetExternalData(TransformHandle).GetTransform().GetLocation(), Crowd.Destination));
 }
 
+FCrowdRoutePreference FWalkToDestinationTask::MakeRoutePreference(FStateTreeExecutionContext& Context) const {
+	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, UCrowdLaneSettings::Get().Flow,
+		UCrowdLaneSettings::Get().Belts) };
+	return FCrowdRoutePreference::FromPersonality(Crowd.Personality, GetWalkSpeed(Context), Crowd.DecisionSeed, LanePreference.bWalksOnBelts,
+		UCrowdLaneSettings::Get().RouteChoice);
+}
+
 bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) const {
 	UWorld* World{ Context.GetWorld() };
 	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
@@ -77,8 +85,7 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 	const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
 
 	// Smart pathing: its path is the one that costs it least (CrowdRoutePreference.h), found by its own path search
-	const FCrowdRoutePreference RoutePreference{ FCrowdRoutePreference::FromPersonality(Crowd.Personality, Speed, Crowd.DecisionSeed,
-		LanePreference.bWalksOnBelts, UCrowdLaneSettings::Get().RouteChoice) };
+	const FCrowdRoutePreference RoutePreference{ MakeRoutePreference(Context) };
 
 	return UBaseControllerProcessor::RequestPath(*World, *NavSys,
 		Context.GetExternalData(TransformHandle).GetTransform().GetLocation(), Crowd.Destination,
@@ -210,6 +217,12 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 			// Another gantry it gets through sooner, by more than its patience lets it ignore: it goes there (still walking up to
 			// a full queue; once in one, Queue At Gate looks)
 			if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context))) return PlanOrWait(Context);
+		}
+		// (The look's own check is repeated inside; asking first is so the route preference isn't built for every walking agent every second)
+		else if (!bWaitingForBelt && Zones && Zones->IsReconsiderLookDue(Agent, Context.GetWorld()->GetTimeSeconds())
+			&& Zones->ShouldReconsiderRoute(Agent, Location, MakeRoutePreference(Context), Crowd.Personality.Patience, Context.GetWorld()->GetTimeSeconds())) {
+			// The queue it is heading for has grown since it chose: another way may cost it less now
+			return PlanOrWait(Context);
 		}
 		else {
 			switch (DecideProgress(float(FVector::Dist2D(Location, Data.ProgressLocation)),

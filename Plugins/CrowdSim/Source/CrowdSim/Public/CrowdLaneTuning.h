@@ -528,6 +528,38 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.05", ClampMax = "1"))
 	float MinDensitySpeedShare{ 0.3f };
 
+	// Limited vision: an agent only knows the queues, lane loads and crowds it can see. Within this far (cm) of a zone, or of a stretch
+	// of open floor, it sees it as it is; over the next VisionFadeCm less and less (it guesses it empty); beyond, not at all. So an agent
+	// far from the escalators heads for the nearest as it would without knowing, and finds the queue as it comes into view (it
+	// reconsiders its route as it walks, ReconsiderSeconds). Seen from where it plans. 0: sees all of it, as every agent did before
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float VisionReachCm{ 2500.f };
+
+	// Over how far beyond VisionReachCm what it sees fades to nothing
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "Centimeters"))
+	float VisionFadeCm{ 2000.f };
+
+	// Reconsidering a route while walking: about every this many seconds (each agent its own, by a hash of its seed) an agent looks
+	// again at the queues of the zones it still heads into, one lookup each in the cost snapshot and no path search. It plans a new
+	// route only if the wait it expects there is more than when it chose, by more than its margin (by Patience: the patient put
+	// up with more); the margin is also what stops it changing its mind back and forth. Not near a zone's mouth: there it has
+	// committed (it queues, or is in)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.5", Units = "Seconds"))
+	float ReconsiderSeconds{ 5.f };
+
+	// How much each agent's interval between looks varies, either way (0..1; a hash of its seed). Looks come with the 1 s progress
+	// checks, so an interval is at least that
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float ReconsiderJitter{ 0.4f };
+
+	// How many more seconds of waiting it must expect at its zones than when it chose, at Patience 0 → 1, before it plans again
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	FFloatInterval ReconsiderMarginByPatience{ 3.f, 10.f };
+
+	// Within this far of a zone it heads into, it has committed to its route (no looks)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ReconsiderCommitCm{ 400.f };
+
 	// What a second of walking is worth to an agent, by how much of a hurry it's in (Pace × (1 - Patience))
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
 	FFloatInterval TimeWeightByHurry{ 0.8f, 1.6f };

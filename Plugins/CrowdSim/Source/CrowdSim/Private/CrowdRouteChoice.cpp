@@ -1,6 +1,7 @@
 #include "CrowdRouteChoice.h"
 #include "CrowdLaneTuning.h"
 #include "CrowdRoutePreference.h"
+#include "CrowdZoneCostSnapshot.h"
 
 namespace CrowdRouteChoice {
 	namespace {
@@ -98,6 +99,12 @@ namespace CrowdRouteChoice {
 			<= PassCost(WholePass, false, GateWaitSeconds, Preference, Tuning).Total(Preference);
 	}
 
+	double Visibility(double DistanceCm, const FCrowdRouteChoiceTuning& Tuning) {
+		if (Tuning.VisionReachCm <= 0.f) return 1.;
+		const double Past{ (DistanceCm - double(Tuning.VisionReachCm)) / FMath::Max(double(Tuning.VisionFadeCm), 1.) };
+		return 1. - FMath::Clamp(Past, 0., 1.);
+	}
+
 	double NoiseFactor(int32 Seed, int32 Key, double Share) {
 		if (Share <= 0.) return 1.;
 		// The two mixed so that near numbers (an agent's seed and a zone's index are both small) end up far apart: a multiplicative
@@ -111,5 +118,39 @@ namespace CrowdRouteChoice {
 		// Spread over -1..1
 		const double Unit{ double(Hash) / double(TNumericLimits<uint32>::Max()) * 2. - 1. };
 		return 1. + Share * Unit;
+	}
+
+	FWayJudgement JudgeZoneWay(const FCrowdZoneCost& Zone, int32 Way, bool bOwn, const FCrowdRoutePreference& Preference,
+		const FCrowdRouteChoiceTuning& Tuning, double Noise, double Seen) {
+		const double Walk{ FMath::Max(double(Preference.WalkSpeedCmPerSecond), 1.) };
+		const float Climb{ Zone.CentreLine.Num() >= 2 ? float(Zone.CentreLine.Last().Z - Zone.CentreLine[0].Z) : 0.f };
+		const FCrowdZoneCost::FWay& W{ Zone.Ways[Way] };
+		FWayJudgement Out;
+		// An agent that already heads into the zone (its last route's claims, planning again) is not its own queue
+		const double WalkLoad{ bOwn ? FMath::Max(W.WalkLoad - 1.f, 0.f) : W.WalkLoad };
+		const double StandLoad{ bOwn ? FMath::Max(W.StandLoad - 1.f, 0.f) : W.StandLoad };
+		const double GateWaitAll{ bOwn ? W.GateWaitIfOneFewer : W.GateWaitSeconds };
+		// What it doesn't see it takes for empty: the queue (the lane loads and the gate's wait) is as much of it as it sees
+		Out.WalkLoad = float(WalkLoad * Seen);
+		Out.StandLoad = float(StandLoad * Seen);
+		const double GateWait{ GateWaitAll * Seen };
+		FStep Whole;
+		Whole.LengthCm = Zone.LengthCm;
+		Whole.ClimbCm = Way == 0 ? Climb : -Climb;
+		Whole.BeltCmPerSecond = W.BeltCmPerSecond;
+		Whole.WalkLoadPerLane = Out.WalkLoad;
+		Whole.StandLoadPerLane = Out.StandLoad;
+		Whole.LaneStretchCm = Zone.LengthCm;
+		Out.bWalks = W.BeltCmPerSecond <= 0.f || WalksBelt(Whole, W.bHasWalkingLanes, GateWait, Preference, Tuning);
+		double WaitSeconds{ PassCost(Whole, Out.bWalks, GateWait, Preference, Tuning).EntryWaitSeconds };
+		// A way closed for now (an alternating zone that will turn) costs the time to turn; one that stays closed, much more
+		if (!W.bOpen) WaitSeconds += double(W.bClosedForNow ? Tuning.SwitchWaitSeconds : Tuning.ClosedWaySeconds);
+		Out.WaitSeconds = WaitSeconds;
+		Out.EntryCm = WaitSeconds * double(Preference.WaitWeight) * Walk * Noise;
+		return Out;
+	}
+
+	double ExpectedEntrySeconds(const FCrowdZoneCost& Zone, int32 Way, bool bOwn, const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, double Seen) {
+		return JudgeZoneWay(Zone, Way, bOwn, Preference, Tuning, 1., Seen).WaitSeconds;
 	}
 }

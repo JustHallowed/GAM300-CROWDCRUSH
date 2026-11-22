@@ -89,6 +89,7 @@ void UCrowdZoneSubsystem::Deinitialize() {
 	CostSnapshot.Reset();
 	PolygonZones.Reset();
 	ReplanAgents.Reset();
+	Reconsidering.Reset();
 	StuckMemory.Reset();
 	Waiters.Reset();
 	LaneClaims.Reset();
@@ -225,6 +226,8 @@ TArray<int32> UCrowdZoneSubsystem::GetAvoidedZones(FMassEntityHandle Agent) cons
 
 void UCrowdZoneSubsystem::ClaimLanes(FMassEntityHandle Agent, TConstArrayView<FCrowdLaneClaim> Claims) {
 	LaneClaims.Claim(Agent, Claims, GetWorld()->GetTimeSeconds());
+	// A new route (whatever made it): what it compared its old one with is no longer what it compares with
+	Reconsidering.Remove(Agent);
 	// The queues changed: the next path search looks at the zones afresh, so agents planning together see each other's claims
 	// (not all go to the gantry that looked empty)
 	if (!Claims.IsEmpty()) {
@@ -244,6 +247,7 @@ void UCrowdZoneSubsystem::ReleaseLanes(FMassEntityHandle Agent) {
 	}
 	LaneClaims.Release(Agent);
 	ReplanAgents.Remove(Agent);
+	Reconsidering.Remove(Agent);
 	LeaveGates(Agent, {});
 }
 

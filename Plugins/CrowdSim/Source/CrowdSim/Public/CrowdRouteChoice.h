@@ -4,11 +4,13 @@
 
 struct FCrowdRoutePreference;
 struct FCrowdRouteChoiceTuning;
+struct FCrowdZoneCost;
 
 /**
  * What a stretch of walking costs one agent (smart pathing). Pure numbers in, numbers out, no world: the path search's cost
  * function (FCrowdAgentCostFilter) describes each step it takes (FStep) and the agent's FCrowdRoutePreference weighs it, so the
- * model is tested with explicit values like CrowdLaneRouting and CrowdZoneFlow. The tunables are FCrowdRouteChoiceTuning's.
+ * model is tested with explicit values like CrowdLaneRouting and CrowdZoneFlow. The tunables are FCrowdRouteChoiceTuning's. The
+ * judgement of a whole way through a zone (JudgeZoneWay) reads a snapshot's per-zone numbers (FCrowdZoneCost), plain data.
  *
  * Nothing here knows what a gantry, an escalator or a ramp is. A step has a length, a climb, a belt under it and a crowd in its
  * lane; the cost is what it feels like to the agent, in seconds, each times a weight from its personality:
@@ -100,4 +102,29 @@ namespace CrowdRouteChoice {
 	// a hash, not a random stream: stable all walk, so planning again doesn't change its mind, and a replay, which restores the
 	// seed, judges the same
 	CROWDSIM_API double NoiseFactor(int32 Seed, int32 Key, double Share);
+
+	// How much of what is DistanceCm away an agent sees (0..1): all of it within VisionReachCm, less and less over VisionFadeCm,
+	// none beyond. VisionReachCm 0: everything (limited vision off)
+	CROWDSIM_API double Visibility(double DistanceCm, const FCrowdRouteChoiceTuning& Tuning);
+
+	// What one way through a zone (a snapshot's FCrowdZoneCost) is to an agent as a whole: whether it walks the belt, the lane loads it
+	// sees (bOwn: its own claim not counted; Seen, 0..1: how much of the queue it sees, CrowdRouteChoice::Visibility) and what getting
+	// in costs it
+	struct FWayJudgement {
+		bool bWalks{ true };
+		float WalkLoad{};
+		float StandLoad{};
+		// The wait at the way in in seconds (the closed way's penalty in it), and what that costs the agent: times its weight of
+		// waiting and its pace (cm), and its misjudging of the zone (Noise)
+		double WaitSeconds{};
+		double EntryCm{};
+	};
+	CROWDSIM_API FWayJudgement JudgeZoneWay(const FCrowdZoneCost& Zone, int32 Way, bool bOwn, const FCrowdRoutePreference& Preference,
+		const FCrowdRouteChoiceTuning& Tuning, double Noise, double Seen);
+
+	// The seconds the agent expects to wait getting into a zone by Way as it is now, as far as it sees it: real seconds, not weighted
+	// (so a margin in seconds can be compared with it), and not misjudged (the same at two moments): JudgeZoneWay's WaitSeconds with
+	// Noise 1. For reconsidering a route
+	CROWDSIM_API double ExpectedEntrySeconds(const FCrowdZoneCost& Zone, int32 Way, bool bOwn, const FCrowdRoutePreference& Preference,
+		const FCrowdRouteChoiceTuning& Tuning, double Seen);
 }

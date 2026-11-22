@@ -349,9 +349,28 @@ public:
 	// loads and gates as they are (GetZoneCostSnapshot). Null if smart pathing is off or there are no zones: the default filter
 	// then. The path it finds is planned along lanes by BuildRoute as any other: a zone it runs along is joined, one it doesn't
 	// isn't, and nothing is forced either way
+	// Origin: where it plans from (it sees what is near it, FCrowdRouteChoiceTuning::VisionReachCm)
 	// Agent is the entity that will walk the path: the zones it already heads into (its last route's claims) don't count it as
 	// part of their queue
-	FSharedConstNavQueryFilter MakeAgentQueryFilter(const ANavigationData& NavData, const FCrowdRoutePreference& Preference, FMassEntityHandle Agent);
+	FSharedConstNavQueryFilter MakeAgentQueryFilter(const ANavigationData& NavData, const FCrowdRoutePreference& Preference, FMassEntityHandle Agent, const FVector& Origin);
+
+	// Smart pathing, reconsidering a route while walking: the seconds of waiting Agent feels getting into the zones its route still
+	// heads into, as the zone costs are now (one lookup per zone in the snapshot, no path search; its own claim not counted).
+	// False (no number) when it is within the settings' ReconsiderCommitCm of one of them, or has none: it has committed, or
+	// there is nothing to reconsider
+	// Public for the tests (ShouldReconsiderRoute is what uses it). Committed to the route as a whole: close to any one of its zones
+	bool GetRouteWaitSeconds(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference, double& OutSeconds);
+
+	// Whether a look at Agent's route is due at Now (enabled, and its next look has come or it has none yet and heads into a zone):
+	// cheap, so Walk To Destination asks it before it builds the preference ShouldReconsiderRoute needs
+	bool IsReconsiderLookDue(FMassEntityHandle Agent, double Now) const;
+
+	// Walk To Destination asks at each progress check whether Agent should plan its route again: its first look after a plan is
+	// what it later compares with, and every ReconsiderSeconds (its own, jittered by its seed) it looks again and says yes if the
+	// wait it feels at the zones it still heads into has grown by more than its margin (by Patience). One lookup per zone, no
+	// search; yes forgets what it compared with, the new plan starts afresh. No for an agent that has committed to a zone
+	// Now is the world's time (a parameter so a test can move it). Game thread only, like the state it keeps
+	bool ShouldReconsiderRoute(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference, float Patience, double Now);
 
 	// Whether Agent queues at, or was let into, a zone with a Max inside (a gantry): its route stays as it is, which planning again
 	// mustn't change by costs that shift (ChooseOtherGate moves it when that is worth it to it)
@@ -359,7 +378,9 @@ public:
 
 	// The zones' costs as the path searches see them now: the same snapshot until FCrowdRouteChoiceTuning::ZoneCostRefreshSeconds
 	// have passed, the zones changed or the navmesh was rebuilt. Public for the tests
-	TSharedRef<const FCrowdZoneCostSnapshot> GetZoneCostSnapshot();
+	// bMayBeStale: not made again just because lanes were claimed or released since (only when its time is up or the navmesh changed): for
+	// a look that only reads (reconsidering a route), which mustn't make every claim cost a rebuild
+	TSharedRef<const FCrowdZoneCostSnapshot> GetZoneCostSnapshot(bool bMayBeStale = false);
 
 	// Agent arrived: it no longer waits for any zone (FCrowdZoneWaiters)
 	void StopWaiting(FMassEntityHandle Agent) { Waiters.Remove(Agent); }
@@ -497,6 +518,17 @@ private:
 	// Agents whose routes go through a zone that was rebuilt (turned): they plan again (TakeReplan), so none walks in
 	// against its new way. Their StateTrees are woken when they're added
 	TSet<FMassEntityHandle> ReplanAgents;
+
+	// What an agent compares with when it reconsiders its route while walking (ShouldReconsiderRoute): the wait it felt at its
+	// zones when it first looked after planning, when it looks next, and how many times it has looked (its jitter). Dropped when it
+	// claims a new route (ClaimLanes), releases its lanes and when the world goes. Not saved in replays: a restored agent starts afresh.
+	// Game thread only (no lock)
+	struct FReconsidering {
+		double PlannedSeconds{};
+		double NextLook{};
+		int32 Looks{};
+	};
+	TMap<FMassEntityHandle, FReconsidering> Reconsidering;
 
 	// The zones routes see. Changed only in ApplyChanges, outside Mass's processing (when routes are planned)
 	UPROPERTY()

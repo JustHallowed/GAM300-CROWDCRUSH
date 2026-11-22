@@ -326,6 +326,7 @@ Works without replay changes:
 - Fragments added by `DA_CrowdAgent`'s traits: restored agents are spawned from the same entity config.
 - Set-up of new agents done in `ASpawnerWaypoint::InitAgentSteps` or `PlaceAgent`: spawning and resuming both call
   them. **Set-up written anywhere else in `SpawnAgent` is skipped on resume**: put it in those two.
+- Smart pathing's reconsidering state (`UCrowdZoneSubsystem::Reconsidering`, a handle-keyed map: the baseline wait an agent compares its route with, when it looks next): deliberately not recorded; a restored agent starts afresh (its first look after resuming is its new baseline).
 - New step types (e.g. Loop or Queue once they do something): step lists are stored by type path.
 
 Needs replay work, or it's lost on resume:

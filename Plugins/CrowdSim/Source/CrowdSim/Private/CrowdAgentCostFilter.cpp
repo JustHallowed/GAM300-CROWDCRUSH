@@ -33,8 +33,8 @@ namespace {
 }
 
 FCrowdAgentCostFilter::FCrowdAgentCostFilter(const FRecastQueryFilter& Default, TSharedRef<const FCrowdZoneCostSnapshot> InSnapshot, TSharedPtr<const FCrowdDensityField> InDensity,
-	const FCrowdRoutePreference& InPreference, const FCrowdRouteChoiceTuning& InTuning, TConstArrayView<int32> OwnZones)
-	: FRecastQueryFilter(Default), Snapshot(InSnapshot), Density(InDensity.IsValid() && !InDensity->IsEmpty() ? InDensity : nullptr) /* an empty field is the same as none: no lookups */, Preference(InPreference), Tuning(InTuning) {
+	const FCrowdRoutePreference& InPreference, const FCrowdRouteChoiceTuning& InTuning, TConstArrayView<int32> OwnZones, const FVector& InOrigin)
+	: FRecastQueryFilter(Default), Snapshot(InSnapshot), Density(InDensity.IsValid() && !InDensity->IsEmpty() ? InDensity : nullptr) /* an empty field is the same as none: no lookups */, Preference(InPreference), Tuning(InTuning), Origin(InOrigin) {
 	// Detour only asks a virtual filter about each step
 	SetIsVirtual(true);
 	const double Walk{ FMath::Max(double(Preference.WalkSpeedCmPerSecond), 1.) };
@@ -48,25 +48,10 @@ FCrowdAgentCostFilter::FCrowdAgentCostFilter(const FRecastQueryFilter& Default, 
 		Out.Noise = CrowdRouteChoice::NoiseFactor(Preference.Seed, Zone.ZoneId, double(Preference.PerceptionNoise));
 		LeastNoise = FMath::Min(LeastNoise, Out.Noise);
 		const bool bOwn{ OwnZones.Contains(Zone.ZoneId) };
-		const float Climb{ Zone.CentreLine.Num() >= 2 ? float(Zone.CentreLine.Last().Z - Zone.CentreLine[0].Z) : 0.f };
+		// How much of its queue it sees from where it plans (from the nearest point of the zone's box)
+		const double Seen{ CrowdRouteChoice::Visibility(FMath::Sqrt(Zone.Bounds.ComputeSquaredDistanceToPoint(Origin)), Tuning) };
 		for (int32 Way{}; Way < 2; ++Way) {
-			const FCrowdZoneCost::FWay& W{ Zone.Ways[Way] };
-			// An agent that already heads into the zone (its last route's claims, planning again) is not its own queue
-			Out.WalkLoad[Way] = bOwn ? FMath::Max(W.WalkLoad - 1.f, 0.f) : W.WalkLoad;
-			Out.StandLoad[Way] = bOwn ? FMath::Max(W.StandLoad - 1.f, 0.f) : W.StandLoad;
-			const double GateWait{ bOwn ? double(W.GateWaitIfOneFewer) : double(W.GateWaitSeconds) };
-			CrowdRouteChoice::FStep Whole;
-			Whole.LengthCm = Zone.LengthCm;
-			Whole.ClimbCm = Way == 0 ? Climb : -Climb;
-			Whole.BeltCmPerSecond = W.BeltCmPerSecond;
-			Whole.WalkLoadPerLane = Out.WalkLoad[Way];
-			Whole.StandLoadPerLane = Out.StandLoad[Way];
-			Whole.LaneStretchCm = Zone.LengthCm;
-			Out.bWalks[Way] = W.BeltCmPerSecond <= 0.f || CrowdRouteChoice::WalksBelt(Whole, W.bHasWalkingLanes, GateWait, Preference, Tuning);
-			double WaitSeconds{ CrowdRouteChoice::PassCost(Whole, Out.bWalks[Way], GateWait, Preference, Tuning).EntryWaitSeconds };
-			// A way closed for now (an alternating zone that will turn) costs the time to turn; one that stays closed, much more
-			if (!W.bOpen) WaitSeconds += double(W.bClosedForNow ? Tuning.SwitchWaitSeconds : Tuning.ClosedWaySeconds);
-			Out.EntryCm[Way] = WaitSeconds * double(Preference.WaitWeight) * Walk * Out.Noise;
+			Out.Ways[Way] = CrowdRouteChoice::JudgeZoneWay(Zone, Way, bOwn, Preference, Tuning, Out.Noise, Seen);
 		}
 	}
 
@@ -77,13 +62,13 @@ FCrowdAgentCostFilter::FCrowdAgentCostFilter(const FRecastQueryFilter& Default, 
 }
 
 FSharedConstNavQueryFilter FCrowdAgentCostFilter::Make(const ANavigationData& NavData, TSharedRef<const FCrowdZoneCostSnapshot> Snapshot, TSharedPtr<const FCrowdDensityField> Density,
-	const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, TConstArrayView<int32> OwnZones) {
+	const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, TConstArrayView<int32> OwnZones, const FVector& Origin) {
 	const FSharedConstNavQueryFilter Default{ NavData.GetDefaultQueryFilter() };
 	if (!Default.IsValid() || !Cast<ARecastNavMesh>(&NavData)) return Default;
 	const FRecastQueryFilter* RecastDefault{ static_cast<const FRecastQueryFilter*>(Default->GetImplementation()) };
 	if (!RecastDefault) return Default;
 	FSharedNavQueryFilter Filter{ Default->GetCopy() };
-	const FCrowdAgentCostFilter Costs(*RecastDefault, Snapshot, Density, Preference, Tuning, OwnZones);
+	const FCrowdAgentCostFilter Costs(*RecastDefault, Snapshot, Density, Preference, Tuning, OwnZones, Origin);
 	Filter->SetFilterImplementation(&Costs);
 	return Filter;
 }
@@ -133,7 +118,10 @@ dtReal FCrowdAgentCostFilter::getVirtualCost(const dtReal* pa, const dtReal* pb,
 	if (Zone == INDEX_NONE) {
 		// Open floor: how crowded it is where the step is (its middle)
 		if (Density.IsValid()) {
-			Step.DensityPerM2 = Density->DensityAt(Recast2UnrealPoint(FVector((pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5)));
+			const FVector Middle{ Recast2UnrealPoint(FVector((pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5)) };
+			// A crowd it can't see from here isn't there for it (vision off, reach 0: no distance to measure in the search's hot path)
+			const double Seen{ Tuning.VisionReachCm > 0.f ? CrowdRouteChoice::Visibility(FVector::Dist(Middle, Origin), Tuning) : 1. };
+			if (Seen > 0.) Step.DensityPerM2 = float(double(Density->DensityAt(Middle)) * Seen);
 		}
 		return dtReal(double(CrowdRouteChoice::StepCost(Step, true, Preference, Tuning).Total) * Walk * AreaFactor);
 	}
@@ -141,13 +129,14 @@ dtReal FCrowdAgentCostFilter::getVirtualCost(const dtReal* pa, const dtReal* pb,
 	const FCrowdZoneCost& Cost{ Snapshot->Zones[Zone] };
 	const FZoneJudgement& Judgement{ Judged[Zone] };
 	const int32 Way{ WayOf(Cost, Recast2UnrealPoint(FVector(pa[0], pa[1], pa[2])), Recast2UnrealPoint(FVector(pb[0], pb[1], pb[2]))) };
+	const CrowdRouteChoice::FWayJudgement& ThisWay{ Judgement.Ways[Way] };
 	Step.BeltCmPerSecond = Cost.Ways[Way].BeltCmPerSecond;
-	Step.WalkLoadPerLane = Judgement.WalkLoad[Way];
-	Step.StandLoadPerLane = Judgement.StandLoad[Way];
+	Step.WalkLoadPerLane = ThisWay.WalkLoad;
+	Step.StandLoadPerLane = ThisWay.StandLoad;
 	Step.LaneStretchCm = Cost.LengthCm;
-	double Total{ double(CrowdRouteChoice::StepCost(Step, Judgement.bWalks[Way], Preference, Tuning).Total) * Walk * AreaFactor * Judgement.Noise };
+	double Total{ double(CrowdRouteChoice::StepCost(Step, ThisWay.bWalks, Preference, Tuning).Total) * Walk * AreaFactor * Judgement.Noise };
 	// Getting in: where a queue forms, once, not for every polygon of the zone. Not for a path that starts in the zone (no polygon
 	// before: it is in already)
-	if (PrevPoly && ZoneOf(PrevRef, PrevTile, PrevPoly) != Zone) Total += Judgement.EntryCm[Way];
+	if (PrevPoly && ZoneOf(PrevRef, PrevTile, PrevPoly) != Zone) Total += ThisWay.EntryCm;
 	return dtReal(Total);
 }

@@ -71,7 +71,7 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	// mustn't send to another gantry every time the costs shift (ChooseOtherGate moves it when that's worth it to it)
 	UCrowdZoneSubsystem* Zones{ World.GetSubsystem<UCrowdZoneSubsystem>() };
 	FSharedConstNavQueryFilter AgentFilter;
-	if (RoutePreference && bThroughZones && Zones && !Zones->IsAtGate(Entity)) AgentFilter = Zones->MakeAgentQueryFilter(*NavData, *RoutePreference, Entity);
+	if (RoutePreference && bThroughZones && Zones && !Zones->IsAtGate(Entity)) AgentFilter = Zones->MakeAgentQueryFilter(*NavData, *RoutePreference, Entity, PathStart);
 	const FPathFindingQuery Query(&NavSys, *NavData, PathStart, End, AgentFilter);
 	const FPathFindingResult Result{ NavData->FindPath(AgentProps, Query) };
 	if (!Result.IsSuccessful()) return false;

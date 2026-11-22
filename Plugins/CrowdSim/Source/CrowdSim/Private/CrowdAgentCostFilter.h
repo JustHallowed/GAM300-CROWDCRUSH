@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "CrowdDensityField.h"
 #include "CrowdLaneTuning.h"
+#include "CrowdRouteChoice.h"
 #include "CrowdRoutePreference.h"
 #include "CrowdZoneCostSnapshot.h"
 #include "NavMesh/RecastQueryFilter.h"
@@ -22,6 +23,8 @@ class ANavigationData;
  * once when the filter is made, then each step only scales it. Each zone is misjudged by the agent a little, by its own factor
  * (FCrowdRoutePreference::PerceptionNoise).
  *
+ * It sees only what is near it (Origin, FCrowdRouteChoiceTuning::VisionReachCm): a queue or crowd far away counts as not there.
+ *
  * Per step: a lookup of the polygon's zone (one short lock; found once per polygon and kept) and a few multiplications; no claims
  * or gates are read.
  */
@@ -30,14 +33,14 @@ public:
 	// OwnZones: the zones the agent already heads into (its last route's claims): it isn't its own queue there
 	FCrowdAgentCostFilter(const FRecastQueryFilter& Default, TSharedRef<const FCrowdZoneCostSnapshot> InSnapshot, TSharedPtr<const FCrowdDensityField> InDensity,
 		const FCrowdRoutePreference& InPreference,
-		const FCrowdRouteChoiceTuning& InTuning, TConstArrayView<int32> OwnZones);
+		const FCrowdRouteChoiceTuning& InTuning, TConstArrayView<int32> OwnZones, const FVector& InOrigin);
 
 	// Queries take copies of their filter
 	virtual INavigationQueryFilterInterface* CreateCopy() const override { return new FCrowdAgentCostFilter(*this); }
 
 	// The navigation data's default filter with this agent's costs; the default filter itself if it isn't a navmesh's
 	static FSharedConstNavQueryFilter Make(const ANavigationData& NavData, TSharedRef<const FCrowdZoneCostSnapshot> Snapshot, TSharedPtr<const FCrowdDensityField> Density,
-		const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, TConstArrayView<int32> OwnZones);
+		const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, TConstArrayView<int32> OwnZones, const FVector& Origin);
 
 protected:
 	virtual dtReal getVirtualCost(const dtReal* pa, const dtReal* pb, const dtPolyRef PrevRef, const dtMeshTile* PrevTile, const dtPoly* PrevPoly,
@@ -49,12 +52,8 @@ private:
 	struct FZoneJudgement {
 		// Its misjudging of the zone: every cost in it times this (near 1)
 		double Noise{ 1. };
-		// Per way: whether it walks the belt (rather than stands), the lane loads it sees (its own claim not counted), and what
-		// getting in costs (cm: the wait there, times its weight, at its pace; the closed way's penalty if it is one)
-		bool bWalks[2]{ true, true };
-		float WalkLoad[2]{};
-		float StandLoad[2]{};
-		double EntryCm[2]{};
+		// Per way (0 along the zone's line, 1 against it): what getting through it is to this agent as a whole
+		CrowdRouteChoice::FWayJudgement Ways[2];
 	};
 
 	// The index in the snapshot's Zones of the zone a polygon is in (a polygon is in one if its centre is), INDEX_NONE for none
@@ -65,5 +64,7 @@ private:
 	TSharedPtr<const FCrowdDensityField> Density;
 	FCrowdRoutePreference Preference;
 	FCrowdRouteChoiceTuning Tuning;
+	// Where the agent plans from: what it sees is what is near this (FCrowdRouteChoiceTuning::VisionReachCm)
+	FVector Origin;
 	TArray<FZoneJudgement> Judged;
 };

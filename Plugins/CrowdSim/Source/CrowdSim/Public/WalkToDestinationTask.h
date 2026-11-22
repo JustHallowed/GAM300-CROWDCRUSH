@@ -7,6 +7,7 @@
 class UWaypointHandlerSubsystem;
 class UMassSignalSubsystem;
 struct FCrowdAgentFragment;
+struct FCrowdRoutePreference;
 struct FTransformFragment;
 struct FAgentRadiusFragment;
 struct FAgentHeightFragment;
@@ -109,6 +110,9 @@ private:
 
 	// Asks for a path from where the agent stands to its destination and starts it walking. False if there's none
 	bool RequestPath(FStateTreeExecutionContext& Context) const;
+
+	// How the agent weighs the cost of a route (smart pathing)
+	FCrowdRoutePreference MakeRoutePreference(FStateTreeExecutionContext& Context) const;
 
 	// RequestPath, unless its last refusal's pause isn't over (then it waits for it: Running, bWaitingToPlan). A refusal
 	// starts a new pause. Running (walking or waiting), or Failed

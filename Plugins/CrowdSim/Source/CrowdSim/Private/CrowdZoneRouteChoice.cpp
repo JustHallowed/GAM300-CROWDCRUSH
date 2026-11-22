@@ -2,6 +2,8 @@
 #include "CrowdZoneInternal.h"
 #include "CrowdAgentCostFilter.h"
 #include "CrowdDensityField.h"
+#include "CrowdLaneTuning.h"
+#include "CrowdRouteChoice.h"
 #include "CrowdDensitySubsystem.h"
 #include "WaypointHandlerSubsystem.h"
 #include "NavigationData.h"
@@ -78,7 +80,7 @@ TSharedRef<FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::MakeZoneCostSnapshot(dou
 	return Snapshot;
 }
 
-TSharedRef<const FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::GetZoneCostSnapshot() {
+TSharedRef<const FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::GetZoneCostSnapshot(bool bMayBeStale) {
 	const double Now{ GetWorld()->GetTimeSeconds() };
 	const float Refresh{ UCrowdLaneSettings::Get().RouteChoice.ZoneCostRefreshSeconds };
 	// The polygons it has found zones for are the navmesh's it was made on
@@ -89,15 +91,16 @@ TSharedRef<const FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::GetZoneCostSnapsho
 		PolygonZones = MakeShared<FCrowdPolygonZones>();
 		PolygonZonesNavGeneration = Generation;
 		bCostSnapshotStale = true;
+		bMayBeStale = false;
 	}
-	if (!CostSnapshot.IsValid() || bCostSnapshotStale || FMath::Abs(Now - CostSnapshot->Time) >= double(Refresh)) {
+	if (!CostSnapshot.IsValid() || (bCostSnapshotStale && !bMayBeStale) || FMath::Abs(Now - CostSnapshot->Time) >= double(Refresh)) {
 		CostSnapshot = MakeZoneCostSnapshot(Now);
 		bCostSnapshotStale = false;
 	}
 	return CostSnapshot.ToSharedRef();
 }
 
-FSharedConstNavQueryFilter UCrowdZoneSubsystem::MakeAgentQueryFilter(const ANavigationData& NavData, const FCrowdRoutePreference& Preference, FMassEntityHandle Agent) {
+FSharedConstNavQueryFilter UCrowdZoneSubsystem::MakeAgentQueryFilter(const ANavigationData& NavData, const FCrowdRoutePreference& Preference, FMassEntityHandle Agent, const FVector& Origin) {
 	const FCrowdRouteChoiceTuning& Choice{ UCrowdLaneSettings::Get().RouteChoice };
 	if (!Choice.bEnabled || GetNumZones() == 0) return nullptr;
 	// The zones it already heads into: it is not its own queue there
@@ -106,5 +109,59 @@ FSharedConstNavQueryFilter UCrowdZoneSubsystem::MakeAgentQueryFilter(const ANavi
 	// How crowded the open floor is, if the agents were counted recently (the processor counts every DensitySampleSeconds)
 	const UCrowdDensitySubsystem* Density{ GetWorld()->GetSubsystem<UCrowdDensitySubsystem>() };
 	const TSharedPtr<const FCrowdDensityField> Crowd{ Density ? Density->GetField(double(Choice.DensityMaxAgeSamples) * double(Choice.DensitySampleSeconds)) : nullptr };
-	return FCrowdAgentCostFilter::Make(NavData, GetZoneCostSnapshot(), Crowd, Preference, Choice, OwnZones);
+	return FCrowdAgentCostFilter::Make(NavData, GetZoneCostSnapshot(), Crowd, Preference, Choice, OwnZones, Origin);
+}
+
+bool UCrowdZoneSubsystem::GetRouteWaitSeconds(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference, double& OutSeconds) {
+	const FCrowdRouteChoiceTuning& Choice{ UCrowdLaneSettings::Get().RouteChoice };
+	TArray<int32, TInlineAllocator<4>> RouteZones;
+	for (const FCrowdLaneKey& Lane : LaneClaims.LanesOf(Agent)) RouteZones.AddUnique(Lane.ZoneId);
+	if (RouteZones.IsEmpty()) return false;
+	// A look only reads: the snapshot as it is, not made again for the claims since
+	const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot{ GetZoneCostSnapshot(true) };
+	double Seconds{};
+	for (const int32 ZoneId : RouteZones) {
+		const int32* Index{ Snapshot->IndexOfZone.Find(ZoneId) };
+		if (!Index) continue;
+		const FCrowdZoneCost& Zone{ Snapshot->Zones[*Index] };
+		// Near it (or in it) the agent has committed: it queues there, its place is its own. Near any one zone of its route, the
+		// whole route is committed (a route through two escalators is one choice)
+		if (Zone.Bounds.ExpandBy(double(Choice.ReconsiderCommitCm)).IsInsideOrOn(Location)) return false;
+		// The way it goes: the one that is open if only one is (a one-way zone: it can't be the other, wherever the approach
+		// bends), else along the line if it is nearer the start (the filter finds it by the step's direction)
+		int32 Way{ Zone.CentreLine.Num() >= 2 && FVector::DistSquared2D(Location, Zone.CentreLine.Last()) < FVector::DistSquared2D(Location, Zone.CentreLine[0]) ? 1 : 0 };
+		if (Zone.Ways[0].bOpen != Zone.Ways[1].bOpen) Way = Zone.Ways[0].bOpen ? 0 : 1;
+		const double Seen{ CrowdRouteChoice::Visibility(FMath::Sqrt(Zone.Bounds.ComputeSquaredDistanceToPoint(Location)), Choice) };
+		Seconds += CrowdRouteChoice::ExpectedEntrySeconds(Zone, Way, true, Preference, Choice, Seen);
+	}
+	OutSeconds = Seconds;
+	return true;
+}
+
+bool UCrowdZoneSubsystem::IsReconsiderLookDue(FMassEntityHandle Agent, double Now) const {
+	const FCrowdRouteChoiceTuning& Choice{ UCrowdLaneSettings::Get().RouteChoice };
+	if (!Choice.bEnabled || Choice.ReconsiderSeconds <= 0.f) return false;
+	if (const FReconsidering* Own{ Reconsidering.Find(Agent) }) return Now >= Own->NextLook;
+	return LaneClaims.HasClaims(Agent);
+}
+
+bool UCrowdZoneSubsystem::ShouldReconsiderRoute(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference, float Patience, double Now) {
+	if (!IsReconsiderLookDue(Agent, Now)) return false;
+	const FCrowdRouteChoiceTuning& Choice{ UCrowdLaneSettings::Get().RouteChoice };
+	FReconsidering* Own{ Reconsidering.Find(Agent) };
+	double Seconds{};
+	if (!GetRouteWaitSeconds(Agent, Location, Preference, Seconds)) return false;
+	if (!Own) {
+		// Its first look after planning: what it later compares with
+		Own = &Reconsidering.Add(Agent);
+		Own->PlannedSeconds = Seconds;
+	}
+	// The next look: about ReconsiderSeconds later, each agent its own time (a hash of its seed, not a random number: replay-safe; a
+	// key of its own so the jitter isn't the factor it misjudges a zone by). Looks come with Walk To Destination's progress checks
+	++Own->Looks;
+	constexpr int32 LookKeySalt{ 0x5BD1E995 };
+	Own->NextLook = Now + double(Choice.ReconsiderSeconds) * CrowdRouteChoice::NoiseFactor(Preference.Seed, Own->Looks + LookKeySalt, double(Choice.ReconsiderJitter));
+	if (Seconds - Own->PlannedSeconds <= CrowdTuning::ByTrait(Choice.ReconsiderMarginByPatience, Patience)) return false;
+	Reconsidering.Remove(Agent);
+	return true;
 }
