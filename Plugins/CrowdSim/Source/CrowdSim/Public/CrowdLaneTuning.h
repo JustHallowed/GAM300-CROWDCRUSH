@@ -232,15 +232,15 @@ struct CROWDSIM_API FCrowdGateTuning {
 	// How far to either side of the zone's line a queued agent stands, at most: each its own lean, half towards the one
 	// ahead's, the front one a third of it, all of it from the third back (a queue fans out)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
-	float QueueSway{ 35.f };
+	float QueueSway{ 60.f };
 
 	// The gap a queued agent keeps behind the one ahead, on top of their personal spaces, by Patience: the impatient tailgate.
 	// Each agent's own share of it varies by GapVariation either way
 	UPROPERTY(EditAnywhere, meta = (Units = "Centimeters"))
-	FFloatInterval GapByPatience{ 5.f, 40.f };
+	FFloatInterval GapByPatience{ 5.f, 70.f };
 
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
-	float GapVariation{ 0.3f };
+	float GapVariation{ 0.6f };
 
 	// How far ahead its place must have moved before a queued agent steps up to it, by Patience: the impatient close every
 	// small gap, the patient wait for a real one
@@ -469,6 +469,12 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "20", Units = "Centimeters"))
 	float HeadwayCm{ 80.f };
 
+	// How many of the agents heading into a lane count as ahead of an agent at its mouth, each costing it a headway's time to go in
+	// (0..1): the wait starts with the first, so a crowd spreads over escalators before the nearest is full. At 0 only the agents
+	// beyond what the lane holds make it wait
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float QueueAheadShare{ 0.75f };
+
 	// Climbing under one's own power (stairs, a ramp, walking up an escalator) costs this many seconds per metre gained, before
 	// the weight below. A belt carries part of the way, so walking on one costs the share of steps it still takes
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
@@ -489,6 +495,38 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	// when it's emptier), before the weight below: the discomfort of a crowd, over and above what it delays (that is the wait)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
 	float CrowdDiscomfortShare{ 0.5f };
+
+	// Crowds on open floor (smart pathing sees them where there is no lane to count): agents are counted into a grid of cells this
+	// big (cm), each spread over the four cells round it, and a step's polygon reads the cell under it. Lanes keep their own loads
+	// (the routes' claims), not this
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "50", Units = "Centimeters"))
+	float DensityCellCm{ 200.f };
+
+	// How often the agents are counted again
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.1", Units = "Seconds"))
+	float DensitySampleSeconds{ 0.5f };
+
+	// A count older than this many sample times is not used (nobody is counted while there are no agents, so an old one would
+	// describe a crowd that has gone)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	float DensityMaxAgeSamples{ 4.f };
+
+	// Floors this far apart (cm) are not the same crowd: a concourse isn't crowded by the platform under it. Floors are centred on
+	// multiples of this, so the ground at height 0 is the middle of one
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "100", Units = "Centimeters"))
+	float DensityFloorHeightCm{ 300.f };
+
+	// The density (people per m²) at which a crowd on open floor is as uncomfortable as it gets (about Fruin's level of service
+	// C-D: a walkway where passing others is hard), and the one at which walking is slowest (a jam), where it is MinDensitySpeedShare
+	// of the agent's pace. The nervous (CrowdWeightByNervousness) feel the first more, everyone the second
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.1"))
+	float CrowdedDensityPerM2{ 2.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.2"))
+	float JamDensityPerM2{ 5.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.05", ClampMax = "1"))
+	float MinDensitySpeedShare{ 0.3f };
 
 	// What a second of walking is worth to an agent, by how much of a hurry it's in (Pace × (1 - Patience))
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))

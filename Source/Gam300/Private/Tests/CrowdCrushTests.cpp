@@ -25,6 +25,8 @@
 #include "CrowdPersonality.h"
 #include "CrowdRouteChoice.h"
 #include "CrowdZoneCostSnapshot.h"
+#include "CrowdDensityField.h"
+#include "CrowdDensitySubsystem.h"
 #include "Misc/ScopeExit.h"
 #include "CrowdRoutePreference.h"
 #include "HAL/PlatformTime.h"
@@ -8898,6 +8900,51 @@ bool FCrowdCrushRoutesPersonality::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesDensity, "CrowdCrush.Routes.Density", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesDensity::RunTest(const FString& Parameters) {
+	// The field: each agent spread over the four cells round it, in people per m² (cells 2 m wide: 4 m²)
+	TArray<FVector> Crowd;
+	// At a cell corner (1000 / 200 - 0.5 = 4.5): a quarter of each of 100 agents in each of four cells
+	for (int32 i{}; i < 100; ++i) Crowd.Add(FVector(1000., 1000., 0.));
+	const TSharedRef<FCrowdDensityField> Field = FCrowdDensityField::Build(Crowd, 200.f, 300.f);
+	TestEqual(TEXT("Four cells hold the crowd"), Field->People.Num(), 4);
+	TestNearlyEqual(TEXT("25 people in a 4 m2 cell: 6.25 per m2"), Field->DensityAt(FVector(999., 999., 0.)), 6.25f, 0.001f);
+	TestNearlyEqual(TEXT("... and in the one diagonally across"), Field->DensityAt(FVector(1001., 1001., 0.)), 6.25f, 0.001f);
+	float Total = 0.f;
+	for (const TPair<FIntVector, float>& Cell : Field->People) Total += Cell.Value * 4.f;
+	TestNearlyEqual(TEXT("Nobody is lost or counted twice in the spreading"), Total, 100.f, 0.01f);
+	TestEqual(TEXT("Nobody a cell away"), Field->DensityAt(FVector(3000., 1000., 0.)), 0.f);
+	TestEqual(TEXT("Nobody on the floor above"), Field->DensityAt(FVector(999., 999., 400.)), 0.f);
+	// One agent at a cell's middle (900 / 200 - 0.5 = 4: all in that cell): a quarter of a person per m2
+	TestNearlyEqual(TEXT("One agent: 0.25 per m2"), FCrowdDensityField::Build({ FVector(900., 900., 0.) }, 200.f, 300.f)->DensityAt(FVector(900., 900., 0.)), 0.25f, 0.001f);
+	TestTrue(TEXT("Nobody: an empty field that says 0 everywhere"), FCrowdDensityField::Build({}, 200.f, 300.f)->IsEmpty()
+		&& FCrowdDensityField::Build({}, 200.f, 300.f)->DensityAt(FVector::ZeroVector) == 0.f);
+
+	// What a crowd costs: it slows an agent that walks, from nothing (the pace) down to MinDensitySpeedShare at the jam density
+	const FCrowdRouteChoiceTuning Tuning;
+	TestEqual(TEXT("Nobody: all of its pace"), CrowdRouteChoice::DensitySpeedShare(0., Tuning), 1.);
+	TestNearlyEqual(TEXT("A jam: the least"), CrowdRouteChoice::DensitySpeedShare(Tuning.JamDensityPerM2, Tuning), double(Tuning.MinDensitySpeedShare), 0.001);
+	TestNearlyEqual(TEXT("More than a jam: the same"), CrowdRouteChoice::DensitySpeedShare(3. * Tuning.JamDensityPerM2, Tuning), double(Tuning.MinDensitySpeedShare), 0.001);
+	TestTrue(TEXT("Half a jam: between"), CrowdRouteChoice::DensitySpeedShare(0.5 * Tuning.JamDensityPerM2, Tuning) > Tuning.MinDensitySpeedShare
+		&& CrowdRouteChoice::DensitySpeedShare(0.5 * Tuning.JamDensityPerM2, Tuning) < 1.);
+	const FCrowdRoutePreference Calm = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 0.f), 150.f, Tuning);
+	const FCrowdRoutePreference Nervous = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 1.f), 150.f, Tuning);
+	const CrowdRouteChoice::FStep Empty{ .LengthCm = 1000.f };
+	const CrowdRouteChoice::FStep Packed{ .LengthCm = 1000.f, .DensityPerM2 = Tuning.JamDensityPerM2 };
+	const CrowdRouteChoice::FStepCost EmptyCost = CrowdRouteChoice::StepCost(Empty, true, Calm, Tuning);
+	const CrowdRouteChoice::FStepCost PackedCost = CrowdRouteChoice::StepCost(Packed, true, Calm, Tuning);
+	TestNearlyEqual(TEXT("An empty floor: the walk"), EmptyCost.Time, 1000.f / 150.f, 0.001f);
+	TestNearlyEqual(TEXT("A jam takes 1 / MinDensitySpeedShare as long"), PackedCost.Time, EmptyCost.Time / Tuning.MinDensitySpeedShare, 0.01f);
+	TestTrue(TEXT("An empty floor is no discomfort, a jam is"), EmptyCost.Crowd == 0.f && PackedCost.Crowd > 0.f);
+	TestTrue(TEXT("The nervous mind a crowd more than the calm"), CrowdRouteChoice::StepCost(Packed, true, Nervous, Tuning).Total > PackedCost.Total);
+	// A lane has its own crowd (its load): the density of the floor there isn't counted on top
+	CrowdRouteChoice::FStep Lane = CrowdCrushTests::EscalatorStep(0.f, 0.f);
+	const CrowdRouteChoice::FStepCost LaneCost = CrowdRouteChoice::StepCost(Lane, true, Calm, Tuning);
+	Lane.DensityPerM2 = 10.f;
+	TestNearlyEqual(TEXT("A lane ignores the floor's density"), CrowdRouteChoice::StepCost(Lane, true, Calm, Tuning).Total, LaneCost.Total, 0.0001f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesSmartPathing, "CrowdCrush.Routes.SmartPathing", CC_TEST_FLAGS)
 bool FCrowdCrushRoutesSmartPathing::RunTest(const FString& Parameters) {
 	// Two one-way zones with a Max inside of 1 (gantries without their cabinets), each between two walls (a corridor), with an open
@@ -8960,7 +9007,7 @@ bool FCrowdCrushRoutesSmartPathing::RunTest(const FString& Parameters) {
 	// In line with corridor A, at its mouths: through A (1600 cm), the open strip between (about 2000), or B (about 2600)
 	const FVector Left(-800., -300., Top), Right(800., -300., Top);
 	// The zones an agent's route goes through, from its lane claims (none: it went by the open strip)
-	const auto Plan = [&](FMassEntityHandle Agent, const FCrowdRoutePreference* Preference, bool bKeepClaims = false) {
+	const auto Plan = [&](FMassEntityHandle Agent, const FCrowdRoutePreference* Preference, bool bKeepClaims = false, TArray<FVector>* OutPoints = nullptr) {
 		FMassNavMeshCachedPathFragment Cached;
 		FMassNavMeshShortPathFragment Short;
 		FMassMoveTargetFragment MoveTarget;
@@ -8971,6 +9018,10 @@ bool FCrowdCrushRoutesSmartPathing::RunTest(const FString& Parameters) {
 			return Taken;
 		}
 		for (const FCrowdLaneKey& Lane : Zones->GetLaneClaims().LanesOf(Agent)) Taken.AddUnique(Lane.ZoneId);
+		if (OutPoints && Cached.NavPath.IsValid()) {
+			OutPoints->Reset();
+			for (const FNavPathPoint& Point : Cached.NavPath->GetPathPoints()) OutPoints->Add(Point.Location);
+		}
 		// Its walk ends here: its claims go (one that stayed would count in the next agent's queue)
 		if (!bKeepClaims) Zones->ReleaseLanes(Agent);
 		return Taken;
@@ -9026,6 +9077,45 @@ bool FCrowdCrushRoutesSmartPathing::RunTest(const FString& Parameters) {
 	}
 	const TArray<int32> Busy = Plan(FMassEntityHandle(3, 1), &Preference);
 	TestFalse(TEXT("A queue at the zone: not through it"), Busy.Contains(ZoneA));
+
+	// The floor along the path it takes now packed with people (past a jam): walking it is slow and uncomfortable, so the next path
+	// leaves it, where there is another way that costs less
+	constexpr double PackStepCm{ 20. };       // people along the path this far apart,
+	constexpr double PackHalfWidthCm{ 60. };  // in a band this far either side of it
+	constexpr double MinDetourCm{ 150. };     // and the new path strays at least this far from the old
+	UCrowdDensitySubsystem* Density = World->GetSubsystem<UCrowdDensitySubsystem>();
+	if (TestNotNull(TEXT("Density subsystem"), Density)) {
+		TArray<FVector> Before;
+		Plan(FMassEntityHandle(30, 1), &Preference, false, &Before);
+		if (TestTrue(TEXT("The queue at A: a path to pack"), Before.Num() >= 2)) {
+			TArray<FVector> Packed;
+			for (int32 i{ 1 }; i < Before.Num(); ++i) {
+				const int32 Steps = FMath::Max<int32>(1, FMath::CeilToInt32(FVector::Dist(Before[i - 1], Before[i]) / PackStepCm));
+				for (int32 Step{}; Step <= Steps; ++Step) {
+					const FVector Centre{ FMath::Lerp(Before[i - 1], Before[i], double(Step) / Steps) };
+					for (double Side{ -PackHalfWidthCm }; Side <= PackHalfWidthCm; Side += PackStepCm) Packed.Add(Centre + FVector(0., Side, 0.));
+				}
+			}
+			Density->Publish(FCrowdDensityField::Build(Packed, Settings->RouteChoice.DensityCellCm, Settings->RouteChoice.DensityFloorHeightCm));
+			TArray<FVector> After;
+			Plan(FMassEntityHandle(31, 1), &Preference, false, &After);
+			// How far the new path strays from the old one
+			double Furthest{};
+			for (const FVector& Point : After) {
+				double Nearest{ TNumericLimits<double>::Max() };
+				for (int32 i{ 1 }; i < Before.Num(); ++i) Nearest = FMath::Min(Nearest, double(FMath::PointDistToSegment(Point, Before[i - 1], Before[i])));
+				Furthest = FMath::Max(Furthest, Nearest);
+			}
+			TestTrue(*FString::Printf(TEXT("A packed path is left for another way (strays up to %.0f cm)"), Furthest), Furthest > MinDetourCm);
+			Density->Clear();
+			// The crowd gone: the path as it was, point for point
+			TArray<FVector> Again;
+			Plan(FMassEntityHandle(32, 1), &Preference, false, &Again);
+			bool bSamePath{ Again.Num() == Before.Num() };
+			for (int32 i{}; bSamePath && i < Again.Num(); ++i) bSamePath = Again[i].Equals(Before[i], 1.);
+			TestTrue(TEXT("... and with the crowd gone, the same path as before"), bSamePath);
+		}
+	}
 
 	// An agent that doesn't take part (a short walk up a queue) still takes the shortest, queue or not
 	TestTrue(TEXT("Without a preference: through it"), Plan(FMassEntityHandle(4, 1), nullptr) == Shortest);

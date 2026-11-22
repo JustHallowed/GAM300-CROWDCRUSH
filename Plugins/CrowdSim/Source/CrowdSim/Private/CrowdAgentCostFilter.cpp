@@ -32,9 +32,9 @@ namespace {
 	}
 }
 
-FCrowdAgentCostFilter::FCrowdAgentCostFilter(const FRecastQueryFilter& Default, TSharedRef<const FCrowdZoneCostSnapshot> InSnapshot,
+FCrowdAgentCostFilter::FCrowdAgentCostFilter(const FRecastQueryFilter& Default, TSharedRef<const FCrowdZoneCostSnapshot> InSnapshot, TSharedPtr<const FCrowdDensityField> InDensity,
 	const FCrowdRoutePreference& InPreference, const FCrowdRouteChoiceTuning& InTuning, TConstArrayView<int32> OwnZones)
-	: FRecastQueryFilter(Default), Snapshot(InSnapshot), Preference(InPreference), Tuning(InTuning) {
+	: FRecastQueryFilter(Default), Snapshot(InSnapshot), Density(InDensity.IsValid() && !InDensity->IsEmpty() ? InDensity : nullptr) /* an empty field is the same as none: no lookups */, Preference(InPreference), Tuning(InTuning) {
 	// Detour only asks a virtual filter about each step
 	SetIsVirtual(true);
 	const double Walk{ FMath::Max(double(Preference.WalkSpeedCmPerSecond), 1.) };
@@ -76,14 +76,14 @@ FCrowdAgentCostFilter::FCrowdAgentCostFilter(const FRecastQueryFilter& Default, 
 	setHeuristicScale(dtReal(HeuristicSafety * Cheapest));
 }
 
-FSharedConstNavQueryFilter FCrowdAgentCostFilter::Make(const ANavigationData& NavData, TSharedRef<const FCrowdZoneCostSnapshot> Snapshot,
+FSharedConstNavQueryFilter FCrowdAgentCostFilter::Make(const ANavigationData& NavData, TSharedRef<const FCrowdZoneCostSnapshot> Snapshot, TSharedPtr<const FCrowdDensityField> Density,
 	const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, TConstArrayView<int32> OwnZones) {
 	const FSharedConstNavQueryFilter Default{ NavData.GetDefaultQueryFilter() };
 	if (!Default.IsValid() || !Cast<ARecastNavMesh>(&NavData)) return Default;
 	const FRecastQueryFilter* RecastDefault{ static_cast<const FRecastQueryFilter*>(Default->GetImplementation()) };
 	if (!RecastDefault) return Default;
 	FSharedNavQueryFilter Filter{ Default->GetCopy() };
-	const FCrowdAgentCostFilter Costs(*RecastDefault, Snapshot, Preference, Tuning, OwnZones);
+	const FCrowdAgentCostFilter Costs(*RecastDefault, Snapshot, Density, Preference, Tuning, OwnZones);
 	Filter->SetFilterImplementation(&Costs);
 	return Filter;
 }
@@ -131,6 +131,10 @@ dtReal FCrowdAgentCostFilter::getVirtualCost(const dtReal* pa, const dtReal* pb,
 
 	const int32 Zone{ ZoneOf(CurRef, CurTile, CurPoly) };
 	if (Zone == INDEX_NONE) {
+		// Open floor: how crowded it is where the step is (its middle)
+		if (Density.IsValid()) {
+			Step.DensityPerM2 = Density->DensityAt(Recast2UnrealPoint(FVector((pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5)));
+		}
 		return dtReal(double(CrowdRouteChoice::StepCost(Step, true, Preference, Tuning).Total) * Walk * AreaFactor);
 	}
 

@@ -1,6 +1,8 @@
 #include "CrowdZoneSubsystem.h"
 #include "CrowdZoneInternal.h"
 #include "CrowdAgentCostFilter.h"
+#include "CrowdDensityField.h"
+#include "CrowdDensitySubsystem.h"
 #include "WaypointHandlerSubsystem.h"
 #include "NavigationData.h"
 #include "Engine/World.h"
@@ -101,5 +103,8 @@ FSharedConstNavQueryFilter UCrowdZoneSubsystem::MakeAgentQueryFilter(const ANavi
 	// The zones it already heads into: it is not its own queue there
 	TArray<int32, TInlineAllocator<4>> OwnZones;
 	for (const FCrowdLaneKey& Lane : LaneClaims.LanesOf(Agent)) OwnZones.AddUnique(Lane.ZoneId);
-	return FCrowdAgentCostFilter::Make(NavData, GetZoneCostSnapshot(), Preference, Choice, OwnZones);
+	// How crowded the open floor is, if the agents were counted recently (the processor counts every DensitySampleSeconds)
+	const UCrowdDensitySubsystem* Density{ GetWorld()->GetSubsystem<UCrowdDensitySubsystem>() };
+	const TSharedPtr<const FCrowdDensityField> Crowd{ Density ? Density->GetField(double(Choice.DensityMaxAgeSamples) * double(Choice.DensitySampleSeconds)) : nullptr };
+	return FCrowdAgentCostFilter::Make(NavData, GetZoneCostSnapshot(), Crowd, Preference, Choice, OwnZones);
 }

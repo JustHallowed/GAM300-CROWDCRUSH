@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CrowdDensityField.h"
 #include "CrowdLaneTuning.h"
 #include "CrowdRoutePreference.h"
 #include "CrowdZoneCostSnapshot.h"
@@ -27,14 +28,15 @@ class ANavigationData;
 class FCrowdAgentCostFilter : public FRecastQueryFilter {
 public:
 	// OwnZones: the zones the agent already heads into (its last route's claims): it isn't its own queue there
-	FCrowdAgentCostFilter(const FRecastQueryFilter& Default, TSharedRef<const FCrowdZoneCostSnapshot> InSnapshot, const FCrowdRoutePreference& InPreference,
+	FCrowdAgentCostFilter(const FRecastQueryFilter& Default, TSharedRef<const FCrowdZoneCostSnapshot> InSnapshot, TSharedPtr<const FCrowdDensityField> InDensity,
+		const FCrowdRoutePreference& InPreference,
 		const FCrowdRouteChoiceTuning& InTuning, TConstArrayView<int32> OwnZones);
 
 	// Queries take copies of their filter
 	virtual INavigationQueryFilterInterface* CreateCopy() const override { return new FCrowdAgentCostFilter(*this); }
 
 	// The navigation data's default filter with this agent's costs; the default filter itself if it isn't a navmesh's
-	static FSharedConstNavQueryFilter Make(const ANavigationData& NavData, TSharedRef<const FCrowdZoneCostSnapshot> Snapshot,
+	static FSharedConstNavQueryFilter Make(const ANavigationData& NavData, TSharedRef<const FCrowdZoneCostSnapshot> Snapshot, TSharedPtr<const FCrowdDensityField> Density,
 		const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, TConstArrayView<int32> OwnZones);
 
 protected:
@@ -59,6 +61,8 @@ private:
 	int32 ZoneOf(dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const;
 
 	TSharedRef<const FCrowdZoneCostSnapshot> Snapshot;
+	// How crowded the open floor is (null: no crowd known)
+	TSharedPtr<const FCrowdDensityField> Density;
 	FCrowdRoutePreference Preference;
 	FCrowdRouteChoiceTuning Tuning;
 	TArray<FZoneJudgement> Judged;

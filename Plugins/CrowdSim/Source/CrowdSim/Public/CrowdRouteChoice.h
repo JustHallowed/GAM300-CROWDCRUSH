@@ -35,6 +35,9 @@ namespace CrowdRouteChoice {
 		float StandLoadPerLane{};
 		// The whole lane's length (cm), which is what holds agents: 0 for open floor, which has no lane to fill
 		float LaneStretchCm{};
+		// Open floor only (no lane: LaneStretchCm 0): how many people per m² are where the step is (FCrowdDensityField). A crowd slows
+		// walking (DensitySpeedShare) and is uncomfortable to walk through; a lane's crowd is its load instead
+		float DensityPerM2{};
 	};
 
 	// What a step costs an agent, in seconds as it feels them: unweighted, for the debug view, and the weighted total
@@ -53,6 +56,10 @@ namespace CrowdRouteChoice {
 	// of the steps it takes itself per cm it gets along, relative to walking on the flat: 1 on stairs, less on a belt that
 	// carries it, 0 standing, more against a belt: MinNetSpeedShare caps it)
 	CROWDSIM_API double ClimbEffortSeconds(double ClimbCm, double OwnSteps, const FCrowdRouteChoiceTuning& Tuning);
+
+	// How much of its pace an agent keeps walking through a crowd of DensityPerM2 people per m²: all of it with nobody, falling to
+	// FCrowdRouteChoiceTuning::MinDensitySpeedShare at the jam density
+	CROWDSIM_API double DensitySpeedShare(double DensityPerM2, const FCrowdRouteChoiceTuning& Tuning);
 
 	// The speed along a stretch (cm/s): its own pace and the belt's (negative: against it, never less than
 	// FCrowdRouteChoiceTuning::MinNetSpeedShare of its pace). OwnSpeed 0: standing, carried by the belt alone

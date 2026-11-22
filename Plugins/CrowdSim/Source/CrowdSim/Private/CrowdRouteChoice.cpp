@@ -16,6 +16,12 @@ namespace CrowdRouteChoice {
 		return FMath::Max(Net, 1.);
 	}
 
+	double DensitySpeedShare(double DensityPerM2, const FCrowdRouteChoiceTuning& Tuning) {
+		if (DensityPerM2 <= 0.) return 1.;
+		const double Jammed{ FMath::Clamp(DensityPerM2 / FMath::Max(double(Tuning.JamDensityPerM2), 0.01), 0., 1.) };
+		return 1. - Jammed * (1. - double(Tuning.MinDensitySpeedShare));
+	}
+
 	double LaneWaitSeconds(double LoadPerLane, double StretchCm, double SpeedCmPerSecond, double HeadwayCm) {
 		if (LoadPerLane <= 0. || SpeedCmPerSecond <= 0. || HeadwayCm <= 0.) return 0.;
 		const double Excess{ LoadPerLane - StretchCm / HeadwayCm };
@@ -33,24 +39,38 @@ namespace CrowdRouteChoice {
 		// Standing is only on a belt that carries it along
 		const bool bStands{ !bWalking && Step.BeltCmPerSecond > 0.f };
 		const double Own{ bStands ? 0. : Walk };
-		const double Net{ NetSpeed(Own, double(Step.BeltCmPerSecond), Tuning) };
 		const double Length{ FMath::Max(double(Step.LengthCm), 0.) };
+		// Open floor (no lane to fill): a crowd there slows an agent that walks; one carried by a belt isn't slowed (a lane's own
+		// crowd is its load, below)
+		const bool bOpenFloor{ Step.LaneStretchCm <= 0.f };
+		const double Slowed{ bOpenFloor && !bStands ? DensitySpeedShare(double(Step.DensityPerM2), Tuning) : 1. };
+		const double Net{ NetSpeed(Own * Slowed, double(Step.BeltCmPerSecond), Tuning) };
 
 		FStepCost Cost;
 		const double Time{ Length / Net };
 		Cost.Time = float(Time);
 		// The steps it takes itself per cm it gets along, relative to walking: a belt that carries it takes the rest
-		Cost.Effort = float(ClimbEffortSeconds(Step.ClimbCm, Own > 0. ? Own / Net : 0., Tuning));
-		// How full the lane is (to what its whole length holds, no more: past it the wait counts), for as long as it's in it
-		const double Load{ bStands ? double(Step.StandLoadPerLane) : double(Step.WalkLoadPerLane) };
-		const double Holds{ double(Step.LaneStretchCm) / double(Tuning.HeadwayCm) };
-		Cost.Crowd = Holds > 0. ? float(FMath::Clamp(Load / Holds, 0., 1.) * Time * double(Tuning.CrowdDiscomfortShare)) : 0.f;
+		Cost.Effort = float(ClimbEffortSeconds(Step.ClimbCm, Own > 0. ? Own * Slowed / Net : 0., Tuning));
+		// How full the lane is (to what its whole length holds, no more: past it the wait counts), or on open floor how crowded it is
+		// (to the density that is as uncomfortable as it gets), for as long as it's in it
+		double Fill{};
+		if (bOpenFloor) {
+			Fill = FMath::Clamp(double(Step.DensityPerM2) / FMath::Max(double(Tuning.CrowdedDensityPerM2), 0.01), 0., 1.);
+		} else {
+			const double Load{ bStands ? double(Step.StandLoadPerLane) : double(Step.WalkLoadPerLane) };
+			// A lane: LaneStretchCm > 0 here, so the division is defined (HeadwayCm has a ClampMin above 0)
+			Fill = FMath::Clamp(Load / (double(Step.LaneStretchCm) / double(Tuning.HeadwayCm)), 0., 1.);
+		}
+		Cost.Crowd = float(Fill * Time * double(Tuning.CrowdDiscomfortShare));
 		Cost.Total = float(Weighted(Cost, Preference));
 		return Cost;
 	}
 
 	double EntryWaitSeconds(double LoadPerLane, double LaneStretchCm, double SpeedCmPerSecond, double GateWaitSeconds, const FCrowdRouteChoiceTuning& Tuning) {
-		return FMath::Max(LaneWaitSeconds(LoadPerLane, LaneStretchCm, SpeedCmPerSecond, double(Tuning.HeadwayCm)), GateWaitSeconds);
+		// Each agent heading into the lane before it is, to some share, ahead of it at the mouth, however empty the lane still is: the
+		// wait starts with the first of them, not once the lane is full (else every agent takes the nearest until it is)
+		const double Ahead{ SpeedCmPerSecond > 0. && LoadPerLane > 0. ? LoadPerLane * double(Tuning.QueueAheadShare) * double(Tuning.HeadwayCm) / SpeedCmPerSecond : 0. };
+		return FMath::Max3(LaneWaitSeconds(LoadPerLane, LaneStretchCm, SpeedCmPerSecond, double(Tuning.HeadwayCm)), GateWaitSeconds, Ahead);
 	}
 
 	double FPassCost::Total(const FCrowdRoutePreference& Preference) const {
