@@ -326,7 +326,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			SaveObject.EscalatorDown = Escalator->bRunsDown ? 1 : 0;
 		}
 		if (const ADensityArea* DensityArea = Cast<ADensityArea>(Object.Actor)) {
-			SaveObject.DensityAreaType = StaticEnum<EFruinAreaType>()->GetNameStringByValue(int64(DensityArea->AreaType));
+			SaveObject.DensityAreaType = GetFruinAreaTypeName(DensityArea->AreaType);
 		}
 		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
 			SaveObject.WaypointName = Waypoint->GetWaypointName();
@@ -635,10 +635,9 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&NewActor); Escalator && SaveObject.EscalatorDown >= 0) {
 				Escalator->SetRunsDown(SaveObject.EscalatorDown != 0);
 			}
-			if (ADensityArea* DensityArea = Cast<ADensityArea>(&NewActor); DensityArea && !SaveObject.DensityAreaType.IsEmpty()) {
-				const int64 AreaType = StaticEnum<EFruinAreaType>()->GetValueByNameString(SaveObject.DensityAreaType);
-				if (AreaType != INDEX_NONE) {
-					DensityArea->SetAreaType(EFruinAreaType(AreaType));
+			if (ADensityArea* DensityArea = Cast<ADensityArea>(&NewActor)) {
+				if (const TOptional<EFruinAreaType> AreaType = FindFruinAreaType(SaveObject.DensityAreaType)) {
+					DensityArea->SetAreaType(*AreaType);
 				}
 			}
 			if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&NewActor)) {

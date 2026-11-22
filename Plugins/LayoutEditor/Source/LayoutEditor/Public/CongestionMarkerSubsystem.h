@@ -46,7 +46,8 @@ public:
 
 	/**
 	 * One tick's work: measures the samples recorded since the last call and updates the markers if they changed.
-	 * MaxSeconds > 0 stops measuring once that long has passed (checked every MeasureChunkSamples samples; the rest waits
+	 * MaxSeconds > 0 stops measuring once that long has passed (checked between chunks of at most MeasureChunkSamples
+	 * samples, fewer when the heatmaps have many cells; the rest waits
 	 * for the next call), so a long loaded recording doesn't stall a frame; 0 measures everything. Tick calls it; public
 	 * for tests and tools.
 	 */
@@ -66,7 +67,7 @@ public:
 	static const FReplayTimelineMarker* FindAdjacentMarker(TConstArrayView<FReplayTimelineMarker> Markers, double HeadTime,
 		double LeadSeconds, double StartTime, bool bForward);
 
-	/** Samples measured between two budget checks in Update */
+	/** Samples measured between two budget checks in Update, at most (fewer for heatmaps with many cells) */
 	static constexpr int32 MeasureChunkSamples = 64;
 
 protected:

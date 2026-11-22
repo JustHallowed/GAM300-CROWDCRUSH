@@ -1,16 +1,25 @@
 #include "DensityHeatmapTypes.h"
 
+FTransform FDensityAreaBox::GetYawOnlyTransform() const {
+	return FTransform(FRotator(0.0, Transform.Rotator().Yaw, 0.0), Transform.GetLocation(), Transform.GetScale3D());
+}
+
 bool FDensityAreaBox::ContainsAcross(const FVector& WorldLocation) const {
-	// Measured at the box's own height, so the point's height doesn't matter (only its turn about the vertical counts)
-	const FVector AtBoxHeight(WorldLocation.X, WorldLocation.Y, Transform.GetLocation().Z);
-	const FVector Local = Transform.InverseTransformPosition(AtBoxHeight);
+	// Measured at the box's own height, so the point's height doesn't matter
+	const FTransform YawOnly = GetYawOnlyTransform();
+	const FVector AtBoxHeight(WorldLocation.X, WorldLocation.Y, YawOnly.GetLocation().Z);
+	const FVector Local = YawOnly.InverseTransformPosition(AtBoxHeight);
 	return FMath::Abs(Local.X) <= Extent.X && FMath::Abs(Local.Y) <= Extent.Y;
 }
 
 void FDensityAreaBox::GetHeightRange(double& OutBottom, double& OutTop) const {
-	const FBox Bounds = FBox(-Extent, Extent).TransformBy(Transform);
+	const FBox Bounds = GetBounds();
 	OutBottom = Bounds.Min.Z;
 	OutTop = Bounds.Max.Z;
+}
+
+FBox FDensityAreaBox::GetBounds() const {
+	return FBox(-Extent, Extent).TransformBy(GetYawOnlyTransform());
 }
 
 bool FDensityAreaBox::operator==(const FDensityAreaBox& Other) const {
@@ -107,11 +116,24 @@ namespace HeatmapLevels {
 			}
 		}
 
+		// Whole centimetres, so a floor whose patches shift slightly (a wall placed on it) keeps its height
 		TArray<double> Heights;
 		for (const FFloor& Level : Levels) {
-			Heights.Add(Level.Z);
+			Heights.Add(FMath::RoundToDouble(Level.Z));
 		}
 		return Heights;
+	}
+
+	bool HaveSameHeights(TConstArrayView<FHeatmapLevel> A, TConstArrayView<FHeatmapLevel> B, double Tolerance) {
+		if (A.Num() != B.Num()) {
+			return false;
+		}
+		for (int32 Index = 0; Index < A.Num(); ++Index) {
+			if (FMath::Abs(double(A[Index].FloorZ) - B[Index].FloorZ) > Tolerance) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	TArray<FHeatmapLevel> MakeLevels(TConstArrayView<double> FloorZs, TConstArrayView<FHeatmapLevel> Previous) {

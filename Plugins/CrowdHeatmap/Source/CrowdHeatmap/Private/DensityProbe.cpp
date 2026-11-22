@@ -119,7 +119,7 @@ void FDensityProbe::SetAreaTypes(TConstArrayView<FDensityAreaBox> Boxes)
 		}
 
 		// Only the cells under the box's bounds across the floor are tested: its corners mapped to the grid
-		const FBox Bounds = FBox(-Box.Extent, Box.Extent).TransformBy(Box.Transform);
+		const FBox Bounds = Box.GetBounds();
 		float MinX = TNumericLimits<float>::Max(), MinY = TNumericLimits<float>::Max();
 		float MaxX = TNumericLimits<float>::Lowest(), MaxY = TNumericLimits<float>::Lowest();
 		for (const FVector& Corner : { FVector(Bounds.Min.X, Bounds.Min.Y, 0.0), FVector(Bounds.Max.X, Bounds.Min.Y, 0.0),

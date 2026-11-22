@@ -10,7 +10,8 @@ class UBoxComponent;
 /**
  * A box marking part of a station as a kind of area for the density heatmap (layout editor type "Density Area"): the
  * heatmap cells under it are judged by that kind's Fruin table (a platform or a queue before the gantries: Queuing).
- * Drawn as lines in its kind's colour; no collision (clicks only, for the layout editor), no navmesh effect. Its scale is
+ * Drawn as lines in its kind's colour; blocks no trace channel (placing on what's under it, other clicks and the crowd
+ * audio's probes pass through it: the layout editor finds it with a trace of its own), no navmesh effect. Its scale is
  * its size in metres, its pivot its middle; it marks the levels its height reaches into, so keep it on its own floor.
  * Where boxes overlap, the one placed last wins; they also win over the stairway an escalator gives its cells.
  */
@@ -33,8 +34,12 @@ public:
 	// The box as the heatmap takes it
 	FDensityAreaBox GetAreaBox() const;
 
-	// Lets clicks (Visibility traces) hit it, for the layout editor; off by default, so nothing else hits it
+	// Lets traces against its box alone find it (UPrimitiveComponent::LineTraceComponent, the layout editor's clicks): query
+	// collision on, but every channel ignored, so no channel trace (Visibility included) ever hits it. Off by default
 	void SetClickable(bool bClickable);
+
+	// The box marking it out (what the layout editor's clicks trace against)
+	UBoxComponent* GetBox() const { return Box; }
 
 	// How far above the floor its pivot is (half its height). Right on the class default object too, which the layout editor
 	// asks before placing one

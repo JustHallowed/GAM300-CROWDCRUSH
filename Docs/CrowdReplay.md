@@ -164,7 +164,7 @@ they mean is up to whoever sets them:
   is in sight (nothing is said when there's no pawn to move).
 - The one source today is **congestion** (`UCongestionMarkerSubsystem`, LayoutEditor): every recorded sample is
   measured with an `FDensityProbe` per level of each heatmap (CrowdHeatmap), each cell judged by its kind of area's Fruin table, and runs above the chosen level for at least
-  `MinCongestionSeconds` become red bands with their densest spot as the focus. The level combo and the ◀ ▶ buttons
+  `MinCongestionSeconds` become red bands with their worst spot (by its kind of area's table) as the focus. The level combo and the ◀ ▶ buttons
   (previous / next congestion) sit after the speed slider. See [CrowdHeatmap.md](CrowdHeatmap.md).
 - **Pictures of a marker's moment** (`UReplaySnapshotSubsystem`, LayoutEditor; `FindOrRender(Marker)`):
   - When: once the pointer has rested on a band for `UImGuiSystem::SnapshotHoverDelay`, so sweeping across the timeline

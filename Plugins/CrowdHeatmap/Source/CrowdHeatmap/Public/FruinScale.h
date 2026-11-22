@@ -18,8 +18,11 @@ enum class EFruinAreaType : uint8 {
 /** How many EFruinAreaType values there are (for tables and loops) */
 inline constexpr int32 FruinAreaTypeCount = 3;
 
-/** "Walkway", "Stairway", "Queuing" */
+/** "Walkway", "Stairway", "Queuing": in layout files, the UI and the layout agent (lower case there) */
 CROWDHEATMAP_API const TCHAR* GetFruinAreaTypeName(EFruinAreaType Type);
+
+/** The kind of area a GetFruinAreaTypeName name is (case ignored); unset for anything else */
+CROWDHEATMAP_API TOptional<EFruinAreaType> FindFruinAreaType(FStringView Name);
 
 /** One Fruin table: the density (people/m²) at which each level from B to F starts; A starts at 0 */
 USTRUCT()
@@ -106,4 +109,7 @@ namespace FruinLOS {
 
 	/** The letter of a FFruinScale::GetLevelValue: 'A' below 1, 'B' from 1 ... 'F' from 5 */
 	CROWDHEATMAP_API TCHAR GetLevelFromValue(float LevelValue);
+
+	/** The heatmap's colour of a level (index 0 A ... 5 F, clamped), with the opacity it's drawn at; the UI uses it opaque */
+	CROWDHEATMAP_API FColor GetLosColor(int32 LosIndex);
 }

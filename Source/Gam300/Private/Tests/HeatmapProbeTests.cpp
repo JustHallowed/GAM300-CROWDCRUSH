@@ -123,7 +123,6 @@ bool FCrowdCrushHeatmapProbeFruin::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Empty is A"), L(FruinLOS::GetLevel(0.f)), L('A'));
 	TestEqual(TEXT("Just under B"), L(FruinLOS::GetLevel(0.30f)), L('A'));
 	TestEqual(TEXT("Jammed is F"), L(FruinLOS::GetLevel(5.f)), L('F'));
-	TestEqual(TEXT("Heatmap forwards to it"), L(ADensityHeatmap::GetFruinLevel(1.5f)), L(FruinLOS::GetLevel(1.5f)));
 
 	// Each level's minimum density is in that level, and just under it is the level below
 	const TCHAR Levels[] = { TEXT('A'), TEXT('B'), TEXT('C'), TEXT('D'), TEXT('E'), TEXT('F') };

@@ -97,11 +97,7 @@ namespace {
 				OutError = Kind.bDensityArea ? TEXT("'area_type' must be a string.") : TEXT("'area_type' only applies to Density Areas.");
 				return false;
 			}
-			for (int32 Index = 0; Index < FruinAreaTypeCount; ++Index) {
-				if (AreaTypeName.Equals(GetFruinAreaTypeName(EFruinAreaType(Index)), ESearchCase::IgnoreCase)) {
-					OutEdit.AreaType = EFruinAreaType(Index);
-				}
-			}
+			OutEdit.AreaType = FindFruinAreaType(AreaTypeName);
 			if (!OutEdit.AreaType) {
 				OutError = TEXT("'area_type' must be walkway, stairway or queuing.");
 				return false;

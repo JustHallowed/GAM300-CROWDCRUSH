@@ -55,18 +55,25 @@ struct CROWDHEATMAP_API FHeatmapLevel {
 /**
  * A box whose cells are judged as a kind of area (an escalator: stairway; a Density Area object: what it's set to). Like
  * a UBoxComponent: its world transform (scale stretching it) and unscaled half size. Only its turn about the vertical
- * counts: it marks the cells whose centre is inside it across the floor, on the levels whose height band it reaches into.
+ * counts (a pitched or rolled box is taken as if level, GetYawOnlyTransform): it marks the cells whose centre is inside it
+ * across the floor, on the levels whose height band it reaches into.
  */
 struct CROWDHEATMAP_API FDensityAreaBox {
 	FTransform Transform;
 	FVector Extent = FVector::ZeroVector;
 	EFruinAreaType Type = EFruinAreaType::Walkway;
 
+	/** Its transform with pitch and roll left out: what its footprint and height are measured with */
+	FTransform GetYawOnlyTransform() const;
+
 	/** Whether a world point's position across the floor (X, Y) is inside it, whatever the point's height */
 	bool ContainsAcross(const FVector& WorldLocation) const;
 
 	/** Its lowest and highest world height */
 	void GetHeightRange(double& OutBottom, double& OutTop) const;
+
+	/** Its bounds in the world (taken as level) */
+	FBox GetBounds() const;
 
 	bool operator==(const FDensityAreaBox& Other) const;
 };
@@ -147,8 +154,14 @@ namespace HeatmapLevels {
 		double MinSeparation = 250.0;
 	};
 
-	/** The heights (cm, lowest first) of the levels in the patches: their floors big enough, close ones joined */
+	/** The heights (cm, lowest first, rounded to whole cm) of the levels in the patches: their floors big enough, close ones joined */
 	CROWDHEATMAP_API TArray<double> Detect(TConstArrayView<FWalkablePatch> Patches, const FDetectParams& Params = FDetectParams());
+
+	/**
+	 * As many levels, each floor within Tolerance (cm) of the other's (in the same order): what decides whether a heatmap's
+	 * grids are made again (Tolerance 0), and whether detected levels replace the current ones (FDetectParams::FloorTolerance)
+	 */
+	CROWDHEATMAP_API bool HaveSameHeights(TConstArrayView<FHeatmapLevel> A, TConstArrayView<FHeatmapLevel> B, double Tolerance = 0.0);
 
 	/** Levels at these heights, named "Level 1", "Level 2"... from the lowest (Previous' names kept where the count is the same) */
 	CROWDHEATMAP_API TArray<FHeatmapLevel> MakeLevels(TConstArrayView<double> FloorZs, TConstArrayView<FHeatmapLevel> Previous = {});

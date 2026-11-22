@@ -32,7 +32,7 @@ struct FDensityHeatmapLayer
 
 	// At the last refresh: the densest cell, and the cell at the worst level of service by its own kind of area
 	float PeakDensity = 0.f;
-	float WorstLevelValue = 0.f;
+	float WorstLosValue = 0.f;
 	float WorstDensity = 0.f;
 	EFruinAreaType WorstAreaType = EFruinAreaType::Walkway;
 
@@ -52,17 +52,17 @@ struct FHeatmapLevelPeak
 	/** Index in GetLevels(); INDEX_NONE for a heatmap without levels */
 	int32 LevelIndex = INDEX_NONE;
 	float PeakDensity = 0.f;
-	/** The cell at the worst level of service by its own kind of area: that level ('A'-'F'), as a number, its density and kind */
-	TCHAR WorstLevel = TEXT('A');
-	float WorstLevelValue = 0.f;
+	/** The cell at the worst level of service (LOS) by its own kind of area: that LOS ('A'-'F'), as a number, its density and kind */
+	TCHAR WorstLos = TEXT('A');
+	float WorstLosValue = 0.f;
 	float WorstDensity = 0.f;
 	EFruinAreaType WorstAreaType = EFruinAreaType::Walkway;
 };
 
 /**
  * Counts agents inside the Area box on a grid, converts to people per square metre,
- * and projects the result onto the floor with a decal. The grid maths is an FDensityProbe, so a probe made with
- * FDensityProbe::FromHeatmap measures the same numbers.
+ * and projects the result onto the floor with a decal. The grid maths is an FDensityProbe per level, so probes made with
+ * FDensityProbe::FromHeatmapLevels measure the same numbers.
  *
  * Levels (a platform above a concourse): each level has its own grid and decal, over the agents in its height band
  * (HeatmapLevels::GetBands), so stacked floors aren't added together. Cells are coloured by the Fruin table of their kind
@@ -141,12 +141,16 @@ public:
 	void SetAreaBoxes(TArray<FDensityAreaBox> Boxes);
 	TConstArrayView<FDensityAreaBox> GetAreaBoxes() const { return AreaBoxes; }
 
-	// Goes up whenever what is measured changes in a way the Area and CellSize don't show: levels, area boxes, Fruin tables
+	// Goes up whenever what is measured changes in a way the Area and CellSize don't show: level heights, area boxes, Fruin
+	// tables (not a level renamed or hidden)
 	uint32 GetSetupRevision() const { return SetupRevision; }
 
-	// The grids, one per level (lowest first), and each one's peaks at the last refresh
-	TConstArrayView<FDensityHeatmapLayer> GetLevelLayers() const { return LevelLayers; }
+	// Each level's height band, lowest first (one over the whole area without levels), and each level's peaks at the last refresh
+	TArray<HeatmapLevels::FBand> GetLevelBands() const;
 	TArray<FHeatmapLevelPeak> GetLevelPeaks() const;
+
+	// The grids themselves (probe, densities, texture, decal), lowest first. For tests: other code uses the bands and peaks
+	TConstArrayView<FDensityHeatmapLayer> GetLevelLayers() const { return LevelLayers; }
 
 	// Moves and resizes the measured area 
 	void SetArea(const FVector& Center, const FVector& HalfSize);
@@ -163,11 +167,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Heatmap")
 	float GetPeakDensity() const { return PeakDensity; }
 
-	// The worst level of service of any cell at the last sample, each by its own kind of area's table ('A'-'F')
-	TCHAR GetWorstLevel() const;
+	// The worst level of service (LOS) of any cell at the last sample, each by its own kind of area's table ('A'-'F')
+	TCHAR GetWorstLos() const;
 
-	// Fruin's standard walkway level of service, 'A' (free) to 'F' (jammed), of a density in people/m^2
-	static TCHAR GetFruinLevel(float Density) { return FruinLOS::GetLevel(Density); }
 
 	UFUNCTION(BlueprintCallable, Category = "Heatmap")
 	void ResetCumulative();

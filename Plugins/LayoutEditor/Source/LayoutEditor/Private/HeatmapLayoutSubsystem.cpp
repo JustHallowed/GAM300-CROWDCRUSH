@@ -1,14 +1,37 @@
 #include "HeatmapLayoutSubsystem.h"
 #include "Components/BoxComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "CrowdEscalator.h"
 #include "DensityArea.h"
 #include "DensityHeatmap.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/Texture2D.h"
 #include "EngineUtils.h"
 #include "LayoutEditorSystem.h"
 #include "NavigationSystem.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "NavMesh/RecastNavMesh.h"
+#include "UObject/ConstructorHelpers.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogHeatmapLayout, Log, All);
+
+namespace HeatmapAreaPlanes {
+	constexpr double PlaneThickness = 1.0;	// cm
+
+	// Parameters of the engine's Widget3DPassThrough materials (as AFloorplanUnderlay sets them)
+	const FName TextureParameter(TEXT("SlateUI"));
+	const FName TintParameter(TEXT("TintColorAndOpacity"));
+	const FName OpacityFromTextureParameter(TEXT("OpacityFromTexture"));
+}
+
+UHeatmapLayoutSubsystem::UHeatmapLayoutSubsystem() {
+	// Hard references from the class default, like the layout editor's engine shapes, so they're cooked into the .exe
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> PassThrough(TEXT("/Engine/EngineMaterials/Widget3DPassThrough_Translucent"));
+	PlaneMesh = Cube.Object;
+	PlaneMaterial = PassThrough.Object;
+}
 
 void UHeatmapLayoutSubsystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
@@ -21,6 +44,11 @@ void UHeatmapLayoutSubsystem::OnWorldBeginPlay(UWorld& InWorld) {
 }
 
 void UHeatmapLayoutSubsystem::Deinitialize() {
+	// A world being torn down takes its actors with it; otherwise (a subsystem going early) the planes are removed here
+	if (GetWorld() && !GetWorld()->bIsTearingDown) {
+		DestroyAreaPlanes();
+	}
+	AreaPlanes.Reset();
 	if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld())) {
 		NavSys->OnNavigationGenerationFinishedDelegate.RemoveAll(this);
 	}
@@ -56,6 +84,11 @@ void UHeatmapLayoutSubsystem::Tick(float DeltaTime) {
 		}
 	}
 
+	// Every frame while shown, so the planes follow level heights being dragged in the panel
+	if (bShowAreas) {
+		UpdateAreaPlanes();
+	}
+
 	TimeUntilRefresh -= DeltaTime;
 	if (TimeUntilRefresh > 0.f) {
 		return;
@@ -72,6 +105,124 @@ void UHeatmapLayoutSubsystem::Tick(float DeltaTime) {
 		}
 	}
 	ApplyToHeatmaps(/*bForce*/ false);
+}
+
+void UHeatmapLayoutSubsystem::SetShowAreas(bool bShow) {
+	bShowAreas = bShow;
+	UpdateAreaPlanes();
+}
+
+FLinearColor UHeatmapLayoutSubsystem::GetLevelColor(int32 LevelIndex) {
+	static const FLinearColor Colors[] = {
+		FColor(80, 200, 255), FColor(255, 90, 200), FColor(170, 255, 90),
+		FColor(255, 230, 90), FColor(170, 130, 255), FColor(90, 255, 210),
+	};
+	return Colors[FMath::Max(LevelIndex, 0) % UE_ARRAY_COUNT(Colors)];
+}
+
+void UHeatmapLayoutSubsystem::UpdateAreaPlanes() {
+	struct FWantedPlane {
+		FTransform Transform;
+		FLinearColor Color;
+	};
+	TArray<FWantedPlane> Wanted;
+	if (bShowAreas) {
+		for (const ADensityHeatmap* Heatmap : GetHeatmaps()) {
+			if (!Heatmap->Area) {
+				continue;
+			}
+			// The engine cube is 1 m across with its pivot in its middle: scaled to the area's footprint, turned with it
+			const FTransform AreaTransform = Heatmap->Area->GetComponentTransform();
+			const FVector Footprint = 2.0 * Heatmap->Area->GetUnscaledBoxExtent() * AreaTransform.GetScale3D().GetAbs();
+			const FRotator Yaw(0.0, AreaTransform.Rotator().Yaw, 0.0);
+			const FVector Scale(Footprint.X / 100.0, Footprint.Y / 100.0, HeatmapAreaPlanes::PlaneThickness / 100.0);
+			auto AddPlane = [&](double CentreZ, const FLinearColor& Color, float Opacity) {
+				FLinearColor Tint = Color;
+				Tint.A = Opacity;
+				Wanted.Add({ FTransform(Yaw, FVector(AreaTransform.GetLocation().X, AreaTransform.GetLocation().Y, CentreZ), Scale), Tint });
+			};
+
+			const TArray<FHeatmapLevel>& Levels = Heatmap->GetLevels();
+			for (int32 LevelIndex = 0; LevelIndex < Levels.Num(); ++LevelIndex) {
+				// A hidden level's plane would hide the level under it too
+				if (Levels[LevelIndex].bVisible) {
+					AddPlane(Levels[LevelIndex].FloorZ + LevelPlaneLift + 0.5 * HeatmapAreaPlanes::PlaneThickness, GetLevelColor(LevelIndex), LevelPlaneOpacity);
+				}
+			}
+			// The splits: the top of every band but the highest, where an escalator's agents go to the level above
+			const TArray<HeatmapLevels::FBand> Bands = Heatmap->GetLevelBands();
+			for (int32 Index = 0; Index + 1 < Bands.Num(); ++Index) {
+				AddPlane(Bands[Index].Top, FLinearColor::White, SplitPlaneOpacity);
+			}
+		}
+	}
+
+	AreaPlanes.RemoveAll([](const TObjectPtr<AStaticMeshActor>& Plane) { return !IsValid(Plane); });
+	while (AreaPlanes.Num() > Wanted.Num()) {
+		AreaPlanes.Pop()->Destroy();
+	}
+	for (int32 Index = 0; Index < Wanted.Num(); ++Index) {
+		if (!AreaPlanes.IsValidIndex(Index)) {
+			AStaticMeshActor* Plane = MakeAreaPlane();
+			if (!Plane) {
+				return;
+			}
+			AreaPlanes.Add(Plane);
+		}
+		AStaticMeshActor* Plane = AreaPlanes[Index];
+		if (!Plane->GetActorTransform().Equals(Wanted[Index].Transform, 0.01)) {
+			Plane->SetActorTransform(Wanted[Index].Transform);
+		}
+		if (UMaterialInstanceDynamic* Material = Cast<UMaterialInstanceDynamic>(Plane->GetStaticMeshComponent()->GetMaterial(0))) {
+			Material->SetVectorParameterValue(HeatmapAreaPlanes::TintParameter, Wanted[Index].Color);
+		}
+	}
+}
+
+AStaticMeshActor* UHeatmapLayoutSubsystem::MakeAreaPlane() {
+	if (!PlaneMesh || !PlaneMaterial) {
+		return nullptr;
+	}
+	// A plain mesh actor, transient, made while the layout editor isn't adopting level actors (only at BeginPlay and on
+	// streaming), so it never becomes a layout object; no collision, navmesh or shadow
+	FActorSpawnParameters Params;
+	Params.ObjectFlags = RF_Transient;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.bDeferConstruction = true;
+	AStaticMeshActor* Plane = GetWorld()->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), FTransform::Identity, Params);
+	if (!Plane) {
+		return nullptr;
+	}
+	UStaticMeshComponent* Mesh = Plane->GetStaticMeshComponent();
+	Mesh->SetMobility(EComponentMobility::Movable);
+	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetCanEverAffectNavigation(false);
+	Mesh->SetCastShadow(false);
+	Mesh->SetStaticMesh(PlaneMesh);
+
+	// A white pixel tinted with the plane's colour and opacity (the material's tint)
+	UTexture2D* White = UTexture2D::CreateTransient(1, 1, PF_B8G8R8A8);
+	FColor* Pixel = static_cast<FColor*>(White->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE));
+	*Pixel = FColor::White;
+	White->GetPlatformData()->Mips[0].BulkData.Unlock();
+	White->UpdateResource();
+	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(PlaneMaterial, Plane);
+	Material->SetTextureParameterValue(HeatmapAreaPlanes::TextureParameter, White);
+	Material->SetScalarParameterValue(HeatmapAreaPlanes::OpacityFromTextureParameter, 1.f);
+	Mesh->SetMaterial(0, Material);
+
+	Plane->SetActorEnableCollision(false);
+	Plane->FinishSpawning(FTransform::Identity);
+	return Plane;
+}
+
+void UHeatmapLayoutSubsystem::DestroyAreaPlanes() {
+	for (AStaticMeshActor* Plane : AreaPlanes) {
+		if (IsValid(Plane)) {
+			Plane->Destroy();
+		}
+	}
+	AreaPlanes.Reset();
 }
 
 TArray<ADensityHeatmap*> UHeatmapLayoutSubsystem::GetHeatmaps() const {
@@ -106,11 +257,7 @@ void UHeatmapLayoutSubsystem::SetSettings(const FDensityHeatmapSettings& NewSett
 	Valid.MakeValid();
 	// A level added, removed or moved by hand: no longer replaced by what the navmesh shows. Renamed or hidden ones still are
 	// (detection keeps their names and visibility)
-	bool bHeightsChanged = Valid.Levels.Num() != Settings.Levels.Num();
-	for (int32 Index = 0; !bHeightsChanged && Index < Valid.Levels.Num(); ++Index) {
-		bHeightsChanged = Valid.Levels[Index].FloorZ != Settings.Levels[Index].FloorZ;
-	}
-	if (bHeightsChanged) {
+	if (!HeatmapLevels::HaveSameHeights(Valid.Levels, Settings.Levels)) {
 		bAutoLevels = false;
 	}
 	Settings = MoveTemp(Valid);
@@ -150,8 +297,10 @@ bool UHeatmapLayoutSubsystem::DetectLevels() {
 	if (FloorZs.IsEmpty()) {
 		return false;
 	}
+	// Floors that only shifted a little (a wall placed on one changes its walkable patches) keep their levels: new heights
+	// would make the heatmaps' grids again, wiping their maps and the congestion markers' measurements
 	TArray<FHeatmapLevel> Levels = HeatmapLevels::MakeLevels(FloorZs, Settings.Levels);
-	if (!(Levels == Settings.Levels)) {
+	if (!HeatmapLevels::HaveSameHeights(Levels, Settings.Levels, HeatmapLevels::FDetectParams().FloorTolerance)) {
 		UE_LOG(LogHeatmapLayout, Log, TEXT("Heatmap levels found in the navmesh: %d"), Levels.Num());
 		Settings.Levels = MoveTemp(Levels);
 		bSettingsFromLayout = true;

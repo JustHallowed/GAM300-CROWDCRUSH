@@ -2714,7 +2714,8 @@ bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool
 
 	const FVector RayEnd = RayOrigin + RayDirection * TraceDistance;
 	FHitResult Hit;
-	if (GetWorld()->LineTraceSingleByChannel(Hit, RayOrigin, RayEnd, ECC_Visibility, QueryParams)) {
+	bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, RayOrigin, RayEnd, ECC_Visibility, QueryParams);
+	if (bHit) {
 		// A lane zone's box covers what stands in the corridor: an object hit inside the box (above its floor) wins
 		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Hit.GetActor())) {
 			FCollisionQueryParams BehindParams = QueryParams;
@@ -2726,6 +2727,35 @@ bool UImGuiSystem::TraceUnderMouse(FVector& OutLocation, AActor*& OutActor, bool
 				Hit = Behind;
 			}
 		}
+	}
+
+	// Density Areas block no channel (placing goes through them, and the crowd audio's probes): when selecting, the nearest
+	// one the ray enters is traced on its own. Like a lane zone, it wins over what's behind it unless that's an object
+	// standing inside it (above its floor). One the camera is inside is skipped: it would win every click
+	if (!bIgnoreOverlays) {
+		ADensityArea* NearestArea = nullptr;
+		FHitResult AreaHit;
+		for (TActorIterator<ADensityArea> Area(GetWorld()); Area; ++Area) {
+			FHitResult BoxHit;
+			if (Area->GetBox() && Area->GetBox()->LineTraceComponent(BoxHit, RayOrigin, RayEnd, FCollisionQueryParams(SCENE_QUERY_STAT(ImGuiTraceDensityArea)))
+				&& !BoxHit.bStartPenetrating && (!NearestArea || BoxHit.Distance < AreaHit.Distance)) {
+				NearestArea = *Area;
+				AreaHit = BoxHit;
+			}
+		}
+		if (NearestArea) {
+			const double AreaFloor = NearestArea->GetActorLocation().Z - NearestArea->GetHalfHeight();
+			const bool bObjectInside = bHit && Hit.GetActor() && Hit.ImpactPoint.Z > AreaFloor + 1.
+				&& NearestArea->GetComponentsBoundingBox(true).ExpandBy(1.).IsInside(Hit.ImpactPoint);
+			if (!bHit || (AreaHit.Distance <= Hit.Distance && !bObjectInside)) {
+				Hit = AreaHit;
+				Hit.HitObjectHandle = FActorInstanceHandle(NearestArea);	// A component trace may leave the actor out
+				bHit = true;
+			}
+		}
+	}
+
+	if (bHit) {
 		OutLocation = Hit.ImpactPoint;
 		OutActor = Hit.GetActor();
 		return true;

@@ -321,17 +321,17 @@ void ADensityHeatmap::RefreshDisplay()
 	PeakDensity = 0.f;
 	for (FDensityHeatmapLayer& Layer : LevelLayers)
 	{
-		Layer.PeakDensity = Layer.WorstLevelValue = Layer.WorstDensity = 0.f;
+		Layer.PeakDensity = Layer.WorstLosValue = Layer.WorstDensity = 0.f;
 		Layer.WorstAreaType = EFruinAreaType::Walkway;
 		for (int32 i = 0; i < Layer.LiveDensity.Num(); ++i)
 		{
 			const float Density = GetShownDensity(Layer, i);
 			Layer.PeakDensity = FMath::Max(Layer.PeakDensity, Density);
 			const EFruinAreaType AreaType = Layer.Probe.GetAreaType(i);
-			const float LevelValue = Scales.Get(AreaType).GetLevelValue(Density);
-			if (LevelValue > Layer.WorstLevelValue)
+			const float LosValue = Scales.Get(AreaType).GetLevelValue(Density);
+			if (LosValue > Layer.WorstLosValue)
 			{
-				Layer.WorstLevelValue = LevelValue;
+				Layer.WorstLosValue = LosValue;
 				Layer.WorstDensity = Density;
 				Layer.WorstAreaType = AreaType;
 			}
@@ -389,15 +389,7 @@ FColor ADensityHeatmap::DensityToColor(float Value, EFruinAreaType AreaType) con
 
 	if (ColorScale == EHeatmapColorScale::FruinLOS)
 	{
-		switch (Scales.Get(AreaType).GetLevel(Value))
-		{
-		case TEXT('A'): return FColor(  0, 170,  60, 110);
-		case TEXT('B'): return FColor(120, 200,  40, 140);
-		case TEXT('C'): return FColor(240, 220,   0, 170);
-		case TEXT('D'): return FColor(255, 140,   0, 190);
-		case TEXT('E'): return FColor(230,  30,  20, 210);
-		default:        return FColor(150,   0, 120, 230); // F
-		}
+		return FruinLOS::GetLosColor(FruinLOS::GetLevelIndex(Scales.Get(AreaType).GetLevel(Value)));
 	}
 
 	static const FLinearColor Stops[] = {
@@ -438,8 +430,9 @@ void ADensityHeatmap::ApplySettings(const FDensityHeatmapSettings& InSettings)
 	Settings.MakeValid();
 
 	const bool bScalesChanged = !(Scales == Settings.Scales);
-	const bool bLevelsChanged = !(Levels == Settings.Levels);
 	const bool bCellsChanged = CellSize != Settings.CellSize;
+	// Only the heights make new grids: a level renamed or hidden keeps its densities
+	const bool bBandsChanged = !HeatmapLevels::HaveSameHeights(Levels, Settings.Levels);
 
 	Scales = Settings.Scales;
 	ColorScale = Settings.ColorScale;
@@ -448,20 +441,11 @@ void ADensityHeatmap::ApplySettings(const FDensityHeatmapSettings& InSettings)
 	SmoothingTime = Settings.SmoothingTime;
 	CellSize = Settings.CellSize;
 
-	// Only the heights make new grids: a level renamed or hidden keeps its densities
-	const bool bBandsChanged = Levels.Num() != Settings.Levels.Num() || [&]() {
-		for (int32 Index = 0; Index < Levels.Num(); ++Index)
-		{
-			if (Levels[Index].FloorZ != Settings.Levels[Index].FloorZ)
-			{
-				return true;
-			}
-		}
-		return false;
-	}();
 	Levels = Settings.Levels;
 
-	if (bScalesChanged || bLevelsChanged)
+	// New tables change what's measured; new heights and cells do too, counted by the rebuild below (or BeginPlay's). A
+	// name or visibility doesn't, so the congestion markers aren't measured again for it
+	if (bScalesChanged)
 	{
 		++SetupRevision;
 	}
@@ -505,6 +489,16 @@ void ADensityHeatmap::SetAreaBoxes(TArray<FDensityAreaBox> Boxes)
 	}
 }
 
+TArray<HeatmapLevels::FBand> ADensityHeatmap::GetLevelBands() const
+{
+	TArray<HeatmapLevels::FBand> Bands;
+	for (const FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		Bands.Add(Layer.Band);
+	}
+	return Bands;
+}
+
 TArray<FHeatmapLevelPeak> ADensityHeatmap::GetLevelPeaks() const
 {
 	TArray<FHeatmapLevelPeak> Peaks;
@@ -513,20 +507,20 @@ TArray<FHeatmapLevelPeak> ADensityHeatmap::GetLevelPeaks() const
 		FHeatmapLevelPeak& Peak = Peaks.AddDefaulted_GetRef();
 		Peak.LevelIndex = Layer.Band.LevelIndex;
 		Peak.PeakDensity = Layer.PeakDensity;
-		Peak.WorstLevelValue = Layer.WorstLevelValue;
+		Peak.WorstLosValue = Layer.WorstLosValue;
 		Peak.WorstDensity = Layer.WorstDensity;
 		Peak.WorstAreaType = Layer.WorstAreaType;
-		Peak.WorstLevel = Scales.Get(Layer.WorstAreaType).GetLevel(Layer.WorstDensity);
+		Peak.WorstLos = Scales.Get(Layer.WorstAreaType).GetLevel(Layer.WorstDensity);
 	}
 	return Peaks;
 }
 
-TCHAR ADensityHeatmap::GetWorstLevel() const
+TCHAR ADensityHeatmap::GetWorstLos() const
 {
 	const FDensityHeatmapLayer* Worst = nullptr;
 	for (const FDensityHeatmapLayer& Layer : LevelLayers)
 	{
-		if (!Worst || Layer.WorstLevelValue > Worst->WorstLevelValue)
+		if (!Worst || Layer.WorstLosValue > Worst->WorstLosValue)
 		{
 			Worst = &Layer;
 		}

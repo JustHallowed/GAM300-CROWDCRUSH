@@ -1,5 +1,6 @@
 // Density measuring without a world or an actor: people per m² on a grid over a box, from any list of positions (live
-// agents, or positions read back from a replay recording). ADensityHeatmap measures with one, so both always agree.
+// agents, or positions read back from a replay recording). ADensityHeatmap measures with one per level
+// (FDensityProbe::FromHeatmapLevels), so probes made that way always agree with it.
 
 #pragma once
 
@@ -18,7 +19,7 @@ struct FDensityProbeResult {
 	float PeakLevelValue = 0.f;
 	EFruinAreaType PeakAreaType = EFruinAreaType::Walkway;
 	/**
-	 * The densest cell's centre across the floor (X/Y), at the height of the people in it: the mean Z of the positions
+	 * The peak cell's centre across the floor (X/Y), at the height of the people in it: the mean Z of the positions
 	 * weighted by what each put into that cell (their bilinear 2x2 footprint, as counted). The box's bottom if nobody
 	 * weighs in; ZeroVector when the peak is 0.
 	 */
@@ -34,7 +35,10 @@ public:
 	 */
 	void Configure(const FTransform& AreaTransform, const FVector& Extent, float CellSize);
 
-	/** A probe over the same box and cells as the heatmap's (its Area and CellSize), all its levels together */
+	/**
+	 * A probe over the heatmap's whole box and cells (its Area and CellSize): all its levels added together and every cell
+	 * a walkway. Matches the heatmap only when it has no levels and no area boxes; FromHeatmapLevels is what it measures with
+	 */
 	static FDensityProbe FromHeatmap(const ADensityHeatmap& Heatmap);
 
 	/**

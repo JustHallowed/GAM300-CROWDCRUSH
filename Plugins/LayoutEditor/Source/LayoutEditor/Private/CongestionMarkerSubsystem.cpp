@@ -15,6 +15,9 @@ namespace CongestionMarkers {
 
 	/** A head this close to a marker's landing is at it (FindAdjacentMarker) */
 	constexpr double SameMoment = 0.05;
+
+	/** Cells (of every level of every heatmap) measured between two budget checks at most: about a millisecond's work */
+	constexpr int64 CellsPerChunk = 500000;
 }
 
 void UCongestionMarkerSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
@@ -155,12 +158,20 @@ bool UCongestionMarkerSubsystem::MeasureNewSamples(const FReplayAgentTrack& Trac
 		return false;
 	}
 
-	// In chunks, with the budget checked between them: each ForEachSamplePositions call walks every sample it's given
+	// In chunks, with the budget checked between them: each ForEachSamplePositions call walks every sample it's given. A
+	// sample costs every cell of every level's probe, so big or fine grids get smaller chunks
+	int64 CellsPerSample = 0;
+	for (const FMeasuredHeatmap& Heatmap : Heatmaps) {
+		for (const FDensityLevelProbe& LevelProbe : Heatmap.Probes) {
+			CellsPerSample += int64(LevelProbe.Probe.GetGridX()) * LevelProbe.Probe.GetGridY();
+		}
+	}
+	const int32 ChunkSamples = int32(FMath::Clamp<int64>(CongestionMarkers::CellsPerChunk / FMath::Max<int64>(CellsPerSample, 1), 1, MeasureChunkSamples));
 	const double StopAt = MaxSeconds > 0.0 ? FPlatformTime::Seconds() + MaxSeconds : TNumericLimits<double>::Max();
 	const int32 Before = Samples.Num();
 	while (NextSample < End) {
 		const int32 ChunkFirst = NextSample;
-		const int32 ChunkLast = FMath::Min(ChunkFirst + MeasureChunkSamples - 1, End - 1);
+		const int32 ChunkLast = FMath::Min(ChunkFirst + ChunkSamples - 1, End - 1);
 		Track.ForEachSamplePositions(ChunkFirst, ChunkLast, [](int32) { return true; },
 			[&](int32 Sample, TConstArrayView<FVector> Positions) {
 				FDensitySample& Measured = Samples.AddDefaulted_GetRef();

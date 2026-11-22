@@ -122,6 +122,15 @@ bool FCrowdCrushHeatmapFruinTables::RunTest(const FString& Parameters) {
 	FFruinScales Scales;
 	TestTrue(TEXT("Get by kind"), Scales.Get(EFruinAreaType::Queuing) == Queuing && Scales.Get(EFruinAreaType::Stairway) == Stairway);
 	TestEqual(TEXT("Kind names"), FString(GetFruinAreaTypeName(EFruinAreaType::Queuing)), FString(TEXT("Queuing")));
+	for (int32 Index = 0; Index < FruinAreaTypeCount; ++Index) {
+		const EFruinAreaType Type = EFruinAreaType(Index);
+		TestTrue(TEXT("A name finds its kind"), FindFruinAreaType(GetFruinAreaTypeName(Type)) == Type);
+	}
+	TestTrue(TEXT("Case ignored"), FindFruinAreaType(TEXT("stairWAY")) == EFruinAreaType::Stairway);
+	TestFalse(TEXT("Anything else: none"), FindFruinAreaType(TEXT("Escalator")).IsSet());
+	TestFalse(TEXT("Empty: none"), FindFruinAreaType(TEXT("")).IsSet());
+	TestTrue(TEXT("LOS colours differ"), FruinLOS::GetLosColor(0) != FruinLOS::GetLosColor(5));
+	TestTrue(TEXT("LOS colour index clamped"), FruinLOS::GetLosColor(9) == FruinLOS::GetLosColor(5));
 	return true;
 }
 
@@ -158,6 +167,18 @@ bool FCrowdCrushHeatmapLevelBands::RunTest(const FString& Parameters) {
 		TestEqual(TEXT("Platform height"), Found[1], 604.0, 0.5);
 	}
 	TestEqual(TEXT("Nothing walkable: no levels"), HeatmapLevels::Detect({}).Num(), 0);
+	TestEqual(TEXT("Heights in whole cm"), HeatmapLevels::Detect({ { 12.4, 30.0 } })[0], 12.0);
+
+	// Same heights: as many levels, each within the tolerance, names and visibility not counted
+	const TArray<FHeatmapLevel> Base = HeatmapLevels::MakeLevels({ 0.0, 600.0 });
+	TArray<FHeatmapLevel> Renamed = Base;
+	Renamed[0].Name = TEXT("Concourse");
+	Renamed[1].bVisible = false;
+	TestTrue(TEXT("Renamed and hidden: same heights"), HeatmapLevels::HaveSameHeights(Base, Renamed));
+	const TArray<FHeatmapLevel> Shifted = HeatmapLevels::MakeLevels({ 3.0, 600.0 });
+	TestFalse(TEXT("Shifted 3 cm: not the same exactly"), HeatmapLevels::HaveSameHeights(Base, Shifted));
+	TestTrue(TEXT("... but within a detection's tolerance"), HeatmapLevels::HaveSameHeights(Base, Shifted, HeatmapLevels::FDetectParams().FloorTolerance));
+	TestFalse(TEXT("Another count"), HeatmapLevels::HaveSameHeights(Base, HeatmapLevels::MakeLevels({ 0.0 }), 1000.0));
 
 	// Names: new ones counted from the bottom; the previous ones kept (by height) when there are as many
 	TArray<FHeatmapLevel> Named = HeatmapLevels::MakeLevels(Found);
@@ -204,7 +225,7 @@ bool FCrowdCrushHeatmapStackedFloors::RunTest(const FString& Parameters) {
 	if (TestEqual(TEXT("A peak per level"), Peaks.Num(), 2)) {
 		TestTrue(TEXT("Lowest first, with its level"), Peaks[0].LevelIndex == 0 && Peaks[1].LevelIndex == 1);
 		TestEqual(TEXT("Platform peak"), Peaks[1].PeakDensity, 3.f, 0.001f);
-		TestEqual(TEXT("Platform level of service (walkway)"), L(Peaks[1].WorstLevel), L('F'));
+		TestEqual(TEXT("Platform level of service (walkway)"), L(Peaks[1].WorstLos), L('F'));
 	}
 	const FDensityHeatmapLayer& Lower = Heatmap->GetLevelLayers()[0];
 	const FDensityHeatmapLayer& Upper = Heatmap->GetLevelLayers()[1];
@@ -224,11 +245,16 @@ bool FCrowdCrushHeatmapStackedFloors::RunTest(const FString& Parameters) {
 	TArray<FHeatmapLevel> Levels = Heatmap->GetLevels();
 	Levels[1].Name = TEXT("Platform");
 	Levels[1].bVisible = false;
+	const uint32 BeforeRename = Heatmap->GetSetupRevision();
 	Heatmap->SetLevels(Levels);
 	TestEqual(TEXT("Renamed and hidden: densities kept"), Heatmap->GetDensityAt(FVector(Spot, 600.0)), 5.f, 0.001f);
+	TestEqual(TEXT("Renamed and hidden: same set-up (congestion not measured again)"), Heatmap->GetSetupRevision(), BeforeRename);
 	Levels[1].FloorZ = 500.f;
 	Heatmap->SetLevels(Levels);
 	TestEqual(TEXT("Moved: grids start again"), Heatmap->GetPeakDensity(), 0.f);
+	TestTrue(TEXT("Moved: a new set-up"), Heatmap->GetSetupRevision() != BeforeRename);
+	const TArray<HeatmapLevels::FBand> Bands = Heatmap->GetLevelBands();
+	TestTrue(TEXT("Bands follow the new height (split at 250 cm)"), Bands.Num() == 2 && FMath::IsNearlyEqual(Bands[0].Top, 250.0));
 
 	// The probes give the heatmap's numbers, level by level
 	Heatmap->SetLevels(TwoLevels());
@@ -278,6 +304,12 @@ bool FCrowdCrushHeatmapAreaTypes::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Along its diagonal"), Heatmap->GetAreaTypeAt(FVector(-350, -350, 0)) == EFruinAreaType::Stairway);
 	TestTrue(TEXT("Off its diagonal"), Heatmap->GetAreaTypeAt(FVector(-350, -550, 0)) == EFruinAreaType::Walkway);
 
+	// A pitched box is taken as if level: its footprint is its own length (-630 to -270 cm), not stretched by the tilt (the
+	// full turn would reach -215, over the cell centred at -250)
+	Heatmap->SetAreaBoxes({ FDensityAreaBox{ FTransform(FRotator(40, 0, 0), FVector(-450, 450, 100)), FVector(180, 150, 100), EFruinAreaType::Stairway } });
+	TestTrue(TEXT("Tilted: inside its length"), Heatmap->GetAreaTypeAt(FVector(-350, 450, 0)) == EFruinAreaType::Stairway);
+	TestTrue(TEXT("Tilted: not past its length"), Heatmap->GetAreaTypeAt(FVector(-250, 450, 0)) == EFruinAreaType::Walkway);
+
 	// 4 people in a queue cell: E by the queuing table (F on a walkway); 3 on a walkway: F
 	Heatmap->SetAreaBoxes({ MakeBox(FVector(50, 50, 100), FVector(40, 40, 100), EFruinAreaType::Queuing) });
 	TArray<FVector> Positions;
@@ -287,7 +319,7 @@ bool FCrowdCrushHeatmapAreaTypes::RunTest(const FString& Parameters) {
 	Heatmap->RefreshDisplay();
 	TestEqual(TEXT("Queue cell by the queuing table"), L(Heatmap->GetLevelOfServiceAt(FVector(Spot, 0.0))), L('E'));
 	TestEqual(TEXT("Walkway cell"), L(Heatmap->GetLevelOfServiceAt(FVector(-450, -450, 0))), L('F'));
-	TestEqual(TEXT("Worst of all: the walkway's F, though the queue is denser"), L(Heatmap->GetWorstLevel()), L('F'));
+	TestEqual(TEXT("Worst of all: the walkway's F, though the queue is denser"), L(Heatmap->GetWorstLos()), L('F'));
 	TestEqual(TEXT("Peak density is still the densest cell"), Heatmap->GetPeakDensity(), 4.f, 0.001f);
 
 	// A probe measuring with the tables picks the worst level, not the densest cell
@@ -367,6 +399,13 @@ bool FCrowdCrushDensityAreaObject::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Stands on the floor"), Area->GetActorLocation().Z, Area->GetHalfHeight(), 0.1);
 	TestEqual(TEXT("Base height"), ULayoutEditorSystem::GetPivotHeightAboveBase(*Area), Area->GetHalfHeight(), 0.1);
 	TestTrue(TEXT("Queuing by default"), Area->AreaType == EFruinAreaType::Queuing);
+
+	// Clickable for the layout editor's own trace only: Visibility traces (placing, the crowd audio's probes) pass through
+	const FVector Above(1000, 0, 1000), Below(1000, 0, -1000);
+	FHitResult Hit;
+	const bool bVisibilityHit = TestWorld.World->LineTraceSingleByChannel(Hit, Above, Below, ECC_Visibility);
+	TestFalse(TEXT("A Visibility trace passes through it"), bVisibilityHit && Hit.GetActor() == Area);
+	TestTrue(TEXT("A trace against its box finds it"), Area->GetBox()->LineTraceComponent(Hit, Above, Below, FCollisionQueryParams()));
 
 	// An escalator before it in the layout, and the area over it: escalator boxes first, so the area wins
 	ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Escalator (2 lanes)")), FVector(-1000, 0, 0)));

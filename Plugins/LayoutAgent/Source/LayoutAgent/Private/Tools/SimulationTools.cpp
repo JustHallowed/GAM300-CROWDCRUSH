@@ -120,7 +120,7 @@ namespace {
 			TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
 			Entry->SetField(TEXT("peak_density"), Number(It->GetPeakDensity(), 2));
 			// The worst level of service of any spot, each by its kind of area's Fruin table (the layout's, View > Heatmap)
-			Entry->SetStringField(TEXT("peak_level"), FString::Chr(It->GetWorstLevel()));
+			Entry->SetStringField(TEXT("peak_level"), FString::Chr(It->GetWorstLos()));
 			TArray<TSharedPtr<FJsonValue>> LevelValues;
 			for (const FHeatmapLevelPeak& Peak : It->GetLevelPeaks()) {
 				TSharedRef<FJsonObject> LevelEntry = MakeShared<FJsonObject>();
@@ -130,7 +130,7 @@ namespace {
 					LevelEntry->SetField(TEXT("floor_z"), Number(Level.FloorZ / CmPerMetre, 2));
 				}
 				LevelEntry->SetField(TEXT("peak_density"), Number(Peak.PeakDensity, 2));
-				LevelEntry->SetStringField(TEXT("worst_level"), FString::Chr(Peak.WorstLevel));
+				LevelEntry->SetStringField(TEXT("worst_los"), FString::Chr(Peak.WorstLos));
 				LevelEntry->SetField(TEXT("worst_density"), Number(Peak.WorstDensity, 2));
 				LevelEntry->SetStringField(TEXT("worst_area_type"), FString(GetFruinAreaTypeName(Peak.WorstAreaType)).ToLower());
 				LevelValues.Add(MakeShared<FJsonValueObject>(LevelEntry));
@@ -191,8 +191,8 @@ namespace {
 					double Density = 0.0;
 					// Every level of every heatmap: read in the middle of each level's height band
 					for (const ADensityHeatmap* Heatmap : Heatmaps) {
-						for (const FDensityHeatmapLayer& Layer : Heatmap->GetLevelLayers()) {
-							const double BandMiddle = 0.5 * (Layer.Band.Bottom + Layer.Band.Top);
+						for (const HeatmapLevels::FBand& Band : Heatmap->GetLevelBands()) {
+							const double BandMiddle = 0.5 * (Band.Bottom + Band.Top);
 							Density = FMath::Max(Density, double(Heatmap->GetDensityAt(FVector(Centre, BandMiddle))));
 						}
 					}
@@ -357,8 +357,8 @@ void AgentTools::RegisterSimulationTools(FMcpServer& Server) {
 	AddLayoutTool(Server, TEXT("get_metrics"),
 		TEXT("Reads the simulation now: time, whether it's paused, agents per spawner, each heatmap's peak density (people/m², with "
 			"peak_level = the worst Fruin level of service A-F of any spot, each judged by its kind of area's table (walkway, stairway "
-			"for escalators, queuing for Density Areas marked so); E and F are crowded; and the same per level of the station in "
-			"'levels'), each gate's count and flow per minute, congestion (the stretches of "
+			"for escalators, queuing for Density Areas marked so); E and F are crowded; and per level of the station in "
+			"'levels': name, floor_z, peak_density, worst_los, worst_density, worst_area_type), each gate's count and flow per minute, congestion (the stretches of "
 			"the recording where the worst spot stayed at or above congestion_level, the editor's timeline markers: start and end "
 			"in seconds on the replay timeline, a label with the peak, location = the worst spot in metres), and optionally a "
 			"density grid over the layout (grid_cell metres; the densest level at each spot) to find hot spots."),

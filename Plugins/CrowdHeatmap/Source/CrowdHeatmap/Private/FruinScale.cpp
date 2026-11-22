@@ -23,6 +23,15 @@ const TCHAR* GetFruinAreaTypeName(EFruinAreaType Type) {
 	}
 }
 
+TOptional<EFruinAreaType> FindFruinAreaType(FStringView Name) {
+	for (int32 Index = 0; Index < FruinAreaTypeCount; ++Index) {
+		if (Name.Equals(GetFruinAreaTypeName(EFruinAreaType(Index)), ESearchCase::IgnoreCase)) {
+			return EFruinAreaType(Index);
+		}
+	}
+	return {};
+}
+
 FFruinScale FFruinScale::Standard(EFruinAreaType Type) {
 	switch (Type) {
 	case EFruinAreaType::Stairway: return MakeScale(0.54f, 0.72f, 1.08f, 1.54f, 2.70f);	// 20, 15, 10, 7, 4 ft²
@@ -130,6 +139,18 @@ namespace FruinLOS {
 			}
 		}
 		return INDEX_NONE;
+	}
+
+	FColor GetLosColor(int32 LosIndex) {
+		static const FColor Colors[] = {
+			FColor(0, 170, 60, 110),	// A
+			FColor(120, 200, 40, 140),	// B
+			FColor(240, 220, 0, 170),	// C
+			FColor(255, 140, 0, 190),	// D
+			FColor(230, 30, 20, 210),	// E
+			FColor(150, 0, 120, 230),	// F
+		};
+		return Colors[FMath::Clamp(LosIndex, 0, int32(UE_ARRAY_COUNT(Colors)) - 1)];
 	}
 
 	TCHAR GetLevelFromValue(float LevelValue) {

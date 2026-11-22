@@ -7,6 +7,9 @@
 
 class ADensityHeatmap;
 class ANavigationData;
+class AStaticMeshActor;
+class UMaterialInterface;
+class UStaticMesh;
 
 /**
  * The layout's side of the density heatmaps (CrowdHeatmap knows nothing of layouts, escalators or the navmesh):
@@ -15,13 +18,17 @@ class ANavigationData;
  * - the kinds of area: every escalator's walkway is a stairway, every Density Area object (ADensityArea) its own kind,
  *   later layout objects winning (ADensityHeatmap::SetAreaBoxes), refreshed every RefreshInterval;
  * - the levels: while bAutoLevels, found in the navmesh's flat walkable heights (HeatmapLevels::Detect) whenever it has
- *   finished building; editing them by hand turns that off, DetectLevels turns it on again.
+ *   finished building; editing them by hand turns that off, DetectLevels turns it on again;
+ * - Show areas (the Heatmap panel): each visible level as a see-through plane in its colour across each heatmap, and the
+ *   splits halfway between levels as white planes, as transient StaticMeshActors it owns (gone with the world).
  */
 UCLASS()
 class LAYOUTEDITOR_API UHeatmapLayoutSubsystem : public UTickableWorldSubsystem {
 	GENERATED_BODY()
 
 public:
+	UHeatmapLayoutSubsystem();
+
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual void Deinitialize() override;
 	virtual void Tick(float DeltaTime) override;
@@ -64,12 +71,31 @@ public:
 	/** Seconds after the navmesh finished building before the levels are detected (rebuilds come in bursts) */
 	static constexpr float DetectDelay = 0.5f;
 
+	/** Shows or removes the level and split planes (session only; the panel draws the outlines and labels itself) */
+	void SetShowAreas(bool bShow);
+	bool IsShowingAreas() const { return bShowAreas; }
+
+	/** A colour of its own for each level (index in the settings' Levels), for its plane and outline: not a level of
+	 * service colour, which means something else */
+	static FLinearColor GetLevelColor(int32 LevelIndex);
+
+	/** How see-through the planes are, and how far above its floor a level's plane is (cm, so it doesn't flicker with it) */
+	static constexpr float LevelPlaneOpacity = 0.28f;
+	static constexpr float SplitPlaneOpacity = 0.14f;
+	static constexpr double LevelPlaneLift = 5.0;
+
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 private:
 	/** The settings and area boxes given to every heatmap that hasn't got them yet (new ones), and all of them if bForce */
 	void ApplyToHeatmaps(bool bForce);
+
+	/** Makes, moves or removes the planes so there's one per visible level and one per split of every heatmap (none
+	 * while not showing) */
+	void UpdateAreaPlanes();
+	AStaticMeshActor* MakeAreaPlane();
+	void DestroyAreaPlanes();
 
 	UFUNCTION()
 	void HandleNavigationGenerationFinished(ANavigationData* NavData);
@@ -88,4 +114,17 @@ private:
 
 	/** Seconds until a pending detection runs; negative: none pending */
 	float TimeUntilDetect = -1.f;
+
+	bool bShowAreas = false;
+
+	/** The planes shown, made from the engine's cube and the translucent pass-through material the floorplan picture uses
+	 * (hard references, so both are cooked into the .exe) */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<AStaticMeshActor>> AreaPlanes;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> PlaneMesh;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> PlaneMaterial;
 };

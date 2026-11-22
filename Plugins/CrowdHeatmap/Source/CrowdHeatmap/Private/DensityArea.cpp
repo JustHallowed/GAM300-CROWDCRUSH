@@ -36,9 +36,6 @@ FDensityAreaBox ADensityArea::GetAreaBox() const {
 void ADensityArea::SetClickable(bool bClickable) {
 	Box->SetCollisionEnabled(bClickable ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
 	Box->SetCollisionResponseToAllChannels(ECR_Ignore);
-	if (bClickable) {
-		Box->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
-	}
 }
 
 double ADensityArea::GetHalfHeight() const {
