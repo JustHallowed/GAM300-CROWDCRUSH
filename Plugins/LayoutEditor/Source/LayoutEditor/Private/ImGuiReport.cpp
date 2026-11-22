@@ -28,6 +28,24 @@ namespace {
 	/** Size the gallery's pictures are drawn at (the replay pictures are 320 x 180) */
 	const ImVec2 GalleryPictureSize(224.f, 126.f);
 
+	/** A section the toolbar's Go to asked for (1..19), scrolled to when its heading is drawn; 0: none */
+	int32 ScrollToSection = 0;
+
+	/**
+	 * Pauses a running simulation, as the report is built from the recording as it is (a growing one never settles).
+	 * True if it was running.
+	 */
+	bool PauseForReport(UWorld& World) {
+		UCrowdSimulationSubsystem* Simulation = World.GetSubsystem<UCrowdSimulationSubsystem>();
+		if (!Simulation || Simulation->IsPaused()) {
+			return false;
+		}
+		Simulation->SetPaused(true);
+		return true;
+	}
+
+	const TCHAR* const PausedMessage = TEXT("Paused the simulation: the report is of the recording so far. Press Play to carry on (the report then needs a Rebuild).");
+
 	// A replay time as the report shows it: the replay's clock, to the second, as in the HTML
 	using CrowdReportStyle::FormatTime;
 
@@ -44,6 +62,10 @@ namespace {
 		ImGui::Spacing();
 		char Label[128];
 		FCStringAnsi::Snprintf(Label, UE_ARRAY_COUNT(Label), "%02d  %s", Number, TCHAR_TO_UTF8(CrowdReportStyle::GetSectionTitle(Number)));
+		if (ScrollToSection == Number) {
+			ImGui::SetScrollHereY(0.f);
+			ScrollToSection = 0;
+		}
 		ImGuiTheme::Heading(Label);
 	}
 
@@ -213,7 +235,8 @@ namespace {
 		}
 	};
 
-	const char* const JumpTooltip = "Click to see it on the timeline, a moment before it starts, looking at where it happened";
+	const char* const JumpTooltip = "Click to see it on the timeline, a moment before it starts, looking at where it happened.\n"
+		"The report folds to its title bar so the view is clear: its arrow (or a double-click on it) opens it again.";
 	const char* const NoJumpTooltip = "This report is of an earlier recording: Rebuild to see it on the timeline";
 
 	/** A problem area's picture (a button showing it), or a placeholder while it's being made. Unique IDs need a PushID per place it's drawn. */
@@ -238,14 +261,47 @@ namespace {
 	}
 
 	/** Rebuild (with its progress), Export HTML, whether the report is up to date, and the last export's result */
-	void DrawToolbar(UCrowdReportSubsystem& Reports, const UWorld& World, FString& Message, bool& bFailed) {
-		ImGui::BeginDisabled(!Reports.CanBuild());
-		if (ImGui::Button(ICON_FA_ARROWS_ROTATE "  Rebuild")) {
-			Reports.BuildReport();
+	void DrawToolbar(UCrowdReportSubsystem& Reports, UWorld& World, FString& Message, bool& bFailed) {
+		// A build waits for the recording to hold still: Rebuild pauses, so it never just sits waiting
+		auto Build = [&Reports, &World, &Message, &bFailed]() {
 			Message.Reset();
+			bFailed = false;
+			if (PauseForReport(World)) {
+				Message = PausedMessage;
+			}
+			Reports.BuildReport();
+		};
+		const bool bStale = Reports.HasReport() && !Reports.IsBuilding() && !Reports.IsWaitingToBuild() && Reports.IsStale();
+		ImGui::BeginDisabled(!Reports.CanBuild());
+		// Stands out while the report is out of date
+		if (bStale) {
+			ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+		}
+		const bool bRebuild = ImGui::Button(ICON_FA_ARROWS_ROTATE "  Rebuild");
+		if (bStale) {
+			ImGui::PopStyleColor();
+		}
+		if (bRebuild) {
+			Build();
 		}
 		ImGui::EndDisabled();
-		ImGui::SetItemTooltip("Builds the report again from the recording as it is now");
+		ImGui::SetItemTooltip("Builds the report again from the recording as it is now (pausing the simulation)");
+
+		// Jump to a section of the long report body
+		ImGui::SameLine();
+		ImGui::BeginDisabled(!Reports.HasReport() || !Reports.GetReport().bValid);
+		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.f);
+		if (ImGui::BeginCombo("##GoTo", ICON_FA_LIST "  Go to section", ImGuiComboFlags_HeightLarge)) {
+			for (int32 Number = 1; Number <= 19; ++Number) {
+				char Label[128];
+				FCStringAnsi::Snprintf(Label, UE_ARRAY_COUNT(Label), "%02d  %s", Number, TCHAR_TO_UTF8(CrowdReportStyle::GetSectionTitle(Number)));
+				if (ImGui::Selectable(Label)) {
+					ScrollToSection = Number;
+				}
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::EndDisabled();
 		ImGui::SameLine();
 		const bool bCurrent = Reports.IsFromCurrentRecording();
 		ImGui::BeginDisabled(!Reports.HasReport() || !Reports.GetReport().bValid || !bCurrent || Reports.IsBuilding());
@@ -272,7 +328,10 @@ namespace {
 			ImGui::SameLine();
 			ImGui::AlignTextToFramePadding();
 			if (bRunning) {
-				ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION "  Pause the simulation to build the report");
+				// The simulation was set running again with the window open: one click instead of a trip to the Play button
+				if (ImGui::Button(ICON_FA_PAUSE "  Pause and build")) {
+					Build();
+				}
 				ImGui::SetItemTooltip("The report is built from the recording as it is; while the simulation runs the recording keeps growing.");
 			} else {
 				ImGui::TextDisabled("Building the report...");
@@ -283,7 +342,7 @@ namespace {
 			ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION "  This report is of an earlier recording: Rebuild");
 			ImGui::SetItemTooltip("The simulation was restarted, a replay loaded or the recording cut since it was built.\n"
 				"Its moments aren't in the recording any more: no new pictures, jumps or export until it's rebuilt.");
-		} else if (Reports.IsStale()) {
+		} else if (bStale) {
 			ImGui::SameLine();
 			ImGui::AlignTextToFramePadding();
 			ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION "  The recording, heatmaps or throughput gates changed since: Rebuild");
@@ -848,8 +907,14 @@ void UImGuiSystem::OpenReportWindow() {
 	bShowReportWindow = true;
 	ReportMessage.Reset();
 	bReportFailed = false;
+	// The report is of the recording as it is: a running simulation would keep it waiting (and stale) forever
+	if (PauseForReport(*GetWorld())) {
+		ReportMessage = PausedMessage;
+	}
 	// Loads the written sections, and asks for a build if there's no report or it's stale
 	Reports->OpenReport();
+	// Folded by a jump to a problem area: open it out again
+	ImGui::SetWindowCollapsed(ReportWindowName, false);
 	ImGui::SetWindowFocus(ReportWindowName);
 }
 
@@ -862,7 +927,8 @@ void UImGuiSystem::DrawReportWindow() {
 
 	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 	ImGui::SetNextWindowSize(ImVec2(920.f, 780.f), ImGuiCond_FirstUseEver);
-	const bool bVisible = ImGui::Begin(ReportWindowName, &bShowReportWindow, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse);
+	// Collapsible: a jump to a problem area folds it to its title bar, so the view it moved to isn't hidden behind it
+	const bool bVisible = ImGui::Begin(ReportWindowName, &bShowReportWindow, ImGuiWindowFlags_NoDocking);
 	ON_SCOPE_EXIT {
 		ImGui::End();
 		if (!bShowReportWindow) {
@@ -902,7 +968,8 @@ void UImGuiSystem::DrawReportWindow() {
 		return;
 	}
 
-	// Shows a problem area like clicking its congestion band: from a moment before it, looking at its worst spot
+	// Shows a problem area like clicking its congestion band: from a moment before it, looking at its worst spot. The
+	// window covers most of the view, so it folds to its title bar (its arrow, or the Report button, opens it again).
 	auto ShowProblem = [this, Replay](const FCrowdReportProblemArea& Problem) {
 		if (!Replay) {
 			return;
@@ -910,6 +977,7 @@ void UImGuiSystem::DrawReportWindow() {
 		const double Time = FMath::Max(Problem.Start - MarkerLeadSeconds, Replay->GetStartTime());
 		const TOptional<FVector> Focus(Problem.PeakLocation);
 		JumpToMarker(*Replay, Time, Focus);
+		ImGui::SetWindowCollapsed(ReportWindowName, true);
 	};
 	FCrowdReportUserText& Text = Reports->EditUserText();
 	const FReportView View{ *Reports, Report, Text, ShowProblem, Replay && Reports->IsFromCurrentRecording() };
