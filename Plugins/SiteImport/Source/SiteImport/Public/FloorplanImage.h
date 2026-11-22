@@ -61,8 +61,23 @@ struct SITEIMPORT_API FFloorplanSettings {
 	double WallHeight = 3.0;
 
 	/**
+	 * Dark lines thinner than this are dropped, also where they touch a wall: door swings, table rules, dimension lines,
+	 * frames. 0 = off (a plan drawn with thin single-line walls needs it off). SiteImport::RemoveThin. Lines along the
+	 * plan's direction (WallAngle) are judged by their real thickness; lines at another angle count as up to 1.41x thinner
+	 */
+	UPROPERTY()
+	double MinLineThickness = 0.0;
+
+	/**
+	 * Only walls inside this part of the picture are made (a title block, tables, a legend beside the plan cut away), as
+	 * fractions of the picture: X right, Y down, 0 - 1. Not valid: the whole picture
+	 */
+	UPROPERTY()
+	FBox2D KeepArea = FBox2D(ForceInit);
+
+	/**
 	 * Clamps every field into a range the conversion can't overflow on or misread: scale 0.1 mm - 100 m per pixel, threshold
-	 * -1 (automatic) - 255, lengths 0 - 100 m (walls at least 5 cm tall), angle ±45 degrees.
+	 * -1 (automatic) - 255, lengths 0 - 100 m (walls at least 5 cm tall), angle ±45 degrees, keep area within the picture.
 	 */
 	void Sanitize();
 
@@ -98,6 +113,12 @@ struct SITEIMPORT_API FFloorplanResult {
 	double CellSize = 0.0;
 	double GapWidthFilled = 0.0;
 
+	/**
+	 * Lines thinner than this were dropped, in metres: FFloorplanSettings::MinLineThickness rounded down to an odd number of
+	 * pixels (on a turned plan, measured across walls at WallAngle). 0: off, or too fine for the picture's pixels
+	 */
+	double ThinLineWidth = 0.0;
+
 	/** Size of the whole image in the station, in metres: X along the world X axis (image height), Y along Y (image width) */
 	FVector2D PlanSizeMetres = FVector2D::ZeroVector;
 };
@@ -116,8 +137,9 @@ namespace SiteImport {
 	SITEIMPORT_API bool IsFloorplanImageFile(const FString& Path);
 
 	/**
-	 * Whether the file at Path is a kind of floorplan the importer reads, judged by its extension. If not, OutError says
-	 * what to do instead (export a PDF as PNG, ...). Every reader added later (DXF, scans) is decided here.
+	 * Whether the file at Path is a kind of floorplan the importer reads (a picture, or a DXF drawing: DxfSource.h),
+	 * judged by its extension. If not, OutError says what to do instead (export a PDF as PNG, convert a DWG to DXF, ...).
+	 * Every reader added later (scans) is decided here.
 	 */
 	SITEIMPORT_API bool CheckFloorplanFile(const FString& Path, FString& OutError);
 
@@ -136,6 +158,12 @@ namespace SiteImport {
 	 */
 	SITEIMPORT_API uint8 FindThreshold(const FGrayImage& Image);
 
+	/** True if Box is a keep area that can be used: valid, finite, and wider than nothing on both axes (not inverted). */
+	SITEIMPORT_API bool IsUsableArea(const FBox2D& Box);
+
+	/** The pixels a keep area (FFloorplanSettings::KeepArea, fractions of the picture) covers; the whole picture if it isn't valid. */
+	SITEIMPORT_API FGridRect GetKeepAreaPixels(const FGrayImage& Image, const FBox2D& KeepArea);
+
 	/** A grid the size of the image: solid where the pixel is at or below Threshold (above it if bInvert). */
 	SITEIMPORT_API FOccupancyGrid ThresholdImage(const FGrayImage& Image, uint8 Threshold, bool bInvert);
 
@@ -153,9 +181,10 @@ namespace SiteImport {
 	/**
 	 * The direction most walls run in, as a yaw in degrees within [-45, 45): the angle at which the walls (pixels that
 	 * ThresholdImage makes solid) line up best with a turned grid. Walls at right angles to each other count the same.
-	 * 0 when nothing is clearly better, e.g. on a blank picture. Fills FFloorplanSettings::WallAngle
+	 * 0 when nothing is clearly better, e.g. on a blank picture. Only inside KeepArea (fractions of the picture) if it's
+	 * valid. Fills FFloorplanSettings::WallAngle
 	 */
-	SITEIMPORT_API double FindWallAngle(const FGrayImage& Image, uint8 Threshold, bool bInvert);
+	SITEIMPORT_API double FindWallAngle(const FGrayImage& Image, uint8 Threshold, bool bInvert, const FBox2D& KeepArea = FBox2D(ForceInit));
 
 	/**
 	 * A copy no bigger than MaxSize on its longer side, each pixel the average of the block it replaces (the picture as

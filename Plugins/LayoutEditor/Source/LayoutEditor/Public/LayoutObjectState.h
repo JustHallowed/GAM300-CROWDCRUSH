@@ -14,6 +14,9 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	FTransform Transform;
 	FString WaypointName;	//Waypoints and spawners: the name steps find them by
 	TArray<FString> WaypointSets;	//Waypoints and spawners: the sets SET steps pick from
+	//Waypoints and spawners: length and width (m) of the area arriving agents each pick a spot in, and how close (m) to it has arrived
+	FVector2D ArrivalArea = FVector2D(ABaseWaypoint::DefaultArrivalAreaSize);
+	float ArrivalTolerance = ABaseWaypoint::DefaultArrivalTolerance;
 	FVector2D PlaneSize = FVector2D::ZeroVector;	//Throughput gates
 
 	// Spawners
@@ -43,6 +46,9 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	void ApplyBeforeBeginPlay(AActor& Actor) const;
 
 	void ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const;
+
+	// Gives a waypoint or spawner this photo's arrival area and arrival tolerance
+	void ApplyArrivalSettings(ABaseWaypoint& Waypoint) const;
 
 	// Gives a lane zone this photo's settings. Only what differs is set, so an unchanged zone doesn't restart its settle time
 	// (and its lane rebuild)

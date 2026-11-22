@@ -20,6 +20,14 @@
 #include "CrowdCollisionProcessor.h"
 #include "CrowdGroundProcessor.h"
 #include "CrowdLaneSettings.h"
+#include "BaseControllerProcessor.h"
+#include "RuntimeNavigationSubsystem.h"
+#include "CrowdPersonality.h"
+#include "CrowdRouteChoice.h"
+#include "CrowdZoneCostSnapshot.h"
+#include "Misc/ScopeExit.h"
+#include "CrowdRoutePreference.h"
+#include "HAL/PlatformTime.h"
 #include "CrowdEscalator.h"
 #include "CrowdGantry.h"
 #include "NavigationSystem.h"
@@ -2311,6 +2319,89 @@ bool FCrowdCrushAgentAtDestination::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWaypointArrivalArea, "CrowdCrush.Waypoints.ArrivalArea", CC_TEST_FLAGS)
+bool FCrowdCrushWaypointArrivalArea::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	// Placed as the layout editor does (the bare C++ class has no root component to hold a transform). Turned 90 degrees:
+	// its length (X) runs along world Y
+	ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 0, 0), 90.f));
+	if (!TestNotNull(TEXT("Waypoint placed"), Waypoint)) return false;
+	const FVector Centre = Waypoint->GetSettledLocation();
+	TestEqual(TEXT("Turned 90 degrees"), Waypoint->GetActorRotation().Yaw, 90.);
+
+	// Clamped to the limits (layout files and the layout agent pass any number)
+	Waypoint->SetArrivalArea(-1.f, 1000.f);
+	Waypoint->SetArrivalTolerance(0.f);
+	TestTrue(TEXT("Area clamped"), Waypoint->despawnLength == 0.f && Waypoint->despawnWidth == ABaseWaypoint::MaxArrivalAreaSize);
+	TestEqual(TEXT("Tolerance clamped"), Waypoint->arrivalTolerance, ABaseWaypoint::MinArrivalTolerance);
+
+	// 4 m long, 0 wide: every spot is on its forward line, which is world Y
+	Waypoint->SetArrivalArea(4.f, 0.f);
+	const FRandomStream Random(42);
+	bool bAlongForward = true;
+	bool bSpread = false;
+	for (int32 i = 0; i < 50; ++i) {
+		const FVector Offset = Waypoint->GetRandomDespawnLocation(Random) - Centre;
+		bAlongForward &= FMath::Abs(Offset.X) < 1. && FMath::Abs(Offset.Y) <= 200. + 1. && FMath::IsNearlyZero(Offset.Z);
+		bSpread |= FMath::Abs(Offset.Y) > 50.;
+	}
+	TestTrue(TEXT("Spots turn with the waypoint's yaw"), bAlongForward);
+	TestTrue(TEXT("... and spread over its length"), bSpread);
+
+	// The tolerance is how close to its spot counts as arrived
+	Waypoint->SetArrivalTolerance(0.4f);
+	TestTrue(TEXT("Within the tolerance: arrived"), Waypoint->IsWithin(Centre + FVector(30, 0, 0), Centre));
+	TestFalse(TEXT("Outside it: not yet"), Waypoint->IsWithin(Centre + FVector(50, 0, 0), Centre));
+	Waypoint->SetArrivalTolerance(ABaseWaypoint::DefaultArrivalTolerance);
+
+	// An agent's spot follows the waypoint: the same place in its area after a move and a turn, pulled into a smaller area
+	const FTransform Before = Waypoint->GetSettledPose();
+	Waypoint->SetArrivalArea(4.f, 2.f);
+	const FVector Spot = Before.TransformPosition(FVector(150, -50, 0));	// 1.5 m forward, 0.5 m to its left
+	Waypoint->SetActorLocationAndRotation(Centre + FVector(500, 0, 0), FRotator(0, 180, 0));
+	Waypoint->Tick(ABaseWaypoint::SettleTime * 0.5f);
+	Waypoint->Tick(ABaseWaypoint::SettleTime);
+	TestTrue(TEXT("Settled at the new yaw"), FMath::IsNearlyEqual(FMath::Abs(Waypoint->GetSettledPose().Rotator().Yaw), 180., 1e-3));
+	TestTrue(TEXT("Spot keeps its place in the area"), Waypoint->FollowSpot(Spot, Before)
+		.Equals(Waypoint->GetSettledPose().TransformPosition(FVector(150, -50, 0)), 0.1));
+	Waypoint->SetArrivalArea(1.f, 0.f);
+	TestTrue(TEXT("Pulled into a smaller area"), Waypoint->FollowSpot(Spot, Before)
+		.Equals(Waypoint->GetSettledPose().TransformPosition(FVector(50, 0, 0)), 0.1));
+	Waypoint->SetActorLocationAndRotation(Centre, FRotator(0, 90, 0));
+
+	// Undo / copy / replay photo: read, put back, and through a replay file (older files keep the defaults)
+	Waypoint->SetArrivalArea(3.f, 2.f);
+	Waypoint->SetArrivalTolerance(0.7f);
+	FLayoutObjectState Photo;
+	Photo.Refresh(*Waypoint);
+	TestTrue(TEXT("Photo has them"), Photo.ArrivalArea == FVector2D(3., 2.) && Photo.ArrivalTolerance == 0.7f);
+	Waypoint->SetArrivalArea(1.f, 1.f);
+	Waypoint->SetArrivalTolerance(0.2f);
+	TestTrue(TEXT("A change shows in the photo"), Photo.Refresh(*Waypoint));
+	Photo.ArrivalArea = FVector2D(3., 2.);
+	Photo.ArrivalTolerance = 0.7f;
+	Photo.ApplyTo(*Waypoint);
+	TestTrue(TEXT("Undo puts them back"), Waypoint->despawnLength == 3.f && Waypoint->despawnWidth == 2.f && Waypoint->arrivalTolerance == 0.7f);
+
+	auto RoundTrip = [&Photo](int32 FileVersion) {
+		TArray<uint8> Bytes;
+		FMemoryWriter Writer(Bytes);
+		FLayoutObjectState Saved = Photo;
+		Saved.Serialize(Writer, FileVersion);
+		FMemoryReader Reader(Bytes);
+		FLayoutObjectState Read;
+		Read.Serialize(Reader, FileVersion);
+		return Read;
+	};
+	const FLayoutObjectState Current = RoundTrip(FLayoutReplayTrack::Version);
+	TestTrue(TEXT("Replay file keeps them"), Current.ArrivalArea == FVector2D(3., 2.) && Current.ArrivalTolerance == 0.7f);
+	const FLayoutObjectState Old = RoundTrip(2);
+	TestTrue(TEXT("Format 2 file: defaults"), Old.ArrivalArea == FVector2D(1., 1.) && Old.ArrivalTolerance == 0.2f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWalkProgress, "CrowdCrush.Waypoints.WalkProgress", CC_TEST_FLAGS)
 bool FCrowdCrushWalkProgress::RunTest(const FString& Parameters) {
 	const float Barely = FWalkToDestinationTask::MinProgress - 1.f;
@@ -4354,6 +4445,8 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	Source->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
 	const FString SourceName = Source->GetWaypointName();
 	Target->SetWaypointSets({ TEXT("Gantry"), TEXT("Entrance") });
+	Target->SetArrivalArea(3.f, 2.f);
+	Target->SetArrivalTolerance(0.8f);
 
 	FString Message;
 	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
@@ -4390,6 +4483,12 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	SetStep.Name = TEXT("Entrance");
 	TestTrue(TEXT("A SET step finds it"), Waypoints->ChooseRandomWaypoint(SetStep) == LoadedTarget);
 
+	// Its arrival area and tolerance; the spawner (a waypoint too) its defaults
+	TestEqual(TEXT("Waypoint keeps its arrival area length"), LoadedTarget->despawnLength, 3.f);
+	TestEqual(TEXT("Waypoint keeps its arrival area width"), LoadedTarget->despawnWidth, 2.f);
+	TestEqual(TEXT("Waypoint keeps its arrival tolerance"), LoadedTarget->arrivalTolerance, 0.8f);
+	TestEqual(TEXT("Spawner's default arrival tolerance"), Loaded->arrivalTolerance, 0.2f);
+
 	// A step type that doesn't exist (renamed, or a hand-edited file) is left out instead of breaking the spawner
 	Files.Write(TEXT("CrowdCrushTest_BadStep"), TEXT("{\"Version\":7,\"Objects\":[{\"Type\":\"Spawner\",\"Steps\":[{\"StepType\":\"/Script/Gam300.NoSuchFragment\"},{\"StepType\":\"/Script/Gam300.ControllerEndFragment\"}]}]}"));
 	if (!TestTrue(TEXT("Load bad step"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_BadStep"), Message))) return false;
@@ -4401,6 +4500,9 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Default spawn area length"), BadStep->spawnLength, 1.f);
 	TestEqual(TEXT("Default spawn area width"), BadStep->spawnWidth, 1.f);
 	TestNull(TEXT("No Personality in the file: none"), BadStep->personality.Get());
+	// No ArrivalArea / ArrivalTolerance (made before they were saved): the defaults
+	TestTrue(TEXT("Default arrival area and tolerance"), BadStep->despawnLength == 1.f && BadStep->despawnWidth == 1.f
+		&& BadStep->arrivalTolerance == 0.2f);
 
 	// A personality that isn't a profile (renamed since, or a hand-edited file): the spawner loads without one
 	Files.Write(TEXT("CrowdCrushTest_BadPersonality"), TEXT("{\"Version\":8,\"Objects\":[{\"Type\":\"Spawner\",\"Personality\":\"/Game/NoSuchFolder/PP_Nobody.PP_Nobody\"}]}"));
@@ -6054,9 +6156,11 @@ bool FCrowdCrushSiteImportDecode::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("PNG passes the check"), SiteImport::CheckFloorplanFile(TEXT("plan.png"), CheckError));
 	TestFalse(TEXT("PDF: told to export"), SiteImport::CheckFloorplanFile(TEXT("plan.pdf"), CheckError) || !CheckError.Contains(TEXT("PNG")));
 	CheckError.Reset();
-	TestFalse(TEXT("DWG: told what to do"), SiteImport::CheckFloorplanFile(TEXT("plan.dwg"), CheckError) || CheckError.IsEmpty());
+	TestFalse(TEXT("DWG: told to convert to DXF"), SiteImport::CheckFloorplanFile(TEXT("plan.dwg"), CheckError) || !CheckError.Contains(TEXT("DXF")));
+	TestTrue(TEXT("DXF passes the check"), SiteImport::CheckFloorplanFile(TEXT("plan.DXF"), CheckError));
 	FGrayImage NotLoaded;
 	TestFalse(TEXT("LoadGrayImage checks first"), SiteImport::LoadGrayImage(TEXT("C:/does/not/exist.pdf"), NotLoaded, CheckError) || !CheckError.Contains(TEXT("PDF")));
+	TestFalse(TEXT("A DXF isn't a picture"), SiteImport::LoadGrayImage(TEXT("C:/does/not/exist.dxf"), NotLoaded, CheckError));
 
 	// 8 x 4 colour picture: left half black, right half white, one transparent pixel (paper)
 	FImage Source(8, 4, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
@@ -6421,6 +6525,727 @@ bool FCrowdCrushSiteImportSaveLoad::RunTest(const FString& Parameters) {
 	Importer->ClearFloorplan();
 	TestTrue(TEXT("Saved after Remove"), FLayoutSaveLoad::Save(*Layout, Name, Message));
 	TestFalse(TEXT("Picture gone"), FPaths::FileExists(BrokenPicture));
+	return true;
+}
+
+// DXF drawings (SiteImport DxfSource.h): CAD floorplans to walls
+
+namespace CrowdCrushTests {
+	/** A DXF file's text: a header with the units ($INSUNITS; negative: no header), then the blocks and entities given as group lines */
+	FString DxfDocument(const FString& Entities, int32 Units = 4, const FString& Blocks = FString()) {
+		FString Text;
+		if (Units >= 0) {
+			Text += FString::Printf(TEXT("  0\r\nSECTION\r\n  2\r\nHEADER\r\n  9\r\n$INSUNITS\r\n 70\r\n%d\r\n  0\r\nENDSEC\r\n"), Units);
+		}
+		if (!Blocks.IsEmpty()) {
+			Text += TEXT("0\nSECTION\n2\nBLOCKS\n") + Blocks + TEXT("0\nENDSEC\n");
+		}
+		return Text + TEXT("0\nSECTION\n2\nENTITIES\n") + Entities + TEXT("0\nENDSEC\n0\nEOF\n");
+	}
+
+	FString DxfLine(const TCHAR* Layer, double X0, double Y0, double X1, double Y1) {
+		return FString::Printf(TEXT("0\nLINE\n8\n%s\n10\n%.6f\n20\n%.6f\n11\n%.6f\n21\n%.6f\n"), Layer, X0, Y0, X1, Y1);
+	}
+
+	/** An LWPOLYLINE through the points (X, Y, and the bulge to the next point as Z) */
+	FString DxfPolyline(const TCHAR* Layer, const TArray<FVector>& Points, bool bClosed) {
+		FString Text = FString::Printf(TEXT("0\nLWPOLYLINE\n8\n%s\n90\n%d\n70\n%d\n"), Layer, Points.Num(), bClosed ? 1 : 0);
+		for (const FVector& Point : Points) {
+			Text += FString::Printf(TEXT("10\n%.6f\n20\n%.6f\n"), Point.X, Point.Y);
+			if (Point.Z != 0.0) {
+				Text += FString::Printf(TEXT("42\n%.6f\n"), Point.Z);
+			}
+		}
+		return Text;
+	}
+
+	/**
+	 * A room Length x Width (mm, along the drawing's X and Y) drawn as both faces of its walls, Thickness apart: two closed
+	 * polylines, turned by AngleDegrees about the drawing's origin.
+	 */
+	FString DxfDoubleRoom(const TCHAR* Layer, double Length, double Width, double Thickness, double AngleDegrees = 0.0) {
+		const FVector2D Corners[4] = { { 0.0, 0.0 }, { 1.0, 0.0 }, { 1.0, 1.0 }, { 0.0, 1.0 } };
+		auto Face = [&](double Inset) {
+			TArray<FVector> Points;
+			for (const FVector2D& Corner : Corners) {
+				const FVector2D P(Inset + Corner.X * (Length - 2.0 * Inset), Inset + Corner.Y * (Width - 2.0 * Inset));
+				const FVector2D Turned = P.GetRotated(AngleDegrees);
+				Points.Emplace(Turned.X, Turned.Y, 0.0);
+			}
+			return DxfPolyline(Layer, Points, true);
+		};
+		return Face(0.0) + Face(Thickness);
+	}
+
+	/** Two yaws (degrees) give the same wall direction, within a tenth of a degree, a half turn either way */
+	bool SameWallYaw(double Yaw, double Expected) {
+		return FMath::Abs(FRotator::NormalizeAxis(2.0 * (Yaw - Expected))) < 0.2;
+	}
+
+	/** The wall as a box (world X, Y in metres) has its long axis at Yaw */
+	bool HasYaw(const FWallBox& Wall, double Yaw) {
+		return SameWallYaw(Wall.Yaw, Yaw);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfParse, "CrowdCrush.SiteImport.Dxf.Parse", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfParse::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FDxfDrawing Drawing;
+	FString Error;
+
+	// Lines by layer, units from the header (CRLF lines, indented codes), text skipped and counted
+	const FString Text = TEXT("0\nTEXT\n8\nA-TEXT\n10\n0\n20\n0\n1\nPlatform\n");
+	if (!TestTrue(TEXT("Lines parse"), SiteImport::ParseDxf(DxfDocument(DxfLine(TEXT("A-WALL"), 0, 0, 1000, 0) + DxfLine(TEXT("a-wall"), 0, 0, 0, 1000)
+		+ DxfLine(TEXT("A-DOOR"), 0, 0, 500, 500) + Text), Drawing, Error))) return false;
+	TestEqual(TEXT("Two layers with lines (case ignored, text has none)"), Drawing.Layers.Num(), 2);
+	TestEqual(TEXT("Wall layer has two lines"), Drawing.Layers.IsValidIndex(0) ? Drawing.Layers[0].NumSegments : -1, 2);
+	TestEqual(TEXT("Units: mm"), Drawing.FileUnits, 4);
+	TestEqual(TEXT("mm in metres"), SiteImport::GetMetresPerUnit(Drawing.FileUnits), 0.001);
+	TestEqual(TEXT("Unitless read as mm"), SiteImport::GetMetresPerUnit(0), 0.001);
+	TestEqual(TEXT("Text skipped"), Drawing.EntitiesSkipped, 1);
+	TestTrue(TEXT("Line end read"), Drawing.Segments.Num() == 3 && Drawing.Segments[0].B.Equals(FVector2D(1000, 0)));
+
+	// Polylines: a closed rectangle is 4 lines; a half-circle bulge becomes 12 chords of 15 degrees on its circle
+	TestTrue(TEXT("Polylines parse"), SiteImport::ParseDxf(DxfDocument(
+		DxfPolyline(TEXT("W"), { FVector(0, 0, 0), FVector(100, 0, 0), FVector(100, 50, 0), FVector(0, 50, 0) }, true)
+		+ DxfPolyline(TEXT("ARC"), { FVector(0, 0, 1.0), FVector(2000, 0, 0) }, false)), Drawing, Error));
+	TestEqual(TEXT("Closed rectangle: 4 lines"), Drawing.Layers.IsValidIndex(0) ? Drawing.Layers[0].NumSegments : -1, 4);
+	TestEqual(TEXT("Half circle: 12 chords"), Drawing.Layers.IsValidIndex(1) ? Drawing.Layers[1].NumSegments : -1, 12);
+	double MinY = 0.0;
+	bool bOnCircle = true;
+	for (const FDxfSegment& Segment : Drawing.Segments) {
+		if (Segment.Layer == 1) {
+			MinY = FMath::Min(MinY, Segment.B.Y);
+			bOnCircle &= FMath::IsNearlyEqual(FVector2D::Distance(Segment.B, FVector2D(1000, 0)), 1000.0, 1e-6);
+		}
+	}
+	TestTrue(TEXT("Chords end on the circle"), bOnCircle);
+	TestEqual(TEXT("Positive bulge turns counter-clockwise (below the chord)"), MinY, -1000.0, 1e-6);
+
+	// Old-style POLYLINE / VERTEX / SEQEND, closed triangle
+	TestTrue(TEXT("POLYLINE parses"), SiteImport::ParseDxf(DxfDocument(TEXT("0\nPOLYLINE\n8\nW\n66\n1\n70\n1\n")
+		TEXT("0\nVERTEX\n8\nW\n10\n0\n20\n0\n0\nVERTEX\n8\nW\n10\n100\n20\n0\n0\nVERTEX\n8\nW\n10\n0\n20\n100\n0\nSEQEND\n8\nW\n")), Drawing, Error));
+	TestEqual(TEXT("Triangle: 3 lines"), Drawing.Segments.Num(), 3);
+
+	// Blocks: moved, scaled, turned; layer 0 inside takes the insert's layer; nested; mirrored (extrusion -Z); one that
+	// inserts itself stops; paper space skipped
+	const FString Blocks = TEXT("0\nBLOCK\n8\n0\n2\nDOOR\n70\n0\n10\n0\n20\n0\n")
+		+ DxfLine(TEXT("0"), 0, 0, 100, 0) + DxfLine(TEXT("FIX"), 0, 0, 0, 100) + TEXT("0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\nPAIR\n70\n0\n10\n0\n20\n0\n0\nINSERT\n8\n0\n2\nDOOR\n10\n500\n20\n0\n0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\nLOOP\n70\n0\n10\n0\n20\n0\n0\nINSERT\n8\n0\n2\nLOOP\n10\n1\n20\n0\n") + DxfLine(TEXT("LOOPED"), 0, 0, 10, 0) + TEXT("0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\n*Paper_Space\n70\n0\n10\n0\n20\n0\n") + DxfLine(TEXT("PAPER"), 0, 0, 10, 0) + TEXT("0\nENDBLK\n8\n0\n");
+	const FString Inserts = TEXT("0\nINSERT\n8\nA-WALL\n2\nDOOR\n10\n1000\n20\n2000\n41\n2\n42\n2\n50\n90\n")
+		TEXT("0\nINSERT\n8\nL2\n2\nPAIR\n10\n0\n20\n0\n")
+		TEXT("0\nINSERT\n8\nMIRROR\n2\nDOOR\n10\n100\n20\n0\n230\n-1\n")
+		TEXT("0\nINSERT\n8\nL3\n2\nLOOP\n10\n0\n20\n0\n")
+		TEXT("0\nLINE\n8\nPAPER\n67\n1\n10\n0\n20\n0\n11\n5\n21\n5\n");
+	if (!TestTrue(TEXT("Blocks parse"), SiteImport::ParseDxf(DxfDocument(Inserts, 6, Blocks), Drawing, Error))) return false;
+	auto HasSegment = [&Drawing](const TCHAR* Layer, const FVector2D& A, const FVector2D& B) {
+		const int32 LayerIndex = Drawing.Layers.IndexOfByPredicate([Layer](const FDxfLayer& Found) { return Found.Name.Equals(Layer, ESearchCase::IgnoreCase); });
+		return Drawing.Segments.ContainsByPredicate([&](const FDxfSegment& Segment) {
+			return Segment.Layer == LayerIndex && ((Segment.A.Equals(A, 1e-6) && Segment.B.Equals(B, 1e-6)) || (Segment.A.Equals(B, 1e-6) && Segment.B.Equals(A, 1e-6)));
+		});
+	};
+	TestTrue(TEXT("Layer-0 line: scaled, turned, moved, on the insert's layer"), HasSegment(TEXT("A-WALL"), FVector2D(1000, 2000), FVector2D(1000, 2200)));
+	TestTrue(TEXT("Line on its own layer keeps it"), HasSegment(TEXT("FIX"), FVector2D(1000, 2000), FVector2D(800, 2000)));
+	TestTrue(TEXT("Nested block: layer 0 all the way takes the outer insert's"), HasSegment(TEXT("L2"), FVector2D(500, 0), FVector2D(600, 0)));
+	TestTrue(TEXT("Mirrored insert"), HasSegment(TEXT("MIRROR"), FVector2D(-100, 0), FVector2D(-200, 0)));
+	const int32 LoopedLines = int32(Algo::CountIf(Drawing.Segments, [&](const FDxfSegment& Segment) { return Drawing.Layers[Segment.Layer].Name == TEXT("LOOPED"); }));
+	TestEqual(TEXT("A block inserting itself is drawn once"), LoopedLines, 1);
+	TestFalse(TEXT("No paper space"), Drawing.Layers.ContainsByPredicate([](const FDxfLayer& Layer) { return Layer.Name == TEXT("PAPER"); }));
+	TestEqual(TEXT("Units: m"), Drawing.FileUnits, 6);
+
+	// A block whose base point isn't 0, inserted as a 2 x 2 array; a mirrored polyline; a line with an unreadable number
+	const FString ArrayBlock = TEXT("0\nBLOCK\n8\n0\n2\nPOST\n70\n0\n10\n100\n20\n100\n") + DxfLine(TEXT("0"), 100, 100, 110, 100) + TEXT("0\nENDBLK\n8\n0\n");
+	const FString ArrayEntities = TEXT("0\nINSERT\n8\nPOSTS\n2\nPOST\n10\n1000\n20\n0\n70\n2\n71\n2\n44\n500\n45\n300\n")
+		TEXT("0\nLWPOLYLINE\n8\nMIRRORED\n90\n2\n70\n0\n10\n10\n20\n5\n10\n20\n20\n5\n230\n-1\n")
+		TEXT("0\nLINE\n8\nBAD\n10\n1e999\n20\n0\n11\n1\n21\n0\n");
+	if (!TestTrue(TEXT("Arrays parse"), SiteImport::ParseDxf(DxfDocument(ArrayEntities, 4, ArrayBlock), Drawing, Error))) return false;
+	TestTrue(TEXT("Array: first cell, base point at the insert point"), HasSegment(TEXT("POSTS"), FVector2D(1000, 0), FVector2D(1010, 0)));
+	TestTrue(TEXT("Array: next column"), HasSegment(TEXT("POSTS"), FVector2D(1500, 0), FVector2D(1510, 0)));
+	TestTrue(TEXT("Array: next row"), HasSegment(TEXT("POSTS"), FVector2D(1000, 300), FVector2D(1010, 300)));
+	TestTrue(TEXT("Array: last cell"), HasSegment(TEXT("POSTS"), FVector2D(1500, 300), FVector2D(1510, 300)));
+	TestTrue(TEXT("Mirrored polyline"), HasSegment(TEXT("MIRRORED"), FVector2D(-10, 5), FVector2D(-20, 5)));
+	TestTrue(TEXT("Unreadable line skipped"), Drawing.Segments.Num() == 5 && Drawing.EntitiesSkipped == 1);
+
+	// Not DXF, or not readable
+	TestFalse(TEXT("Garbage refused"), SiteImport::ParseDxf(TEXT("hello\nworld\n"), Drawing, Error));
+	TestFalse(TEXT("No sections refused"), SiteImport::ParseDxf(TEXT("0\nEOF\n"), Drawing, Error));
+	const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushDxf_") + FGuid::NewGuid().ToString());
+	const FString Binary = Directory / TEXT("Binary.dxf");
+	FFileHelper::SaveStringToFile(TEXT("AutoCAD Binary DXF\r\n"), *Binary);
+	TestFalse(TEXT("Binary DXF refused"), SiteImport::LoadDxf(Binary, Drawing, Error));
+	TestTrue(TEXT("Says to save as ASCII"), Error.Contains(TEXT("ASCII")));
+	const FString Empty = Directory / TEXT("Empty.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(Text), *Empty);
+	TestFalse(TEXT("A drawing without lines refused"), SiteImport::LoadDxf(Empty, Drawing, Error));
+	TestFalse(TEXT("DWG refused"), SiteImport::LoadDxf(Directory / TEXT("Plan.dwg"), Drawing, Error) || !Error.Contains(TEXT("DXF")));
+	const FString Good = Directory / TEXT("Good.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(DxfLine(TEXT("W"), 0, 0, 10, 0)), *Good);
+	TestTrue(TEXT("A file loads"), SiteImport::LoadDxf(Good, Drawing, Error) && Drawing.Segments.Num() == 1);
+	IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfWalls, "CrowdCrush.SiteImport.Dxf.Walls", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfWalls::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FDxfSettings Settings;
+	Settings.WallLayers = { TEXT("A-WALL") };
+	auto Build = [&Settings](const FString& Entities, int32 Units = 4, int32 MaxWalls = MAX_int32 - 1) {
+		FDxfDrawing Drawing;
+		FString Error;
+		SiteImport::ParseDxf(DxfDocument(Entities, Units), Drawing, Error);
+		return SiteImport::BuildWallsFromDxf(Drawing, Settings, MaxWalls);
+	};
+
+	// One line, 10 m along the drawing's X (world Y): one wall of the single-line thickness, half of it longer at each end
+	FDxfResult Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0));
+	if (!TestEqual(TEXT("Single line: one wall"), Result.Walls.Num(), 1)) return false;
+	TestEqual(TEXT("From a single line"), Result.SingleLineWalls, 1);
+	TestEqual(TEXT("Its length"), Result.Walls[0].Size.X, 10.15, 1e-6);
+	TestEqual(TEXT("Its thickness"), Result.Walls[0].Size.Y, 0.15, 1e-6);
+	TestEqual(TEXT("Its height"), Result.Walls[0].Size.Z, 3.0, 1e-6);
+	TestTrue(TEXT("Along world Y"), HasYaw(Result.Walls[0], 90.0));
+	TestTrue(TEXT("Centred on the origin"), Result.Walls[0].BottomCentre.Equals(FVector::ZeroVector, 1e-6));
+	TestEqual(TEXT("Plan size"), Result.PlanSizeMetres.Y, 10.0, 1e-6);
+
+	// Units: the file's metres, or set by hand over the file's mm
+	TestEqual(TEXT("File in metres"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10, 0), 6).Walls[0].Size.X, 10.15, 1e-6);
+	Settings.Units = 5;
+	TestEqual(TEXT("Units set to cm"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 1000, 0)).Walls[0].Size.X, 10.15, 1e-6);
+	Settings.Units = -1;
+
+	// Two faces 20 cm apart: one wall that thick, between them
+	Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 10000, 200, 0, 200));
+	if (!TestEqual(TEXT("Double line: one wall"), Result.Walls.Num(), 1)) return false;
+	TestEqual(TEXT("From a pair"), Result.PairedWalls, 1);
+	TestEqual(TEXT("As thick as the gap"), Result.Walls[0].Size.Y, 0.2, 1e-6);
+	TestEqual(TEXT("As long as the faces"), Result.Walls[0].Size.X, 10.0, 1e-6);
+	TestTrue(TEXT("Between them"), Result.Walls[0].BottomCentre.Equals(FVector::ZeroVector, 1e-6));
+
+	// Wider than MaxPairGap: two single walls
+	TestEqual(TEXT("1 m apart: not a pair"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 1000, 10000, 1000)).SingleLineWalls, 2);
+
+	// End caps (lines across the wall's ends) are dropped
+	Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 5000, 0) + DxfLine(TEXT("A-WALL"), 0, 200, 5000, 200)
+		+ DxfLine(TEXT("A-WALL"), 0, 0, 0, 200) + DxfLine(TEXT("A-WALL"), 5000, 0, 5000, 200));
+	TestEqual(TEXT("Capped wall: one wall"), Result.Walls.Num(), 1);
+
+	// Pieces of one line (a polyline's segments, a line drawn twice) are one wall
+	TestEqual(TEXT("Touching pieces joined"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 3000, 0) + DxfLine(TEXT("A-WALL"), 3000, 0, 6000, 0)
+		+ DxfLine(TEXT("A-WALL"), 10000, 0, 6000, 0)).Walls.Num(), 1);
+	TestEqual(TEXT("Duplicate joined"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 2000, 0, 8000, 0)).Walls.Num(), 1);
+
+	// A room drawn as both faces of its walls: four walls, corners filled
+	Result = Build(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200));
+	TestEqual(TEXT("Room: four walls"), Result.Walls.Num(), 4);
+	TestEqual(TEXT("All from pairs"), Result.PairedWalls, 4);
+	TestTrue(TEXT("Outer corner filled"), AnyWallAt(Result.Walls, FVector2D(2.98, 4.98)) && AnyWallAt(Result.Walls, FVector2D(-2.98, -4.98)));
+	TestFalse(TEXT("Room is empty"), AnyWallAt(Result.Walls, FVector2D(0.0, 0.0)) || AnyWallAt(Result.Walls, FVector2D(2.7, 4.7)));
+	TestEqual(TEXT("Area of the frame (corners counted twice)"), WallArea(Result.Walls), 2.0 * 10.0 * 0.2 + 2.0 * 6.0 * 0.2, 1e-3);
+
+	// The same room turned 30 degrees: four walls at its angle, not staircases
+	Result = Build(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200, 30.0));
+	TestEqual(TEXT("Turned room: four walls"), Result.Walls.Num(), 4);
+	TestTrue(TEXT("At the room's angle"), Result.Walls.Num() == 4 && Algo::AllOf(Result.Walls, [](const FWallBox& Wall) { return HasYaw(Wall, 60.0) || HasYaw(Wall, -30.0); }));
+	TestEqual(TEXT("Same area"), WallArea(Result.Walls), 2.0 * 10.0 * 0.2 + 2.0 * 6.0 * 0.2, 1e-3);
+
+	// A T-junction: the outer face runs on past where the side wall meets the inner one; that bit is filled
+	Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 200, 4900, 200) + DxfLine(TEXT("A-WALL"), 5100, 200, 10000, 200)
+		+ DxfLine(TEXT("A-WALL"), 4900, 200, 4900, 3000) + DxfLine(TEXT("A-WALL"), 5100, 200, 5100, 3000));
+	TestEqual(TEXT("T: three walls"), Result.Walls.Num(), 3);
+	TestEqual(TEXT("T: no single lines"), Result.SingleLineWalls, 0);
+	TestTrue(TEXT("Junction filled"), AnyWallAt(Result.Walls, FVector2D(-1.4, 0.0)));
+
+	// Only the wall layers; nothing on them, nothing made
+	TestEqual(TEXT("Door layer ignored"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-DOOR"), 0, 3000, 1000, 3000)).Walls.Num(), 1);
+	TestEqual(TEXT("No wall layer: no walls"), Build(DxfLine(TEXT("A-DOOR"), 0, 0, 10000, 0)).Walls.Num(), 0);
+	TestEqual(TEXT("Short lines ignored"), Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 3000, 30, 3000)).Walls.Num(), 1);
+
+	// Stops after MaxWalls
+	FString Many;
+	for (int32 Index = 0; Index < 20; ++Index) {
+		Many += DxfLine(TEXT("A-WALL"), 0, Index * 2000.0, 1000, Index * 2000.0);
+	}
+	Result = Build(Many, 4, 5);
+	TestTrue(TEXT("Too many walls"), Result.bTooManyWalls);
+	TestEqual(TEXT("Stopped at MaxWalls + 1"), Result.Walls.Num(), 6);
+
+	// A fixed origin: that drawing point goes to the world origin, whatever the wall layers cover
+	Settings.Origin = FVector2D::ZeroVector;
+	Settings.bHasOrigin = true;
+	Settings.WallLayers = { TEXT("A-WALL"), TEXT("A-FAR") };
+	Result = Build(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-FAR"), 0, 80000, 1000, 80000));
+	TestTrue(TEXT("Origin kept, however far the other wall layer reaches"), Result.Walls.Num() == 2 && Result.Walls[0].BottomCentre.Equals(FVector(0, 5, 0), 1e-6));
+	Settings.WallLayers = { TEXT("A-WALL") };
+
+	// A curve drawn in fine pieces (0.3 m chords on a 100 m radius: each touches the next within the join tolerance)
+	// stays a curve, not one straight wall cutting across it
+	TArray<FVector> Arc;
+	for (int32 Index = 0; Index <= 200; ++Index) {
+		const double Angle = Index * 0.003;
+		Arc.Emplace(100000.0 * FMath::Cos(Angle), 100000.0 * FMath::Sin(Angle), 0.0);
+	}
+	Result = Build(DxfPolyline(TEXT("A-WALL"), Arc, false));
+	TestTrue(TEXT("Arc: several walls"), Result.Walls.Num() > 1);
+	TestTrue(TEXT("Arc: every wall on the curve"), Algo::AllOf(Result.Walls, [](const FWallBox& Wall) {
+		return FMath::Abs(FVector2D(Wall.BottomCentre.X, Wall.BottomCentre.Y).Size() - 100.0) < 0.05;
+	}));
+
+	// Lines 1 degree apart are only a pair where they're really close enough: here J is 0.72 - 0.75 m from I along I
+	// (more than MaxPairGap), though its offsets over its whole length average under it. Both stay walls of their own
+	const FVector2D JEnd(30000.0, 230.0 + 30000.0 * FMath::Tan(FMath::DegreesToRadians(1.0)));
+	Result = Build(DxfLine(TEXT("A-WALL"), 28000, 0, 30000, 0) + DxfLine(TEXT("A-WALL"), 0, 230, JEnd.X, JEnd.Y));
+	TestEqual(TEXT("Skewed lines: not a pair"), Result.PairedWalls, 0);
+	const double JAt29m = 230.0 + 29000.0 * FMath::Tan(FMath::DegreesToRadians(1.0));
+	TestTrue(TEXT("The far line keeps its wall where the near one is"), AnyWallAt(Result.Walls, FVector2D(JAt29m / 1000.0, 29.0)));
+
+	// A small round column (a 0.3 m polyline circle: 4 cm chords) and a wall drawn in 2.5 cm pieces aren't lost as short lines
+	TestEqual(TEXT("Small round column kept"), Build(DxfPolyline(TEXT("A-WALL"), { FVector(0, 0, 1.0), FVector(300, 0, 1.0) }, true)).Walls.Num(), 24);
+	FString Pieces;
+	for (int32 Index = 0; Index < 40; ++Index) {
+		Pieces += DxfLine(TEXT("A-WALL"), Index * 25.0, 0, (Index + 1) * 25.0, 0);
+	}
+	Result = Build(Pieces);
+	TestTrue(TEXT("Wall in tiny pieces: joined into one"), Result.Walls.Num() == 1 && FMath::IsNearlyEqual(Result.Walls[0].Size.X, 1.15, 1e-6));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfRaster, "CrowdCrush.SiteImport.Dxf.Raster", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfRaster::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200)
+		+ DxfLine(TEXT("A-DOOR"), 2000, 3000, 3000, 3000)), Drawing, Error))) return false;
+	FDxfSettings Settings;
+	Settings.WallLayers = { TEXT("A-WALL") };
+
+	// 10 x 6 m and half a metre round it, at 1 cm per pixel (the finest)
+	double MetresPerPixel = 0.0;
+	const FGrayImage Image = SiteImport::RasterizeDxf(Drawing, Settings, 4096, MetresPerPixel);
+	TestEqual(TEXT("1 cm per pixel"), MetresPerPixel, 0.01, 1e-9);
+	TestEqual(TEXT("Width"), Image.Width, 1100);
+	TestEqual(TEXT("Height"), Image.Height, 700);
+	if (Image.Width != 1100 || Image.Height != 700) return false;
+	// Darkest pixel around one (lines land on a pixel give or take rounding)
+	auto DarkestNear = [&Image](int32 X, int32 Y) {
+		int32 Darkest = 255;
+		for (int32 DY = -1; DY <= 1; ++DY) {
+			for (int32 DX = -1; DX <= 1; ++DX) {
+				Darkest = FMath::Min(Darkest, int32(Image.Get(X + DX, Y + DY)));
+			}
+		}
+		return Darkest;
+	};
+	TestEqual(TEXT("Wall line black (bottom left corner)"), DarkestNear(50, 650), 0);
+	TestEqual(TEXT("Wall line black (bottom middle)"), DarkestNear(550, 650), 0);
+	TestEqual(TEXT("Other layer grey"), DarkestNear(300, 350), 170);
+	TestEqual(TEXT("Paper white"), DarkestNear(600, 300), 255);
+
+	// Kept within MaxSize
+	const FGrayImage Small = SiteImport::RasterizeDxf(Drawing, Settings, 100, MetresPerPixel);
+	TestTrue(TEXT("Within MaxSize"), Small.Width <= 100 && Small.Height <= 100 && Small.Width >= 99);
+	TestEqual(TEXT("Its scale"), MetresPerPixel, 0.11, 1e-9);
+	TestTrue(TEXT("Nothing drawn: no picture"), SiteImport::RasterizeDxf(FDxfDrawing(), Settings, 100, MetresPerPixel).IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfGenerate, "CrowdCrush.SiteImport.Dxf.GenerateAndSave", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfGenerate::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTempLayoutFiles Files;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	SettleUndo(*UndoRedoSystem);
+
+	// A drawing on disk: a room turned 30 degrees on A-WALL, a door line on A-DOOR
+	const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushDxf_") + FGuid::NewGuid().ToString());
+	const FString DrawingFile = Directory / TEXT("Room.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200, 30.0) + DxfLine(TEXT("A-DOOR"), 2000, 3000, 3000, 3000)
+		+ DxfLine(TEXT("A-FAR"), 50000, 50000, 51000, 50000)), *DrawingFile);
+	FString Message;
+	TestFalse(TEXT("A DWG is refused, saying what to do"), Importer->LoadFloorplan(Directory / TEXT("Room.dwg"), Message) || !Message.Contains(TEXT("DXF")));
+
+	// A drawing in metres marked as mm is 1000 times too small: refused, saying to check the units
+	const FString TinyFile = Directory / TEXT("Tiny.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 10, 6, 0.2)), *TinyFile);
+	if (!TestTrue(TEXT("Tiny drawing opens"), Importer->LoadFloorplan(TinyFile, Message))) return false;
+	TestFalse(TEXT("Too small: refused"), Importer->Generate(Message));
+	TestTrue(TEXT("Says to check the units"), Message.Contains(TEXT("units")));
+	TestEqual(TEXT("Too small: nothing placed"), Layout->GetPlacedObjectCount(), 0);
+	if (!TestTrue(TEXT("Drawing opens"), Importer->LoadFloorplan(DrawingFile, Message))) return false;
+	TestTrue(TEXT("It's a drawing"), Importer->IsDrawing() && Importer->HasFloorplan());
+	const TArray<FString> WallLayers = { TEXT("A-WALL") };
+	TestTrue(TEXT("The layer named WALL is ticked, the door isn't"), Importer->GetDrawingSettings().WallLayers == WallLayers);
+	TestNotNull(TEXT("Shown on the floor"), Importer->GetUnderlay());
+
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestEqual(TEXT("Four walls"), Importer->GetGeneratedCount(), 4);
+	bool bTurned = true;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		const double Yaw = Wall->GetActorRotation().Yaw;
+		bTurned &= SameWallYaw(Yaw, 60.0) || SameWallYaw(Yaw, -30.0);
+		bTurned &= Layout->GetObjects()[Layout->FindObject(Wall)].TypeIndex == Layout->GetWallType();
+	}
+	TestTrue(TEXT("Placed as Walls at the room's angle"), bTurned);
+	SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("One undo step"), UndoRedoSystem->GetUndoStepCount(), 1);
+
+	FDxfSettings Settings = Importer->GetDrawingSettings();
+	Settings.WallHeight = 2.5;
+	Importer->SetDrawingSettings(Settings);
+	TestTrue(TEXT("Generates again"), Importer->Generate(Message));
+	TestEqual(TEXT("Replaced, not added"), Layout->GetPlacedObjectCount(), 4);
+	SettleUndo(*UndoRedoSystem);
+	TestEqual(TEXT("Replacing is one step"), UndoRedoSystem->GetUndoStepCount(), 2);
+
+	// Ticking a layer far away doesn't move the plan: its origin was fixed when it was opened
+	TArray<FVector> RoomWalls;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		RoomWalls.Add(Wall->GetActorLocation());
+	}
+	Settings.WallLayers = { TEXT("A-WALL"), TEXT("A-FAR") };
+	Importer->SetDrawingSettings(Settings);
+	TestTrue(TEXT("Generates with the far layer"), Importer->Generate(Message));
+	TArray<FVector> WithFar;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		WithFar.Add(Wall->GetActorLocation());
+	}
+	TestTrue(TEXT("The room's walls stay where they were"), WithFar.Num() == 5 && Algo::AllOf(RoomWalls, [&WithFar](const FVector& Location) {
+		return WithFar.ContainsByPredicate([&Location](const FVector& Other) { return Other.Equals(Location, 0.5); });
+	}));
+	Settings.WallLayers = { TEXT("A-WALL") };
+	Importer->SetDrawingSettings(Settings);
+	TestTrue(TEXT("Generates without it again"), Importer->Generate(Message));
+
+	// No wall layer ticked: refused, nothing changed
+	Settings.WallLayers.Reset();
+	Importer->SetDrawingSettings(Settings);
+	TestFalse(TEXT("No wall layers: refused"), Importer->Generate(Message));
+	TestEqual(TEXT("Nothing changed"), Layout->GetPlacedObjectCount(), 4);
+	Settings.WallLayers = { TEXT("A-WALL") };
+	Importer->SetDrawingSettings(Settings);
+
+	// Saved with the layout: the .dxf copied, the settings in the file
+	const FString Name = Files.Reserve(TEXT("DxfTest"));
+	TestTrue(TEXT("Saved"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	const FString ReferenceDir = FLayoutSaveLoad::GetReferenceDirectoryForFile(FLayoutSaveLoad::GetLayoutFilePath(Name));
+	TestTrue(TEXT("Drawing copied next to the layout"), FPaths::FileExists(ReferenceDir / TEXT("Room.dxf")));
+	FString Json;
+	FFileHelper::LoadFileToString(Json, *FLayoutSaveLoad::GetLayoutFilePath(Name));
+	FLayoutSaveFile SavedFile;
+	if (!TestTrue(TEXT("File reads back"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &SavedFile))) return false;
+	TestEqual(TEXT("Drawing in the file"), SavedFile.Floorplan.File, FString(TEXT("Room.dxf")));
+	TestTrue(TEXT("Wall layers in the file"), SavedFile.Floorplan.Drawing.WallLayers == WallLayers);
+	TestEqual(TEXT("Wall height in the file"), SavedFile.Floorplan.Drawing.WallHeight, 2.5);
+
+	// Gone before loading: loading brings back the drawing, its settings and the generated walls
+	Importer->ClearFloorplan();
+	Importer->SetDrawingSettings(FDxfSettings());
+	TestTrue(TEXT("Loaded"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Drawing back"), Importer->IsDrawing() && Importer->HasFloorplan());
+	TestTrue(TEXT("Wall layers back"), Importer->GetDrawingSettings().WallLayers == WallLayers);
+	TestEqual(TEXT("Wall height back"), Importer->GetDrawingSettings().WallHeight, 2.5);
+	TestEqual(TEXT("Loaded walls count as generated"), Importer->GetGeneratedCount(), 4);
+	TestTrue(TEXT("Generates after loading"), Importer->Generate(Message));
+	TestEqual(TEXT("Replaced after loading"), Layout->GetPlacedObjectCount(), 4);
+
+	// Opening a picture afterwards: it's a picture again
+	Importer->SetFloorplan(RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	TestFalse(TEXT("A picture isn't a drawing"), Importer->IsDrawing());
+
+	// A drawing that's there but can't be read: the layout loads without it, and saving again keeps the file
+	const FString BrokenDrawing = ReferenceDir / TEXT("Room.dxf");
+	FFileHelper::SaveStringToFile(TEXT("not a drawing"), *BrokenDrawing);
+	TestTrue(TEXT("Loads with a broken drawing"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Says it couldn't be read"), Message.Contains(TEXT("couldn't be read")));
+	TestFalse(TEXT("Nothing shown"), Importer->HasFloorplan());
+	TestTrue(TEXT("Still known as a drawing (the panel shows no picture settings)"), Importer->IsDrawing());
+	TestTrue(TEXT("Saved again"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("The broken drawing is kept"), FPaths::FileExists(BrokenDrawing));
+
+	// A drawing whose file was moved away since it was opened: the save says so instead of dropping it quietly
+	const FString MovedFile = Directory / TEXT("Moved.dxf");
+	IFileManager::Get().Copy(*MovedFile, *DrawingFile);
+	TestTrue(TEXT("Moved drawing opens"), Importer->LoadFloorplan(MovedFile, Message));
+	IFileManager::Get().Delete(*MovedFile);
+	TestFalse(TEXT("Save reports the drawing gone"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	TestTrue(TEXT("Says it's gone"), Message.Contains(TEXT("gone")));
+	IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	return true;
+}
+
+// Filters: only walls come in (keep area, thin lines on pictures, blocks in drawings)
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportThinAndKeep, "CrowdCrush.SiteImport.Grid.ThinAndKeep", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportThinAndKeep::RunTest(const FString& Parameters) {
+	// A wall 5 cells thick along the top edge, a 1-cell line hanging from it, a 2-cell line across the grid
+	FOccupancyGrid Grid(20, 20);
+	Grid.FillRect({ 0, 0, 20, 5 });
+	Grid.FillRect({ 10, 5, 1, 10 });
+	Grid.FillRect({ 0, 15, 20, 2 });
+	TestEqual(TEXT("Thin lines cleared"), SiteImport::RemoveThin(Grid, 1), int64(10 + 40));
+	TestEqual(TEXT("The wall is kept exactly"), Grid.CountSolid(), int64(100));
+	TestTrue(TEXT("Wall still there"), Grid.IsSolid(10, 2) && Grid.IsSolid(0, 4) && Grid.IsSolid(19, 4));
+	TestFalse(TEXT("Line touching the wall gone"), Grid.IsSolid(10, 10) || Grid.IsSolid(10, 5));
+	TestFalse(TEXT("Two-cell line gone"), Grid.IsSolid(5, 15) || Grid.IsSolid(5, 16));
+	TestEqual(TEXT("Radius 0 does nothing"), SiteImport::RemoveThin(Grid, 0), int64(0));
+
+	FOccupancyGrid Full(10, 10);
+	Full.FillRect({ 0, 0, 10, 10 });
+	TestEqual(TEXT("Keep only: the rest cleared"), SiteImport::KeepOnly(Full, { 2, 3, 4, 5 }), int64(80));
+	TestTrue(TEXT("Inside kept"), Full.CountSolid() == 20 && Full.IsSolid(2, 3) && Full.IsSolid(5, 7) && !Full.IsSolid(6, 7) && !Full.IsSolid(2, 8));
+	return true;
+}
+
+namespace CrowdCrushTests {
+	/**
+	 * A 300 x 100 px plan: a room (frame 8 px thick) over the left 200 px, a 1 px line hanging 30 px from its top wall (a
+	 * door swing), and a 20 px square beside it (a table)
+	 */
+	FGrayImage PlanWithExtras() {
+		FGrayImage Image = WhiteImage(300, 100);
+		PaintRect(Image, { 0, 0, 200, 8 }, 0);
+		PaintRect(Image, { 0, 92, 200, 8 }, 0);
+		PaintRect(Image, { 0, 0, 8, 100 }, 0);
+		PaintRect(Image, { 192, 0, 8, 100 }, 0);
+		PaintRect(Image, { 100, 8, 1, 30 }, 0);
+		PaintRect(Image, { 240, 40, 20, 20 }, 0);
+		return Image;
+	}
+
+	/** Where pixel (X, Y) of Image is on the floor (metres), at MetresPerPixel: the top of the picture +X, its right +Y */
+	FVector2D PixelOnFloor(const FGrayImage& Image, double X, double Y, double MetresPerPixel) {
+		return FVector2D((Image.Height * 0.5 - (Y + 0.5)) * MetresPerPixel, ((X + 0.5) - Image.Width * 0.5) * MetresPerPixel);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportPictureFilters, "CrowdCrush.SiteImport.Floorplan.Filters", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportPictureFilters::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	const FGrayImage Image = PlanWithExtras();
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	const FVector2D Swing = PixelOnFloor(Image, 100, 25, 0.05);
+	const FVector2D Table = PixelOnFloor(Image, 250, 50, 0.05);
+
+	// No filters: the door swing and the table become walls too
+	FFloorplanResult Result = SiteImport::BuildWallsFromImage(Image, Settings);
+	TestTrue(TEXT("Unfiltered: swing and table are walls"), AnyWallAt(Result.Walls, Swing) && AnyWallAt(Result.Walls, Table));
+
+	// Lines thinner than 15 cm (3 px) dropped, the 40 cm walls kept
+	Settings.MinLineThickness = 0.15;
+	Result = SiteImport::BuildWallsFromImage(Image, Settings);
+	TestFalse(TEXT("Thin swing gone"), AnyWallAt(Result.Walls, Swing));
+	TestTrue(TEXT("Thick table kept by the thin filter"), AnyWallAt(Result.Walls, Table));
+	TestEqual(TEXT("Thickness used"), Result.ThinLineWidth, 0.15, 1e-9);
+
+	// Keep area over the room only: the table is cut away; the walls stay where they were
+	Settings.KeepArea = FBox2D(FVector2D(0.0, 0.0), FVector2D(200.0 / 300.0, 1.0));
+	Result = SiteImport::BuildWallsFromImage(Image, Settings);
+	TestFalse(TEXT("Table outside the keep area gone"), AnyWallAt(Result.Walls, Table));
+	TestEqual(TEXT("Only the room's frame"), WallArea(Result.Walls), (200.0 * 100.0 - 184.0 * 84.0) * 0.05 * 0.05, 0.01);
+	TestTrue(TEXT("Room's walls in place"), AnyWallAt(Result.Walls, PixelOnFloor(Image, 4, 50, 0.05)));
+	TestEqual(TEXT("Keep area in pixels"), SiteImport::GetKeepAreaPixels(Image, Settings.KeepArea).Width, 200);
+
+	// A turned plan: walls along its angle are judged by their real thickness, not as the 1.37x thinner a straight square
+	// sees them at 30 degrees. 0.2 m walls with 0.15 m set, 0.5 m walls with 0.4 m set: all four sides stay
+	FFloorplanSettings Turned;
+	Turned.MetresPerPixel = 0.05;
+	Turned.WallAngle = 30.0;
+	for (const FVector2D& Case : { FVector2D(4.0, 0.15), FVector2D(10.0, 0.4) }) {
+		Turned.MinLineThickness = Case.Y;
+		const FFloorplanResult TurnedResult = SiteImport::BuildWallsFromImage(TurnedRoomImage(600, 30.0, 150.0, 220.0, Case.X), Turned);
+		TestEqual(FString::Printf(TEXT("Turned %.0f px walls with %.2f m set: all kept"), Case.X, Case.Y), CountLongWalls(TurnedResult.Walls, 14.0), 4);
+	}
+
+	// Sanitize: a keep area off the picture is none; one reaching past it is clipped
+	FFloorplanSettings Odd;
+	Odd.KeepArea = FBox2D(FVector2D(2.0, 2.0), FVector2D(3.0, 3.0));
+	Odd.Sanitize();
+	TestFalse(TEXT("Off the picture: no keep area"), Odd.KeepArea.bIsValid);
+	Odd.KeepArea = FBox2D(FVector2D(-1.0, 0.5), FVector2D(0.5, 2.0));
+	Odd.Sanitize();
+	TestTrue(TEXT("Clipped to the picture"), Odd.KeepArea.bIsValid && Odd.KeepArea.Min.Equals(FVector2D(0.0, 0.5)) && Odd.KeepArea.Max.Equals(FVector2D(0.5, 1.0)));
+	Odd.KeepArea = FBox2D(FVector2D(0.8, 0.8), FVector2D(0.2, 0.2));
+	Odd.KeepArea.bIsValid = true;
+	Odd.Sanitize();
+	TestFalse(TEXT("Inverted on both axes: no keep area"), Odd.KeepArea.bIsValid);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfFilters, "CrowdCrush.SiteImport.Dxf.Filters", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfFilters::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	// A door block (a leaf block nested in it) inserted on the wall layer; a block of text only; a wall line
+	const FString Blocks = TEXT("0\nBLOCK\n8\n0\n2\nLEAF\n70\n0\n10\n0\n20\n0\n") + DxfLine(TEXT("0"), 0, 0, 0, 900) + TEXT("0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\nDOOR-900\n70\n0\n10\n0\n20\n0\n") + DxfLine(TEXT("0"), 0, 0, 900, 0)
+		+ TEXT("0\nINSERT\n8\n0\n2\nLEAF\n10\n0\n20\n0\n0\nENDBLK\n8\n0\n")
+		+ TEXT("0\nBLOCK\n8\n0\n2\nTAG\n70\n0\n10\n0\n20\n0\n0\nTEXT\n8\n0\n10\n0\n20\n0\n1\nA1\n0\nENDBLK\n8\n0\n");
+	const FString Entities = DxfLine(TEXT("A-WALL"), 0, 3000, 10000, 3000)
+		+ TEXT("0\nINSERT\n8\nA-WALL\n2\nDOOR-900\n10\n5000\n20\n0\n")
+		+ TEXT("0\nINSERT\n8\nA-WALL\n2\nTAG\n10\n0\n20\n0\n");
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, Blocks), Drawing, Error))) return false;
+	if (!TestEqual(TEXT("One block listed (the nested leaf is the door's, the text-only block has no lines)"), Drawing.Blocks.Num(), 1)) return false;
+	TestEqual(TEXT("Its name"), Drawing.Blocks[0].Name, FString(TEXT("DOOR-900")));
+	TestEqual(TEXT("Placed once"), Drawing.Blocks[0].NumInserts, 1);
+	TestEqual(TEXT("Its lines, the leaf's too"), Drawing.Blocks[0].NumSegments, 2);
+	TestTrue(TEXT("The wall line isn't from a block"), Drawing.Segments.ContainsByPredicate([](const FDxfSegment& Segment) { return Segment.Block == INDEX_NONE; }));
+	TestTrue(TEXT("Door blocks are guessed out"), SiteImport::GuessExcludedBlocks(Drawing) == TArray<FString>{ TEXT("DOOR-900") });
+
+	FDxfSettings Settings;
+	Settings.WallLayers = { TEXT("A-WALL") };
+	Settings.Origin = FVector2D::ZeroVector;
+	Settings.bHasOrigin = true;
+	TestEqual(TEXT("Door on the wall layer: walls without the block filter"), SiteImport::BuildWallsFromDxf(Drawing, Settings).Walls.Num(), 3);
+	Settings.ExcludedBlocks = { TEXT("door-900") };
+	const FDxfResult Filtered = SiteImport::BuildWallsFromDxf(Drawing, Settings);
+	TestEqual(TEXT("Door block left out (case ignored)"), Filtered.Walls.Num(), 1);
+	TestFalse(TEXT("A door line isn't a wall line"), Drawing.Segments.ContainsByPredicate([&](const FDxfSegment& Segment) {
+		return Segment.Block != INDEX_NONE && SiteImport::IsWallSegment(Drawing, Settings, Segment);
+	}));
+
+	// On the floor: what becomes walls black, the rest grey (the darkest pixel near a drawing point)
+	auto ShadeAt = [](const FDxfDrawing& Plan, const FDxfSettings& PlanSettings, const FVector2D& Point) {
+		double MetresPerPixel = 0.0;
+		const FGrayImage Image = SiteImport::RasterizeDxf(Plan, PlanSettings, 4096, MetresPerPixel);
+		const FVector2D Origin = SiteImport::GetDxfOrigin(Plan, PlanSettings);
+		const double PixelsPerUnit = 0.001 / MetresPerPixel;
+		const int32 X = FMath::FloorToInt(Image.Width * 0.5 + (Point.X - Origin.X) * PixelsPerUnit);
+		const int32 Y = FMath::FloorToInt(Image.Height * 0.5 - (Point.Y - Origin.Y) * PixelsPerUnit);
+		int32 Darkest = 255;
+		for (int32 DY = -1; DY <= 1; ++DY) {
+			for (int32 DX = -1; DX <= 1; ++DX) {
+				if (X + DX >= 0 && Y + DY >= 0 && X + DX < Image.Width && Y + DY < Image.Height) {
+					Darkest = FMath::Min(Darkest, int32(Image.Get(X + DX, Y + DY)));
+				}
+			}
+		}
+		return Darkest;
+	};
+	TestEqual(TEXT("Door left out: drawn grey"), ShadeAt(Drawing, Settings, FVector2D(5450, 0)), 170);
+	TestEqual(TEXT("The wall: black"), ShadeAt(Drawing, Settings, FVector2D(5000, 3000)), 0);
+	FDxfSettings WithDoors = Settings;
+	WithDoors.ExcludedBlocks.Reset();
+	TestEqual(TEXT("Door kept: black"), ShadeAt(Drawing, WithDoors, FVector2D(5450, 0)), 0);
+
+	// Keep area: the wall line cut to it, a line wholly outside it left out, the plan size the kept part's
+	FDxfDrawing Lines;
+	SiteImport::ParseDxf(DxfDocument(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 50000, 1000, 50000)), Lines, Error);
+	FDxfSettings Keep;
+	Keep.WallLayers = { TEXT("A-WALL") };
+	Keep.Origin = FVector2D::ZeroVector;
+	Keep.bHasOrigin = true;
+	Keep.KeepArea = FBox2D(FVector2D(2000, -100), FVector2D(6000, 100));
+	const FDxfResult Kept = SiteImport::BuildWallsFromDxf(Lines, Keep);
+	if (!TestEqual(TEXT("One wall inside the keep area"), Kept.Walls.Num(), 1)) return false;
+	TestEqual(TEXT("Cut to it"), Kept.Walls[0].Size.X, 4.15, 1e-6);
+	TestTrue(TEXT("In place"), Kept.Walls[0].BottomCentre.Equals(FVector(0, 4, 0), 1e-6));
+	TestEqual(TEXT("Plan size of the kept part"), SiteImport::GetDxfPlanSizeMetres(Lines, Keep).Y, 4.0, 1e-6);
+	TestEqual(TEXT("The picture still shows all of it"), SiteImport::GetDxfPlanBounds(Lines, Keep, false).Max.Y, 50000.0, 1e-6);
+	TestEqual(TEXT("Part inside the keep area: black"), ShadeAt(Lines, Keep, FVector2D(4000, 0)), 0);
+	TestEqual(TEXT("Part outside it: grey"), ShadeAt(Lines, Keep, FVector2D(1000, 0)), 170);
+	FDxfSettings Empty = Keep;
+	Empty.KeepArea = FBox2D(FVector2D(2000, 1000), FVector2D(6000, 2000));
+	TestFalse(TEXT("No wall line in the keep area: no plan box"), SiteImport::GetDxfPlanBounds(Lines, Empty).bIsValid);
+	TestTrue(TEXT("Picture settings change: redraw"), SiteImport::ChangesDrawingPicture(Keep, Empty) && !SiteImport::ChangesDrawingPicture(Keep, Keep));
+	FDxfSettings Cleared = Keep;
+	Cleared.KeepArea = FBox2D(ForceInit);
+	TestTrue(TEXT("Clearing the keep area is a change too (FBox2D's == ignores bIsValid)"), SiteImport::ChangesDrawingPicture(Keep, Cleared));
+	FDxfSettings Unreadable = Keep;
+	Unreadable.KeepArea = FBox2D(FVector2D(5, 5), FVector2D(5, 9));
+	Unreadable.Sanitize();
+	TestFalse(TEXT("A keep area with no width is none"), Unreadable.KeepArea.bIsValid);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportKeepArea, "CrowdCrush.SiteImport.KeepArea", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportKeepArea::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTempLayoutFiles Files;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+
+	TestFalse(TEXT("No floorplan: no keep area"), Importer->SetKeepAreaFromWorld(FVector(0, 0, 0), FVector(100, 100, 0)));
+	FString Error;
+
+	// A 300 x 100 px picture at 5 cm: 15 m along Y, 5 m along X. Two corners clicked on the floor (cm)
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	Settings.MinLineThickness = 0.15;
+	Importer->SetSettings(Settings);
+	Importer->SetFloorplan(PlanWithExtras(), TEXT("Plan.png"));
+	TestFalse(TEXT("Two clicks on one spot aren't an area"), Importer->SetKeepAreaFromWorld(FVector(0, 0, 0), FVector(5, 0, 0)));
+	if (!TestTrue(TEXT("Keep area set"), Importer->SetKeepAreaFromWorld(FVector(250, -750, 0), FVector(-250, 250, 0)))) return false;
+	const FBox2D& Area = Importer->GetSettings().KeepArea;
+	TestTrue(TEXT("In fractions of the picture"), Area.Min.Equals(FVector2D(0.0, 0.0), 1e-9) && Area.Max.Equals(FVector2D(200.0 / 300.0, 1.0), 1e-9));
+	TArray<FVector> Corners;
+	TestTrue(TEXT("Corners back on the floor"), Importer->GetKeepAreaWorldCorners(Corners) && Corners.Num() == 4
+		&& Corners[0].Equals(FVector(250, -750, AFloorplanUnderlay::HeightAboveGround), 1e-6)
+		&& Corners[2].Equals(FVector(-250, 250, AFloorplanUnderlay::HeightAboveGround), 1e-6));
+	TestFalse(TEXT("An area wholly off the picture is refused"), Importer->SetKeepAreaFromWorld(FVector(5000, 5000, 0), FVector(6000, 6000, 0)));
+	TestTrue(TEXT("...keeping the one there was"), Importer->HasKeepArea() && Importer->GetSettings().KeepArea.Max.Equals(FVector2D(200.0 / 300.0, 1.0), 1e-9));
+
+	// Generating keeps the room's walls only
+	FString Message;
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestTrue(TEXT("The message says so"), Message.Contains(TEXT("keep area")) && Message.Contains(TEXT("lines under")));
+	bool bAllInside = true;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		bAllInside &= Wall->GetActorLocation().Y <= 260.0;
+	}
+	TestTrue(TEXT("No wall beside the room (the table)"), bAllInside);
+
+	// The scale changes: the area stays on the same part of the picture
+	Settings = Importer->GetSettings();
+	Settings.MetresPerPixel = 0.1;
+	Importer->SetSettings(Settings);
+	TestTrue(TEXT("Still the same fractions"), Importer->GetSettings().KeepArea.Max.Equals(FVector2D(200.0 / 300.0, 1.0), 1e-9));
+	TestTrue(TEXT("Twice as far on the floor"), Importer->GetKeepAreaWorldCorners(Corners) && Corners[0].Equals(FVector(500, -1500, AFloorplanUnderlay::HeightAboveGround), 1e-6));
+
+	// Saved and loaded with the layout, like the other settings
+	const FString Name = Files.Reserve(TEXT("KeepAreaTest"));
+	TestTrue(TEXT("Saved"), FLayoutSaveLoad::Save(*Layout, Name, Message));
+	Importer->ClearKeepArea();
+	TestFalse(TEXT("Cleared"), Importer->HasKeepArea());
+	TestTrue(TEXT("Loaded"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestTrue(TEXT("Keep area back"), Importer->HasKeepArea() && Importer->GetSettings().KeepArea.Max.Equals(FVector2D(200.0 / 300.0, 1.0), 1e-9));
+	TestEqual(TEXT("Thin-line setting back"), Importer->GetSettings().MinLineThickness, 0.15, 1e-12);
+
+	// Opening another picture: its own whole plan (the keep area was in the last one's fractions); the other settings stay
+	const FString OtherPicture = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushKeep_") + FGuid::NewGuid().ToString()) / TEXT("Other.png");
+	if (!TestTrue(TEXT("Other picture written"), SiteImport::SaveGrayImageAsPng(RoomImage(200, 100, 8, 40), OtherPicture, Error))) return false;
+	TestTrue(TEXT("Other picture opens"), Importer->LoadFloorplan(OtherPicture, Message));
+	TestFalse(TEXT("It starts without a keep area"), Importer->HasKeepArea());
+	TestEqual(TEXT("The thin-line setting carries over, like the scale"), Importer->GetSettings().MinLineThickness, 0.15, 1e-12);
+	IFileManager::Get().DeleteDirectory(*FPaths::GetPath(OtherPicture), false, true);
+
+	// A drawing: the area in its units about its origin, and back
+	FDxfDrawing Drawing;
+	SiteImport::ParseDxf(DxfDocument(DxfLine(TEXT("A-WALL"), 0, 0, 10000, 0) + DxfLine(TEXT("A-WALL"), 0, 4000, 10000, 4000)), Drawing, Error);
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Lines.dxf"), FString());
+	TestFalse(TEXT("A new drawing has no keep area"), Importer->HasKeepArea());
+	if (!TestTrue(TEXT("Drawing keep area set"), Importer->SetKeepAreaFromWorld(FVector(-100, -300, 0), FVector(100, 300, 0)))) return false;
+	const FBox2D& DrawingArea = Importer->GetDrawingSettings().KeepArea;
+	TestTrue(TEXT("In drawing units about the origin (5000, 2000)"), DrawingArea.Min.Equals(FVector2D(2000, 1000), 1e-6) && DrawingArea.Max.Equals(FVector2D(8000, 3000), 1e-6));
+	TestTrue(TEXT("Drawing corners back on the floor"), Importer->GetKeepAreaWorldCorners(Corners) && Corners[0].Equals(FVector(-100, -300, AFloorplanUnderlay::HeightAboveGround), 1e-6));
+	TestFalse(TEXT("Neither line inside: nothing to generate"), Importer->Generate(Message));
+	TestTrue(TEXT("...and it says the keep area is why"), Message.Contains(TEXT("keep area")));
+	TestFalse(TEXT("An area wholly off the drawing is refused"), Importer->SetKeepAreaFromWorld(FVector(100000, 100000, 0), FVector(100500, 100500, 0)));
+	TestTrue(TEXT("...keeping the one there was"), Importer->HasKeepArea());
+	Importer->ClearKeepArea();
+	TestTrue(TEXT("Whole drawing again"), !Importer->HasKeepArea() && Importer->Generate(Message));
 	return true;
 }
 
@@ -7673,6 +8498,38 @@ bool FCrowdCrushLayoutAgentPlace::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentArrival, "CrowdCrush.LayoutAgent.ArrivalArea", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentArrival::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	// Clamped to the limits; only waypoints and spawners take them
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[
+		{"type":"Waypoint","location":[0,0],"name":"Platform","arrival_area":[60,2],"arrival_tolerance":0.5},
+		{"type":"Wall","location":[5,0],"arrival_area":[1,1]},
+		{"type":"Wall","location":[5,0],"arrival_tolerance":1}
+	]})"));
+	if (!TestTrue(TEXT("Placing succeeds"), Succeeded(Placed))) return false;
+	TestEqual(TEXT("Walls with arrival settings are errors"), Placed.Json->GetArrayField(TEXT("errors")).Num(), 2);
+	TSharedPtr<FJsonObject> Platform = FindInLayout(*Server, TEXT("Platform"));
+	if (!TestNotNull(TEXT("The waypoint is placed"), Platform.Get())) return false;
+	const TArray<TSharedPtr<FJsonValue>> Area = Platform->GetArrayField(TEXT("arrival_area"));
+	TestTrue(TEXT("Area clamped to 50 m long, 2 m wide"), Area.Num() == 2 && FMath::IsNearlyEqual(Area[0]->AsNumber(), double(ABaseWaypoint::MaxArrivalAreaSize))
+		&& FMath::IsNearlyEqual(Area[1]->AsNumber(), 2.0));
+	TestEqual(TEXT("Its tolerance"), Platform->GetNumberField(TEXT("arrival_tolerance")), 0.5, 0.001);
+
+	// Changed by update_objects, one undo step
+	const FToolCall Updated = CallTool(*Server, TEXT("update_objects"), FString::Printf(TEXT(R"({"objects":[{"id":"%s","arrival_tolerance":1.5}]})"), *PlacedId(Placed, 0)));
+	if (!TestTrue(TEXT("Updating succeeds"), Succeeded(Updated))) return false;
+	Platform = FindInLayout(*Server, TEXT("Platform"));
+	TestTrue(TEXT("New tolerance"), Platform && FMath::IsNearlyEqual(Platform->GetNumberField(TEXT("arrival_tolerance")), 1.5, 0.001));
+	TestFalse(TEXT("Undo works"), CallTool(*Server, TEXT("undo")).bIsError);
+	Platform = FindInLayout(*Server, TEXT("Platform"));
+	TestTrue(TEXT("Undo puts the tolerance back"), Platform && FMath::IsNearlyEqual(Platform->GetNumberField(TEXT("arrival_tolerance")), 0.5, 0.001));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentUpdateUndo, "CrowdCrush.LayoutAgent.UpdateDeleteUndo", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutAgentUpdateUndo::RunTest(const FString& Parameters) {
 	using namespace LayoutAgentTests;
@@ -7886,6 +8743,360 @@ bool FCrowdCrushLayoutAgentSave::RunTest(const FString& Parameters) {
 	const TSharedPtr<FJsonObject> Waypoint = FindInLayout(*Server, TEXT("Exit"));
 	TestTrue(TEXT("The waypoint keeps its name and place"), Waypoint && ReadVector(*Waypoint, TEXT("location")).Equals(FVector(3.0, 0.0, 0.0), 0.01));
 	TestTrue(TEXT("An unknown layout fails"), FailedWithError(CallTool(*Server, TEXT("load_layout"), TEXT(R"({"name":"NoSuchLayout"})"))));
+	return true;
+}
+
+// ---- Smart pathing: what a stretch costs an agent, and the path that costs it least (CrowdRouteChoice, FCrowdAgentCostFilter) ----
+
+namespace CrowdCrushTests {
+	// An escalator going up 4 m over 10 m at 0.5 m/s, with WalkLoad / StandLoad agents heading into each of its walking /
+	// standing lanes (per lane; a lane of 10 m holds 12)
+	CrowdRouteChoice::FStep EscalatorStep(float WalkLoad, float StandLoad) {
+		return { .LengthCm = 1000.f, .ClimbCm = 400.f, .BeltCmPerSecond = 50.f, .WalkLoadPerLane = WalkLoad, .StandLoadPerLane = StandLoad, .LaneStretchCm = 1000.f };
+	}
+
+	// The stairs beside it: 8 m along, the same 4 m up, open floor (no belt, no lane to fill)
+	CrowdRouteChoice::FStep StairsStep() {
+		return { .LengthCm = 800.f, .ClimbCm = 400.f };
+	}
+
+	// What passing Step costs in all, in weighted seconds (CrowdRouteChoice::PassCost: the steps, and the wait at its way in times
+	// the weight of waiting): the belt crossed as the agent would (WalksBelt)
+	double PassCost(const CrowdRouteChoice::FStep& Step, const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, float GateWait = 0.f) {
+		const bool bWalks = Step.BeltCmPerSecond <= 0.f || CrowdRouteChoice::WalksBelt(Step, true, GateWait, Preference, Tuning);
+		return CrowdRouteChoice::PassCost(Step, bWalks, GateWait, Preference, Tuning).Total(Preference);
+	}
+
+	FCrowdPersonality MakePersonality(float Pace, float Patience, float Nervousness = 0.5f, float Curiosity = 0.5f) {
+		FCrowdPersonality Personality;
+		Personality.Pace = Pace;
+		Personality.Patience = Patience;
+		Personality.Nervousness = Nervousness;
+		Personality.Curiosity = Curiosity;
+		return Personality;
+	}
+
+	FCrowdRoutePreference MakePreference(const FCrowdPersonality& Personality, float WalkSpeed, const FCrowdRouteChoiceTuning& Tuning, int32 Seed = 1) {
+		return FCrowdRoutePreference::FromPersonality(Personality, WalkSpeed, Seed, true, Tuning);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesCostModel, "CrowdCrush.Routes.CostModel", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesCostModel::RunTest(const FString& Parameters) {
+	const FCrowdRouteChoiceTuning Tuning;
+
+	// A lane holds its length / headway agents; each one over queues at its mouth, one passing every headway / speed seconds
+	TestEqual(TEXT("Agents that fit don't wait"), CrowdRouteChoice::LaneWaitSeconds(5., 1000., 200., 80.), 0.);
+	TestNearlyEqual(TEXT("Each one over adds a headway's time"), CrowdRouteChoice::LaneWaitSeconds(20., 1000., 200., 80.), 3., 0.001);
+	TestEqual(TEXT("Nothing moving: no wait to count"), CrowdRouteChoice::LaneWaitSeconds(20., 1000., 0., 80.), 0.);
+
+	// Climbing under its own power: stairs the whole effort, a belt that carries it takes its steps, standing none, going down less
+	TestNearlyEqual(TEXT("Stairs: 4 m up"), CrowdRouteChoice::ClimbEffortSeconds(400., 1., Tuning), 4. * Tuning.ClimbEffortSecondsPerMetre, 0.001);
+	TestNearlyEqual(TEXT("A belt takes a quarter of the steps"), CrowdRouteChoice::ClimbEffortSeconds(400., 0.75, Tuning), 3. * Tuning.ClimbEffortSecondsPerMetre, 0.001);
+	TestEqual(TEXT("Standing: none"), CrowdRouteChoice::ClimbEffortSeconds(400., 0., Tuning), 0.);
+	TestNearlyEqual(TEXT("Down: a share"), CrowdRouteChoice::ClimbEffortSeconds(-400., 1., Tuning), 4. * Tuning.ClimbEffortSecondsPerMetre * Tuning.DescentEffortShare, 0.001);
+
+	// The cases below follow from the default tuning (a commuter's walk up the escalator is about 21 s against the stairs' 26, a
+	// jam adds 9): they check the intent (who walks, who stands, who takes the stairs), and a change to the defaults that flips one
+	// is a change of behaviour to look at, not necessarily a bug.
+	// A commuter (brisk, impatient) walks up the escalator: the time saved is worth the effort, and the stairs cost more than that
+	const FCrowdRoutePreference Commuter = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.95f, 0.2f), 150.f, Tuning);
+	const CrowdRouteChoice::FStep Escalator = CrowdCrushTests::EscalatorStep(0.f, 0.f);
+	TestTrue(TEXT("A commuter walks on the belt"), CrowdRouteChoice::WalksBelt(Escalator, true, 0., Commuter, Tuning));
+	const double CommuterEscalator = CrowdCrushTests::PassCost(Escalator, Commuter, Tuning);
+	const double CommuterStairs = CrowdCrushTests::PassCost(CrowdCrushTests::StairsStep(), Commuter, Tuning);
+	TestTrue(TEXT("...and prefers the escalator to the stairs"), CommuterEscalator < CommuterStairs);
+	const CrowdRouteChoice::FStepCost Walked = CrowdRouteChoice::StepCost(Escalator, true, Commuter, Tuning);
+	const CrowdRouteChoice::FStepCost Stairs = CrowdRouteChoice::StepCost(CrowdCrushTests::StairsStep(), true, Commuter, Tuning);
+	TestTrue(TEXT("Walking it takes less time than the stairs"), Walked.Time < Stairs.Time);
+	TestTrue(TEXT("...and less effort"), Walked.Effort < Stairs.Effort);
+
+	// The same commuter with the escalator's lanes jammed (more than they hold, standing ones too): the queue costs more than the climb
+	const CrowdRouteChoice::FStep Jammed = CrowdCrushTests::EscalatorStep(20.f, 20.f);
+	TestTrue(TEXT("A jammed escalator has a wait"), CrowdRouteChoice::EntryWaitSeconds(20., 1000., 200., 0., Tuning) > 0.);
+	TestTrue(TEXT("A commuter takes the stairs instead"), CrowdCrushTests::PassCost(Jammed, Commuter, Tuning) > CommuterStairs);
+
+	// An elderly agent (slow, patient) stands on it, and queues for it rather than climb the stairs, even jammed
+	const FCrowdRoutePreference Elderly = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.3f, 0.8f), 80.f, Tuning);
+	TestFalse(TEXT("The elderly stand on the belt"), CrowdRouteChoice::WalksBelt(Escalator, true, 0., Elderly, Tuning));
+	const double ElderlyStairs = CrowdCrushTests::PassCost(CrowdCrushTests::StairsStep(), Elderly, Tuning);
+	TestTrue(TEXT("...and prefer it to the stairs"), CrowdCrushTests::PassCost(Escalator, Elderly, Tuning) < ElderlyStairs);
+	TestTrue(TEXT("Even jammed, the patient queue rather than climb"), CrowdCrushTests::PassCost(Jammed, Elderly, Tuning) < ElderlyStairs);
+
+	// One that doesn't walk on belts (belt etiquette, from Pace and Patience), or a belt with no lanes to walk on (a one-lane
+	// escalator), stands, as it will; a jammed walking lane sends a walker to stand
+	FCrowdRoutePreference NoWalking = Commuter;
+	NoWalking.bMayWalkOnBelts = false;
+	TestFalse(TEXT("A commuter who doesn't walk on belts stands on it"), CrowdRouteChoice::WalksBelt(Escalator, true, 0., NoWalking, Tuning));
+	TestFalse(TEXT("A belt without walking lanes: standing"), CrowdRouteChoice::WalksBelt(Escalator, false, 0., Commuter, Tuning));
+	TestFalse(TEXT("Walking lanes jammed, standing ones free: it stands"), CrowdRouteChoice::WalksBelt(CrowdCrushTests::EscalatorStep(20.f, 0.f), true, 0., Commuter, Tuning));
+	TestFalse(TEXT("No belt: nothing to walk"), CrowdRouteChoice::WalksBelt(CrowdCrushTests::StairsStep(), true, 0., Commuter, Tuning));
+
+	// Walking against a belt: slowed by it, never below MinNetSpeedShare of its pace, and more steps for each metre gained
+	CrowdRouteChoice::FStep Against{ .LengthCm = 1000.f, .ClimbCm = 400.f, .BeltCmPerSecond = -100.f };
+	const CrowdRouteChoice::FStepCost AgainstCost = CrowdRouteChoice::StepCost(Against, true, Commuter, Tuning);
+	TestNearlyEqual(TEXT("Against a belt: its pace less the belt's"), AgainstCost.Time, 1000.f / 50.f, 0.001f);
+	TestNearlyEqual(TEXT("...with 3 times the steps for a metre"), AgainstCost.Effort, 4.f * Tuning.ClimbEffortSecondsPerMetre * 3.f, 0.001f);
+	Against.BeltCmPerSecond = -140.f;
+	TestNearlyEqual(TEXT("A belt faster than it walks: the least it is costed as getting along"),
+		CrowdRouteChoice::StepCost(Against, true, Commuter, Tuning).Time, 1000.f / (150.f * Tuning.MinNetSpeedShare), 0.001f);
+
+	// A step can't be negative: it doesn't make a route free
+	TestTrue(TEXT("A negative length costs nothing, not less than nothing"), CrowdRouteChoice::StepCost({ .LengthCm = -500.f }, true, Commuter, Tuning).Total >= 0.f);
+
+	// A gate's wait is the wait (once: its lane's wait isn't added on top), and dearer to the hurried
+	TestNearlyEqual(TEXT("The gate's own wait"), CrowdRouteChoice::EntryWaitSeconds(1., 200., 150., 12., Tuning), 12., 0.001);
+	TestNearlyEqual(TEXT("... or the lane's, if larger: not both"), CrowdRouteChoice::EntryWaitSeconds(20., 200., 150., 1., Tuning),
+		CrowdRouteChoice::LaneWaitSeconds(20., 200., 150., Tuning.HeadwayCm), 0.001);
+	const FCrowdRoutePreference Patient = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.2f, 0.9f), 150.f, Tuning);
+	TestTrue(TEXT("The same queue costs the impatient more"), Commuter.WaitWeight > Patient.WaitWeight);
+
+	// Open floor: the walk and the climb of a ramp that's plain navmesh, in cost units of the pace
+	const CrowdRouteChoice::FStepCost Ramp = CrowdRouteChoice::StepCost({ .LengthCm = 1500.f, .ClimbCm = 300.f }, true, FCrowdRoutePreference::Default(), Tuning);
+	TestNearlyEqual(TEXT("The walk's time"), Ramp.Time, 10.f, 0.001f);
+	TestNearlyEqual(TEXT("...and its climb"), Ramp.Effort, 3.f * Tuning.ClimbEffortSecondsPerMetre, 0.001f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesPersonality, "CrowdCrush.Routes.Personality", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesPersonality::RunTest(const FString& Parameters) {
+	const FCrowdRouteChoiceTuning Tuning;
+	// What the personality sets: hurried agents value time and queues and not effort, the nervous crowds, the curious misjudge
+	const FCrowdRoutePreference Hurried = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(1.f, 0.f), 150.f, Tuning);
+	const FCrowdRoutePreference Relaxed = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.f, 1.f), 150.f, Tuning);
+	TestTrue(TEXT("Hurried: time dearer"), Hurried.TimeWeight > Relaxed.TimeWeight);
+	TestTrue(TEXT("Hurried: waiting dearer"), Hurried.WaitWeight > Relaxed.WaitWeight);
+	TestTrue(TEXT("Hurried: effort cheaper"), Hurried.EffortWeight < Relaxed.EffortWeight);
+	TestTrue(TEXT("Nervous: crowds dearer"), CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 1.f), 150.f, Tuning).CrowdWeight
+		> CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 0.f), 150.f, Tuning).CrowdWeight);
+	TestTrue(TEXT("Curious: misjudges more"), CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 0.5f, 1.f), 150.f, Tuning).PerceptionNoise
+		> CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 0.5f, 0.f), 150.f, Tuning).PerceptionNoise);
+	const FCrowdRoutePreference Default = FCrowdRoutePreference::Default();
+	TestTrue(TEXT("Default: every weight 1, no misjudging"), Default.TimeWeight == 1.f && Default.WaitWeight == 1.f
+		&& Default.EffortWeight == 1.f && Default.CrowdWeight == 1.f && Default.PerceptionNoise == 0.f);
+
+	// Weights never go negative, whatever the ranges are set to (a queue must not become a reward)
+	FCrowdRouteChoiceTuning Wrong;
+	Wrong.WaitWeightByHurry = FFloatInterval(-2.f, -1.f);
+	Wrong.EffortWeightByHurry = FFloatInterval(-3.f, 0.5f);
+	const FCrowdRoutePreference Clamped = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f), 150.f, Wrong);
+	TestTrue(TEXT("Negative ranges give weights of 0 at the least"), Clamped.WaitWeight == 0.f && Clamped.EffortWeight >= 0.f);
+
+	// Misjudging a zone: a factor within 1 +- the share, the same for the same agent and zone, different for others
+	TestEqual(TEXT("No share: exact"), CrowdRouteChoice::NoiseFactor(5, 3, 0.), 1.);
+	double Sum = 0., Lowest = 2., Highest = 0.;
+	for (int32 Zone{}; Zone < 400; ++Zone) {
+		const double Factor = CrowdRouteChoice::NoiseFactor(7, Zone, 0.3);
+		Sum += Factor;
+		Lowest = FMath::Min(Lowest, Factor);
+		Highest = FMath::Max(Highest, Factor);
+	}
+	TestTrue(TEXT("Within the share"), Lowest >= 0.7 && Highest <= 1.3);
+	TestTrue(TEXT("...spread over it, about 1 on average"), Lowest < 0.8 && Highest > 1.2 && FMath::Abs(Sum / 400. - 1.) < 0.05);
+	TestEqual(TEXT("The same agent and zone: the same factor"), CrowdRouteChoice::NoiseFactor(7, 11, 0.3), CrowdRouteChoice::NoiseFactor(7, 11, 0.3));
+	TestTrue(TEXT("Another agent: another factor"), CrowdRouteChoice::NoiseFactor(7, 11, 0.3) != CrowdRouteChoice::NoiseFactor(8, 11, 0.3));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesSmartPathing, "CrowdCrush.Routes.SmartPathing", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesSmartPathing::RunTest(const FString& Parameters) {
+	// Two one-way zones with a Max inside of 1 (gantries without their cabinets), each between two walls (a corridor), with an open
+	// strip between the two corridors: three ways to get from one side to the other. Paths are found as Walk To Destination finds
+	// them (UBaseControllerProcessor::RequestPath, the real runtime navmesh and zones), each by the cost of the agent: nothing says
+	// which way it goes. With nobody queued, through the zone in line with it (the shortest and as cheap); with a queue of others
+	// heading into that zone, another way, because the queue costs it more than the walk
+	CrowdCrushTests::FTestWorld TestWorld([](UWorld& World) {
+		FNavigationSystem::AddNavigationSystemToWorld(World, FNavigationSystemRunMode::GameMode);
+	});
+	UWorld* World = TestWorld.World;
+	ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+	UCrowdZoneSubsystem* Zones = World->GetSubsystem<UCrowdZoneSubsystem>();
+	if (!TestNotNull(TEXT("Layout editor"), Layout) || !TestNotNull(TEXT("Zone subsystem"), Zones)) return false;
+	AActor* Floor = Layout->SpawnObject(Layout->FindObjectType(TEXT("Floor")), FVector(0, 0, 0), 0.f);
+	if (!TestNotNull(TEXT("Floor placed"), Floor)) return false;
+	Floor->SetActorScale3D(FVector(4., 3., 0.4));	// 40 x 30 m
+	FVector FloorOrigin, FloorExtent;
+	Floor->GetActorBounds(true, FloorOrigin, FloorExtent);
+	const double Top{ FloorOrigin.Z + FloorExtent.Z };
+	// Plain zones, not the Gantry objects: their cabinets and hidden nav edges leave a passage in this navmesh that is only walkable for
+	// some line-ups with its cells, which would make the test about those. Walls 14 m long and 20 cm thick either side of each,
+	// longer than the zone, so the corridor between them is polygons the zone covers
+	FCrowdZoneSettings OneAtATime;
+	OneAtATime.Flow = ECrowdLaneFlow::OneWay;
+	OneAtATime.MaxAgentsInside = 1;
+	const int32 ZoneA = Zones->AddCorridor({ FVector(-500., -300., Top), FVector(500., -300., Top) }, 300.f, OneAtATime);
+	const int32 ZoneB = Zones->AddCorridor({ FVector(-500., 300., Top), FVector(500., 300., Top) }, 300.f, OneAtATime);
+	for (const double Y : { -470., -130., 130., 470. }) {
+		AActor* Wall = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector(0., Y, Top), 0.f);
+		if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+		Wall->SetActorScale3D(FVector(14., 0.2, 3.));
+	}
+
+	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	URuntimeNavigationSubsystem* RuntimeNavigation = World->GetSubsystem<URuntimeNavigationSubsystem>();
+	if (!TestNotNull(TEXT("Navigation system"), NavSys) || !TestNotNull(TEXT("Runtime navigation"), RuntimeNavigation)) return false;
+	// Ticked by hand, only what makes the navmesh and the zones: ticking the world would draw the layout editor's ImGui panels
+	// every time (more than once a frame, which ImGui refuses once an earlier test has made its context)
+	for (int32 Frame{}; Frame < 3000; ++Frame) {
+		RuntimeNavigation->Tick(0.05f);
+		NavSys->Tick(0.05f);
+		Zones->Tick(0.05f);
+		if (Frame > 40 && NavSys->GetDefaultNavDataInstance() && !NavSys->IsNavigationBuildInProgress() && Zones->GetNumZones() == 2) break;
+		FPlatformProcess::Sleep(0.005f);
+	}
+	if (!TestTrue(TEXT("Navmesh built, two zones"), !NavSys->IsNavigationBuildInProgress() && Zones->GetNumZones() == 2)) return false;
+	// Zones made since the last tick join the ones routes see only here
+	Zones->ApplyChanges();
+	// The world's time doesn't pass here (nothing ticks it): look at the zones afresh for every path, as if time had
+	UCrowdLaneSettings* Settings = GetMutableDefault<UCrowdLaneSettings>();
+	const float OldRefresh = Settings->RouteChoice.ZoneCostRefreshSeconds;
+	const bool bWasEnabled = Settings->RouteChoice.bEnabled;
+	Settings->RouteChoice.ZoneCostRefreshSeconds = 0.f;
+	ON_SCOPE_EXIT {
+		Settings->RouteChoice.ZoneCostRefreshSeconds = OldRefresh;
+		Settings->RouteChoice.bEnabled = bWasEnabled;
+	};
+
+	// In line with corridor A, at its mouths: through A (1600 cm), the open strip between (about 2000), or B (about 2600)
+	const FVector Left(-800., -300., Top), Right(800., -300., Top);
+	// The zones an agent's route goes through, from its lane claims (none: it went by the open strip)
+	const auto Plan = [&](FMassEntityHandle Agent, const FCrowdRoutePreference* Preference, bool bKeepClaims = false) {
+		FMassNavMeshCachedPathFragment Cached;
+		FMassNavMeshShortPathFragment Short;
+		FMassMoveTargetFragment MoveTarget;
+		TArray<int32> Taken;
+		if (!UBaseControllerProcessor::RequestPath(*World, *NavSys, Left, Right, 40.f, 180.f, 150.f,
+			Cached, Short, MoveTarget, FCrowdLanePreference::Default(), Agent, true, Preference)) {
+			AddError(TEXT("RequestPath found no path from (-800, -300) to (800, -300)"));
+			return Taken;
+		}
+		for (const FCrowdLaneKey& Lane : Zones->GetLaneClaims().LanesOf(Agent)) Taken.AddUnique(Lane.ZoneId);
+		// Its walk ends here: its claims go (one that stayed would count in the next agent's queue)
+		if (!bKeepClaims) Zones->ReleaseLanes(Agent);
+		return Taken;
+	};
+
+	// Without a preference: the shortest, the navmesh's own path
+	const TArray<int32> Shortest = Plan(FMassEntityHandle(1, 1), nullptr);
+	if (!TestTrue(TEXT("The shortest goes through the zone in line with it"), Shortest == TArray<int32>{ ZoneA })) return false;
+
+	// What the path searches see: the zones, nobody heading into either
+	{
+		const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot = Zones->GetZoneCostSnapshot();
+		TestEqual(TEXT("Both zones are in the snapshot"), Snapshot->Zones.Num(), 2);
+		for (const FCrowdZoneCost& Cost : Snapshot->Zones) {
+			TestTrue(TEXT("Open along its line, nobody heading in, its gate empty"), Cost.Ways[0].bOpen && Cost.Ways[0].WalkLoad == 0.f && Cost.Ways[0].GateWaitSeconds == 0.f);
+			TestTrue(TEXT("...closed the other way (one-way)"), !Cost.Ways[1].bOpen);
+		}
+	}
+
+	// With a preference (costs of its own, all weights 1) and nobody queued: still through it, the cheapest as well as the shortest
+	const FCrowdRoutePreference Preference = FCrowdRoutePreference::Default();
+	TestTrue(TEXT("Nobody queued: through the zone"), Plan(FMassEntityHandle(2, 1), &Preference) == Shortest);
+
+	// Agents planning together (a spawner's batch) see each other: no time passes here and the refresh time is long, but an agent
+	// claiming lanes makes the next path search look at the zones afresh. The first goes through the zone; the second sees it
+	// heading in (a turn of the gate: 6.7 s, more than the walk round costs) and goes another way
+	Settings->RouteChoice.ZoneCostRefreshSeconds = 100.f;
+	const TArray<int32> First = Plan(FMassEntityHandle(20, 1), &Preference, true);
+	const TArray<int32> Second = Plan(FMassEntityHandle(21, 1), &Preference, true);
+	TestTrue(TEXT("Planning together: the first through the zone"), First == Shortest);
+	TestFalse(TEXT("... the second sees the first heading in, and goes another way"), Second.Contains(ZoneA));
+	Zones->ReleaseLanes(FMassEntityHandle(20, 1));
+	Zones->ReleaseLanes(FMassEntityHandle(21, 1));
+	Settings->RouteChoice.ZoneCostRefreshSeconds = 0.f;
+
+	// Twelve others heading into it: its gate's queue costs more than the walk by another way, so the path doesn't go through it
+	for (int32 i{}; i < 12; ++i) Zones->ClaimLanes(FMassEntityHandle(10 + i, 1), { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneA, 0 }, 1e6 } });
+	{
+		const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot = Zones->GetZoneCostSnapshot();
+		const FCrowdZoneCost* Cost = Snapshot->Zones.FindByPredicate([ZoneA](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneA; });
+		if (TestNotNull(TEXT("Zone A in the snapshot"), Cost)) {
+			// The zone has two lanes (its width fits two) and the snapshot gives the emptier, the one an agent would take: the twelve are
+			// all in lane 0, so lane 1 is empty; then six more in lane 1 make the emptier one hold six
+			TestEqual(TEXT("The emptier of its two lanes has nobody heading into it"), Cost->Ways[0].WalkLoad, 0.f);
+			for (int32 i{}; i < 6; ++i) Zones->ClaimLanes(FMassEntityHandle(40 + i, 1), { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneA, 1 }, 1e6 } });
+			const FCrowdZoneCost* Both = Zones->GetZoneCostSnapshot()->Zones.FindByPredicate([ZoneA](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneA; });
+			TestEqual(TEXT("With six in the other, the emptier holds six"), Both ? Both->Ways[0].WalkLoad : -1.f, 6.f);
+			for (int32 i{}; i < 6; ++i) Zones->ReleaseLanes(FMassEntityHandle(40 + i, 1));
+			TestTrue(*FString::Printf(TEXT("... and a long wait at its gate (%.1f s)"), Cost->Ways[0].GateWaitSeconds), Cost->Ways[0].GateWaitSeconds > 50.f);
+			// An agent that already heads into the zone isn't its own queue: one fewer ahead of it
+			TestTrue(TEXT("... and a shorter one for an agent that is one of them"), Cost->Ways[0].GateWaitIfOneFewer < Cost->Ways[0].GateWaitSeconds);
+		}
+	}
+	const TArray<int32> Busy = Plan(FMassEntityHandle(3, 1), &Preference);
+	TestFalse(TEXT("A queue at the zone: not through it"), Busy.Contains(ZoneA));
+
+	// An agent that doesn't take part (a short walk up a queue) still takes the shortest, queue or not
+	TestTrue(TEXT("Without a preference: through it"), Plan(FMassEntityHandle(4, 1), nullptr) == Shortest);
+
+	// Switched off in the settings: the shortest for everyone
+	Settings->RouteChoice.bEnabled = false;
+	TestTrue(TEXT("Smart pathing off: through it"), Plan(FMassEntityHandle(5, 1), &Preference) == Shortest);
+	Settings->RouteChoice.bEnabled = true;
+
+	for (int32 i{ 1 }; i <= 5; ++i) Zones->ReleaseLanes(FMassEntityHandle(i, 1));
+
+	// An agent queued at the zone's gate stays in its queue: planning again doesn't send it away (ChooseOtherGate moves it when that's
+	// worth it to it). One in the zone makes it full, the agent queues behind it, with a long queue heading in
+	const FMassEntityHandle Queued(6, 1);
+	Zones->CountAgents({ { FMassEntityHandle(7, 1), FVector(0., -300., Top), true } });
+	Zones->ClaimLanes(Queued, { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneA, 0 }, 1e6 } });
+	for (int32 i{}; i < 12; ++i) Zones->ClaimLanes(FMassEntityHandle(10 + i, 1), { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneA, 0 }, 1e6 } });
+	FVector QueuePlace, Inward;
+	TestFalse(TEXT("The zone is taken: it queues"), Zones->AskToWalkOn(Queued, FVector(-700., -300., Top), 30.f, 100.f, QueuePlace, Inward));
+	TestTrue(TEXT("It is at a gate"), Zones->IsAtGate(Queued));
+	TestTrue(TEXT("Queued, with a queue behind: still through it"), Plan(Queued, &Preference).Contains(ZoneA));
+	for (int32 i{}; i < 12; ++i) Zones->ReleaseLanes(FMassEntityHandle(10 + i, 1));
+	Zones->ReleaseLanes(Queued);
+	Zones->CountAgents({});
+
+	// A zone closed to the agent's way (one-way the other way) costs it a way's worth of waiting to go into: it goes another way
+	const TArray<FVector> Reversed{ FVector(500., -300., Top), FVector(-500., -300., Top) };
+	Zones->UpdateCorridor(ZoneA, Reversed, 300.f, OneAtATime);
+	Zones->ApplyChanges();
+	{
+		const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot = Zones->GetZoneCostSnapshot();
+		const FCrowdZoneCost* Cost = Snapshot->Zones.FindByPredicate([ZoneA](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneA; });
+		// Its line goes the other way now (from x = 500): the way along it is open, the way the agent goes (against it) is closed
+		TestTrue(TEXT("The snapshot sees the zone closed to the agent's way (against its line)"),
+			Cost && Cost->CentreLine[0].X > 0. && Cost->Ways[0].bOpen && !Cost->Ways[1].bOpen);
+	}
+	TestFalse(TEXT("A zone closed to its way: not through it"), Plan(FMassEntityHandle(8, 1), &Preference).Contains(ZoneA));
+	// Zone B wasn't touched by the reversal: still open along its line
+	TestTrue(TEXT("The other zone is unchanged"), Zones->GetZoneCostSnapshot()->Zones.ContainsByPredicate([ZoneB](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneB && Zone.Ways[0].bOpen; }));
+
+	// A one-way zone the other way stays closed; an alternating zone (an accessible gantry) facing the other way for now will turn
+	// to the agent's way when asked, so its way costs the turning (SwitchWaitSeconds), not a closed way's penalty
+	FCrowdZoneSettings Alternating = OneAtATime;
+	Alternating.Flow = ECrowdLaneFlow::Alternating;
+	Zones->UpdateCorridor(ZoneB, { FVector(500., 300., Top), FVector(-500., 300., Top) }, 300.f, Alternating);
+	Zones->ApplyChanges();
+	{
+		const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot = Zones->GetZoneCostSnapshot();
+		const FCrowdZoneCost* OneWay = Snapshot->Zones.FindByPredicate([ZoneA](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneA; });
+		const FCrowdZoneCost* Turns = Snapshot->Zones.FindByPredicate([ZoneB](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneB; });
+		TestTrue(TEXT("The one-way zone's closed way stays closed"), OneWay && !OneWay->Ways[1].bOpen && !OneWay->Ways[1].bClosedForNow);
+		TestTrue(TEXT("The alternating zone's way is closed for now: it will turn"), Turns && !Turns->Ways[1].bOpen && Turns->Ways[1].bClosedForNow);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesCostSpeed, "CrowdCrush.Routes.CostSpeed", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesCostSpeed::RunTest(const FString& Parameters) {
+	// A path search asks the cost of every step it looks at (hundreds per path, for every agent that plans): it is arithmetic, no
+	// allocation. A very loose bound (the average cost of one step, in microseconds, about a hundred times what it takes) that
+	// only a mistake such as a lookup of the zones would break; a loaded machine must not fail it
+	const FCrowdRouteChoiceTuning Tuning;
+	const FCrowdRoutePreference Preference = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.8f, 0.3f), 150.f, Tuning);
+	const CrowdRouteChoice::FStep Steps[] = { CrowdCrushTests::EscalatorStep(8.f, 3.f), CrowdCrushTests::StairsStep(), { .LengthCm = 300.f } };
+	constexpr int32 Count = 200000;
+	float Sink{};
+	const double Start = FPlatformTime::Seconds();
+	for (int32 i{}; i < Count; ++i) Sink += CrowdRouteChoice::StepCost(Steps[i % 3], i % 2 == 0, Preference, Tuning).Total;
+	const double MicrosecondsPerStep = (FPlatformTime::Seconds() - Start) * 1.0e6 / Count;
+	AddInfo(FString::Printf(TEXT("Costing one step: %.3f us (%.0f)"), MicrosecondsPerStep, Sink));
+	TestTrue(TEXT("A step's cost is cheap"), MicrosecondsPerStep < 20.);
 	return true;
 }
 

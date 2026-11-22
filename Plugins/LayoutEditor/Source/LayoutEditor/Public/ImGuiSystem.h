@@ -25,6 +25,7 @@ class ULayoutUndoRedoSystem;
 class UMaterialInterface;
 class UModelImportSubsystem;
 class UProjectSystem;
+class USiteImportSubsystem;
 
 //Set up and handle things to be drawn on screen, and handle what happens next when click.
 //Each of the looks like colours, fonts, icons, button styles are in ImguiTheme.h
@@ -242,18 +243,31 @@ private:
 	/** "Save / Load" dialog (opened from the top bar): save under a new name or load a saved layout. */
 	void DrawSaveLoadWindow(ULayoutEditorSystem& Layout);
 
-	/** File > Import floorplan: picks a floorplan image and turns it into walls (USiteImportSubsystem). In ImGuiSiteImport.cpp */
+	/** File > Import floorplan: picks a floorplan picture or DXF drawing and turns it into walls (USiteImportSubsystem). In ImGuiSiteImport.cpp */
 	void OpenSiteImportWindow();
 	void DrawSiteImportWindow();
 
-	/** While measuring the scale on the floorplan picture, takes the world clicks: returns true if it did. Called by HandleWorldInput */
-	bool HandleScaleMeasureClick();
+	/** The Import Floorplan panel's settings for a DXF drawing (units, wall layers, ...) and for a picture (scale, threshold, ...) */
+	void DrawDrawingSettings(USiteImportSubsystem& Importer);
+	void DrawPictureSettings(USiteImportSubsystem& Importer);
+
+	/** The Import Floorplan panel's result line (green, or red when bFailed) */
+	void SetSiteImportMessage(const FString& Message, bool bFailed);
+
+	/**
+	 * While measuring the scale or drawing the keep area on the floorplan, takes the world clicks: returns true if it did.
+	 * Called by HandleWorldInput
+	 */
+	bool HandleFloorplanClick();
+
+	/** Stops measuring the scale and drawing the keep area (Esc, closing the panel, another floorplan) */
+	void StopFloorplanClicks();
 
 	/** The point on the floorplan picture's plane under the mouse. False if the mouse ray doesn't go down to it */
 	bool GetFloorPointUnderMouse(FVector& OutPoint) const;
 
-	/** Draws the line being measured over the 3D view */
-	void DrawScaleMeasurement() const;
+	/** Draws over the 3D view: the line being measured, the keep area (or the one being drawn) */
+	void DrawFloorplanOverlay() const;
 
 	/** Where a point in the world appears in ImGui's coordinates. False if it isn't in front of the camera */
 	bool ProjectToImGui(const FVector& WorldLocation, FVector2D& OutPoint) const;
@@ -272,6 +286,9 @@ private:
 	 * The outline itself is drawn by M_SelectionOutline.
 	 */
 	void DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const;
+
+	/** Outlines on the floor of each selected point's arrival area and arrival tolerance (ImGui, so also in Shipping). */
+	void DrawArrivalAreas(const ULayoutEditorSystem& Layout) const;
 
 	/** Moves the silhouette outline (Custom Depth) to the selected actors when the selection changes. */
 	void UpdateSelectionOutline();
@@ -297,6 +314,10 @@ private:
 	/** "Sets" box of the selected point (waypoint or spawner): the sets it's in, comma-separated, which SET steps pick a random member of.
 	 *  With several points selected it shows and edits the sets they all share, keeping each one's other sets. */
 	void DrawSelectedPointSets(const ABaseWaypoint& Point);
+
+	/** Arrival area (where agents walking here pick their spot, and despawn after a last step) and arrival tolerance of the
+	 *  selected point. The value changed goes to every selected point; their other values stay. */
+	void DrawSelectedPointArrival(ABaseWaypoint& Point);
 
 	/** Selects only Actor and moves the transform gizmo onto it (or clears the selection and hides the gizmo when Actor is null). */
 	void SelectWithGizmo(AActor* Actor);
@@ -473,6 +494,13 @@ private:
 	TArray<FVector, TInlineAllocator<2>> MeasurePoints;
 	double MeasuredPixels = 0.0;
 	double MeasuredMetres = 10.0;
+
+	/** Drawing the keep area on the floorplan: waiting for its two corners, the first one once clicked */
+	bool bPickingKeepArea = false;
+	TOptional<FVector> KeepAreaFirstCorner;
+
+	/** Measuring the scale or drawing the keep area: the floorplan takes the world clicks (HandleFloorplanClick), Esc stops it */
+	bool IsTakingFloorplanClicks() const { return bMeasuringScale || bPickingKeepArea; }
 
 	/** Replays dialog: open, the name typed (UTF-8), the files found (re-scanned when dirty) */
 	bool bShowReplayWindow = false;

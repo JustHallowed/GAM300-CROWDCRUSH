@@ -1,0 +1,1570 @@
+#include "DxfSource.h"
+
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+
+namespace {
+	// --- Units ----------------------------------------------------------------------------------------------------
+
+	struct FDxfUnit {
+		int32 Code;	// $INSUNITS
+		const TCHAR* Name;
+		double MetresPerUnit;
+	};
+
+	/** The $INSUNITS codes the importer knows; any other is read as mm (and says so) */
+	const FDxfUnit KnownUnits[] = {
+		{ 4, TEXT("mm"), 0.001 },
+		{ 5, TEXT("cm"), 0.01 },
+		{ 14, TEXT("dm"), 0.1 },
+		{ 6, TEXT("m"), 1.0 },
+		{ 7, TEXT("km"), 1000.0 },
+		{ 1, TEXT("inch"), 0.0254 },
+		{ 2, TEXT("foot"), 0.3048 },
+		{ 10, TEXT("yard"), 0.9144 },
+	};
+
+	const FDxfUnit* FindUnit(int32 Code) {
+		for (const FDxfUnit& Unit : KnownUnits) {
+			if (Unit.Code == Code) {
+				return &Unit;
+			}
+		}
+		return nullptr;
+	}
+
+	// --- Reading the file ------------------------------------------------------------------------------------------
+
+	/** One group of a DXF file: a code line and the value line after it */
+	struct FGroup {
+		int32 Code = -1;
+		FStringView Value;
+	};
+
+	bool Is(FStringView Value, const TCHAR* Text) {
+		return Value.Equals(FStringView(Text), ESearchCase::IgnoreCase);
+	}
+
+	/** Value as a number. Values are followed by a line break or the end of the text, which stops the conversion */
+	double ToDouble(FStringView Value) {
+		return Value.IsEmpty() ? 0.0 : FCString::Atod(Value.GetData());
+	}
+
+	int32 ToInt(FStringView Value) {
+		return Value.IsEmpty() ? 0 : FCString::Atoi(Value.GetData());
+	}
+
+	/** Group codes are whole numbers, optionally negative (e.g. -1, -2 in some files) */
+	bool ParseCode(FStringView Line, int32& OutCode) {
+		if (Line.IsEmpty() || Line.Len() > 6) {
+			return false;
+		}
+		int32 Index = Line[0] == TEXT('-') ? 1 : 0;
+		if (Index >= Line.Len()) {
+			return false;
+		}
+		int32 Value = 0;
+		for (; Index < Line.Len(); ++Index) {
+			if (!FChar::IsDigit(Line[Index])) {
+				return false;
+			}
+			Value = Value * 10 + (Line[Index] - TEXT('0'));
+		}
+		OutCode = Line[0] == TEXT('-') ? -Value : Value;
+		return true;
+	}
+
+	/** Reads code/value pairs from the text in place (no copy of the file), with one group of lookahead */
+	class FDxfReader {
+	public:
+		explicit FDxfReader(const FString& Text) : Cursor(*Text), End(*Text + Text.Len()) {}
+
+		/** The next group; false at the end, or on a line that isn't a group code (IsBad) */
+		bool Next(FGroup& Out) {
+			if (bHasPeeked) {
+				Out = Peeked;
+				bHasPeeked = false;
+				return true;
+			}
+			return Read(Out);
+		}
+
+		bool Peek(FGroup& Out) {
+			if (!bHasPeeked) {
+				if (!Read(Peeked)) {
+					return false;
+				}
+				bHasPeeked = true;
+			}
+			Out = Peeked;
+			return true;
+		}
+
+		bool IsBad() const { return bBad; }
+		int32 GetLine() const { return Line; }
+
+	private:
+		FStringView ReadLine() {
+			const TCHAR* Start = Cursor;
+			while (Cursor < End && *Cursor != TEXT('\n')) {
+				++Cursor;
+			}
+			const TCHAR* LineEnd = Cursor;
+			if (Cursor < End) {
+				++Cursor;
+			}
+			++Line;
+			return FStringView(Start, int32(LineEnd - Start)).TrimStartAndEnd();
+		}
+
+		bool Read(FGroup& Out) {
+			if (bBad || Cursor >= End) {
+				return false;
+			}
+			const FStringView CodeLine = ReadLine();
+			if (CodeLine.IsEmpty() && Cursor >= End) {
+				return false;	// A line break after EOF
+			}
+			if (!ParseCode(CodeLine, Out.Code) || Cursor >= End) {
+				bBad = true;
+				return false;
+			}
+			Out.Value = ReadLine();
+			return true;
+		}
+
+		const TCHAR* Cursor;
+		const TCHAR* End;
+		FGroup Peeked;
+		bool bHasPeeked = false;
+		bool bBad = false;
+		int32 Line = 0;
+	};
+
+	/** The groups of the entity whose type was just read, up to the next code 0 (left for the caller) */
+	void ReadEntityGroups(FDxfReader& Reader, TArray<FGroup>& OutGroups) {
+		OutGroups.Reset();
+		FGroup Group;
+		while (Reader.Peek(Group) && Group.Code != 0) {
+			Reader.Next(Group);
+			OutGroups.Add(Group);
+		}
+	}
+
+	// --- The drawing as read: blocks of lines and inserts, before blocks are expanded -------------------------------
+
+	struct FRawLine {
+		FVector2D A;
+		FVector2D B;
+		int32 Layer;	// index into FRawDrawing::LayerNames
+		double ShapeLength;	// FDxfSegment::ShapeLength, in the block's units
+	};
+
+	struct FRawInsert {
+		FString Block;
+		FVector2D Position = FVector2D::ZeroVector;
+		FVector2D Scale = FVector2D(1.0, 1.0);
+		double RotationDegrees = 0.0;
+		bool bMirrored = false;	// extrusion (0, 0, -1): the object coordinate system's X is the world's -X
+		int32 Layer = 0;
+		int32 Columns = 1;
+		int32 Rows = 1;
+		double ColumnSpacing = 0.0;
+		double RowSpacing = 0.0;
+	};
+
+	struct FRawBlock {
+		FVector2D Base = FVector2D::ZeroVector;
+		TArray<FRawLine> Lines;
+		TArray<FRawInsert> Inserts;
+	};
+
+	struct FRawDrawing {
+		TArray<FString> LayerNames;
+		TMap<FString, int32> LayerIndex;	// FString keys ignore case, as CAD layer and block names do
+		TMap<FString, FRawBlock> Blocks;
+		FRawBlock Model;
+		int32 Units = 0;
+		int32 EntitiesSkipped = 0;
+		int64 RawLines = 0;
+
+		int32 GetLayer(FStringView Name) {
+			const FString Key = Name.IsEmpty() ? FString(TEXT("0")) : FString(Name);
+			if (const int32* Found = LayerIndex.Find(Key)) {
+				return *Found;
+			}
+			const int32 Index = LayerNames.Add(Key);
+			LayerIndex.Add(Key, Index);
+			return Index;
+		}
+	};
+
+	/** Common fields of an entity */
+	struct FEntityBase {
+		FStringView Layer;
+		bool bPaperSpace = false;
+		bool bMirrored = false;
+	};
+
+	FEntityBase ReadBase(const TArray<FGroup>& Groups) {
+		FEntityBase Base;
+		for (const FGroup& Group : Groups) {
+			if (Group.Code == 8) {
+				Base.Layer = Group.Value;
+			} else if (Group.Code == 67) {
+				Base.bPaperSpace = ToInt(Group.Value) == 1;
+			} else if (Group.Code == 230) {
+				Base.bMirrored = ToDouble(Group.Value) < 0.0;
+			}
+		}
+		return Base;
+	}
+
+	/** Most chord angle of a curved polyline segment (a bulge): a curved wall becomes straight pieces this much apart */
+	constexpr double MaxChordDegrees = 15.0;
+
+	/** Adds the points after P0 of the arc to P1 with this bulge (tan of a quarter of its angle; 0 straight), P1 last */
+	void AddBulge(const FVector2D& P0, const FVector2D& P1, double Bulge, TArray<FVector2D>& OutPoints) {
+		if (FMath::Abs(Bulge) < 1e-9 || P0.Equals(P1, 1e-12)) {
+			OutPoints.Add(P1);
+			return;
+		}
+		Bulge = FMath::Clamp(Bulge, -1e6, 1e6);
+		const double Angle = 4.0 * FMath::Atan(Bulge);
+		const int32 Pieces = FMath::Clamp(FMath::CeilToInt(FMath::Abs(FMath::RadiansToDegrees(Angle)) / MaxChordDegrees), 1, 64);
+		const FVector2D Chord = P1 - P0;
+		// The centre is to the left of the chord for a counter-clockwise arc (positive bulge) of under half a turn
+		const FVector2D Centre = (P0 + P1) * 0.5 + FVector2D(-Chord.Y, Chord.X) * ((1.0 - Bulge * Bulge) / (4.0 * Bulge));
+		const double Radius = FVector2D::Distance(P0, Centre);
+		const double StartAngle = FMath::Atan2(P0.Y - Centre.Y, P0.X - Centre.X);
+		for (int32 Piece = 1; Piece < Pieces; ++Piece) {
+			const double A = StartAngle + Angle * Piece / Pieces;
+			OutPoints.Add(Centre + FVector2D(FMath::Cos(A), FMath::Sin(A)) * Radius);
+		}
+		OutPoints.Add(P1);
+	}
+
+	struct FVertex {
+		FVector2D Point = FVector2D::ZeroVector;
+		double Bulge = 0.0;
+	};
+
+	/** Lines along the vertices (curved parts as chords), closed back to the first if bClosed; each knows the whole polyline's length */
+	void AddPolyline(const TArray<FVertex>& Vertices, bool bClosed, bool bMirrored, int32 Layer, FRawDrawing& Drawing, FRawBlock& Block) {
+		if (Vertices.Num() < 2) {
+			return;
+		}
+		TArray<FVector2D> Points;
+		Points.Add(Vertices[0].Point);
+		const int32 NumSpans = bClosed ? Vertices.Num() : Vertices.Num() - 1;
+		for (int32 Index = 0; Index < NumSpans; ++Index) {
+			AddBulge(Vertices[Index].Point, Vertices[(Index + 1) % Vertices.Num()].Point, Vertices[Index].Bulge, Points);
+		}
+		double Length = 0.0;
+		for (int32 Index = 0; Index + 1 < Points.Num(); ++Index) {
+			Length += FVector2D::Distance(Points[Index], Points[Index + 1]);
+		}
+		for (int32 Index = 0; Index + 1 < Points.Num(); ++Index) {
+			FVector2D A = Points[Index];
+			FVector2D B = Points[Index + 1];
+			if (bMirrored) {
+				A.X = -A.X;
+				B.X = -B.X;
+			}
+			Block.Lines.Add({ A, B, Layer, Length });
+			++Drawing.RawLines;
+		}
+	}
+
+	void ParseLine(const TArray<FGroup>& Groups, const FEntityBase& Base, FRawDrawing& Drawing, FRawBlock& Block) {
+		FVector2D A = FVector2D::ZeroVector, B = FVector2D::ZeroVector;
+		for (const FGroup& Group : Groups) {
+			switch (Group.Code) {
+			case 10: A.X = ToDouble(Group.Value); break;
+			case 20: A.Y = ToDouble(Group.Value); break;
+			case 11: B.X = ToDouble(Group.Value); break;
+			case 21: B.Y = ToDouble(Group.Value); break;
+			default: break;
+			}
+		}
+		// LINE is in world coordinates: no mirroring
+		Block.Lines.Add({ A, B, Drawing.GetLayer(Base.Layer), FVector2D::Distance(A, B) });
+		++Drawing.RawLines;
+	}
+
+	void ParseLwPolyline(const TArray<FGroup>& Groups, const FEntityBase& Base, FRawDrawing& Drawing, FRawBlock& Block) {
+		TArray<FVertex> Vertices;
+		bool bClosed = false;
+		for (const FGroup& Group : Groups) {
+			switch (Group.Code) {
+			case 70: bClosed = (ToInt(Group.Value) & 1) != 0; break;
+			case 10: Vertices.AddDefaulted_GetRef().Point.X = ToDouble(Group.Value); break;
+			case 20: if (!Vertices.IsEmpty()) Vertices.Last().Point.Y = ToDouble(Group.Value); break;
+			case 42: if (!Vertices.IsEmpty()) Vertices.Last().Bulge = ToDouble(Group.Value); break;
+			default: break;
+			}
+		}
+		AddPolyline(Vertices, bClosed, Base.bMirrored, Drawing.GetLayer(Base.Layer), Drawing, Block);
+	}
+
+	/** An old-style POLYLINE: its VERTEX entities follow, then SEQEND, read here too */
+	void ParsePolyline(const TArray<FGroup>& Groups, const FEntityBase& Base, FDxfReader& Reader, FRawDrawing& Drawing, FRawBlock& Block) {
+		int32 Flags = 0;
+		for (const FGroup& Group : Groups) {
+			if (Group.Code == 70) {
+				Flags = ToInt(Group.Value);
+			}
+		}
+		TArray<FVertex> Vertices;
+		FGroup Group;
+		TArray<FGroup> VertexGroups;
+		while (Reader.Peek(Group) && Group.Code == 0 && Is(Group.Value, TEXT("VERTEX"))) {
+			Reader.Next(Group);
+			ReadEntityGroups(Reader, VertexGroups);
+			FVertex Vertex;
+			int32 VertexFlags = 0;
+			for (const FGroup& VertexGroup : VertexGroups) {
+				switch (VertexGroup.Code) {
+				case 10: Vertex.Point.X = ToDouble(VertexGroup.Value); break;
+				case 20: Vertex.Point.Y = ToDouble(VertexGroup.Value); break;
+				case 42: Vertex.Bulge = ToDouble(VertexGroup.Value); break;
+				case 70: VertexFlags = ToInt(VertexGroup.Value); break;
+				default: break;
+				}
+			}
+			// Spline frame control points and polyface face records aren't points on the line
+			if ((VertexFlags & (16 | 128)) == 0) {
+				Vertices.Add(Vertex);
+			}
+		}
+		if (Reader.Peek(Group) && Group.Code == 0 && Is(Group.Value, TEXT("SEQEND"))) {
+			Reader.Next(Group);
+			ReadEntityGroups(Reader, VertexGroups);
+		}
+		// Meshes (16) and polyface meshes (64) aren't plan lines; a 3D polyline (8) is in world coordinates, used from above
+		if (!Base.bPaperSpace && (Flags & (16 | 64)) == 0) {
+			AddPolyline(Vertices, (Flags & 1) != 0, Base.bMirrored && (Flags & 8) == 0, Drawing.GetLayer(Base.Layer), Drawing, Block);
+		}
+	}
+
+	void ParseInsert(const TArray<FGroup>& Groups, const FEntityBase& Base, FRawDrawing& Drawing, FRawBlock& Block) {
+		FRawInsert Insert;
+		for (const FGroup& Group : Groups) {
+			switch (Group.Code) {
+			case 2: Insert.Block = FString(Group.Value); break;
+			case 10: Insert.Position.X = ToDouble(Group.Value); break;
+			case 20: Insert.Position.Y = ToDouble(Group.Value); break;
+			case 41: Insert.Scale.X = ToDouble(Group.Value); break;
+			case 42: Insert.Scale.Y = ToDouble(Group.Value); break;
+			case 50: Insert.RotationDegrees = ToDouble(Group.Value); break;
+			case 70: Insert.Columns = FMath::Clamp(ToInt(Group.Value), 1, 1000); break;
+			case 71: Insert.Rows = FMath::Clamp(ToInt(Group.Value), 1, 1000); break;
+			case 44: Insert.ColumnSpacing = ToDouble(Group.Value); break;
+			case 45: Insert.RowSpacing = ToDouble(Group.Value); break;
+			default: break;
+			}
+		}
+		Insert.bMirrored = Base.bMirrored;
+		Insert.Layer = Drawing.GetLayer(Base.Layer);
+		if (!Insert.Block.IsEmpty()) {
+			Block.Inserts.Add(MoveTemp(Insert));
+		}
+		// Attributes (ATTRIB ... SEQEND) after it are read as entities of their own and ignored
+	}
+
+	/** Reads one entity (its type just read) into Block, or skips it */
+	void ParseEntity(FStringView Type, FDxfReader& Reader, FRawDrawing& Drawing, FRawBlock& Block, TArray<FGroup>& Groups) {
+		ReadEntityGroups(Reader, Groups);
+		const FEntityBase Base = ReadBase(Groups);
+		if (Is(Type, TEXT("POLYLINE"))) {
+			ParsePolyline(Groups, Base, Reader, Drawing, Block);	// reads its vertices even in paper space
+		} else if (Base.bPaperSpace) {
+			// Not part of the plan
+		} else if (Is(Type, TEXT("LINE"))) {
+			ParseLine(Groups, Base, Drawing, Block);
+		} else if (Is(Type, TEXT("LWPOLYLINE"))) {
+			ParseLwPolyline(Groups, Base, Drawing, Block);
+		} else if (Is(Type, TEXT("INSERT"))) {
+			ParseInsert(Groups, Base, Drawing, Block);
+		} else if (!Is(Type, TEXT("SEQEND")) && !Is(Type, TEXT("ATTRIB")) && !Is(Type, TEXT("VERTEX"))) {
+			++Drawing.EntitiesSkipped;
+		}
+	}
+
+	bool ParseRaw(const FString& Text, FRawDrawing& Out, FString& OutError) {
+		FDxfReader Reader(Text);
+		TArray<FGroup> Groups;
+		FGroup Group;
+		FString Section;
+		FStringView HeaderVariable;
+		FRawBlock* Current = nullptr;	// where entities go: model space, a block, or nowhere (paper space blocks)
+		bool bSawSection = false;
+
+		while (Reader.Next(Group)) {
+			if (Group.Code != 0) {
+				if (Section == TEXT("HEADER")) {
+					if (Group.Code == 9) {
+						HeaderVariable = Group.Value;
+					} else if (Group.Code == 70 && Is(HeaderVariable, TEXT("$INSUNITS"))) {
+						Out.Units = ToInt(Group.Value);
+					}
+				}
+				continue;
+			}
+			const FStringView Type = Group.Value;
+			if (Is(Type, TEXT("SECTION"))) {
+				bSawSection = true;
+				Section.Reset();
+				if (Reader.Peek(Group) && Group.Code == 2) {
+					Reader.Next(Group);
+					Section = FString(Group.Value).ToUpper();
+				}
+				Current = Section == TEXT("ENTITIES") ? &Out.Model : nullptr;
+				continue;
+			}
+			if (Is(Type, TEXT("ENDSEC"))) {
+				Section.Reset();
+				Current = nullptr;
+				continue;
+			}
+			if (Is(Type, TEXT("EOF"))) {
+				break;
+			}
+			if (Section == TEXT("BLOCKS") && Is(Type, TEXT("BLOCK"))) {
+				ReadEntityGroups(Reader, Groups);
+				FString Name;
+				FVector2D BasePoint = FVector2D::ZeroVector;
+				for (const FGroup& BlockGroup : Groups) {
+					switch (BlockGroup.Code) {
+					case 2: Name = FString(BlockGroup.Value); break;
+					case 10: BasePoint.X = ToDouble(BlockGroup.Value); break;
+					case 20: BasePoint.Y = ToDouble(BlockGroup.Value); break;
+					default: break;
+					}
+				}
+				// Paper space layouts are never drawn into the plan; *Model_Space is the ENTITIES section in newer files.
+				// The pointer into Blocks is only used until the next BLOCK, the only place Blocks grows
+				const bool bDrawn = !Name.IsEmpty() && !Name.StartsWith(TEXT("*Paper_Space"), ESearchCase::IgnoreCase);
+				if (bDrawn) {
+					Current = &Out.Blocks.Add(Name);
+					Current->Base = BasePoint;
+				} else {
+					Current = nullptr;
+				}
+				continue;
+			}
+			if (Section == TEXT("BLOCKS") && Is(Type, TEXT("ENDBLK"))) {
+				ReadEntityGroups(Reader, Groups);
+				Current = nullptr;
+				continue;
+			}
+			if (Current && (Section == TEXT("ENTITIES") || Section == TEXT("BLOCKS"))) {
+				ParseEntity(Type, Reader, Out, *Current, Groups);
+				if (Out.RawLines > SiteImport::MaxDxfSegments) {
+					OutError = FString::Printf(TEXT("The drawing has more than %d lines: too large to read"), SiteImport::MaxDxfSegments);
+					return false;
+				}
+			} else {
+				ReadEntityGroups(Reader, Groups);
+			}
+		}
+		if (Reader.IsBad()) {
+			OutError = FString::Printf(TEXT("Not a DXF file that can be read (line %d isn't a group code)"), Reader.GetLine());
+			return false;
+		}
+		if (!bSawSection) {
+			OutError = TEXT("Not a DXF file (no sections)");
+			return false;
+		}
+		return true;
+	}
+
+	// --- Expanding blocks into the drawing's lines ----------------------------------------------------------------
+
+	/** P -> (XX x + XY y, YX x + YY y) + T */
+	struct FAffine2D {
+		double XX = 1.0, XY = 0.0, YX = 0.0, YY = 1.0;
+		FVector2D T = FVector2D::ZeroVector;
+
+		FVector2D Apply(const FVector2D& P) const {
+			return FVector2D(XX * P.X + XY * P.Y, YX * P.X + YY * P.Y) + T;
+		}
+
+		/** This after Inner */
+		FAffine2D Compose(const FAffine2D& Inner) const {
+			FAffine2D Out;
+			Out.XX = XX * Inner.XX + XY * Inner.YX;
+			Out.XY = XX * Inner.XY + XY * Inner.YY;
+			Out.YX = YX * Inner.XX + YY * Inner.YX;
+			Out.YY = YX * Inner.XY + YY * Inner.YY;
+			Out.T = Apply(Inner.T);
+			return Out;
+		}
+	};
+
+	/** Where an insert puts its block's points (one cell of its array) */
+	FAffine2D InsertTransform(const FRawInsert& Insert, const FVector2D& Base, int32 Column, int32 Row) {
+		double Sin, Cos;
+		FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Insert.RotationDegrees));
+		FAffine2D Local;
+		Local.XX = Cos * Insert.Scale.X;
+		Local.XY = -Sin * Insert.Scale.Y;
+		Local.YX = Sin * Insert.Scale.X;
+		Local.YY = Cos * Insert.Scale.Y;
+		// The array runs along the insert's turned axes
+		const FVector2D ArrayOffset(Column * Insert.ColumnSpacing, Row * Insert.RowSpacing);
+		const FVector2D Turned(Cos * ArrayOffset.X - Sin * ArrayOffset.Y, Sin * ArrayOffset.X + Cos * ArrayOffset.Y);
+		Local.T = Insert.Position + Turned - FVector2D(Local.XX * Base.X + Local.XY * Base.Y, Local.YX * Base.X + Local.YY * Base.Y);
+		if (Insert.bMirrored) {
+			Local.XX = -Local.XX;
+			Local.XY = -Local.XY;
+			Local.T.X = -Local.T.X;
+		}
+		return Local;
+	}
+
+	/** Blocks nested deeper than this aren't drawn (a guard against a block that inserts itself through others) */
+	constexpr int32 MaxBlockDepth = 8;
+
+	/** Inserts expanded in all: a drawing of nested arrays could otherwise take forever without making lines */
+	constexpr int64 MaxInsertExpansions = 1000000;
+
+	bool IsFinite(const FVector2D& P) {
+		return FMath::IsFinite(P.X) && FMath::IsFinite(P.Y);
+	}
+
+	struct FExpander {
+		const FRawDrawing& Raw;
+		FDxfDrawing& Out;
+		TMap<int32, int32> FinalLayer;	// raw layer -> FDxfDrawing::Layers
+		TMap<FString, int32> FinalBlock;	// block name -> FDxfDrawing::Blocks
+		TArray<const FRawBlock*> Stack;
+		int64 Expansions = 0;
+		bool bTooLarge = false;
+		int32 ZeroLayer = INDEX_NONE;
+
+		FExpander(const FRawDrawing& InRaw, FDxfDrawing& InOut) : Raw(InRaw), Out(InOut) {
+			if (const int32* Zero = Raw.LayerIndex.Find(TEXT("0"))) {
+				ZeroLayer = *Zero;
+			}
+		}
+
+		int32 GetFinalLayer(int32 RawLayer) {
+			if (const int32* Found = FinalLayer.Find(RawLayer)) {
+				return *Found;
+			}
+			const int32 Index = Out.Layers.Add({ Raw.LayerNames[RawLayer], 0 });
+			FinalLayer.Add(RawLayer, Index);
+			return Index;
+		}
+
+		/** The FDxfDrawing::Blocks entry of a block inserted in model space (FString keys ignore case, as CAD does) */
+		int32 GetFinalBlock(const FString& Name) {
+			if (const int32* Found = FinalBlock.Find(Name)) {
+				return *Found;
+			}
+			const int32 Index = Out.Blocks.Add({ Name, 0, 0 });
+			FinalBlock.Add(Name, Index);
+			return Index;
+		}
+
+		/** Blocks that drew no line (empty, or only text) aren't worth listing: dropped, and the lines' indices moved down */
+		void DropEmptyBlocks() {
+			TArray<int32> NewIndex;
+			NewIndex.Init(INDEX_NONE, Out.Blocks.Num());
+			TArray<FDxfBlock> Kept;
+			for (int32 Index = 0; Index < Out.Blocks.Num(); ++Index) {
+				if (Out.Blocks[Index].NumSegments > 0) {
+					NewIndex[Index] = Kept.Add(Out.Blocks[Index]);
+				}
+			}
+			for (FDxfSegment& Segment : Out.Segments) {
+				if (Segment.Block != INDEX_NONE) {
+					Segment.Block = NewIndex[Segment.Block];
+				}
+			}
+			Out.Blocks = MoveTemp(Kept);
+		}
+
+		/**
+		 * InheritedLayer: the raw layer lines on layer 0 take (the insert's), or INDEX_NONE in model space. TopBlock: the
+		 * FDxfDrawing::Blocks entry of the model-space insert this is drawn by, or INDEX_NONE in model space itself
+		 */
+		void Expand(const FRawBlock& Block, const FAffine2D& Transform, int32 InheritedLayer, int32 TopBlock) {
+			for (const FRawLine& Line : Block.Lines) {
+				if (Out.Segments.Num() >= SiteImport::MaxDxfSegments) {
+					bTooLarge = true;
+					return;
+				}
+				const FVector2D A = Transform.Apply(Line.A);
+				const FVector2D B = Transform.Apply(Line.B);
+				if (!IsFinite(A) || !IsFinite(B)) {
+					++Out.EntitiesSkipped;	// "nan", "1e999": would spoil the plan's bounds
+					continue;
+				}
+				// The shape's length scales as this piece of it does
+				const double RawLength = FVector2D::Distance(Line.A, Line.B);
+				const double Length = FVector2D::Distance(A, B);
+				const double ShapeLength = RawLength > 0.0 ? Line.ShapeLength * Length / RawLength : Length;
+				const int32 RawLayer = (Line.Layer == ZeroLayer && InheritedLayer != INDEX_NONE) ? InheritedLayer : Line.Layer;
+				const int32 Layer = GetFinalLayer(RawLayer);
+				Out.Segments.Add({ A, B, Layer, ShapeLength, TopBlock });
+				++Out.Layers[Layer].NumSegments;
+				if (TopBlock != INDEX_NONE) {
+					++Out.Blocks[TopBlock].NumSegments;
+				}
+			}
+			for (const FRawInsert& Insert : Block.Inserts) {
+				const FRawBlock* Child = Raw.Blocks.Find(Insert.Block);
+				if (!Child || Stack.Num() >= MaxBlockDepth || Stack.Contains(Child)) {
+					continue;
+				}
+				const int32 ChildLayer = (Insert.Layer == ZeroLayer && InheritedLayer != INDEX_NONE) ? InheritedLayer : Insert.Layer;
+				// Blocks nested in a model-space insert belong to it: a door block made of a frame block and a leaf block is one door
+				const int32 ChildBlock = TopBlock != INDEX_NONE ? TopBlock : GetFinalBlock(Insert.Block);
+				if (TopBlock == INDEX_NONE) {
+					Out.Blocks[ChildBlock].NumInserts += Insert.Rows * Insert.Columns;
+				}
+				Stack.Push(Child);
+				for (int32 Row = 0; Row < Insert.Rows && !bTooLarge; ++Row) {
+					for (int32 Column = 0; Column < Insert.Columns && !bTooLarge; ++Column) {
+						if (++Expansions > MaxInsertExpansions) {
+							bTooLarge = true;
+							break;
+						}
+						Expand(*Child, Transform.Compose(InsertTransform(Insert, Child->Base, Column, Row)), ChildLayer, ChildBlock);
+					}
+				}
+				Stack.Pop();
+				if (bTooLarge) {
+					return;
+				}
+			}
+		}
+	};
+
+	// --- Walls from lines: geometry -------------------------------------------------------------------------------
+
+	/** A straight line in metres, about the origin: from A along the unit direction U for Length */
+	struct FLine {
+		FVector2D A;
+		FVector2D U;
+		double Length;
+		double ShapeLength;	// FDxfSegment::ShapeLength in metres; for joined lines, the longest of theirs
+
+		FVector2D B() const { return A + U * Length; }
+		FVector2D At(double T) const { return A + U * T; }
+		double Project(const FVector2D& P) const { return FVector2D::DotProduct(U, P - A); }
+	};
+
+	double Cross(const FVector2D& A, const FVector2D& B) {
+		return A.X * B.Y - A.Y * B.X;
+	}
+
+	/** Left of U */
+	FVector2D Perp(const FVector2D& U) {
+		return FVector2D(-U.Y, U.X);
+	}
+
+	double DistanceToSegment(const FVector2D& P, const FLine& Line) {
+		const double T = FMath::Clamp(Line.Project(P), 0.0, Line.Length);
+		return FVector2D::Distance(P, Line.At(T));
+	}
+
+	/**
+	 * Lines filed under the grid cells they pass through, to find the lines near a line or point without testing every
+	 * pair. Cells are a bit larger than the search distance and lines are sampled at a quarter of it, so two lines within
+	 * the distance of each other have samples in the same or touching cells.
+	 */
+	class FLineHash {
+	public:
+		explicit FLineHash(double SearchDistance) : CellSize(FMath::Max(SearchDistance, 0.05) * 1.3), Step(FMath::Max(SearchDistance, 0.05) * 0.25) {}
+
+		void Add(int32 Index, const FVector2D& A, const FVector2D& B) {
+			const double Length = FVector2D::Distance(A, B);
+			const int32 Samples = FMath::Clamp(FMath::CeilToInt(Length / Step), 1, 200000);
+			FIntPoint LastCell(MAX_int32, MAX_int32);
+			for (int32 Sample = 0; Sample <= Samples; ++Sample) {
+				const FIntPoint Cell = CellOf(FMath::Lerp(A, B, double(Sample) / Samples));
+				if (Cell != LastCell) {
+					TArray<int32>& Entries = Cells.FindOrAdd(Cell);
+					if (Entries.IsEmpty() || Entries.Last() != Index) {
+						Entries.Add(Index);
+					}
+					LastCell = Cell;
+				}
+			}
+		}
+
+		/**
+		 * Every pair of lines in the same or touching cells, once each (lower index first). False, part-way, once there are
+		 * more than MaxPairs: the lines are too dense to compare (wrong units, dense hatching)
+		 */
+		bool GetNearbyPairs(int64 MaxPairs, TArray<TPair<int32, int32>>& OutPairs) const {
+			TSet<uint64> Seen;
+			OutPairs.Reset();
+			for (const TPair<FIntPoint, TArray<int32>>& Cell : Cells) {
+				for (int32 DY = -1; DY <= 1; ++DY) {
+					for (int32 DX = -1; DX <= 1; ++DX) {
+						const TArray<int32>* Other = Cells.Find(Cell.Key + FIntPoint(DX, DY));
+						if (!Other) {
+							continue;
+						}
+						for (const int32 I : Cell.Value) {
+							for (const int32 J : *Other) {
+								if (I >= J) {
+									continue;
+								}
+								bool bAlreadySeen = false;
+								Seen.Add((uint64(uint32(I)) << 32) | uint32(J), &bAlreadySeen);
+								if (!bAlreadySeen) {
+									if (OutPairs.Num() >= MaxPairs) {
+										return false;
+									}
+									OutPairs.Emplace(I, J);
+								}
+							}
+						}
+					}
+				}
+			}
+			return true;
+		}
+
+		/** Lines in the cell of P and the ones touching it (may repeat) */
+		void Query(const FVector2D& P, TArray<int32>& Out) const {
+			Out.Reset();
+			const FIntPoint Centre = CellOf(P);
+			for (int32 DY = -1; DY <= 1; ++DY) {
+				for (int32 DX = -1; DX <= 1; ++DX) {
+					if (const TArray<int32>* Entries = Cells.Find(Centre + FIntPoint(DX, DY))) {
+						Out.Append(*Entries);
+					}
+				}
+			}
+		}
+
+	private:
+		FIntPoint CellOf(const FVector2D& P) const {
+			return FIntPoint(int32(FMath::Clamp(FMath::FloorToDouble(P.X / CellSize), -1e9, 1e9)),
+				int32(FMath::Clamp(FMath::FloorToDouble(P.Y / CellSize), -1e9, 1e9)));
+		}
+
+		double CellSize;
+		double Step;
+		TMap<FIntPoint, TArray<int32>> Cells;
+	};
+
+	/** Collinear pieces closer than this (across and between their ends) are one line: polylines split walls at every vertex */
+	constexpr double JoinTolerance = 0.002;
+	const double JoinSin = FMath::Sin(FMath::DegreesToRadians(0.5));
+
+	/** A group of touching collinear pieces bigger than this is left as it is (checking it against itself would be slow) */
+	constexpr int32 MaxJoinGroup = 2000;
+
+	/** Lines at most this many degrees apart can be the two faces of one wall */
+	const double PairSin = FMath::Sin(FMath::DegreesToRadians(2.0));
+
+	/** Two lines closer than this are drawn on top of each other, not a wall's two faces */
+	constexpr double MinPairGap = 0.02;
+
+	/** Two faces must run side by side at least this long to be a wall */
+	constexpr double MinPairOverlap = 0.05;
+
+	/** How near the end of a short leftover piece must be to another line for it to be a corner (taken into the wall beside it) */
+	constexpr double CornerTolerance = 0.02;
+
+	/** Slack on a paired wall's box when dropping its end caps */
+	constexpr double CapTolerance = 0.02;
+
+	/** A wall being built: along its centre line from Origin + U * T0 to Origin + U * T1, Thickness across */
+	struct FBuildBox {
+		FVector2D Origin;
+		FVector2D U;
+		double T0;
+		double T1;
+		double Thickness;
+
+		void Cover(const FVector2D& P) {
+			const double T = FVector2D::DotProduct(U, P - Origin);
+			T0 = FMath::Min(T0, T);
+			T1 = FMath::Max(T1, T);
+		}
+
+		bool Contains(const FVector2D& P, double Slack) const {
+			const FVector2D Offset = P - Origin;
+			const double Along = FVector2D::DotProduct(U, Offset);
+			const double Across = FVector2D::DotProduct(Perp(U), Offset);
+			return Along >= T0 - Slack && Along <= T1 + Slack && FMath::Abs(Across) <= Thickness * 0.5 + Slack;
+		}
+	};
+
+	/** Part of a line taken by a wall: from T0 to T1 along it, by Boxes[Box] */
+	struct FClaim {
+		double T0;
+		double T1;
+		int32 Box;
+	};
+
+	/** Per line: the parts no wall has taken yet ([T0, T1] along it, sorted, disjoint), and the parts walls took */
+	struct FLineCoverage {
+		TArray<TArray<FVector2D>> Free;
+		TArray<TArray<FClaim>> Claims;
+
+		explicit FLineCoverage(const TArray<FLine>& Lines) {
+			Free.SetNum(Lines.Num());
+			Claims.SetNum(Lines.Num());
+			for (int32 Index = 0; Index < Lines.Num(); ++Index) {
+				Free[Index].Emplace(0.0, Lines[Index].Length);
+			}
+		}
+
+		void Claim(int32 Line, double T0, double T1, int32 Box) {
+			constexpr double Sliver = 1e-4;
+			TArray<FVector2D> Left;
+			for (const FVector2D& Interval : Free[Line]) {
+				if (T1 <= Interval.X || T0 >= Interval.Y) {
+					Left.Add(Interval);
+					continue;
+				}
+				if (T0 - Interval.X > Sliver) {
+					Left.Emplace(Interval.X, T0);
+				}
+				if (Interval.Y - T1 > Sliver) {
+					Left.Emplace(T1, Interval.Y);
+				}
+			}
+			Free[Line] = MoveTemp(Left);
+			Claims[Line].Add({ T0, T1, Box });
+		}
+
+		/** The claim on Line ending at T (the one before a free part starting there) */
+		const FClaim* ClaimEndingAt(int32 Line, double T) const {
+			return Claims[Line].FindByPredicate([T](const FClaim& Claim) { return FMath::Abs(Claim.T1 - T) < 1e-3; });
+		}
+
+		/** The claim on Line starting at T (the one after a free part ending there) */
+		const FClaim* ClaimStartingAt(int32 Line, double T) const {
+			return Claims[Line].FindByPredicate([T](const FClaim& Claim) { return FMath::Abs(Claim.T0 - T) < 1e-3; });
+		}
+	};
+
+	/** Two lines that may be a wall's two faces: Gap is J's offset from I, positive on I's left */
+	struct FPairCandidate {
+		int32 I;
+		int32 J;
+		double Gap;
+	};
+
+	/**
+	 * J's offset from I's line (positive on I's left) at both ends of [T0, T1] along I, and their mean in OutGap. False if
+	 * either end is closer than MinPairGap or further than MaxGap, or they're on opposite sides: lines a few degrees apart
+	 * are only a wall's two faces where they're really that far apart
+	 */
+	bool GetPairGap(const FLine& I, const FLine& J, double T0, double T1, double MaxGap, double& OutGap) {
+		const FVector2D Normal = Perp(I.U);
+		auto OffsetAt = [&](double T) {
+			const FVector2D OnJ = J.At(J.Project(I.At(T)));
+			return FVector2D::DotProduct(Normal, OnJ - I.A);
+		};
+		const double Start = OffsetAt(T0);
+		const double End = OffsetAt(T1);
+		const auto InRange = [MaxGap](double Offset) { return FMath::Abs(Offset) >= MinPairGap && FMath::Abs(Offset) <= MaxGap; };
+		if (Start * End <= 0.0 || !InRange(Start) || !InRange(End)) {
+			return false;
+		}
+		OutGap = 0.5 * (Start + End);
+		return true;
+	}
+
+	/** Where J lies along I: [Min, Max] of its ends projected on I */
+	FVector2D ProjectOnto(const FLine& I, const FLine& J) {
+		const double J0 = I.Project(J.A);
+		const double J1 = I.Project(J.B());
+		return FVector2D(FMath::Min(J0, J1), FMath::Max(J0, J1));
+	}
+
+	// --- Walls from lines: the stages of BuildWallsFromDxf ---------------------------------------------------------
+
+	/** Liang-Barsky: clips the segment to Box; false if nothing of it is inside */
+	bool ClipToBox(FVector2D& A, FVector2D& B, const FBox2D& Box) {
+		double T0 = 0.0, T1 = 1.0;
+		const FVector2D D = B - A;
+		const double P[4] = { -D.X, D.X, -D.Y, D.Y };
+		const double Q[4] = { A.X - Box.Min.X, Box.Max.X - A.X, A.Y - Box.Min.Y, Box.Max.Y - A.Y };
+		for (int32 Edge = 0; Edge < 4; ++Edge) {
+			if (FMath::IsNearlyZero(P[Edge])) {
+				if (Q[Edge] < 0.0) {
+					return false;
+				}
+				continue;
+			}
+			const double T = Q[Edge] / P[Edge];
+			if (P[Edge] < 0.0) {
+				T0 = FMath::Max(T0, T);
+			} else {
+				T1 = FMath::Min(T1, T);
+			}
+			if (T0 > T1) {
+				return false;
+			}
+		}
+		const FVector2D Start = A + D * T0;
+		B = A + D * T1;
+		A = Start;
+		return true;
+	}
+
+	/**
+	 * Which lines are walls, and what part of them: the one place the rule is (SiteImport::IsWallSegment, the plan's box,
+	 * the walls, the picture on the floor all use it). The wall layers and excluded blocks are flags looked up once per
+	 * conversion, not by name per line
+	 */
+	struct FWallFilter {
+		TArray<bool> WallLayers;
+		TArray<bool> ExcludedBlocks;
+		FBox2D KeepArea;	// not valid: no cut
+
+		/** bWithKeepArea false: whole lines (the picture on the floor still shows what the keep area leaves out) */
+		FWallFilter(const FDxfDrawing& Drawing, const FDxfSettings& Settings, bool bWithKeepArea = true)
+			: KeepArea(bWithKeepArea ? Settings.KeepArea : FBox2D(ForceInit)) {
+			WallLayers.SetNumZeroed(Drawing.Layers.Num());
+			for (int32 Layer = 0; Layer < Drawing.Layers.Num(); ++Layer) {
+				WallLayers[Layer] = SiteImport::IsWallLayer(Settings, Drawing.Layers[Layer].Name);
+			}
+			ExcludedBlocks.SetNumZeroed(Drawing.Blocks.Num());
+			for (int32 Block = 0; Block < Drawing.Blocks.Num(); ++Block) {
+				ExcludedBlocks[Block] = SiteImport::IsExcludedBlock(Settings, Drawing.Blocks[Block].Name);
+			}
+		}
+
+		/** On a wall layer and not drawn by an excluded block (the keep area isn't looked at) */
+		bool IsWall(const FDxfSegment& Segment) const {
+			return WallLayers.IsValidIndex(Segment.Layer) && WallLayers[Segment.Layer]
+				&& !(ExcludedBlocks.IsValidIndex(Segment.Block) && ExcludedBlocks[Segment.Block]);
+		}
+
+		/** The part of a wall line inside the keep area (all of it without one) in OutA, OutB; false if it isn't a wall line or lies outside */
+		bool GetKeptPart(const FDxfSegment& Segment, FVector2D& OutA, FVector2D& OutB) const {
+			OutA = Segment.A;
+			OutB = Segment.B;
+			return IsWall(Segment) && (!KeepArea.bIsValid || ClipToBox(OutA, OutB, KeepArea));
+		}
+	};
+
+	/**
+	 * 1. The wall lines, cut to the keep area, in metres about the origin (only lines of no length dropped: short ones go
+	 * after joining; a line cut by the keep area keeps its shape's length)
+	 */
+	TArray<FLine> GatherWallLines(const FDxfDrawing& Drawing, const FDxfSettings& Settings, const FVector2D& Origin, double MetresPerUnit) {
+		const FWallFilter Filter(Drawing, Settings);
+		TArray<FLine> Lines;
+		for (const FDxfSegment& Segment : Drawing.Segments) {
+			FVector2D SegmentA, SegmentB;
+			if (!Filter.GetKeptPart(Segment, SegmentA, SegmentB)) {
+				continue;
+			}
+			const FVector2D A = (SegmentA - Origin) * MetresPerUnit;
+			const FVector2D B = (SegmentB - Origin) * MetresPerUnit;
+			const double Length = FVector2D::Distance(A, B);
+			if (Length > 1e-6) {
+				Lines.Add({ A, (B - A) / Length, Length, Segment.ShapeLength * MetresPerUnit });
+			}
+		}
+		return Lines;
+	}
+
+	/**
+	 * The members of one group of touching collinear pieces as straight lines: the longest is the reference, the members
+	 * lying on its line (both ends within JoinTolerance, at most 0.5 degrees off) become one line per stretch they cover
+	 * without a gap, and the rest go round again. So a curve drawn in fine pieces, which touch two by two, stays a curve.
+	 */
+	void JoinStraightRuns(const TArray<FLine>& Lines, TArray<int32> Remaining, TArray<FLine>& Out) {
+		while (!Remaining.IsEmpty()) {
+			if (Remaining.Num() > MaxJoinGroup) {
+				for (const int32 Index : Remaining) {
+					Out.Add(Lines[Index]);
+				}
+				return;
+			}
+			int32 Reference = Remaining[0];
+			for (const int32 Index : Remaining) {
+				if (Lines[Index].Length > Lines[Reference].Length) {
+					Reference = Index;
+				}
+			}
+			const FLine& Ref = Lines[Reference];
+			const FVector2D Normal = Perp(Ref.U);
+			struct FSpan {
+				double T0;
+				double T1;
+				double ShapeLength;
+			};
+			TArray<FSpan> OnLine;
+			TArray<int32> Others;
+			for (const int32 Index : Remaining) {
+				const FLine& Line = Lines[Index];
+				const bool bOnLine = FMath::Abs(Cross(Ref.U, Line.U)) <= JoinSin
+					&& FMath::Abs(FVector2D::DotProduct(Normal, Line.A - Ref.A)) <= JoinTolerance
+					&& FMath::Abs(FVector2D::DotProduct(Normal, Line.B() - Ref.A)) <= JoinTolerance;
+				if (bOnLine) {
+					const FVector2D Span = ProjectOnto(Ref, Line);
+					OnLine.Add({ Span.X, Span.Y, Line.ShapeLength });
+				} else {
+					Others.Add(Index);
+				}
+			}
+			OnLine.Sort([](const FSpan& L, const FSpan& R) { return L.T0 < R.T0; });
+			FSpan Run = OnLine[0];
+			for (int32 Index = 1; Index <= OnLine.Num(); ++Index) {
+				if (Index < OnLine.Num() && OnLine[Index].T0 <= Run.T1 + JoinTolerance) {
+					Run.T1 = FMath::Max(Run.T1, OnLine[Index].T1);
+					Run.ShapeLength = FMath::Max(Run.ShapeLength, OnLine[Index].ShapeLength);
+					continue;
+				}
+				Out.Add({ Ref.At(Run.T0), Ref.U, Run.T1 - Run.T0, Run.ShapeLength });
+				if (Index < OnLine.Num()) {
+					Run = OnLine[Index];
+				}
+			}
+			Remaining = MoveTemp(Others);
+		}
+	}
+
+	int32 FindRoot(TArray<int32>& Parents, int32 Index) {
+		while (Parents[Index] != Index) {
+			Parents[Index] = Parents[Parents[Index]];
+			Index = Parents[Index];
+		}
+		return Index;
+	}
+
+	/** 2. Joins collinear pieces that touch or overlap (polylines split walls at every vertex; some lines are drawn twice). False if too dense */
+	bool JoinCollinear(TArray<FLine>& Lines) {
+		FLineHash Hash(CornerTolerance);	// joining only looks millimetres away
+		for (int32 Index = 0; Index < Lines.Num(); ++Index) {
+			Hash.Add(Index, Lines[Index].A, Lines[Index].B());
+		}
+		TArray<TPair<int32, int32>> Pairs;
+		if (!Hash.GetNearbyPairs(SiteImport::MaxDxfLinePairs, Pairs)) {
+			return false;
+		}
+		TArray<int32> Parents;
+		Parents.SetNumUninitialized(Lines.Num());
+		for (int32 Index = 0; Index < Lines.Num(); ++Index) {
+			Parents[Index] = Index;
+		}
+		for (const TPair<int32, int32>& Pair : Pairs) {
+			const FLine& I = Lines[Pair.Key];
+			const FLine& J = Lines[Pair.Value];
+			if (FMath::Abs(Cross(I.U, J.U)) > JoinSin) {
+				continue;
+			}
+			const FVector2D Normal = Perp(I.U);
+			if (FMath::Abs(FVector2D::DotProduct(Normal, J.A - I.A)) > JoinTolerance || FMath::Abs(FVector2D::DotProduct(Normal, J.B() - I.A)) > JoinTolerance) {
+				continue;
+			}
+			const FVector2D Span = ProjectOnto(I, J);
+			if (Span.X > I.Length + JoinTolerance || Span.Y < -JoinTolerance) {
+				continue;
+			}
+			Parents[FindRoot(Parents, Pair.Key)] = FindRoot(Parents, Pair.Value);
+		}
+
+		// Touching two by two isn't enough (a finely drawn curve does): each group is checked against one straight line
+		TMap<int32, TArray<int32>> Groups;
+		for (int32 Index = 0; Index < Lines.Num(); ++Index) {
+			Groups.FindOrAdd(FindRoot(Parents, Index)).Add(Index);
+		}
+		TArray<FLine> Joined;
+		Joined.Reserve(Groups.Num());
+		for (TPair<int32, TArray<int32>>& Group : Groups) {
+			if (Group.Value.Num() == 1) {
+				Joined.Add(Lines[Group.Value[0]]);
+			} else {
+				JoinStraightRuns(Lines, MoveTemp(Group.Value), Joined);
+			}
+		}
+		Lines = MoveTemp(Joined);
+		return true;
+	}
+
+	/** 3. Drops lines shorter than MinLength, unless part of a longer shape (a small round column's outline, a curve) */
+	void DropShortLines(TArray<FLine>& Lines, double MinLength) {
+		Lines.RemoveAll([MinLength](const FLine& Line) { return Line.Length < MinLength && Line.ShapeLength < MinLength; });
+	}
+
+	/** 4a. Pairs of lines that may be one wall's two faces, closest first. False if too dense */
+	bool FindPairCandidates(const TArray<FLine>& Lines, const FLineHash& Hash, double MaxPairGap, TArray<FPairCandidate>& OutCandidates) {
+		OutCandidates.Reset();
+		if (MaxPairGap < MinPairGap) {
+			return true;
+		}
+		TArray<TPair<int32, int32>> Pairs;
+		if (!Hash.GetNearbyPairs(SiteImport::MaxDxfLinePairs, Pairs)) {
+			return false;
+		}
+		for (const TPair<int32, int32>& Pair : Pairs) {
+			const FLine& I = Lines[Pair.Key];
+			const FLine& J = Lines[Pair.Value];
+			if (FMath::Abs(Cross(I.U, J.U)) > PairSin) {
+				continue;
+			}
+			const FVector2D Span = ProjectOnto(I, J);
+			const double T0 = FMath::Max(0.0, Span.X);
+			const double T1 = FMath::Min(I.Length, Span.Y);
+			double Gap;
+			if (T1 - T0 >= MinPairOverlap && GetPairGap(I, J, T0, T1, MaxPairGap, Gap)) {
+				OutCandidates.Add({ Pair.Key, Pair.Value, Gap });
+			}
+		}
+		OutCandidates.Sort([](const FPairCandidate& L, const FPairCandidate& R) { return FMath::Abs(L.Gap) < FMath::Abs(R.Gap); });
+		return true;
+	}
+
+	/**
+	 * 4b. Makes a wall wherever a candidate's two lines still both have free parts side by side: from the middle between
+	 * them at one end of the overlap to the middle at the other, as thick as they're apart there on average
+	 */
+	TArray<FBuildBox> ClaimPairs(const TArray<FPairCandidate>& Candidates, const TArray<FLine>& Lines, double MaxPairGap, FLineCoverage& Coverage) {
+		TArray<FBuildBox> Boxes;
+		TArray<FVector2D> Overlaps;
+		for (const FPairCandidate& Candidate : Candidates) {
+			const FLine& I = Lines[Candidate.I];
+			const FLine& J = Lines[Candidate.J];
+			// J's free parts seen along I, where I is free too
+			Overlaps.Reset();
+			for (const FVector2D& JFree : Coverage.Free[Candidate.J]) {
+				const double S0 = I.Project(J.At(JFree.X));
+				const double S1 = I.Project(J.At(JFree.Y));
+				for (const FVector2D& IFree : Coverage.Free[Candidate.I]) {
+					const double T0 = FMath::Max(IFree.X, FMath::Min(S0, S1));
+					const double T1 = FMath::Min(IFree.Y, FMath::Max(S0, S1));
+					if (T1 - T0 >= MinPairOverlap) {
+						Overlaps.Emplace(T0, T1);
+					}
+				}
+			}
+			for (const FVector2D& Overlap : Overlaps) {
+				double Gap;
+				if (!GetPairGap(I, J, Overlap.X, Overlap.Y, MaxPairGap, Gap)) {
+					continue;
+				}
+				const double S0 = J.Project(I.At(Overlap.X));
+				const double S1 = J.Project(I.At(Overlap.Y));
+				const FVector2D Start = (I.At(Overlap.X) + J.At(S0)) * 0.5;
+				const FVector2D End = (I.At(Overlap.Y) + J.At(S1)) * 0.5;
+				const double Length = FVector2D::Distance(Start, End);
+				if (Length < 1e-6) {
+					continue;
+				}
+				const int32 Box = Boxes.Add({ Start, (End - Start) / Length, 0.0, Length, FMath::Abs(Gap) });
+				Coverage.Claim(Candidate.I, Overlap.X, Overlap.Y, Box);
+				Coverage.Claim(Candidate.J, FMath::Min(S0, S1), FMath::Max(S0, S1), Box);
+			}
+		}
+		return Boxes;
+	}
+
+	/**
+	 * 4c. Short free parts (at most MaxPairGap) between two walls on the same line (a T-junction: the outer face runs on
+	 * where the side wall meets the inner one) or from a wall to another line (a corner: the outer face is longer than the
+	 * inner one by the other wall's thickness) go into the wall beside them, closing junctions and corners
+	 */
+	void AbsorbShortLeftovers(const TArray<FLine>& Lines, const FLineHash& Hash, double MaxPairGap, FLineCoverage& Coverage, TArray<FBuildBox>& Boxes) {
+		TArray<int32> Nearby;
+		auto TouchesOtherLine = [&](const FVector2D& P, int32 Self) {
+			Hash.Query(P, Nearby);
+			return Nearby.ContainsByPredicate([&](int32 Other) { return Other != Self && DistanceToSegment(P, Lines[Other]) <= CornerTolerance; });
+		};
+		for (int32 Index = 0; Index < Lines.Num(); ++Index) {
+			const FLine& Line = Lines[Index];
+			TArray<FVector2D> Kept;
+			for (const FVector2D& Part : Coverage.Free[Index]) {
+				if (Part.Y - Part.X > MaxPairGap + CornerTolerance) {
+					Kept.Add(Part);
+					continue;
+				}
+				const FClaim* Before = Coverage.ClaimEndingAt(Index, Part.X);
+				const FClaim* After = Coverage.ClaimStartingAt(Index, Part.Y);
+				const bool bJunction = Before && After;
+				const bool bCorner = (Before && TouchesOtherLine(Line.At(Part.Y), Index)) || (After && TouchesOtherLine(Line.At(Part.X), Index));
+				if (bJunction || bCorner) {
+					FBuildBox& Box = Boxes[(Before ? Before : After)->Box];
+					Box.Cover(Line.At(Part.X));
+					Box.Cover(Line.At(Part.Y));
+				} else {
+					Kept.Add(Part);
+				}
+			}
+			Coverage.Free[Index] = MoveTemp(Kept);
+		}
+	}
+
+	/** The box as a wall: world axes (the plan's up is +X, its right +Y), metres */
+	FWallBox ToWall(const FVector2D& Centre, const FVector2D& U, double Length, double Thickness, double Height, double MinThickness) {
+		FWallBox Wall;
+		Wall.BottomCentre = FVector(Centre.Y, Centre.X, 0.0);
+		Wall.Size = FVector(FMath::Max(Length, MinThickness), FMath::Max(Thickness, MinThickness), Height);
+		// The direction on world axes is (X = U.Y, Y = U.X); a wall is the same turned half a turn
+		double Yaw = FMath::RadiansToDegrees(FMath::Atan2(U.X, U.Y));
+		if (Yaw > 90.0) {
+			Yaw -= 180.0;
+		} else if (Yaw <= -90.0) {
+			Yaw += 180.0;
+		}
+		Wall.Yaw = Yaw;
+		return Wall;
+	}
+
+	/**
+	 * 5. The walls: one per paired box, then one per free part left (SingleLineThickness thick, half that longer at each
+	 * end so single-line corners close), except end caps lying inside a paired box. False once over MaxWalls
+	 */
+	bool EmitWalls(const TArray<FLine>& Lines, const FLineCoverage& Coverage, const TArray<FBuildBox>& Boxes, const FDxfSettings& Settings,
+		double SearchDistance, int32 MaxWalls, double MinWallThickness, FDxfResult& Result) {
+		auto AddWall = [&](FWallBox&& Wall) {
+			if (Result.Walls.Num() <= MaxWalls) {
+				Result.Walls.Add(MoveTemp(Wall));
+			}
+			Result.bTooManyWalls = Result.Walls.Num() > MaxWalls;
+			return !Result.bTooManyWalls;
+		};
+		FLineHash BoxHash(SearchDistance);
+		for (int32 Index = 0; Index < Boxes.Num(); ++Index) {
+			const FBuildBox& Box = Boxes[Index];
+			BoxHash.Add(Index, Box.Origin + Box.U * Box.T0, Box.Origin + Box.U * Box.T1);
+			const FVector2D Middle = Box.Origin + Box.U * ((Box.T0 + Box.T1) * 0.5);
+			if (!AddWall(ToWall(Middle, Box.U, Box.T1 - Box.T0, Box.Thickness, Settings.WallHeight, MinWallThickness))) {
+				return false;
+			}
+			++Result.PairedWalls;
+		}
+
+		const double Thickness = Settings.SingleLineThickness;
+		TArray<int32> Nearby;
+		for (int32 Index = 0; Index < Lines.Num(); ++Index) {
+			const FLine& Line = Lines[Index];
+			for (const FVector2D& Part : Coverage.Free[Index]) {
+				const double Length = Part.Y - Part.X;
+				// A whole line was already judged by DropShortLines (a short piece of a long shape stays); a part of one
+				// shorter than that is a sliver left between walls
+				const bool bWholeLine = Part.X <= 1e-6 && Part.Y >= Line.Length - 1e-6;
+				if (!bWholeLine && Length < Settings.MinSegmentLength) {
+					continue;
+				}
+				const FVector2D Start = Line.At(Part.X);
+				const FVector2D End = Line.At(Part.Y);
+				BoxHash.Query(Start, Nearby);
+				const bool bCap = Nearby.ContainsByPredicate([&](int32 Box) { return Boxes[Box].Contains(Start, CapTolerance) && Boxes[Box].Contains(End, CapTolerance); });
+				if (bCap) {
+					continue;
+				}
+				if (!AddWall(ToWall((Start + End) * 0.5, Line.U, Length + Thickness, Thickness, Settings.WallHeight, MinWallThickness))) {
+					return false;
+				}
+				++Result.SingleLineWalls;
+			}
+		}
+		return true;
+	}
+
+	// --- The drawing as a picture ---------------------------------------------------------------------------------
+
+	/** Draws the line in Value where it's darker than what's there; Thick: 2 x 2 pixels a step */
+	void DrawLine(FGrayImage& Image, FVector2D A, FVector2D B, uint8 Value, bool bThick) {
+		if (!ClipToBox(A, B, FBox2D(FVector2D::ZeroVector, FVector2D(Image.Width, Image.Height)))) {
+			return;
+		}
+		const int32 Steps = FMath::Max(1, FMath::CeilToInt(FMath::Max(FMath::Abs(B.X - A.X), FMath::Abs(B.Y - A.Y))));
+		const int32 Size = bThick ? 2 : 1;
+		for (int32 Step = 0; Step <= Steps; ++Step) {
+			const FVector2D P = FMath::Lerp(A, B, double(Step) / Steps);
+			const int32 X = FMath::FloorToInt(P.X) - (bThick ? 1 : 0);
+			const int32 Y = FMath::FloorToInt(P.Y) - (bThick ? 1 : 0);
+			for (int32 DY = 0; DY < Size; ++DY) {
+				for (int32 DX = 0; DX < Size; ++DX) {
+					const int32 PX = X + DX;
+					const int32 PY = Y + DY;
+					if (PX >= 0 && PY >= 0 && PX < Image.Width && PY < Image.Height) {
+						uint8& Pixel = Image.Pixels[PY * Image.Width + PX];
+						Pixel = FMath::Min(Pixel, Value);
+					}
+				}
+			}
+		}
+	}
+}
+
+void FDxfSettings::Sanitize() {
+	if (Units >= 0 && !FindUnit(Units)) {
+		Units = -1;
+	}
+	if (!IsFinite(Origin)) {
+		Origin = FVector2D::ZeroVector;
+		bHasOrigin = false;
+	}
+	// An unreadable or empty keep area is none (everywhere)
+	if (!SiteImport::IsUsableArea(KeepArea)) {
+		KeepArea = FBox2D(ForceInit);
+	}
+	MaxPairGap = FMath::Clamp(MaxPairGap, 0.0, 10.0);
+	SingleLineThickness = FMath::Clamp(SingleLineThickness, 0.01, 10.0);
+	MinSegmentLength = FMath::Clamp(MinSegmentLength, 0.0, 10.0);
+	WallHeight = FMath::Clamp(WallHeight, 0.05, 100.0);
+}
+
+namespace SiteImport {
+	bool IsDxfFile(const FString& Path) {
+		return FPaths::GetExtension(Path).Equals(TEXT("dxf"), ESearchCase::IgnoreCase);
+	}
+
+	TArray<int32> GetSupportedUnits() {
+		TArray<int32> Codes;
+		for (const FDxfUnit& Unit : KnownUnits) {
+			Codes.Add(Unit.Code);
+		}
+		return Codes;
+	}
+
+	double GetMetresPerUnit(int32 InsUnits) {
+		const FDxfUnit* Unit = FindUnit(InsUnits);
+		return Unit ? Unit->MetresPerUnit : 0.001;
+	}
+
+	FString GetUnitsName(int32 InsUnits) {
+		if (const FDxfUnit* Unit = FindUnit(InsUnits)) {
+			return Unit->Name;
+		}
+		return InsUnits == 0 ? FString(TEXT("none given, read as mm")) : FString::Printf(TEXT("unit %d, read as mm"), InsUnits);
+	}
+
+	int32 GetEffectiveUnits(const FDxfDrawing& Drawing, const FDxfSettings& Settings) {
+		return Settings.Units >= 0 ? Settings.Units : Drawing.FileUnits;
+	}
+
+	bool ParseDxf(const FString& Text, FDxfDrawing& OutDrawing, FString& OutError) {
+		OutDrawing = FDxfDrawing();
+		FRawDrawing Raw;
+		if (!ParseRaw(Text, Raw, OutError)) {
+			return false;
+		}
+		FExpander Expander(Raw, OutDrawing);
+		Expander.Expand(Raw.Model, FAffine2D(), INDEX_NONE, INDEX_NONE);
+		if (Expander.bTooLarge) {
+			OutDrawing = FDxfDrawing();
+			OutError = FString::Printf(TEXT("The drawing has more than %d lines once its blocks are drawn: too large to read"), MaxDxfSegments);
+			return false;
+		}
+		Expander.DropEmptyBlocks();
+		OutDrawing.FileUnits = Raw.Units;
+		OutDrawing.EntitiesSkipped += Raw.EntitiesSkipped;
+		return true;
+	}
+
+	bool LoadDxf(const FString& Path, FDxfDrawing& OutDrawing, FString& OutError) {
+		OutDrawing = FDxfDrawing();
+		if (!CheckFloorplanFile(Path, OutError)) {
+			return false;
+		}
+		const FString Name = FPaths::GetCleanFilename(Path);
+		if (!IsDxfFile(Path)) {
+			OutError = FString::Printf(TEXT("%s isn't a DXF drawing"), *Name);
+			return false;
+		}
+		const int64 Size = IFileManager::Get().FileSize(*Path);
+		if (Size < 0) {
+			OutError = FString::Printf(TEXT("Couldn't read %s"), *Name);
+			return false;
+		}
+		if (Size > MaxDxfFileBytes) {
+			OutError = FString::Printf(TEXT("%s is too large (%lld MB; at most %lld MB)"), *Name, Size / (1024 * 1024), MaxDxfFileBytes / (1024 * 1024));
+			return false;
+		}
+		FString Text;
+		if (!FFileHelper::LoadFileToString(Text, *Path)) {
+			OutError = FString::Printf(TEXT("Couldn't read %s"), *Name);
+			return false;
+		}
+		if (Text.StartsWith(TEXT("AutoCAD Binary DXF"))) {
+			OutError = TEXT("Binary DXF can't be read: save it as ASCII DXF (Save As > DXF, ASCII) and open that");
+			return false;
+		}
+		if (!ParseDxf(Text, OutDrawing, OutError)) {
+			return false;
+		}
+		if (OutDrawing.IsEmpty()) {
+			OutError = FString::Printf(TEXT("%s has no lines in model space"), *Name);
+			return false;
+		}
+		return true;
+	}
+
+	bool IsWallLayer(const FDxfSettings& Settings, const FString& Layer) {
+		return Settings.WallLayers.ContainsByPredicate([&Layer](const FString& Wall) { return Wall.Equals(Layer, ESearchCase::IgnoreCase); });
+	}
+
+	TArray<FString> GuessWallLayers(const FDxfDrawing& Drawing) {
+		TArray<FString> Walls;
+		for (const FDxfLayer& Layer : Drawing.Layers) {
+			if (Layer.Name.Contains(TEXT("WALL"), ESearchCase::IgnoreCase)) {
+				Walls.Add(Layer.Name);
+			}
+		}
+		if (Walls.IsEmpty()) {
+			for (const FDxfLayer& Layer : Drawing.Layers) {
+				Walls.Add(Layer.Name);
+			}
+		}
+		return Walls;
+	}
+
+	bool IsExcludedBlock(const FDxfSettings& Settings, const FString& Block) {
+		return Settings.ExcludedBlocks.ContainsByPredicate([&Block](const FString& Excluded) { return Excluded.Equals(Block, ESearchCase::IgnoreCase); });
+	}
+
+	TArray<FString> GuessExcludedBlocks(const FDxfDrawing& Drawing) {
+		// Not windows: a wall's face lines stop at a window's jambs and the window block draws the sill across the opening,
+		// so leaving it out would make a gap agents walk through. Doors are openings, so they go
+		static const TCHAR* const NotWalls[] = { TEXT("DOOR"), TEXT("FURN"), TEXT("CHAIR"), TEXT("DESK"), TEXT("TABLE"),
+			TEXT("TITLE"), TEXT("NORTH"), TEXT("LOGO") };
+		TArray<FString> Excluded;
+		for (const FDxfBlock& Block : Drawing.Blocks) {
+			for (const TCHAR* const Word : NotWalls) {
+				if (Block.Name.Contains(Word, ESearchCase::IgnoreCase)) {
+					Excluded.Add(Block.Name);
+					break;
+				}
+			}
+		}
+		return Excluded;
+	}
+
+	bool IsWallSegment(const FDxfDrawing& Drawing, const FDxfSettings& Settings, const FDxfSegment& Segment) {
+		return FWallFilter(Drawing, Settings, false).IsWall(Segment);
+	}
+
+	FBox2D GetDxfPlanBounds(const FDxfDrawing& Drawing, const FDxfSettings& Settings, bool bWithKeepArea) {
+		const FWallFilter Filter(Drawing, Settings, bWithKeepArea);
+		FBox2D Walls(ForceInit), All(ForceInit);
+		for (const FDxfSegment& Segment : Drawing.Segments) {
+			All += Segment.A;
+			All += Segment.B;
+			FVector2D A, B;
+			if (Filter.GetKeptPart(Segment, A, B)) {
+				Walls += A;
+				Walls += B;
+			}
+		}
+		// A keep area with no wall line in it is nothing (Generate says so), not the whole drawing
+		if (bWithKeepArea && Settings.KeepArea.bIsValid) {
+			return Walls;
+		}
+		return Walls.bIsValid ? Walls : All;
+	}
+
+	bool ChangesDrawingPicture(const FDxfSettings& Old, const FDxfSettings& New) {
+		// FBox2D's == ignores bIsValid
+		auto SameArea = [](const FBox2D& A, const FBox2D& B) {
+			return A.bIsValid == B.bIsValid && (!A.bIsValid || (A.Min == B.Min && A.Max == B.Max));
+		};
+		return Old.WallLayers != New.WallLayers || Old.ExcludedBlocks != New.ExcludedBlocks || Old.Units != New.Units
+			|| Old.Origin != New.Origin || Old.bHasOrigin != New.bHasOrigin || !SameArea(Old.KeepArea, New.KeepArea);
+	}
+
+	FVector2D GetDxfOrigin(const FDxfDrawing& Drawing, const FDxfSettings& Settings) {
+		if (Settings.bHasOrigin) {
+			return Settings.Origin;
+		}
+		const FBox2D Bounds = GetDxfPlanBounds(Drawing, Settings, false);
+		return Bounds.bIsValid ? Bounds.GetCenter() : FVector2D::ZeroVector;
+	}
+
+	FVector2D GetDxfPlanSizeMetres(const FDxfDrawing& Drawing, const FDxfSettings& Settings) {
+		const FBox2D Bounds = GetDxfPlanBounds(Drawing, Settings);
+		if (!Bounds.bIsValid) {
+			return FVector2D::ZeroVector;
+		}
+		const FVector2D Size = Bounds.GetSize() * GetMetresPerUnit(GetEffectiveUnits(Drawing, Settings));
+		return FVector2D(Size.Y, Size.X);
+	}
+
+	FDxfResult BuildWallsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& InSettings, int32 MaxWalls, double MinWallThickness) {
+		FDxfSettings Settings = InSettings;
+		Settings.Sanitize();
+		FDxfResult Result;
+		Result.PlanSizeMetres = GetDxfPlanSizeMetres(Drawing, Settings);
+		const double MetresPerUnit = GetMetresPerUnit(GetEffectiveUnits(Drawing, Settings));
+
+		TArray<FLine> Lines = GatherWallLines(Drawing, Settings, GetDxfOrigin(Drawing, Settings), MetresPerUnit);
+		if (!JoinCollinear(Lines)) {
+			Result.bTooDense = true;
+			return Result;
+		}
+		DropShortLines(Lines, Settings.MinSegmentLength);
+		if (Lines.IsEmpty()) {
+			return Result;
+		}
+
+		const double SearchDistance = FMath::Max(Settings.MaxPairGap, CornerTolerance);
+		FLineHash Hash(SearchDistance);
+		for (int32 Index = 0; Index < Lines.Num(); ++Index) {
+			Hash.Add(Index, Lines[Index].A, Lines[Index].B());
+		}
+		TArray<FPairCandidate> Candidates;
+		if (!FindPairCandidates(Lines, Hash, Settings.MaxPairGap, Candidates)) {
+			Result.bTooDense = true;
+			return Result;
+		}
+		FLineCoverage Coverage(Lines);
+		TArray<FBuildBox> Boxes = ClaimPairs(Candidates, Lines, Settings.MaxPairGap, Coverage);
+		AbsorbShortLeftovers(Lines, Hash, Settings.MaxPairGap, Coverage, Boxes);
+		EmitWalls(Lines, Coverage, Boxes, Settings, SearchDistance, MaxWalls, MinWallThickness, Result);
+		return Result;
+	}
+
+	FGrayImage RasterizeDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSize, double& OutMetresPerPixel) {
+		OutMetresPerPixel = 0.0;
+		// Not cut to the keep area: what's left out stays visible (grey), so the area can be drawn again
+		const FBox2D Bounds = GetDxfPlanBounds(Drawing, Settings, false);
+		if (!Bounds.bIsValid) {
+			return FGrayImage();
+		}
+		MaxSize = FMath::Max(MaxSize, 16);
+		const double MetresPerUnit = GetMetresPerUnit(GetEffectiveUnits(Drawing, Settings));
+		// Symmetric about the origin, so the picture's centre is where the walls' origin is (the underlay is centred on it)
+		const FVector2D Origin = GetDxfOrigin(Drawing, Settings);
+		const FVector2D HalfSize(FMath::Max(Bounds.Max.X - Origin.X, Origin.X - Bounds.Min.X), FMath::Max(Bounds.Max.Y - Origin.Y, Origin.Y - Bounds.Min.Y));
+		const FVector2D SizeMetres = HalfSize * 2.0 * MetresPerUnit;
+		const double Margin = FMath::Max(SizeMetres.GetMax() * 0.05, 0.5);
+		const FVector2D Framed = SizeMetres + FVector2D(2.0 * Margin);
+		const double MetresPerPixel = FMath::Max(Framed.GetMax() / MaxSize, 0.01);
+
+		FGrayImage Image;
+		// Less a rounding error, so 11 m at 1 cm is 1100 pixels, not 1101
+		Image.Width = FMath::Clamp(FMath::CeilToInt(Framed.X / MetresPerPixel - 1e-6), 1, MaxSize);
+		Image.Height = FMath::Clamp(FMath::CeilToInt(Framed.Y / MetresPerPixel - 1e-6), 1, MaxSize);
+		Image.Pixels.Init(255, Image.Width * Image.Height);
+
+		// Its right is the drawing's +X, its top +Y
+		const double PixelsPerUnit = MetresPerUnit / MetresPerPixel;
+		auto ToPixel = [&](const FVector2D& P) {
+			return FVector2D(Image.Width * 0.5 + (P.X - Origin.X) * PixelsPerUnit, Image.Height * 0.5 - (P.Y - Origin.Y) * PixelsPerUnit);
+		};
+		// Every line grey, then what becomes walls (the wall lines' parts inside the keep area) black over it
+		const FWallFilter Filter(Drawing, Settings);
+		constexpr uint8 OtherLayerGrey = 170;
+		for (const FDxfSegment& Segment : Drawing.Segments) {
+			DrawLine(Image, ToPixel(Segment.A), ToPixel(Segment.B), OtherLayerGrey, false);
+		}
+		for (const FDxfSegment& Segment : Drawing.Segments) {
+			FVector2D A, B;
+			if (Filter.GetKeptPart(Segment, A, B)) {
+				DrawLine(Image, ToPixel(A), ToPixel(B), 0, true);
+			}
+		}
+		OutMetresPerPixel = MetresPerPixel;
+		return Image;
+	}
+}

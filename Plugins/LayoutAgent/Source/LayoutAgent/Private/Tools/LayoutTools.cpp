@@ -19,7 +19,7 @@ namespace {
 	struct FObjectKind {
 		bool bBlock = false;	// size
 		bool bGate = false;	// plane_size
-		bool bWaypoint = false;	// name, sets (waypoints and spawners)
+		bool bWaypoint = false;	// name, sets, arrival_area, arrival_tolerance (waypoints and spawners)
 	};
 
 	FObjectKind GetTypeKind(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
@@ -41,6 +41,8 @@ namespace {
 		TOptional<FVector2D> PlaneSizeCm;
 		TOptional<TArray<FString>> Sets;
 		TOptional<FString> Name;
+		TOptional<FVector2D> ArrivalAreaM;	// Length, width
+		TOptional<double> ArrivalToleranceM;
 	};
 
 	bool ReadOptionalNumber(const FJsonObject& Item, const TCHAR* Field, TOptional<double>& Out, FString& OutError) {
@@ -102,6 +104,24 @@ namespace {
 			OutEdit.Sets = MoveTemp(Sets);
 		}
 
+		FVector2D ArrivalArea;
+		if (ReadVector2D(Item, TEXT("arrival_area"), ArrivalArea, OutError)) {
+			if (!Kind.bWaypoint) {
+				OutError = TEXT("'arrival_area' only applies to waypoints and spawners.");
+				return false;
+			}
+			OutEdit.ArrivalAreaM = ArrivalArea;	// Clamped when applied (ABaseWaypoint::SetArrivalArea)
+		} else if (!OutError.IsEmpty()) {
+			return false;
+		}
+		if (!ReadOptionalNumber(Item, TEXT("arrival_tolerance"), OutEdit.ArrivalToleranceM, OutError)) {
+			return false;
+		}
+		if (OutEdit.ArrivalToleranceM && !Kind.bWaypoint) {
+			OutError = TEXT("'arrival_tolerance' only applies to waypoints and spawners.");
+			return false;
+		}
+
 		if (Item.HasField(TEXT("name"))) {
 			FString Name;
 			if (!Kind.bWaypoint || !Item.TryGetStringField(TEXT("name"), Name)) {
@@ -136,6 +156,12 @@ namespace {
 		ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor);
 		if (Waypoint && Edit.Sets && Waypoint->WaypointSets != ABaseWaypoint::CleanSetNames(*Edit.Sets)) {
 			Waypoint->SetWaypointSets(*Edit.Sets);
+		}
+		if (Waypoint && Edit.ArrivalAreaM) {
+			Waypoint->SetArrivalArea(float(Edit.ArrivalAreaM->X), float(Edit.ArrivalAreaM->Y));
+		}
+		if (Waypoint && Edit.ArrivalToleranceM) {
+			Waypoint->SetArrivalTolerance(float(*Edit.ArrivalToleranceM));
 		}
 		// Last: a new size or plane changes how high the pivot must be
 		SetBaseLocation(Actor, Base);
@@ -396,8 +422,8 @@ namespace {
 void AgentTools::RegisterLayoutTools(FMcpServer& Server) {
 	AddLayoutTool(Server, TEXT("get_layout"),
 		TEXT("Lists every object in the open layout: id, type, kind (block/waypoint/spawner/gate/level), location (the point it "
-			"stands on, metres), yaw, size (blocks, metres: length X, width Y, height Z before rotation), name and sets (waypoints, "
-			"spawners), plane_size (gates), and spawner settings with their steps. Also the layout's bounds."),
+			"stands on, metres), yaw, size (blocks, metres: length X, width Y, height Z before rotation), name, sets, arrival_area "
+			"and arrival_tolerance (waypoints, spawners), plane_size (gates), and spawner settings with their steps. Also the layout's bounds."),
 		TEXT(R"({"type":"object","properties":{
 			"include_level_objects":{"type":"boolean","description":"Include the level's own objects (kind 'level'). Default true."}
 		}})"),
@@ -413,7 +439,9 @@ void AgentTools::RegisterLayoutTools(FMcpServer& Server) {
 		TEXT("Places objects (one undo step for all). Each needs type and location [x,y] or [x,y,z] in metres: the point it stands "
 			"on (z = floor height; 0 when only x, y are given). Optional: yaw/pitch/roll in degrees (pitch for ramps: keep them steep, "
 			"no roll), size [length,width,height] m for blocks (a wall's length is along its yaw), name and sets for waypoints/spawners "
-			"(names are what spawner steps target; a taken name gets <Class>_<n> instead), plane_size [width,height] m for gates "
+			"(names are what spawner steps target; a taken name gets <Class>_<n> instead), arrival_area [length,width] m (0-50; each "
+			"agent walking there picks its own spot in it, length along its yaw; default 1x1) and arrival_tolerance m (0.1-5: how close "
+			"to its spot an agent has arrived; default 0.2) for waypoints/spawners, plane_size [width,height] m for gates "
 			"(agents are counted crossing it along +X of its yaw). Floors are 10x10 m by default. The navmesh agent radius is 0.4 m: "
 			"gaps under about 0.9 m block agents. An item with an error isn't placed; the others are. Returns the new ids."),
 		TEXT(R"({"type":"object","required":["objects"],"properties":{
@@ -424,6 +452,8 @@ void AgentTools::RegisterLayoutTools(FMcpServer& Server) {
 				"size":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
 				"name":{"type":"string"},
 				"sets":{"type":"array","items":{"type":"string"}},
+				"arrival_area":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},
+				"arrival_tolerance":{"type":"number"},
 				"plane_size":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2}
 			}}}
 		}})"),
@@ -431,7 +461,8 @@ void AgentTools::RegisterLayoutTools(FMcpServer& Server) {
 
 	AddLayoutTool(Server, TEXT("update_objects"),
 		TEXT("Changes objects by id (one undo step for all). Any of: location (the point it stands on, m; [x,y] keeps its height), "
-			"yaw/pitch/roll, size (blocks, m), plane_size (gates, m), sets (waypoints/spawners; replaces their sets). An item with "
+			"yaw/pitch/roll, size (blocks, m), plane_size (gates, m), sets (waypoints/spawners; replaces their sets), arrival_area "
+			"[length,width] m and arrival_tolerance m (waypoints/spawners; a new area is for agents that claim it afterwards, a new tolerance counts for agents already walking there too). An item with "
 			"an error changes nothing; the others are applied. A waypoint's name can't change: delete it and place a new one. "
 			"Spawner settings and steps: configure_spawner."),
 		TEXT(R"({"type":"object","required":["objects"],"properties":{
@@ -441,6 +472,8 @@ void AgentTools::RegisterLayoutTools(FMcpServer& Server) {
 				"yaw":{"type":"number"},"pitch":{"type":"number"},"roll":{"type":"number"},
 				"size":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
 				"sets":{"type":"array","items":{"type":"string"}},
+				"arrival_area":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},
+				"arrival_tolerance":{"type":"number"},
 				"plane_size":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2}
 			}}}
 		}})"),

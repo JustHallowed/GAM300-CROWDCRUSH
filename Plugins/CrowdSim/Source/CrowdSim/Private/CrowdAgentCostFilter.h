@@ -1,0 +1,65 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CrowdLaneTuning.h"
+#include "CrowdRoutePreference.h"
+#include "CrowdZoneCostSnapshot.h"
+#include "NavMesh/RecastQueryFilter.h"
+
+class ANavigationData;
+
+/**
+ * A navmesh query filter that makes one agent's path the one that costs it least (smart pathing): what Detour asks about each
+ * step it considers (getVirtualCost) is answered in what the step is worth to this agent (CrowdRouteChoice: its time, its effort
+ * climbing, the crowd in a lane, and once where a queue forms, the wait), with the weights of its personality. The unit is
+ * centimetres of walking on the flat at its pace: with every weight 1, nothing in the way and no climb, it's the navmesh's own cost.
+ *
+ * It knows nothing of gantries or escalators: a polygon in a zone (FCrowdZoneCostSnapshot) has the zone's belt, lane load and
+ * gate queue under it, one outside has none. A path goes through a zone if that costs the agent less than another way, and not
+ * otherwise; the lanes of a zone a path happens to run along are planned afterwards as ever (UCrowdZoneSubsystem::BuildRoute).
+ * What a zone costs this agent as a whole (the pass: walking a belt or standing on it, the wait at its way in) is worked out
+ * once when the filter is made, then each step only scales it. Each zone is misjudged by the agent a little, by its own factor
+ * (FCrowdRoutePreference::PerceptionNoise).
+ *
+ * Per step: a lookup of the polygon's zone (one short lock; found once per polygon and kept) and a few multiplications; no claims
+ * or gates are read.
+ */
+class FCrowdAgentCostFilter : public FRecastQueryFilter {
+public:
+	// OwnZones: the zones the agent already heads into (its last route's claims): it isn't its own queue there
+	FCrowdAgentCostFilter(const FRecastQueryFilter& Default, TSharedRef<const FCrowdZoneCostSnapshot> InSnapshot, const FCrowdRoutePreference& InPreference,
+		const FCrowdRouteChoiceTuning& InTuning, TConstArrayView<int32> OwnZones);
+
+	// Queries take copies of their filter
+	virtual INavigationQueryFilterInterface* CreateCopy() const override { return new FCrowdAgentCostFilter(*this); }
+
+	// The navigation data's default filter with this agent's costs; the default filter itself if it isn't a navmesh's
+	static FSharedConstNavQueryFilter Make(const ANavigationData& NavData, TSharedRef<const FCrowdZoneCostSnapshot> Snapshot,
+		const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, TConstArrayView<int32> OwnZones);
+
+protected:
+	virtual dtReal getVirtualCost(const dtReal* pa, const dtReal* pb, const dtPolyRef PrevRef, const dtMeshTile* PrevTile, const dtPoly* PrevPoly,
+		const dtPolyRef CurRef, const dtMeshTile* CurTile, const dtPoly* CurPoly, const dtPolyRef NextRef, const dtMeshTile* NextTile,
+		const dtPoly* NextPoly) const override;
+
+private:
+	// What one zone is to this agent, worked out when the filter is made
+	struct FZoneJudgement {
+		// Its misjudging of the zone: every cost in it times this (near 1)
+		double Noise{ 1. };
+		// Per way: whether it walks the belt (rather than stands), the lane loads it sees (its own claim not counted), and what
+		// getting in costs (cm: the wait there, times its weight, at its pace; the closed way's penalty if it is one)
+		bool bWalks[2]{ true, true };
+		float WalkLoad[2]{};
+		float StandLoad[2]{};
+		double EntryCm[2]{};
+	};
+
+	// The index in the snapshot's Zones of the zone a polygon is in (a polygon is in one if its centre is), INDEX_NONE for none
+	int32 ZoneOf(dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const;
+
+	TSharedRef<const FCrowdZoneCostSnapshot> Snapshot;
+	FCrowdRoutePreference Preference;
+	FCrowdRouteChoiceTuning Tuning;
+	TArray<FZoneJudgement> Judged;
+};

@@ -95,6 +95,30 @@ namespace {
 	const char* const SizeLabels[3] = { "Width (m)", "Length (m)", "Height (m)" };
 
 	/**
+	 * An area's length and width side by side, X and Y like Position, each dragged from 0 to Max (m): a spawner's spawn area,
+	 * a point's arrival area. Returns which one changed (0 or 1), or INDEX_NONE.
+	 */
+	int32 DragAreaSize(const char* TableId, float (&Sizes)[2], float Max) {
+		int32 Changed = INDEX_NONE;
+		if (ImGui::BeginTable(TableId, 2, ImGuiTableFlags_SizingStretchSame)) {
+			for (int32 Index = 0; Index < 2; ++Index) {
+				ImGui::TableNextColumn();
+				ImGui::PushID(Index);
+				ImGui::AlignTextToFramePadding();
+				ImGui::TextUnformatted(AxisLabels[Index]);
+				ImGui::SameLine();
+				ImGui::SetNextItemWidth(-FLT_MIN);
+				if (ImGui::DragFloat("##Size", &Sizes[Index], 0.05f, 0.f, Max, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+					Changed = Index;
+				}
+				ImGui::PopID();
+			}
+			ImGui::EndTable();
+		}
+		return Changed;
+	}
+
+	/**
 	 * Icon of an object type, on its Place / Edit tile and in the Create menu. Blocks go by the names ULayoutEditorSystem's
 	 * constructor gives them (a renamed type gets the plain cube), gates and crowd points by their class.
 	 */
@@ -652,6 +676,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	// then changes the selection
 	HandleWorldInput(*Layout);
 	DrawSelectionHighlight(*Layout);
+	DrawArrivalAreas(*Layout);
 	// Not mid-drag: changing the gizmo's axes under the mouse would break the drag
 	if (!IsUserEditing()) {
 		ApplyGizmoSpace();
@@ -1166,9 +1191,8 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	}
 
 	if (!IO.WantTextInput && ImGui::IsKeyPressed(/*ImGuiKey_Escape*/ ImGuiKey_GraveAccent, false)) {
-		if (bMeasuringScale) {
-			bMeasuringScale = false;
-			MeasurePoints.Reset();
+		if (IsTakingFloorplanClicks()) {
+			StopFloorplanClicks();
 		} else if (PlacingTypeIndex != INDEX_NONE) {
 			StartPlacing(Layout, INDEX_NONE);
 		} else {
@@ -1190,8 +1214,8 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		return;
 	}
 
-	// Measuring the scale on the floorplan picture takes the clicks
-	if (HandleScaleMeasureClick()) {
+	// Measuring the scale or drawing the keep area on the floorplan takes the clicks
+	if (HandleFloorplanClick()) {
 		return;
 	}
 
@@ -1455,9 +1479,10 @@ AActor* UImGuiSystem::DrawCrowdPointsSection(ULayoutEditorSystem& Layout) {
 	DrawSelectionName(Layout, Point, "Click a point in the list or the world to edit it");
 	ImGui::PushID("Point");
 	DrawTransformEditor(Point);
-	const ABaseWaypoint* SelectedPoint = Cast<ABaseWaypoint>(Point);
+	ABaseWaypoint* SelectedPoint = Cast<ABaseWaypoint>(Point);
 	if (SelectedPoint) {
 		DrawSelectedPointSets(*SelectedPoint);
+		DrawSelectedPointArrival(*SelectedPoint);
 	} else {
 		bTypingPointSets = false;	// No point selected: the next one selected shows its own sets, not leftover typing
 	}
@@ -1911,23 +1936,11 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 	// Spawn area side by side like Position: X is along the spawner's arrow (spawnLength), Y across it (spawnWidth)
 	ImGui::TextUnformatted("Spawn area (m)");
 	ImGui::SetItemTooltip("Agents of a batch start at random spots in this area.\nX: along the spawner's arrow. Y: across it. Both before the spawner's scale.");
-	bool bAreaChanged = false;
-	if (ImGui::BeginTable("##SpawnArea", 2, ImGuiTableFlags_SizingStretchSame)) {
-		float* const AreaSizes[2] = { &Spawner.spawnLength, &Spawner.spawnWidth };
-		for (int32 Index = 0; Index < 2; ++Index) {
-			ImGui::TableNextColumn();
-			ImGui::PushID(Index);
-			ImGui::AlignTextToFramePadding();
-			ImGui::TextUnformatted(AxisLabels[Index]);
-			ImGui::SameLine();
-			ImGui::SetNextItemWidth(-FLT_MIN);
-			bAreaChanged |= ImGui::DragFloat("##Size", AreaSizes[Index], 0.05f, 0.f, ASpawnerWaypoint::MaxSpawnAreaSize, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::PopID();
-		}
-		ImGui::EndTable();
-	}
+	float SpawnSizes[2] = { Spawner.spawnLength, Spawner.spawnWidth };
 	// The Blueprint draws the area on the floor; while paused it only redraws when asked
-	if (bAreaChanged) {
+	if (DragAreaSize("##SpawnArea", SpawnSizes, ASpawnerWaypoint::MaxSpawnAreaSize) != INDEX_NONE) {
+		Spawner.spawnLength = SpawnSizes[0];
+		Spawner.spawnWidth = SpawnSizes[1];
 		Spawner.UpdateSpawnAreaDisplay();
 	}
 
@@ -2019,6 +2032,39 @@ void UImGuiSystem::DrawSelectedPointSets(const ABaseWaypoint& Point) {
 		TArray<FString> Typed;
 		FString(UTF8_TO_TCHAR(PointSetsBuffer)).ParseIntoArray(Typed, TEXT(","));
 		ABaseWaypoint::SetSharedSets(Points, Typed);
+	}
+}
+
+void UImGuiSystem::DrawSelectedPointArrival(ABaseWaypoint& Point) {
+	// Shows the primary point's values. Only the value changed goes to every selected point (undo watches the selection),
+	// so each keeps its own other values, like the Sets box
+	float AreaSizes[2] = { Point.despawnLength, Point.despawnWidth };
+	float Tolerance = Point.arrivalTolerance;
+
+	ImGui::PushID(&Point);	// See DrawTransformEditor
+	ImGui::TextUnformatted("Arrival area (m)");
+	ImGui::SetItemTooltip("Each agent walking here picks its own random spot in this area, and despawns there\nif it's its last step, so a crowd spreads out instead of piling onto one point.\nX: along the point's forward. Y: across it. Not scaled with the point.\nDrawn on the floor while selected.");
+	const int32 ChangedSize = DragAreaSize("##ArrivalArea", AreaSizes, ABaseWaypoint::MaxArrivalAreaSize);
+	const bool bToleranceChanged = ImGui::DragFloat("Arrival tolerance", &Tolerance, 0.01f, ABaseWaypoint::MinArrivalTolerance, ABaseWaypoint::MaxArrivalTolerance, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("How close to its own spot an agent must get to have arrived\n(the small circle on the floor shows its size).\nAgents already walking here go by the new value too.");
+	ImGui::PopID();
+
+	if (ChangedSize == INDEX_NONE && !bToleranceChanged) {
+		return;
+	}
+	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
+		ABaseWaypoint* SelectedPoint = Cast<ABaseWaypoint>(Selected.Get());
+		if (!SelectedPoint) {
+			continue;
+		}
+		if (ChangedSize == 0) {
+			SelectedPoint->SetArrivalArea(AreaSizes[0], SelectedPoint->despawnWidth);
+		} else if (ChangedSize == 1) {
+			SelectedPoint->SetArrivalArea(SelectedPoint->despawnLength, AreaSizes[1]);
+		}
+		if (bToleranceChanged) {
+			SelectedPoint->SetArrivalTolerance(Tolerance);
+		}
 	}
 }
 
@@ -2570,6 +2616,53 @@ void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) con
 		const ImVec2 TextSize = ImGui::CalcTextSize(NameText);
 		const ImVec2 TextPos((ScreenBox.Min.X + ScreenBox.Max.X - TextSize.x) * 0.5f, ScreenBox.Min.Y - TextSize.y - 2.f);
 		DrawList->AddText(TextPos, ImGuiTheme::HighlightColor, NameText);
+	}
+}
+
+void UImGuiSystem::DrawArrivalAreas(const ULayoutEditorSystem& Layout) const {
+	ImDrawList* DrawList = ImGui::GetBackgroundDrawList(ImGui::GetMainViewport());	// See DrawSelectionHighlight
+	constexpr int32 CircleSegments = 24;
+
+	// A closed outline through the world points, skipped if any is behind the camera
+	auto DrawOutline = [this, DrawList](TConstArrayView<FVector> WorldPoints, float Thickness) {
+		TArray<ImVec2, TInlineAllocator<CircleSegments>> ScreenPoints;
+		for (const FVector& WorldPoint : WorldPoints) {
+			FVector2D ScreenPoint;
+			if (!ProjectToImGui(WorldPoint, ScreenPoint)) {
+				return;
+			}
+			ScreenPoints.Emplace(float(ScreenPoint.X), float(ScreenPoint.Y));
+		}
+		DrawList->AddPolyline(ScreenPoints.GetData(), ScreenPoints.Num(), ImGuiTheme::HighlightColor, Thickness, ImDrawFlags_Closed);
+	};
+
+	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
+		const ABaseWaypoint* Point = Cast<ABaseWaypoint>(Selected.Get());
+		if (!Point || Layout.FindObject(Point) == INDEX_NONE) {
+			continue;
+		}
+		// On the floor it stands on, turned with its yaw, like the spots GetRandomDespawnLocation picks
+		const FVector Floor = Point->GetActorLocation() - FVector(0., 0., ULayoutEditorSystem::GetPivotHeightAboveBase(*Point));
+		const FRotator Yaw(0., Point->GetActorRotation().Yaw, 0.);
+
+		// The area agents pick their spots in
+		const double HalfLength = Point->despawnLength * 50.;
+		const double HalfWidth = Point->despawnWidth * 50.;
+		if (HalfLength > 0. || HalfWidth > 0.) {
+			const FVector Corners[4] = {
+				Floor + Yaw.RotateVector(FVector(HalfLength, HalfWidth, 0.)), Floor + Yaw.RotateVector(FVector(HalfLength, -HalfWidth, 0.)),
+				Floor + Yaw.RotateVector(FVector(-HalfLength, -HalfWidth, 0.)), Floor + Yaw.RotateVector(FVector(-HalfLength, HalfWidth, 0.)) };
+			DrawOutline(Corners, 2.f);
+		}
+
+		// The arrival tolerance's size, at the centre (it applies around each agent's own spot)
+		FVector Circle[CircleSegments];
+		const double Radius = Point->arrivalTolerance * 100.;
+		for (int32 Index = 0; Index < CircleSegments; ++Index) {
+			const double Angle = 2. * UE_DOUBLE_PI * Index / CircleSegments;
+			Circle[Index] = Floor + FVector(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, 0.);
+		}
+		DrawOutline(Circle, 1.f);
 	}
 }
 

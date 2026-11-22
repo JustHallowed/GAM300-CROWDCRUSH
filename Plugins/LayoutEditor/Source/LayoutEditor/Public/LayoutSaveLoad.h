@@ -61,6 +61,12 @@ struct FLayoutSaveObject {
 	TArray<FString> WaypointSets;	//Waypoints and spawners only: the sets it's in, which SET steps pick a random member of
 
 	UPROPERTY()
+	FVector2D ArrivalArea = FVector2D(-1.f, -1.f);	//Waypoints and spawners only: length and width (m) of the area arriving agents each pick a point in. Negative keeps the default
+
+	UPROPERTY()
+	float ArrivalTolerance = -1.f;	//Waypoints and spawners only: how close (m) to its point an agent has arrived. Negative keeps the default
+
+	UPROPERTY()
 	int32 BatchCount = -1;	//Spawners only: agents per batch. -1 keeps the default
 
 	UPROPERTY()
@@ -119,19 +125,22 @@ struct FLayoutSaveModel {
 };
 
 /**
- * The floorplan picture the layout's walls were generated from (USiteImportSubsystem), and the settings used, so the
- * station reopens with the picture under its walls and can be generated again. The picture is copied to <name>_Reference
- * next to the layout file.
+ * The floorplan the layout's walls were generated from (USiteImportSubsystem): a picture or a DXF drawing, and the
+ * settings used, so the station reopens with it under its walls and can be generated again. The file is copied to
+ * <name>_Reference next to the layout file.
  */
 USTRUCT()
 struct FLayoutSaveFloorplan {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	FString File;	//The picture in the layout's reference folder, e.g. "Punggol.png". Empty: the layout has no floorplan picture
+	FString File;	//The picture or .dxf in the layout's reference folder, e.g. "Punggol.png". Empty: the layout has no floorplan
 
 	UPROPERTY()
-	FFloorplanSettings Settings;	//What the walls were generated with (scale, threshold, angle...); applied on load even without a picture
+	FFloorplanSettings Settings;	//What a picture's walls were generated with (scale, threshold, angle...); applied on load even without a picture
+
+	UPROPERTY()
+	FDxfSettings Drawing;	//What a drawing's walls were generated with (wall layers, units, origin, ...). An older build keeps the .dxf (unread) but drops these when it re-saves; loading then guesses them again
 
 	UPROPERTY()
 	float Opacity = USiteImportSubsystem::DefaultPictureOpacity;	//How the picture is shown under the walls (AFloorplanUnderlay)
@@ -149,7 +158,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 12;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason)
+	int32 Version = 12;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, ArrivalArea and ArrivalTolerance, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason)
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;

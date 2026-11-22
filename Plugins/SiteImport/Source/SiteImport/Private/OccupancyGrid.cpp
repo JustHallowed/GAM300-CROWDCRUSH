@@ -204,6 +204,33 @@ namespace SiteImport {
 		SquarePass(Grid, Radius, true);
 	}
 
+	int64 RemoveThin(FOccupancyGrid& Grid, int32 Radius) {
+		if (Radius <= 0 || Grid.IsEmpty()) {
+			return 0;
+		}
+		const int64 Before = Grid.CountSolid();
+		// Opening: what survives shrinking is at least 2 * Radius + 1 cells thick; growing it back restores its shape
+		SquarePass(Grid, Radius, true);
+		SquarePass(Grid, Radius, false);
+		return Before - Grid.CountSolid();
+	}
+
+	int64 KeepOnly(FOccupancyGrid& Grid, const FGridRect& Rect) {
+		int64 Cleared = 0;
+		TArray<uint8>& Cells = Grid.GetCells();
+		for (int32 Y = 0; Y < Grid.GetHeight(); ++Y) {
+			const bool bRowInside = Y >= Rect.Y && Y < Rect.Y + Rect.Height;
+			for (int32 X = 0; X < Grid.GetWidth(); ++X) {
+				if (!bRowInside || X < Rect.X || X >= Rect.X + Rect.Width) {
+					uint8& Cell = Cells[Grid.Index(X, Y)];
+					Cleared += Cell;
+					Cell = 0;
+				}
+			}
+		}
+		return Cleared;
+	}
+
 	FOccupancyGrid Downsample(const FOccupancyGrid& Grid, int32 Factor) {
 		if (Factor <= 1) {
 			return Grid;
