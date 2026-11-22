@@ -236,6 +236,9 @@ private:
 	 */
 	void DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const;
 
+	/** Outlines on the floor of each selected point's arrival area and arrival tolerance (ImGui, so also in Shipping). */
+	void DrawArrivalAreas(const ULayoutEditorSystem& Layout) const;
+
 	/** Moves the silhouette outline (Custom Depth) to the selected actors when the selection changes. */
 	void UpdateSelectionOutline();
 
@@ -260,6 +263,10 @@ private:
 	/** "Sets" box of the selected point (waypoint or spawner): the sets it's in, comma-separated, which SET steps pick a random member of.
 	 *  With several points selected it shows and edits the sets they all share, keeping each one's other sets. */
 	void DrawSelectedPointSets(const ABaseWaypoint& Point);
+
+	/** Arrival area (where agents walking here pick their spot, and despawn after a last step) and arrival tolerance of the
+	 *  selected point. The value changed goes to every selected point; their other values stay. */
+	void DrawSelectedPointArrival(ABaseWaypoint& Point);
 
 	/** Selects only Actor and moves the transform gizmo onto it (or clears the selection and hides the gizmo when Actor is null). */
 	void SelectWithGizmo(AActor* Actor);

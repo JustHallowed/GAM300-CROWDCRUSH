@@ -122,6 +122,8 @@ TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& La
 	if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Actor)) {
 		Json->SetStringField(TEXT("name"), Waypoint->GetWaypointName());
 		Json->SetArrayField(TEXT("sets"), ToJson(Waypoint->WaypointSets));
+		Json->SetArrayField(TEXT("arrival_area"), ToJson(FVector2D(Waypoint->despawnLength, Waypoint->despawnWidth)));
+		Json->SetField(TEXT("arrival_tolerance"), Number(Waypoint->arrivalTolerance, 2));
 	}
 	if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor)) {
 		// Width and height before the actor's scale, as update_objects sets it (gates placed by tools keep scale 1)

@@ -28,10 +28,10 @@ also by their `name` (what spawner steps target).
 
 | Tool | What it does |
 |---|---|
-| `get_layout` | Every object: id, type, kind (block/waypoint/spawner/gate/level), location, yaw, size, name and sets, gate plane size, spawner settings and steps; the layout bounds |
+| `get_layout` | Every object: id, type, kind (block/waypoint/spawner/gate/level), location, yaw, size, name, sets, arrival_area and arrival_tolerance, gate plane size, spawner settings and steps; the layout bounds |
 | `list_object_types` | Placeable types (Wall, Pillar, Barrier, Box, Floor, Waypoint, Throughput Gate, Spawner, imported models) with default sizes |
-| `place_objects` | Places a batch (one undo step): type, location, yaw/pitch/roll, size, name, sets, plane_size |
-| `update_objects` | Moves, rotates, resizes, changes sets or gate size by id (one undo step); `[x,y]` keeps the height. An item with an error changes nothing |
+| `place_objects` | Places a batch (one undo step): type, location, yaw/pitch/roll, size, name, sets, arrival_area, arrival_tolerance, plane_size |
+| `update_objects` | Moves, rotates, resizes, changes sets, arrival area/tolerance or gate size by id (one undo step); `[x,y]` keeps the height. An item with an error changes nothing |
 | `delete_objects` | By id, or every placed object (`all`) |
 | `undo`, `redo` | The editor's own history |
 | `configure_spawner` | Batch count, delay, spawn area, personality, steps (`walk` NAME/SET, `end`), within the editor's limits (`ASpawnerWaypoint::MaxBatchCount` etc.); returns problems and warnings |

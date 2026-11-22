@@ -2346,6 +2346,89 @@ bool FCrowdCrushAgentAtDestination::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWaypointArrivalArea, "CrowdCrush.Waypoints.ArrivalArea", CC_TEST_FLAGS)
+bool FCrowdCrushWaypointArrivalArea::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	// Placed as the layout editor does (the bare C++ class has no root component to hold a transform). Turned 90 degrees:
+	// its length (X) runs along world Y
+	ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Waypoint")), FVector(1000, 0, 0), 90.f));
+	if (!TestNotNull(TEXT("Waypoint placed"), Waypoint)) return false;
+	const FVector Centre = Waypoint->GetSettledLocation();
+	TestEqual(TEXT("Turned 90 degrees"), Waypoint->GetActorRotation().Yaw, 90.);
+
+	// Clamped to the limits (layout files and the layout agent pass any number)
+	Waypoint->SetArrivalArea(-1.f, 1000.f);
+	Waypoint->SetArrivalTolerance(0.f);
+	TestTrue(TEXT("Area clamped"), Waypoint->despawnLength == 0.f && Waypoint->despawnWidth == ABaseWaypoint::MaxArrivalAreaSize);
+	TestEqual(TEXT("Tolerance clamped"), Waypoint->arrivalTolerance, ABaseWaypoint::MinArrivalTolerance);
+
+	// 4 m long, 0 wide: every spot is on its forward line, which is world Y
+	Waypoint->SetArrivalArea(4.f, 0.f);
+	const FRandomStream Random(42);
+	bool bAlongForward = true;
+	bool bSpread = false;
+	for (int32 i = 0; i < 50; ++i) {
+		const FVector Offset = Waypoint->GetRandomDespawnLocation(Random) - Centre;
+		bAlongForward &= FMath::Abs(Offset.X) < 1. && FMath::Abs(Offset.Y) <= 200. + 1. && FMath::IsNearlyZero(Offset.Z);
+		bSpread |= FMath::Abs(Offset.Y) > 50.;
+	}
+	TestTrue(TEXT("Spots turn with the waypoint's yaw"), bAlongForward);
+	TestTrue(TEXT("... and spread over its length"), bSpread);
+
+	// The tolerance is how close to its spot counts as arrived
+	Waypoint->SetArrivalTolerance(0.4f);
+	TestTrue(TEXT("Within the tolerance: arrived"), Waypoint->IsWithin(Centre + FVector(30, 0, 0), Centre));
+	TestFalse(TEXT("Outside it: not yet"), Waypoint->IsWithin(Centre + FVector(50, 0, 0), Centre));
+	Waypoint->SetArrivalTolerance(ABaseWaypoint::DefaultArrivalTolerance);
+
+	// An agent's spot follows the waypoint: the same place in its area after a move and a turn, pulled into a smaller area
+	const FTransform Before = Waypoint->GetSettledPose();
+	Waypoint->SetArrivalArea(4.f, 2.f);
+	const FVector Spot = Before.TransformPosition(FVector(150, -50, 0));	// 1.5 m forward, 0.5 m to its left
+	Waypoint->SetActorLocationAndRotation(Centre + FVector(500, 0, 0), FRotator(0, 180, 0));
+	Waypoint->Tick(ABaseWaypoint::SettleTime * 0.5f);
+	Waypoint->Tick(ABaseWaypoint::SettleTime);
+	TestTrue(TEXT("Settled at the new yaw"), FMath::IsNearlyEqual(FMath::Abs(Waypoint->GetSettledPose().Rotator().Yaw), 180., 1e-3));
+	TestTrue(TEXT("Spot keeps its place in the area"), Waypoint->FollowSpot(Spot, Before)
+		.Equals(Waypoint->GetSettledPose().TransformPosition(FVector(150, -50, 0)), 0.1));
+	Waypoint->SetArrivalArea(1.f, 0.f);
+	TestTrue(TEXT("Pulled into a smaller area"), Waypoint->FollowSpot(Spot, Before)
+		.Equals(Waypoint->GetSettledPose().TransformPosition(FVector(50, 0, 0)), 0.1));
+	Waypoint->SetActorLocationAndRotation(Centre, FRotator(0, 90, 0));
+
+	// Undo / copy / replay photo: read, put back, and through a replay file (older files keep the defaults)
+	Waypoint->SetArrivalArea(3.f, 2.f);
+	Waypoint->SetArrivalTolerance(0.7f);
+	FLayoutObjectState Photo;
+	Photo.Refresh(*Waypoint);
+	TestTrue(TEXT("Photo has them"), Photo.ArrivalArea == FVector2D(3., 2.) && Photo.ArrivalTolerance == 0.7f);
+	Waypoint->SetArrivalArea(1.f, 1.f);
+	Waypoint->SetArrivalTolerance(0.2f);
+	TestTrue(TEXT("A change shows in the photo"), Photo.Refresh(*Waypoint));
+	Photo.ArrivalArea = FVector2D(3., 2.);
+	Photo.ArrivalTolerance = 0.7f;
+	Photo.ApplyTo(*Waypoint);
+	TestTrue(TEXT("Undo puts them back"), Waypoint->despawnLength == 3.f && Waypoint->despawnWidth == 2.f && Waypoint->arrivalTolerance == 0.7f);
+
+	auto RoundTrip = [&Photo](int32 FileVersion) {
+		TArray<uint8> Bytes;
+		FMemoryWriter Writer(Bytes);
+		FLayoutObjectState Saved = Photo;
+		Saved.Serialize(Writer, FileVersion);
+		FMemoryReader Reader(Bytes);
+		FLayoutObjectState Read;
+		Read.Serialize(Reader, FileVersion);
+		return Read;
+	};
+	const FLayoutObjectState Current = RoundTrip(FLayoutReplayTrack::Version);
+	TestTrue(TEXT("Replay file keeps them"), Current.ArrivalArea == FVector2D(3., 2.) && Current.ArrivalTolerance == 0.7f);
+	const FLayoutObjectState Old = RoundTrip(2);
+	TestTrue(TEXT("Format 2 file: defaults"), Old.ArrivalArea == FVector2D(1., 1.) && Old.ArrivalTolerance == 0.2f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWalkProgress, "CrowdCrush.Waypoints.WalkProgress", CC_TEST_FLAGS)
 bool FCrowdCrushWalkProgress::RunTest(const FString& Parameters) {
 	const float Barely = FWalkToDestinationTask::MinProgress - 1.f;
@@ -4335,6 +4418,8 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	Source->controllers.AddDefaulted_GetRef().Fragment.InitializeAs<FControllerEndFragment>();
 	const FString SourceName = Source->GetWaypointName();
 	Target->SetWaypointSets({ TEXT("Gantry"), TEXT("Entrance") });
+	Target->SetArrivalArea(3.f, 2.f);
+	Target->SetArrivalTolerance(0.8f);
 
 	FString Message;
 	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
@@ -4371,6 +4456,12 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	SetStep.Name = TEXT("Entrance");
 	TestTrue(TEXT("A SET step finds it"), Waypoints->ChooseRandomWaypoint(SetStep) == LoadedTarget);
 
+	// Its arrival area and tolerance; the spawner (a waypoint too) its defaults
+	TestEqual(TEXT("Waypoint keeps its arrival area length"), LoadedTarget->despawnLength, 3.f);
+	TestEqual(TEXT("Waypoint keeps its arrival area width"), LoadedTarget->despawnWidth, 2.f);
+	TestEqual(TEXT("Waypoint keeps its arrival tolerance"), LoadedTarget->arrivalTolerance, 0.8f);
+	TestEqual(TEXT("Spawner's default arrival tolerance"), Loaded->arrivalTolerance, 0.2f);
+
 	// A step type that doesn't exist (renamed, or a hand-edited file) is left out instead of breaking the spawner
 	Files.Write(TEXT("CrowdCrushTest_BadStep"), TEXT("{\"Version\":7,\"Objects\":[{\"Type\":\"Spawner\",\"Steps\":[{\"StepType\":\"/Script/Gam300.NoSuchFragment\"},{\"StepType\":\"/Script/Gam300.ControllerEndFragment\"}]}]}"));
 	if (!TestTrue(TEXT("Load bad step"), FLayoutSaveLoad::Load(*Layout, TEXT("CrowdCrushTest_BadStep"), Message))) return false;
@@ -4382,6 +4473,9 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Default spawn area length"), BadStep->spawnLength, 1.f);
 	TestEqual(TEXT("Default spawn area width"), BadStep->spawnWidth, 1.f);
 	TestNull(TEXT("No Personality in the file: none"), BadStep->personality.Get());
+	// No ArrivalArea / ArrivalTolerance (made before they were saved): the defaults
+	TestTrue(TEXT("Default arrival area and tolerance"), BadStep->despawnLength == 1.f && BadStep->despawnWidth == 1.f
+		&& BadStep->arrivalTolerance == 0.2f);
 
 	// A personality that isn't a profile (renamed since, or a hand-edited file): the spawner loads without one
 	Files.Write(TEXT("CrowdCrushTest_BadPersonality"), TEXT("{\"Version\":8,\"Objects\":[{\"Type\":\"Spawner\",\"Personality\":\"/Game/NoSuchFolder/PP_Nobody.PP_Nobody\"}]}"));
@@ -7393,6 +7487,38 @@ bool FCrowdCrushLayoutAgentPlace::RunTest(const FString& Parameters) {
 	ULayoutUndoRedoSystem* Undo = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
 	TestEqual(TEXT("One undo step for the whole batch"), Undo->GetUndoStepCount(), 1);
 	TestTrue(TEXT("Nothing to place is an error"), FailedWithError(CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":"wall"})"))));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentArrival, "CrowdCrush.LayoutAgent.ArrivalArea", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentArrival::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	// Clamped to the limits; only waypoints and spawners take them
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[
+		{"type":"Waypoint","location":[0,0],"name":"Platform","arrival_area":[60,2],"arrival_tolerance":0.5},
+		{"type":"Wall","location":[5,0],"arrival_area":[1,1]},
+		{"type":"Wall","location":[5,0],"arrival_tolerance":1}
+	]})"));
+	if (!TestTrue(TEXT("Placing succeeds"), Succeeded(Placed))) return false;
+	TestEqual(TEXT("Walls with arrival settings are errors"), Placed.Json->GetArrayField(TEXT("errors")).Num(), 2);
+	TSharedPtr<FJsonObject> Platform = FindInLayout(*Server, TEXT("Platform"));
+	if (!TestNotNull(TEXT("The waypoint is placed"), Platform.Get())) return false;
+	const TArray<TSharedPtr<FJsonValue>> Area = Platform->GetArrayField(TEXT("arrival_area"));
+	TestTrue(TEXT("Area clamped to 50 m long, 2 m wide"), Area.Num() == 2 && FMath::IsNearlyEqual(Area[0]->AsNumber(), double(ABaseWaypoint::MaxArrivalAreaSize))
+		&& FMath::IsNearlyEqual(Area[1]->AsNumber(), 2.0));
+	TestEqual(TEXT("Its tolerance"), Platform->GetNumberField(TEXT("arrival_tolerance")), 0.5, 0.001);
+
+	// Changed by update_objects, one undo step
+	const FToolCall Updated = CallTool(*Server, TEXT("update_objects"), FString::Printf(TEXT(R"({"objects":[{"id":"%s","arrival_tolerance":1.5}]})"), *PlacedId(Placed, 0)));
+	if (!TestTrue(TEXT("Updating succeeds"), Succeeded(Updated))) return false;
+	Platform = FindInLayout(*Server, TEXT("Platform"));
+	TestTrue(TEXT("New tolerance"), Platform && FMath::IsNearlyEqual(Platform->GetNumberField(TEXT("arrival_tolerance")), 1.5, 0.001));
+	TestFalse(TEXT("Undo works"), CallTool(*Server, TEXT("undo")).bIsError);
+	Platform = FindInLayout(*Server, TEXT("Platform"));
+	TestTrue(TEXT("Undo puts the tolerance back"), Platform && FMath::IsNearlyEqual(Platform->GetNumberField(TEXT("arrival_tolerance")), 0.5, 0.001));
 	return true;
 }
 

@@ -157,6 +157,16 @@ namespace {
 		}
 		return Profile;
 	}
+
+	/** A waypoint's or spawner's saved arrival area and arrival tolerance; a missing one (negative: an older file) keeps the default */
+	void LoadArrivalSettings(ABaseWaypoint& Waypoint, const FLayoutSaveObject& SaveObject) {
+		if (SaveObject.ArrivalArea.X >= 0.f && SaveObject.ArrivalArea.Y >= 0.f) {
+			Waypoint.SetArrivalArea(float(SaveObject.ArrivalArea.X), float(SaveObject.ArrivalArea.Y));
+		}
+		if (SaveObject.ArrivalTolerance >= 0.f) {
+			Waypoint.SetArrivalTolerance(SaveObject.ArrivalTolerance);
+		}
+	}
 }
 
 FString FLayoutSaveLoad::CleanLayoutName(const FString& LayoutName) {
@@ -295,6 +305,8 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
 			SaveObject.WaypointName = Waypoint->GetWaypointName();
 			SaveObject.WaypointSets = Waypoint->WaypointSets;
+			SaveObject.ArrivalArea = FVector2D(Waypoint->despawnLength, Waypoint->despawnWidth);
+			SaveObject.ArrivalTolerance = Waypoint->arrivalTolerance;
 		}
 		if (const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor)) {
 			SaveObject.BatchCount = Spawner->batchCount;
@@ -548,6 +560,11 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			// A level object: move the one already in the level. It can't be brought back if it was deleted this session.
 			if (AActor* Actor = Layout.FindLevelObject(SaveObject.LevelActor)) {
 				Actor->SetActorTransform(Transform);
+				// Name and sets are fixed once it has started; its area and tolerance can still change
+				ABaseWaypoint* LevelWaypoint = Cast<ABaseWaypoint>(Actor);
+				if (LevelWaypoint) {
+					LoadArrivalSettings(*LevelWaypoint, SaveObject);
+				}
 			} else {
 				++MissingLevelObjectCount;
 			}
@@ -566,6 +583,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
 				Waypoint->WaypointName = SaveObject.WaypointName;
 				Waypoint->SetWaypointSets(SaveObject.WaypointSets);
+				LoadArrivalSettings(*Waypoint, SaveObject);
 			}
 			// Before BeginPlay, so its lanes are first built with them
 			if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&NewActor)) {

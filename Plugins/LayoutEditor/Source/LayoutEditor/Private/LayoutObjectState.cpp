@@ -52,6 +52,8 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 	if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor)) {
 		bChanged |= SetIfDifferent(WaypointName, Waypoint->GetWaypointName());
 		bChanged |= SetIfDifferent(WaypointSets, Waypoint->WaypointSets);
+		bChanged |= SetIfDifferent(ArrivalArea, FVector2D(Waypoint->despawnLength, Waypoint->despawnWidth));
+		bChanged |= SetIfDifferent(ArrivalTolerance, Waypoint->arrivalTolerance);
 	}
 	if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
 		bChanged |= SetIfDifferent(PlaneSize, Gate->PlaneSize);
@@ -84,8 +86,11 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 void FLayoutObjectState::ApplyTo(AActor& Actor) const {
 	Actor.SetActorTransform(Transform);
 	ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor);
-	if (Waypoint && Waypoint->WaypointSets != WaypointSets) {
-		Waypoint->SetWaypointSets(WaypointSets);	// It has started: leaves its sets and joins these
+	if (Waypoint) {
+		if (Waypoint->WaypointSets != WaypointSets) {
+			Waypoint->SetWaypointSets(WaypointSets);	// It has started: leaves its sets and joins these
+		}
+		ApplyArrivalSettings(*Waypoint);
 	}
 	if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor); Gate && Gate->PlaneSize != PlaneSize) {
 		Gate->SetPlaneSize(PlaneSize);
@@ -105,6 +110,7 @@ void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
 	if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor)) {
 		Waypoint->WaypointName = WaypointName;
 		Waypoint->SetWaypointSets(WaypointSets);	// Joined in BeginPlay, so a copy is in the same sets as the original
+		ApplyArrivalSettings(*Waypoint);
 	}
 	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&Actor)) {
 		ApplySpawnerSettings(*Spawner);
@@ -113,6 +119,11 @@ void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
 	if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
 		ApplyLaneZoneSettings(*Zone);
 	}
+}
+
+void FLayoutObjectState::ApplyArrivalSettings(ABaseWaypoint& Waypoint) const {
+	Waypoint.SetArrivalArea(float(ArrivalArea.X), float(ArrivalArea.Y));
+	Waypoint.SetArrivalTolerance(ArrivalTolerance);
 }
 
 void FLayoutObjectState::ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const {
@@ -171,12 +182,17 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 			LaneFlow = ECrowdLaneFlow(FMath::Min<uint8>(Flow, uint8(ECrowdLaneFlow::Alternating)));
 		}
 	}
+	// Format 3: waypoints' arrival area and arrival tolerance (older files keep the defaults)
+	if (FileVersion >= 3) {
+		Ar << ArrivalArea << ArrivalTolerance;
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 	// The same fields as Refresh
 	return AreSameTransforms(Transform, Other.Transform) && WaypointName == Other.WaypointName
-		&& WaypointSets == Other.WaypointSets && PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
+		&& WaypointSets == Other.WaypointSets && ArrivalArea == Other.ArrivalArea && ArrivalTolerance == Other.ArrivalTolerance
+		&& PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
 		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds

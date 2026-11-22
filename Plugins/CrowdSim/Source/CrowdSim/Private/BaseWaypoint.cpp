@@ -38,6 +38,7 @@ void ABaseWaypoint::BeginPlay()
 	Super::BeginPlay();
 	StopMeshesAffectingNavigation();
 	settledLocation = lastLocation = GetActorLocation();
+	settledYaw = lastYaw = GetActorRotation().Yaw;
 	registeredName = GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>()->RegisterWaypoint(GetRegisteredClass(), this, WaypointName);
 	// Sets typed in the Details panel of a level-placed waypoint haven't been cleaned yet
 	WaypointSets = CleanSetNames(WaypointSets);
@@ -59,22 +60,34 @@ void ABaseWaypoint::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	// Still moving (e.g. being dragged): wait until it stops
+	// Still moving or turning (e.g. being dragged): wait until it stops. Turning counts: its arrival area turns with it
 	const FVector location{ GetActorLocation() };
-	if (!location.Equals(lastLocation)) {
+	const double yaw{ GetActorRotation().Yaw };
+	if (!location.Equals(lastLocation) || !FMath::IsNearlyEqual(yaw, lastYaw, YawTolerance)) {
 		lastLocation = location;
+		lastYaw = yaw;
 		stillTime = 0.f;
 		return;
 	}
 
-	// Stood still long enough at a new position: send the agents heading here to it
+	// Stood still long enough at a new position or yaw: send the agents heading here to their spots in the area there
 	stillTime += DeltaTime;
-	if (stillTime >= SettleTime && !location.Equals(settledLocation)) {
+	if (stillTime >= SettleTime && (!location.Equals(settledLocation) || !FMath::IsNearlyEqual(yaw, settledYaw, YawTolerance))) {
+		const FTransform fromPose{ GetSettledPose() };
 		settledLocation = location;
+		settledYaw = yaw;
 		if (UWaypointHandlerSubsystem* waypoints{ GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>() }) {
-			waypoints->MovedWaypoint(this);
+			waypoints->MovedWaypoint(this, fromPose);
 		}
 	}
+}
+
+FVector ABaseWaypoint::FollowSpot(const FVector& spot, const FTransform& fromPose) const {
+	// Where it was in the area (local: X along the waypoint's forward), pulled into the area as it is now
+	FVector local{ fromPose.InverseTransformPosition(spot) };
+	local.X = FMath::Clamp(local.X, -despawnLength * 50., despawnLength * 50.);
+	local.Y = FMath::Clamp(local.Y, -despawnWidth * 50., despawnWidth * 50.);
+	return GetSettledPose().TransformPosition(local);
 }
 
 void ABaseWaypoint::SetWaypointSets(const TArray<FString>& sets) {

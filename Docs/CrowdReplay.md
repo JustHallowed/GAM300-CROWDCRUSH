@@ -249,6 +249,6 @@ Needs replay work, or it's lost on resume:
   - fill it in `SampleAgents` and apply it in `RestoreAtHead`;
   - list the field as Recorded in `CrowdCrush.Replay.Contracts.AgentFieldsKnown`.
 - **A new layout setting**: add it to `FLayoutObjectState` (undo and copy need it anyway) and to
-  `FLayoutObjectState::Serialize`, then bump `FLayoutReplayTrack::Version` (2: lane zones' settings, read only from version 2 files).
+  `FLayoutObjectState::Serialize`, then bump `FLayoutReplayTrack::Version` (2: lane zones' settings, read only from version 2 files; 3: waypoints' arrival area and tolerance).
 - **A new part of the world** (e.g. trains): implement `IReplayTrack` in the plugin that can see it and register it
   with `UCrowdReplaySubsystem::RegisterTrack` at BeginPlay. Give it a unique `GetTrackName`.

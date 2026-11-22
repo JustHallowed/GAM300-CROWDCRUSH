@@ -144,15 +144,20 @@ public:
 		RemoveSet(WaypointType::StaticClass(), setName);
 	}
 
-	// Called by a waypoint that was moved and has stopped (ABaseWaypoint::GetSettledLocation). Only queues it: its agents
+	// Called by a waypoint that was moved or turned and has stopped (ABaseWaypoint::GetSettledPose); fromPose is its settled
+	// pose before, which its agents' spots are in. Only queues it (moved twice before then: the first fromPose): its agents
 	// are changed in Tick, as changing them now could clash with Mass running on other threads
-	void MovedWaypoint(ABaseWaypoint* waypoint);
+	void MovedWaypoint(ABaseWaypoint* waypoint, const FTransform& fromPose);
 
-	// Where agents walking to the waypoint aim for: its settled location moved onto the navmesh near it, or the settled
-	// location itself if there's no navmesh near it (the path request then fails and the agent tries again later)
-	// The point in the waypoint's area is drawn from random (the agent's FCrowdAgentFragment::Random); without one, unseeded
+	// Where an agent walking to the waypoint aims for: a spot in its arrival area drawn from random (the agent's
+	// FCrowdAgentFragment::Random), moved onto the navmesh near it (ProjectDestination)
 	FVector GetWalkDestination(const ABaseWaypoint& waypoint, const FRandomStream& random) const;
-	FVector GetWalkDestination(const ABaseWaypoint& waypoint) const;
+
+	// Location moved onto the navmesh near it, or Location itself if there's no navmesh near it (the path request then
+	// fails and the agent tries again later)
+	FVector ProjectDestination(const FVector& location) const;
+	// Same, false (outLocation = location) if there's no navmesh near it
+	bool TryProjectDestination(const FVector& location, FVector& outLocation) const;
 
 	// Goes up by one after the navmesh has been rebuilt (a wall placed, moved or removed) or routes changed otherwise
 	// (NotifyRoutesChanged), at most every NavChangeInterval. A walking agent whose path is from an older version asks for a new one (FWalkToDestinationTask)
@@ -203,18 +208,19 @@ private:
 	// within spreadSeconds
 	void SignalAgents(const TArray<FMassEntityHandle>& agents, float spreadSeconds = 0.f) const;
 
-	// Sets the Destination of the waypoint's living agents to where it is now (on the navmesh), drops the handles of
-	// destroyed ones from agents, and adds the living ones to outAlive
-	void RefreshAgentsOf(const ABaseWaypoint& waypoint, TArray<FMassEntityHandle>& agents, FMassEntityManager& entityManager,
-		TArray<FMassEntityHandle>& outAlive) const;
+	// Moves the Destination of each of the waypoint's living agents with it: its own spot in the area, from fromPose to where
+	// it is now (ABaseWaypoint::FollowSpot), onto the navmesh. Drops the handles of destroyed ones from agents, and adds the
+	// living ones to outAlive. fromPose the settled pose (a navmesh rebuild): each spot pulled into the area and projected again
+	void RefreshAgentsOf(const ABaseWaypoint& waypoint, const FTransform& fromPose, TArray<FMassEntityHandle>& agents,
+		FMassEntityManager& entityManager, TArray<FMassEntityHandle>& outAlive) const;
 
 	UFUNCTION()
 	void OnNavigationGenerationFinished(ANavigationData* navData);
 
 	TMap<AActor*, TArray<FMassEntityHandle>> agentStore;
 
-	// Waypoints moved since the last UpdateAgentsOfMovedWaypoints
-	TArray<TWeakObjectPtr<ABaseWaypoint>> movedWaypoints;
+	// Waypoints moved since the last UpdateAgentsOfMovedWaypoints, with their settled pose before the move
+	TMap<TWeakObjectPtr<ABaseWaypoint>, FTransform> movedWaypoints;
 
 	int32 navVersion{};
 
