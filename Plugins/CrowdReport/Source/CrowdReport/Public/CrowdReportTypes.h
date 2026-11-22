@@ -1,0 +1,362 @@
+// The pedestrian flow analysis report's data: what goes into building one (FCrowdReportInput) and what comes out
+// (FCrowdReport), one field group per section of the report. Pure data: no world, no actors. Every density in it is
+// measured with FDensityProbe over positions recorded by the replay (FReplayAgentTrack).
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CrowdHeatmapSettings.h"
+#include "CrowdReplayTypes.h"
+#include "DensityProbe.h"
+#include "CrowdReportTypes.generated.h"
+
+class FReplayAgentTrack;
+
+/** What kind of space an area is; each has its own Fruin table. Areas aren't placeable yet (work in progress elsewhere). */
+UENUM()
+enum class ECrowdAreaType : uint8 {
+	Circulation,
+	Waiting,
+	Staircase,
+	Escalator,
+	Lift,
+	Count UMETA(Hidden)
+};
+
+constexpr int32 CrowdAreaTypeCount = int32(ECrowdAreaType::Count);
+
+/** "Circulation area", "Waiting area", "Staircase", "Escalator", "Lift" */
+CROWDREPORT_API FString GetCrowdAreaTypeName(ECrowdAreaType Type);
+
+/** Number of LOS levels, A to F */
+constexpr int32 CrowdLOSLevelCount = 6;
+
+/** 'A' + Index, for Index 0..5 */
+inline TCHAR GetCrowdLOSLetter(int32 Index) { return TCHAR('A' + FMath::Clamp(Index, 0, CrowdLOSLevelCount - 1)); }
+
+/** 0 for 'A' .. 5 for 'F'; INDEX_NONE for anything else */
+inline int32 GetCrowdLOSIndex(TCHAR Level) { return (Level >= 'A' && Level <= 'F') ? int32(Level - 'A') : INDEX_NONE; }
+
+/** A Fruin level-of-service table: the lowest density (people/m²) of levels B to F; below B is A. Defaults: walkway. */
+USTRUCT()
+struct CROWDREPORT_API FCrowdLOSTable {
+	GENERATED_BODY()
+
+	UPROPERTY(Config, EditAnywhere, Category = "LOS", meta = (ClampMin = "0", ToolTip = "Lowest density of the level, people per m²"))
+	float MinB = 0.31f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "LOS", meta = (ClampMin = "0"))
+	float MinC = 0.43f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "LOS", meta = (ClampMin = "0"))
+	float MinD = 0.72f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "LOS", meta = (ClampMin = "0"))
+	float MinE = 1.08f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "LOS", meta = (ClampMin = "0"))
+	float MinF = 2.17f;
+
+	/** 'A' (free) to 'F' (jammed) */
+	TCHAR GetLevel(float Density) const;
+
+	/** Lowest density of a level ('A' 0); 0 for anything else */
+	float GetMinDensity(TCHAR Level) const;
+
+	/** Fruin walkway, read from FruinLOS (the heatmap's levels): B 0.31, C 0.43, D 0.72, E 1.08, F 2.17 */
+	static FCrowdLOSTable Walkway();
+
+	/** Fruin queuing: B 0.83, C 1.08, D 1.54, E 3.57, F 5.26 */
+	static FCrowdLOSTable Queuing();
+
+	/** Fruin stairway: B 0.54, C 0.72, D 1.08, E 1.54, F 2.70 */
+	static FCrowdLOSTable Stairway();
+
+	/** Fruin walkway flow, people per metre of width per minute (not a density): B 23, C 33, D 49, E 66, F 82 */
+	static FCrowdLOSTable WalkwayFlow();
+};
+
+/**
+ * Tuning for one build of the report. FromSettings fills it from UCrowdReportSettings and UCrowdHeatmapSettings. The
+ * defaults here are the only copy of the default numbers: UCrowdReportSettings' defaults are read from them, so tests
+ * that construct one directly get the same values as untouched project settings.
+ */
+struct CROWDREPORT_API FCrowdReportParams {
+	/**
+	 * Density (people/m²) from which a stretch counts as a problem area: the congestion level's minimum in the
+	 * Circulation table (ThresholdFor), so the problem areas and the grade's levels agree. The constructor sets walkway E.
+	 */
+	float CongestionThreshold = 0.f;
+	/** Shorter stretches above the threshold aren't problem areas; also the grade's "held for at least" */
+	float MinCongestionSeconds = 2.f;
+	/** Stretches closer than this are one */
+	float MergeGapSeconds = 1.f;
+	/** A problem area lasting at least this long is sustained, otherwise temporary */
+	float SustainedSeconds = 30.f;
+	/** The surge KPI: the largest rise in agents alive within a window this long */
+	float SurgeWindowSeconds = 60.f;
+	/** Length of one point of the time series */
+	float BucketSeconds = 5.f;
+	/** Cell size for areas' probes (cm) */
+	float AreaCellSize = 100.f;
+	/** Thresholds per area type, indexed by ECrowdAreaType */
+	TStaticArray<FCrowdLOSTable, CrowdAreaTypeCount> Tables;
+	/** Journeys: moving slower than this (cm/s) between two samples counts as waiting */
+	float WaitingSpeed = 20.f;
+	/** Gates: how far above or below the plane's height (cm) a crossing still counts (positions are agents' origins) */
+	float GateHeightTolerance = 100.f;
+	/** Gates: an agent counts at most once per gate within this many seconds (jitter on the plane) */
+	float RecrossSeconds = 2.f;
+	/** Gates: LOS of the peak flow per metre of width per minute */
+	FCrowdLOSTable GateFlowTable;
+
+	FCrowdReportParams();
+
+	const FCrowdLOSTable& GetTable(ECrowdAreaType Type) const { return Tables[int32(Type)]; }
+
+	/**
+	 * Project settings: Crowd Report (tables, surge, sustained, buckets) and Crowd Heatmap (congestion level, min
+	 * seconds, merge gap); CongestionThreshold = ThresholdFor(Circulation table, the Crowd Heatmap congestion level).
+	 */
+	static FCrowdReportParams FromSettings();
+
+	/**
+	 * The congestion threshold for a level: Circulation's minimum density of the level's letter (Off counts as E, so a
+	 * report still has problem areas while the timeline's markers are off). For a caller using another level than the
+	 * project setting (e.g. the timeline's current one): Params.CongestionThreshold = ThresholdFor(Params.GetTable(Circulation), Level).
+	 */
+	static float ThresholdFor(const FCrowdLOSTable& Circulation, ECongestionLevel Level);
+};
+
+/** One region measured as a whole (a heatmap's box): its probe already configured */
+struct FCrowdReportRegion {
+	FString Name;
+	FDensityProbe Probe;
+};
+
+/** An area of a known type (none yet: area objects are work in progress). A box like a heatmap's area. */
+struct FCrowdReportArea {
+	FString Name;
+	ECrowdAreaType Type = ECrowdAreaType::Circulation;
+	FTransform Box;
+	FVector Extent = FVector::ZeroVector;	// Unscaled half size (cm)
+};
+
+/** A throughput gate's counting plane: crossings along its local +X (the arrow) are counted */
+struct FCrowdReportGate {
+	FString Name;
+	/** The plane's world transform, scale removed: local +X the arrow, Y across, Z up */
+	FTransform Plane;
+	/** Half width (X, along local Y) and half height (Y, along local Z), cm, scale applied */
+	FVector2D HalfSize = FVector2D::ZeroVector;
+};
+
+/** Everything a report is built from */
+struct FCrowdReportInput {
+	/** The recording; must outlive the build */
+	const FReplayAgentTrack* Track = nullptr;
+	/** The station as a whole: one probe per measured region. Graded with the Circulation table. */
+	TArray<FCrowdReportRegion> Regions;
+	/** Areas by type; empty while area types are work in progress */
+	TArray<FCrowdReportArea> Areas;
+	/** Throughput gates, recounted from the recorded positions (their geometry as it is when the report is built) */
+	TArray<FCrowdReportGate> Gates;
+	FCrowdReportParams Params;
+	FString StationName;
+	FDateTime SimulationDate;
+};
+
+/** Values per time bucket (index i covers [StartTime + i * BucketSeconds, + BucketSeconds)) */
+struct FCrowdReportSeries {
+	double StartTime = 0.0;
+	double BucketSeconds = 5.0;
+	/** Highest cell density of any sample in the bucket */
+	TArray<float> PeakDensity;
+	/** Mean over the bucket's samples of the mean density of occupied cells (cells with anyone in them) */
+	TArray<float> MeanDensity;
+	/** Most agents alive (inside the measured boxes) at any sample in the bucket */
+	TArray<int32> Agents;
+
+	int32 Num() const { return PeakDensity.Num(); }
+	double GetBucketTime(int32 Index) const { return StartTime + Index * BucketSeconds; }
+};
+
+/** One area's results (empty list while areas are work in progress) */
+struct FCrowdReportAreaResult {
+	FString Name;
+	ECrowdAreaType Type = ECrowdAreaType::Circulation;
+	float PeakDensity = 0.f;
+	double PeakTime = 0.0;
+	FVector PeakLocation = FVector::ZeroVector;
+	float MeanDensity = 0.f;	// Mean of occupied cells over all samples
+	TCHAR Level = 'A';	// Of PeakDensity in its type's table
+	/** Seconds the area's peak was at each level (index 0 = A .. 5 = F) */
+	TStaticArray<double, CrowdLOSLevelCount> SecondsAtLevel{InPlace, 0.0};
+	FCrowdReportSeries Series;
+};
+
+/** A stretch where the peak density stayed at or above the congestion threshold: a bottleneck / area requiring improvement */
+struct CROWDREPORT_API FCrowdReportProblemArea {
+	int32 Id = 0;	// Stable within one report; the image key "problem_<Id>"
+	double Start = 0.0;
+	double End = 0.0;
+	float PeakDensity = 0.f;
+	FVector PeakLocation = FVector::ZeroVector;
+	double PeakTime = 0.0;
+	TCHAR Level = 'A';	// Of PeakDensity in the circulation table
+	bool bSustained = false;	// Lasted at least SustainedSeconds
+	FString RegionName;	// The region it was measured in
+	FString Label;	// e.g. "LOS E · 42 s · 2.30 p/m²"
+
+	double GetDuration() const { return End - Start; }
+
+	/** A timeline marker for it: band Start..End, the picture's moment PeakTime at PeakLocation (UReplaySnapshotSubsystem) */
+	FReplayTimelineMarker ToTimelineMarker() const;
+};
+
+/** Per region, each cell's highest and mean density over the whole run: the bottleneck picture */
+struct FCrowdReportDensityGrid {
+	FString RegionName;
+	FTransform AreaTransform;
+	FVector Extent = FVector::ZeroVector;
+	float CellSize = 100.f;
+	int32 GridX = 0;
+	int32 GridY = 0;
+	/** Index Y * GridX + X, as FDensityProbe::GetDensities */
+	TArray<float> MaxDensity;
+	TArray<float> MeanDensity;	// Over all samples
+};
+
+/** Journey-time figures of a set of completed journeys (spawn to despawn), seconds. Percentiles: nearest rank. */
+struct FCrowdReportJourneyStats {
+	int32 Count = 0;
+	double Mean = 0.0;
+	double Median = 0.0;
+	double P95 = 0.0;
+	double Min = 0.0;
+	double Max = 0.0;
+	/** Time spent waiting (moving slower than WaitingSpeed) per journey */
+	double MeanWaiting = 0.0;
+	double P95Waiting = 0.0;
+	/** Mean over journeys of waiting / journey time, 0..100 */
+	double MeanWaitingPercent = 0.0;
+};
+
+/** Journeys from one spawner to one final waypoint */
+struct FCrowdReportRoute {
+	FString Origin;	// The spawner's name
+	FString Destination;	// The last waypoint it was heading to, "(none)" if none
+	FCrowdReportJourneyStats Stats;
+};
+
+/** Section 18: journey times */
+struct FCrowdReportJourneys {
+	/** Agents that spawned and despawned within the recording: timed */
+	int32 Completed = 0;
+	/** Agents still alive at the recording's end: counted, not timed */
+	int32 StillInside = 0;
+	/** Agents already there at the recording's first kept sample (trimmed, or alive at its start): counted, not timed */
+	int32 Partial = 0;
+	FCrowdReportJourneyStats Overall;
+	/** Completed journeys per bin: bin i covers [i * HistogramBinSeconds, (i + 1) * HistogramBinSeconds) */
+	double HistogramBinSeconds = 0.0;
+	TArray<int32> Histogram;
+	/** Most journeys first */
+	TArray<FCrowdReportRoute> Routes;
+};
+
+/** Section 19: one throughput gate, recounted from the recording */
+struct FCrowdReportGateResult {
+	FString Name;
+	int32 Count = 0;
+	/** Width of the plane, m */
+	float WidthMetres = 0.f;
+	/** Count / the recording's length in minutes */
+	float MeanFlowPerMinute = 0.f;
+	/** The most crossings within any 60 s, and when that window starts */
+	int32 PeakMinuteCount = 0;
+	double PeakMinuteStart = 0.0;
+	/** PeakMinuteCount / WidthMetres (people per metre per minute) and its level in GateFlowTable */
+	float PeakFlowPerMetre = 0.f;
+	TCHAR Level = 'A';
+	/** Crossings per bucket as people/min (same buckets as FCrowdReport::Station) */
+	TArray<float> FlowPerMinute;
+	/** Time of every crossing, in order */
+	TArray<double> CrossingTimes;
+};
+
+/** The written sections: user-written, stored and exported, never generated */
+struct FCrowdReportUserText {
+	FString ExecutiveSummary;	// §1
+	FString Assessment;	// §3
+	FString PeakObservations;	// §10
+	FString Methodology;	// §13
+	FString KeyFindings;	// §14
+	FString Recommendations;	// §16
+	FString Conclusion;	// §17
+};
+
+/** The report. Built by FCrowdReportBuilder; numbers in cm, seconds of simulation time (the replay's clock) and people/m². */
+struct CROWDREPORT_API FCrowdReport {
+	/** Bump when fields change (shown in the header) */
+	static constexpr int32 Version = 3;	// 2: journeys and gates; 3: SampleRate
+
+	/** False when there was nothing to measure (no recording, or an empty one) */
+	bool bValid = false;
+
+	// Header
+	FString StationName;
+	FDateTime SimulationDate;
+
+	// §8 Time
+	double StartTime = 0.0;
+	double EndTime = 0.0;
+	int32 SampleCount = 0;
+	/** Samples per second of simulation time over the recording ((SampleCount - 1) / elapsed), 0 with fewer than 2 */
+	float SampleRate = 0.f;
+	double GetElapsed() const { return EndTime - StartTime; }
+
+	// §2 / §7 Key performance indicators
+	int32 PeakAgents = 0;	// Most agents inside the measured regions at one sample
+	double PeakAgentsTime = 0.0;
+	float PeakSurgePercent = 0.f;	// Largest rise within SurgeWindowSeconds, % of the count at its start (from at least 1)
+	double SurgeStart = 0.0;
+	double SurgeEnd = 0.0;
+	float PeakDensity = 0.f;
+	double PeakDensityTime = 0.0;
+	FVector PeakDensityLocation = FVector::ZeroVector;
+	TCHAR PeakDensityLevel = 'A';
+
+	// §3 / §17 Overall grade: the worst level held for at least MinCongestionSeconds (circulation table)
+	TCHAR OverallGrade = 'A';
+	/** Seconds the station's peak density was at or above each level's minimum (index 0 = A .. 5 = F) */
+	TStaticArray<double, CrowdLOSLevelCount> SecondsAtOrAbove{InPlace, 0.0};
+
+	// §9 Density over time, the station as a whole
+	FCrowdReportSeries Station;
+
+	// §4 / §5 / §9 / §12 Per area: empty and bAreasAvailable false while area types are work in progress
+	bool bAreasAvailable = false;
+	TArray<FCrowdReportAreaResult> Areas;
+
+	// §6 / §15 and the problem areas gallery: worst first (level, then peak density)
+	TArray<FCrowdReportProblemArea> ProblemAreas;
+
+	// §10 Peak period: index into ProblemAreas of the one with the highest peak, INDEX_NONE if there is none (then the
+	// peak period is the densest sample, PeakDensityTime)
+	int32 PeakPeriodIndex = INDEX_NONE;
+
+	// §6 Bottleneck picture, one grid per region
+	TArray<FCrowdReportDensityGrid> Grids;
+
+	// §18 Journey times
+	FCrowdReportJourneys Journeys;
+
+	// §19 Throughput gates, in input order
+	TArray<FCrowdReportGateResult> Gates;
+
+	// §11 / §12 The thresholds used and the congestion threshold
+	FCrowdReportParams Params;
+
+	// The written sections (FCrowdReportUserText) are the user's, not computed: kept and passed separately
+};

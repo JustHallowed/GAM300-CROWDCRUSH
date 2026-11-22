@@ -48,7 +48,7 @@ void UReplaySnapshotSubsystem::DropSnapshots() {
 	FailedBands.Reset();
 }
 
-UTexture2D* UReplaySnapshotSubsystem::FindOrRender(const FReplayTimelineMarker& Marker) {
+UTexture2D* UReplaySnapshotSubsystem::FindOrRender(const FReplayTimelineMarker& Marker, TArray<FColor>* OutPixels) {
 	const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
 	if (!Replay || !Marker.Focus.IsSet() || !Marker.FocusTime.IsSet()) {
 		return nullptr;
@@ -71,11 +71,17 @@ UTexture2D* UReplaySnapshotSubsystem::FindOrRender(const FReplayTimelineMarker& 
 	}
 
 	const double Now = FPlatformTime::Seconds();
+	int32 Exact = INDEX_NONE;
 	FReplaySnapshot* RecentOfBand = nullptr;
-	for (FReplaySnapshot& Snapshot : Snapshots) {
+	for (int32 Index = 0; Index < Snapshots.Num(); ++Index) {
+		FReplaySnapshot& Snapshot = Snapshots[Index];
 		if (Snapshot.Time == Time && Snapshot.Focus.Equals(Focus, 1.0)) {
 			Snapshot.LastUse = ++UseCount;
-			return Snapshot.Texture;
+			if (!OutPixels) {
+				return Snapshot.Texture;
+			}
+			Exact = Index;	// Its pixels weren't kept: rendered again below
+			continue;
 		}
 		if (Snapshot.BandStart == Marker.Start && (Now - Snapshot.RenderedAt) < LiveBandRefreshSeconds
 			&& (!RecentOfBand || Snapshot.RenderedAt > RecentOfBand->RenderedAt)) {
@@ -83,8 +89,8 @@ UTexture2D* UReplaySnapshotSubsystem::FindOrRender(const FReplayTimelineMarker& 
 		}
 	}
 	// A live congestion's worst moment and spot move as its peak rises: each move would be a new picture, each waiting
-	// for the GPU. Its latest picture will do for a while.
-	if (RecentOfBand) {
+	// for the GPU. Its latest picture will do for a while (not when pixels are asked for: they're of the exact moment).
+	if (RecentOfBand && !OutPixels) {
 		RecentOfBand->LastUse = ++UseCount;
 		return RecentOfBand->Texture;
 	}
@@ -96,29 +102,42 @@ UTexture2D* UReplaySnapshotSubsystem::FindOrRender(const FReplayTimelineMarker& 
 		FailedBands.Remove(Marker.Start);
 	}
 
-	UTexture2D* Texture = Render(Time, Focus);
+	TArray<FColor> Pixels;
+	UTexture2D* Texture = Render(Time, Focus, Pixels);
 	if (!Texture) {
 		FailedBands.Add(Marker.Start, Now);
 		return nullptr;
 	}
-	// Full: the least recently used picture goes
-	if (Snapshots.Num() >= MaxCached) {
-		int32 Oldest = 0;
-		for (int32 Index = 1; Index < Snapshots.Num(); ++Index) {
-			if (Snapshots[Index].LastUse < Snapshots[Oldest].LastUse) {
-				Oldest = Index;
+	if (Snapshots.IsValidIndex(Exact)) {
+		// The cached moment rendered again for its pixels: the new picture takes its place
+		FReplaySnapshot& Snapshot = Snapshots[Exact];
+		ImGuiTextureLifetime::ReleaseAfterDrawn(Snapshot.Texture);
+		Snapshot.Texture = Texture;
+		Snapshot.RenderedAt = Now;
+	} else {
+		// Full: the least recently used picture goes
+		if (Snapshots.Num() >= MaxCached) {
+			int32 Oldest = 0;
+			for (int32 Index = 1; Index < Snapshots.Num(); ++Index) {
+				if (Snapshots[Index].LastUse < Snapshots[Oldest].LastUse) {
+					Oldest = Index;
+				}
 			}
+			ImGuiTextureLifetime::ReleaseAfterDrawn(Snapshots[Oldest].Texture);
+			Snapshots.RemoveAtSwap(Oldest);
 		}
-		ImGuiTextureLifetime::ReleaseAfterDrawn(Snapshots[Oldest].Texture);
-		Snapshots.RemoveAtSwap(Oldest);
+		FReplaySnapshot& Snapshot = Snapshots.AddDefaulted_GetRef();
+		Snapshot.Time = Time;
+		Snapshot.Focus = Focus;
+		Snapshot.BandStart = Marker.Start;
+		Snapshot.RenderedAt = Now;
+		Snapshot.LastUse = ++UseCount;
+		Snapshot.Texture = Texture;
 	}
-	FReplaySnapshot& Snapshot = Snapshots.AddDefaulted_GetRef();
-	Snapshot.Time = Time;
-	Snapshot.Focus = Focus;
-	Snapshot.BandStart = Marker.Start;
-	Snapshot.RenderedAt = Now;
-	Snapshot.LastUse = ++UseCount;
-	Snapshot.Texture = Texture;
+	// Handed to the caller, never kept here
+	if (OutPixels) {
+		*OutPixels = MoveTemp(Pixels);
+	}
 	return Texture;
 }
 
@@ -167,7 +186,7 @@ bool UReplaySnapshotSubsystem::EnsureRig() {
 	return Capture->IsRegistered();
 }
 
-UTexture2D* UReplaySnapshotSubsystem::Render(double Time, const FVector& Focus) {
+UTexture2D* UReplaySnapshotSubsystem::Render(double Time, const FVector& Focus, TArray<FColor>& OutPixels) {
 	UWorld* World = GetWorld();
 	const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(World);
 	if (!Replay || !EnsureRig()) {
@@ -207,15 +226,15 @@ UTexture2D* UReplaySnapshotSubsystem::Render(double Time, const FVector& Focus) 
 	Capture->bCameraCutThisFrame = true;
 	Capture->CaptureScene();
 	++RenderCount;
-	UTexture2D* Texture = ReadBack();
+	UTexture2D* Texture = ReadBack(OutPixels);
 
 	// The crowd's instances are only for this picture (other scene captures, e.g. the layout agent's, mustn't see them)
 	Crowd->ShowAgents({});
 	return Texture;
 }
 
-UTexture2D* UReplaySnapshotSubsystem::ReadBack() {
-	TArray<FColor> Pixels;
+UTexture2D* UReplaySnapshotSubsystem::ReadBack(TArray<FColor>& Pixels) {
+	Pixels.Reset();
 	if (FApp::CanEverRender()) {
 		// Waits for the GPU to finish the capture
 		FTextureRenderTargetResource* Resource = CaptureTarget->GameThread_GetRenderTargetResource();

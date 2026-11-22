@@ -87,6 +87,13 @@ namespace FruinLOS {
 
 	/** Lowest density of a level: A 0, B 0.31, C 0.43, D 0.72, E 1.08, F 2.17; 0 for anything else */
 	CROWDHEATMAP_API float GetMinDensity(TCHAR Level);
+
+	/**
+	 * The level's colour, opaque: A green (0,170,60), B (120,200,40), C yellow (240,220,0), D orange (255,140,0),
+	 * E red (230,30,20), F purple (150,0,120); grey for anything else. The heatmap draws with it (its own alpha per
+	 * level) and the report's pictures and badges use it, so both agree.
+	 */
+	CROWDHEATMAP_API FColor GetColor(TCHAR Level);
 }
 
 /** One measured moment: the peak density and where it was */

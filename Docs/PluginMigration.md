@@ -49,7 +49,8 @@ CrowdSim and CrowdAnalytics, and LayoutEditor on CrowdReplay. Since 2026-11-16 a
 server for AI agents, [LayoutAgent.md](LayoutAgent.md)), sits on top of LayoutEditor; nothing but the tests depends on it.
 On 2026-11-17 the heatmap moved out of CrowdAnalytics into an eighth base plugin, **CrowdHeatmap** (with the density
 probe, [CrowdHeatmap.md](CrowdHeatmap.md)), and CrowdReplay's heatmap code into a LayoutEditor replay track, so
-CrowdReplay now depends on CrowdSim only. Redirects: `/Script/CrowdAnalytics.DensityHeatmap`, `EHeatmapMode` and
+CrowdReplay now depends on CrowdSim only. On 2026-11-22 a tenth, **CrowdReport** (the analysis report,
+[CrowdReport.md](CrowdReport.md)), was added between them: it depends on CrowdHeatmap and CrowdReplay, LayoutEditor on it. Redirects: `/Script/CrowdAnalytics.DensityHeatmap`, `EHeatmapMode` and
 `EHeatmapColorScale` → `/Script/CrowdHeatmap.*`, and the older `Gam300.*` ones point straight there (redirects don't
 chain). The current diagram is in [PluginDevelopment.md](PluginDevelopment.md#where-the-code-is).
 

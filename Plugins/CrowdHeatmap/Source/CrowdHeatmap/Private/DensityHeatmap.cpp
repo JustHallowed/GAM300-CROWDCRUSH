@@ -281,15 +281,19 @@ FColor ADensityHeatmap::DensityToColor(float Value) const
 
 	if (ColorScale == EHeatmapColorScale::FruinLOS)
 	{
-		switch (GetFruinLevel(Value))
+		// The shared Fruin colours (FruinLOS::GetColor), denser levels drawn more opaque
+		const TCHAR Level = GetFruinLevel(Value);
+		FColor Color = FruinLOS::GetColor(Level);
+		switch (Level)
 		{
-		case TEXT('A'): return FColor(  0, 170,  60, 110);
-		case TEXT('B'): return FColor(120, 200,  40, 140);
-		case TEXT('C'): return FColor(240, 220,   0, 170);
-		case TEXT('D'): return FColor(255, 140,   0, 190);
-		case TEXT('E'): return FColor(230,  30,  20, 210);
-		default:        return FColor(150,   0, 120, 230); // F
+		case TEXT('A'): Color.A = 110; break;
+		case TEXT('B'): Color.A = 140; break;
+		case TEXT('C'): Color.A = 170; break;
+		case TEXT('D'): Color.A = 190; break;
+		case TEXT('E'): Color.A = 210; break;
+		default:        Color.A = 230; break; // F
 		}
+		return Color;
 	}
 
 	static const FLinearColor Stops[] = {

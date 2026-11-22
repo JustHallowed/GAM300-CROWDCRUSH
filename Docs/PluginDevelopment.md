@@ -21,6 +21,7 @@ Plugins/
   StationMap/      OSM street map, station markers, station browser
   SiteImport/      floorplans (later LiDAR scans) to walls: occupancy grid, wall boxes; no UI
   CrowdReplay/     recording, replay timeline (scrub, run on from the past), replay files
+  CrowdReport/     pedestrian flow analysis report from a recording (probes only), HTML export; no UI (Docs/CrowdReport.md)
   LayoutEditor/    layout editor, save/load, projects + start menu, model import, ImGui panels,
                    runtime navmesh/heatmap subsystems, the layout and heatmap replay tracks,
                    congestion markers on the timeline
@@ -47,18 +48,21 @@ CrowdAudio  CrowdHeatmap  CrowdAnalytics  CrowdSim  StationMap  SiteImport    ba
      ↑           ↑              ↑            ↑          ↑          ↑
      │           │              │       CrowdReplay     │          │          CrowdReplay → CrowdSim
      │           │              │            ↑          │          │
-     └───────────┴──────── LayoutEditor ─────┴──────────┴──────────┘          LayoutEditor → all seven
+     │           ├─────── CrowdReport ───────┤          │          │          CrowdReport → CrowdHeatmap, CrowdReplay
+     │           │              │            ↑          │          │
+     └───────────┴──────── LayoutEditor ─────┴──────────┴──────────┘          LayoutEditor → all eight
                                 ↑
                            LayoutAgent                                        LayoutAgent → LayoutEditor, CrowdSim, CrowdHeatmap, CrowdAnalytics, CrowdReplay
 
-Gam300 (tests) depends on all nine
+Gam300 (tests) depends on all ten
 ```
 
 LayoutAgent sits on top: it drives the layout editor for an AI agent, and nothing includes it except the tests.
-LayoutEditor may include any of the other seven (not LayoutAgent). CrowdReplay sits in between: it records and restores
+LayoutEditor may include any of the other eight (not LayoutAgent). CrowdReplay sits in between: it records and restores
 CrowdSim's agents, so it includes CrowdSim only; anything else in a replay is an `IReplayTrack` LayoutEditor registers
 (the layout track, the heatmap track), and the timeline's markers are generic spans LayoutEditor fills (congestion from
-CrowdHeatmap's probe). The six base plugins (CrowdAudio, CrowdHeatmap, CrowdAnalytics, CrowdSim, StationMap, SiteImport)
+CrowdHeatmap's probe). CrowdReport (2026-11-22) is another in-between plugin: it builds the analysis report from a
+recording with CrowdHeatmap's probes, with no world or UI; LayoutEditor feeds it and shows it. The six base plugins (CrowdAudio, CrowdHeatmap, CrowdAnalytics, CrowdSim, StationMap, SiteImport)
 include nothing of ours — not LayoutEditor, not CrowdReplay, not each other. Unreal refuses circular module dependencies, so a wrong include fails
 the build.
 
@@ -67,7 +71,7 @@ the build.
 ### Which plugin?
 
 Put code where its feature lives, not where it's convenient. Ask "would this still make sense if LayoutEditor
-didn't exist?" — if yes, it belongs in one of the lower seven (the six base plugins or CrowdReplay). Examples:
+didn't exist?" — if yes, it belongs in one of the lower eight (the six base plugins, CrowdReplay or CrowdReport). Examples:
 
 | Change | Plugin |
 |---|---|
@@ -149,7 +153,7 @@ The tests stay in `Source/Gam300/Private/Tests/CrowdCrushTests.cpp`, named `Crow
 
 ## Making a new plugin
 
-When a feature fits none of the eight, give it its own plugin (e.g. a future *Evacuation*; CrowdReplay and SiteImport were
+When a feature fits none of the ten, give it its own plugin (e.g. a future *Evacuation*; CrowdReplay and SiteImport were
 made this way). Decide its place in the diagram first: what it needs, and who will need it.
 
 ### 1. Files

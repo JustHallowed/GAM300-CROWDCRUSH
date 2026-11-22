@@ -15,6 +15,7 @@
 #include "CrowdZoneFlow.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplaySubsystem.h"
+#include "CrowdReportSubsystem.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
 #include "DensityHeatmap.h"
@@ -645,6 +646,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawSaveLoadWindow(*Layout);
 	DrawSiteImportWindow();
 	DrawReplayWindow();
+	DrawReportWindow();
 	DrawPerformanceWindow();
 	DrawExitPopup();
 	DrawProjectPopups();
@@ -851,6 +853,13 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	}
 	if (ImGui::MenuItem(ICON_FA_FILM "  Save / Load Replay...", nullptr, false, UCrowdReplaySubsystem::Get(GetWorld()) != nullptr)) {
 		OpenReplayWindow();
+	}
+	{
+		// The report is built from the recording: nothing to show before the simulation has run
+		const UCrowdReportSubsystem* Reports = UCrowdReportSubsystem::Get(GetWorld());
+		if (ImGui::MenuItem(ICON_FA_CHART_LINE "  Analysis Report...", nullptr, false, Reports && Reports->CanBuild())) {
+			OpenReportWindow();
+		}
 	}
 	// A station saved in the .exe keeps the user's copy: this goes back to the team's layout
 	if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to team layout")) {
@@ -2214,6 +2223,17 @@ void UImGuiSystem::DrawSimulationBar() {
 			if (Replay) {
 				ImGui::SameLine();
 				DrawCongestionControls(*Replay);
+
+				// The analysis report of the run so far (built from the recording)
+				ImGui::SameLine();
+				const UCrowdReportSubsystem* Reports = UCrowdReportSubsystem::Get(GetWorld());
+				ImGui::BeginDisabled(!Reports || !Reports->CanBuild());
+				if (ImGui::Button(ICON_FA_CHART_LINE "  Report")) {
+					OpenReportWindow();
+				}
+				ImGui::EndDisabled();
+				ImGui::SetItemTooltip("Pedestrian flow analysis report of the recorded run: densities, problem areas, grade.\n"
+					"Pause the simulation first: the report is built from the recording as it is.");
 
 				ImGui::SameLine();
 				if (Replay->IsPlayingBack()) {

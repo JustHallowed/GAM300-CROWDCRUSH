@@ -214,6 +214,20 @@ namespace FruinLOS
 		}
 		return 0.f; // anything else
 	}
+
+	FColor GetColor(TCHAR Level)
+	{
+		switch (Level)
+		{
+		case TEXT('A'): return FColor(  0, 170,  60);
+		case TEXT('B'): return FColor(120, 200,  40);
+		case TEXT('C'): return FColor(240, 220,   0);
+		case TEXT('D'): return FColor(255, 140,   0);
+		case TEXT('E'): return FColor(230,  30,  20);
+		case TEXT('F'): return FColor(150,   0, 120);
+		default:        return FColor(128, 128, 128); // anything else
+		}
+	}
 }
 
 TArray<FDensityBreach> FDensityBreachScanner::Scan(TConstArrayView<FDensitySample> Samples, float Threshold, float MinSeconds, float MergeGapSeconds)

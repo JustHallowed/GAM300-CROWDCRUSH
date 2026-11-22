@@ -47,6 +47,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "CrowdReport",
+			"Enabled": true
+		},
+		{
 			"Name": "ImGui",
 			"Enabled": true
 		},
