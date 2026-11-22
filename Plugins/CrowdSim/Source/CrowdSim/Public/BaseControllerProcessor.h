@@ -19,6 +19,7 @@
 
 class ANavigationData;
 class UNavigationSystemV1;
+struct FCrowdRoutePreference;
 struct FMassMoveTargetFragment;
 struct FMassNavMeshCachedPathFragment;
 struct FMassNavMeshShortPathFragment;
@@ -36,11 +37,14 @@ public:
 
 	// LanePreference: how the agent picks among corridor lanes going its way; Entity: the agent, whose lane claims its new
 	// route replaces (hybrid navigation, UCrowdZoneSubsystem::BuildRoute; invalid: claims only end by time). bThroughZones
-	// false: the plain navmesh path, no lanes or claims (a short walk that never goes along a zone: up a queue)
+	// false: the plain navmesh path, no lanes or claims (a short walk that never goes along a zone: up a queue).
+	// RoutePreference (smart pathing): how the agent weighs the cost of a path: its path search then finds the one that costs it
+	// least (UCrowdZoneSubsystem::MakeAgentQueryFilter), not always the shortest. Null: the shortest
 	static bool RequestPath(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, const FVector& End,
 		float AgentRadius, float AgentHeight, float DesiredSpeed,
 		FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget,
-		const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones = true);
+		const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones = true,
+		const FCrowdRoutePreference* RoutePreference = nullptr);
 
 	static void ContinuePath(float AgentRadius, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath);
 

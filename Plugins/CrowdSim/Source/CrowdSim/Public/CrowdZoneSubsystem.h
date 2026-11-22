@@ -11,8 +11,13 @@
 #include "CrowdLaneRouting.h"
 #include "CrowdZoneFlow.h"
 #include "CrowdZoneGate.h"
+
+
 #include "CrowdZoneSubsystem.generated.h"
 
+struct FCrowdRoutePreference;
+struct FCrowdZoneCostSnapshot;
+struct FCrowdPolygonZones;
 class AZoneGraphData;
 class ANavigationData;
 class UZoneShapeComponent;
@@ -339,6 +344,23 @@ public:
 	// Which agents' routes take which lanes (planning load)
 	const FCrowdLaneClaims& GetLaneClaims() const { return LaneClaims; }
 
+	// Smart pathing. A navmesh query filter that makes an agent's path the one that costs it least (FCrowdAgentCostFilter): its
+	// time, effort and the crowds and queues in its way, weighed by its personality (Preference), with the zones' belts, lane
+	// loads and gates as they are (GetZoneCostSnapshot). Null if smart pathing is off or there are no zones: the default filter
+	// then. The path it finds is planned along lanes by BuildRoute as any other: a zone it runs along is joined, one it doesn't
+	// isn't, and nothing is forced either way
+	// Agent is the entity that will walk the path: the zones it already heads into (its last route's claims) don't count it as
+	// part of their queue
+	FSharedConstNavQueryFilter MakeAgentQueryFilter(const ANavigationData& NavData, const FCrowdRoutePreference& Preference, FMassEntityHandle Agent);
+
+	// Whether Agent queues at, or was let into, a zone with a Max inside (a gantry): its route stays as it is, which planning again
+	// mustn't change by costs that shift (ChooseOtherGate moves it when that is worth it to it)
+	bool IsAtGate(FMassEntityHandle Agent) const;
+
+	// The zones' costs as the path searches see them now: the same snapshot until FCrowdRouteChoiceTuning::ZoneCostRefreshSeconds
+	// have passed, the zones changed or the navmesh was rebuilt. Public for the tests
+	TSharedRef<const FCrowdZoneCostSnapshot> GetZoneCostSnapshot();
+
 	// Agent arrived: it no longer waits for any zone (FCrowdZoneWaiters)
 	void StopWaiting(FMassEntityHandle Agent) { Waiters.Remove(Agent); }
 
@@ -397,6 +419,26 @@ private:
 
 	// Alternating zones that asked to switch way are turned round (their lanes rebuilt at the next ApplyChanges)
 	void SwitchAlternatingZones();
+
+	// The agents ahead of Agent at Zone's gate for a route that isn't queued there yet, and how long (s) one with Ahead before it
+	// waits for the gate at Pace (cm/s). Under FlowLock
+	int32 GateAhead(const FCrowdZone& Zone, int32 ZoneId, FMassEntityHandle Agent, double Now) const;
+	double GateWaitSeconds(const FCrowdZone& Zone, int32 Ahead, double Pace) const;
+
+	// The zones' costs as they are now, for GetZoneCostSnapshot: the zone line, belt, and per way the lane loads, the gate's wait
+	// and whether the way is open
+	TSharedRef<FCrowdZoneCostSnapshot> MakeZoneCostSnapshot(double Now);
+
+	// The snapshot of the zones' costs the path searches share, and the lock around it and what goes with it. It is made again when
+	// old, when agents claim or release lanes (the queues just changed: a batch of agents planning together must see each other),
+	// and when the zones change (ApplyChanges)
+	mutable FCriticalSection CostSnapshotLock;
+	TSharedPtr<const FCrowdZoneCostSnapshot> CostSnapshot;
+	bool bCostSnapshotStale{ true };
+	// Which zone each navmesh polygon is in, found as searches reach polygons: it depends on the navmesh and the zones' shapes only,
+	// so it outlives the snapshots, and starts again when the navmesh generation it was found on changes or the zones do
+	TSharedPtr<FCrowdPolygonZones> PolygonZones;
+	int32 PolygonZonesNavGeneration{ INDEX_NONE };
 
 	// Guards the alternating zones' state, which routes change. Routes are planned during Mass's processing, by StateTree
 	// tasks that their declared dependencies keep on the game thread today; the lock keeps that from mattering

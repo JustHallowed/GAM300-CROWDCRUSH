@@ -9,6 +9,12 @@ namespace CrowdTuning {
 	inline double ByTrait(const FFloatInterval& Range, float Trait) {
 		return FMath::Lerp(double(Range.Min), double(Range.Max), double(FMath::Clamp(Trait, 0.f, 1.f)));
 	}
+
+	// How much of a hurry an agent is in (0..1): brisk (Pace) and impatient (1 - Patience). The same measure that sends agents
+	// up an escalator rather than standing on it (FCrowdBeltTuning::WalksOnBelts) and that route choice weighs time and effort by
+	inline double Hurry(float Pace, float Patience) {
+		return double(FMath::Clamp(Pace, 0.f, 1.f)) * (1. - double(FMath::Clamp(Patience, 0.f, 1.f)));
+	}
 }
 
 /**
@@ -356,7 +362,7 @@ struct CROWDSIM_API FCrowdBeltTuning {
 
 	// Whether an agent with this Pace and Patience (0..1) walks on belts (WalkerThreshold)
 	bool WalksOnBelts(float Pace, float Patience) const {
-		return FMath::Clamp(Pace, 0.f, 1.f) * (1.f - FMath::Clamp(Patience, 0.f, 1.f)) >= WalkerThreshold;
+		return CrowdTuning::Hurry(Pace, Patience) >= double(WalkerThreshold);
 	}
 };
 
@@ -424,6 +430,97 @@ private:
 	static double PickIn(const FFloatInterval& Range, FRandomStream& Pick) {
 		return Pick.FRandRange(FMath::Min(Range.Min, Range.Max), FMath::Max(Range.Min, Range.Max));
 	}
+};
+
+/**
+ * How agents weigh the cost of a path (smart pathing, CrowdRouteChoice, FCrowdAgentCostFilter). The path search of each agent
+ * finds the path that costs it least, in seconds as it feels them: the time it takes, the wait in queues, the effort of
+ * climbing, and the crowd it walks through, each times a weight from its personality. A gantry's queue, an escalator's belt, a
+ * ramp's climb are only things that change what a stretch costs: nothing says a path must or must not go through any of them.
+ *
+ * Ranges are the value at trait 0 → at trait 1 (so a falling range is backwards on purpose, e.g. EffortWeightByHurry).
+ */
+USTRUCT()
+struct CROWDSIM_API FCrowdRouteChoiceTuning {
+	GENERATED_BODY()
+
+	// Off: every agent's path is the shortest (the navmesh's own costs), as before smart pathing
+	UPROPERTY(EditAnywhere)
+	bool bEnabled{ true };
+
+	// The queues, loads and gates the cost function sees (the zone cost snapshot) are looked at again after this long. Costs
+	// nothing per path search; a longer time makes agents see a queue later
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.05", Units = "Seconds"))
+	float ZoneCostRefreshSeconds{ 0.5f };
+
+	// A gate's turn that hasn't been measured yet takes the walk through its zone at this pace (the zone cost snapshot is the same
+	// for every agent, so it can't use the asker's own)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "CentimetersPerSecond"))
+	float UnmeasuredTurnSpeedCmPerSecond{ 150.f };
+
+	// What walking into a zone the wrong way (a one-way zone the other way, an alternating one going the other way) adds to a
+	// path, in seconds, before the weight of waiting: the path goes another way if there is one, and if not, it is planned as
+	// before (the agent goes round the zone, or waits for it)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float ClosedWaySeconds{ 120.f };
+
+	// The room one agent takes in a line (centre to centre, cm): a lane passes one agent every Headway / speed seconds, and a
+	// stretch of lane holds its length / Headway of them before the rest queue at its mouth
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "20", Units = "Centimeters"))
+	float HeadwayCm{ 80.f };
+
+	// Climbing under one's own power (stairs, a ramp, walking up an escalator) costs this many seconds per metre gained, before
+	// the weight below. A belt carries part of the way, so walking on one costs the share of steps it still takes
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float ClimbEffortSecondsPerMetre{ 6.f };
+
+	// Going down costs this share of going up
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float DescentEffortShare{ 0.25f };
+
+	// The slowest an agent walking against a belt is costed as getting along, as a share of its own pace: its time is the
+	// stretch over this, and the steps it takes per cm gained up to its pace over this (4 times the stairs' at 0.25: more steps
+	// for each metre, on purpose). Tuned on its own, not derived from Flow's MaxBeltShareAgainst, which limits the real agents
+	// (about the same, 1 - 0.75)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.05", ClampMax = "1"))
+	float MinNetSpeedShare{ 0.25f };
+
+	// Walking through a crowd costs this many extra seconds per second spent in a lane full to what its stretch holds (less
+	// when it's emptier), before the weight below: the discomfort of a crowd, over and above what it delays (that is the wait)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float CrowdDiscomfortShare{ 0.5f };
+
+	// What a second of walking is worth to an agent, by how much of a hurry it's in (Pace × (1 - Patience))
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	FFloatInterval TimeWeightByHurry{ 0.8f, 1.6f };
+
+	// What a second of waiting in a queue is worth: the hurried feel it longer
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	FFloatInterval WaitWeightByHurry{ 1.f, 2.5f };
+
+	// What effort is worth: the slow and patient would rather not climb (they stand on an escalator, wait for the lift), the
+	// brisk and impatient (commuters) will spend it to save time
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	FFloatInterval EffortWeightByHurry{ 2.f, 0.4f };
+
+	// What a crowd is worth avoiding: the nervous avoid one
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	FFloatInterval CrowdWeightByNervousness{ 0.5f, 2.f };
+
+	// The share of a zone's cost an agent gets wrong (it doesn't see the queue, or knows the way badly), by Curiosity: each zone by
+	// its own factor within 1 plus or minus this, the same for that agent all walk (CrowdRouteChoice::NoiseFactor). So agents
+	// with the same weights don't all choose alike when two ways cost nearly the same. 0 at both ends: every zone is as it is.
+	// At most MaxPerceptionNoise (a factor never reaches 0: FFloatInterval can't be clamped per end, so the code does)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "0.9"))
+	FFloatInterval PerceptionNoiseByCuriosity{ 0.f, 0.3f };
+
+	static constexpr float MaxPerceptionNoise{ 0.9f };
+
+	// How long (s) an alternating zone (an accessible gantry) is expected to take to turn to an agent's way when it faces the
+	// other way now: its hold, and the time to empty. A path through it for then costs this much waiting at its way in, not
+	// ClosedWaySeconds, which is for a way that stays closed (a one-way zone the other way)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float SwitchWaitSeconds{ 20.f };
 };
 
 // Agents that stopped making progress in or at a zone

@@ -20,6 +20,14 @@
 #include "CrowdCollisionProcessor.h"
 #include "CrowdGroundProcessor.h"
 #include "CrowdLaneSettings.h"
+#include "BaseControllerProcessor.h"
+#include "RuntimeNavigationSubsystem.h"
+#include "CrowdPersonality.h"
+#include "CrowdRouteChoice.h"
+#include "CrowdZoneCostSnapshot.h"
+#include "Misc/ScopeExit.h"
+#include "CrowdRoutePreference.h"
+#include "HAL/PlatformTime.h"
 #include "CrowdEscalator.h"
 #include "CrowdGantry.h"
 #include "NavigationSystem.h"
@@ -7609,6 +7617,360 @@ bool FCrowdCrushLayoutAgentSave::RunTest(const FString& Parameters) {
 	const TSharedPtr<FJsonObject> Waypoint = FindInLayout(*Server, TEXT("Exit"));
 	TestTrue(TEXT("The waypoint keeps its name and place"), Waypoint && ReadVector(*Waypoint, TEXT("location")).Equals(FVector(3.0, 0.0, 0.0), 0.01));
 	TestTrue(TEXT("An unknown layout fails"), FailedWithError(CallTool(*Server, TEXT("load_layout"), TEXT(R"({"name":"NoSuchLayout"})"))));
+	return true;
+}
+
+// ---- Smart pathing: what a stretch costs an agent, and the path that costs it least (CrowdRouteChoice, FCrowdAgentCostFilter) ----
+
+namespace CrowdCrushTests {
+	// An escalator going up 4 m over 10 m at 0.5 m/s, with WalkLoad / StandLoad agents heading into each of its walking /
+	// standing lanes (per lane; a lane of 10 m holds 12)
+	CrowdRouteChoice::FStep EscalatorStep(float WalkLoad, float StandLoad) {
+		return { .LengthCm = 1000.f, .ClimbCm = 400.f, .BeltCmPerSecond = 50.f, .WalkLoadPerLane = WalkLoad, .StandLoadPerLane = StandLoad, .LaneStretchCm = 1000.f };
+	}
+
+	// The stairs beside it: 8 m along, the same 4 m up, open floor (no belt, no lane to fill)
+	CrowdRouteChoice::FStep StairsStep() {
+		return { .LengthCm = 800.f, .ClimbCm = 400.f };
+	}
+
+	// What passing Step costs in all, in weighted seconds (CrowdRouteChoice::PassCost: the steps, and the wait at its way in times
+	// the weight of waiting): the belt crossed as the agent would (WalksBelt)
+	double PassCost(const CrowdRouteChoice::FStep& Step, const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, float GateWait = 0.f) {
+		const bool bWalks = Step.BeltCmPerSecond <= 0.f || CrowdRouteChoice::WalksBelt(Step, true, GateWait, Preference, Tuning);
+		return CrowdRouteChoice::PassCost(Step, bWalks, GateWait, Preference, Tuning).Total(Preference);
+	}
+
+	FCrowdPersonality MakePersonality(float Pace, float Patience, float Nervousness = 0.5f, float Curiosity = 0.5f) {
+		FCrowdPersonality Personality;
+		Personality.Pace = Pace;
+		Personality.Patience = Patience;
+		Personality.Nervousness = Nervousness;
+		Personality.Curiosity = Curiosity;
+		return Personality;
+	}
+
+	FCrowdRoutePreference MakePreference(const FCrowdPersonality& Personality, float WalkSpeed, const FCrowdRouteChoiceTuning& Tuning, int32 Seed = 1) {
+		return FCrowdRoutePreference::FromPersonality(Personality, WalkSpeed, Seed, true, Tuning);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesCostModel, "CrowdCrush.Routes.CostModel", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesCostModel::RunTest(const FString& Parameters) {
+	const FCrowdRouteChoiceTuning Tuning;
+
+	// A lane holds its length / headway agents; each one over queues at its mouth, one passing every headway / speed seconds
+	TestEqual(TEXT("Agents that fit don't wait"), CrowdRouteChoice::LaneWaitSeconds(5., 1000., 200., 80.), 0.);
+	TestNearlyEqual(TEXT("Each one over adds a headway's time"), CrowdRouteChoice::LaneWaitSeconds(20., 1000., 200., 80.), 3., 0.001);
+	TestEqual(TEXT("Nothing moving: no wait to count"), CrowdRouteChoice::LaneWaitSeconds(20., 1000., 0., 80.), 0.);
+
+	// Climbing under its own power: stairs the whole effort, a belt that carries it takes its steps, standing none, going down less
+	TestNearlyEqual(TEXT("Stairs: 4 m up"), CrowdRouteChoice::ClimbEffortSeconds(400., 1., Tuning), 4. * Tuning.ClimbEffortSecondsPerMetre, 0.001);
+	TestNearlyEqual(TEXT("A belt takes a quarter of the steps"), CrowdRouteChoice::ClimbEffortSeconds(400., 0.75, Tuning), 3. * Tuning.ClimbEffortSecondsPerMetre, 0.001);
+	TestEqual(TEXT("Standing: none"), CrowdRouteChoice::ClimbEffortSeconds(400., 0., Tuning), 0.);
+	TestNearlyEqual(TEXT("Down: a share"), CrowdRouteChoice::ClimbEffortSeconds(-400., 1., Tuning), 4. * Tuning.ClimbEffortSecondsPerMetre * Tuning.DescentEffortShare, 0.001);
+
+	// The cases below follow from the default tuning (a commuter's walk up the escalator is about 21 s against the stairs' 26, a
+	// jam adds 9): they check the intent (who walks, who stands, who takes the stairs), and a change to the defaults that flips one
+	// is a change of behaviour to look at, not necessarily a bug.
+	// A commuter (brisk, impatient) walks up the escalator: the time saved is worth the effort, and the stairs cost more than that
+	const FCrowdRoutePreference Commuter = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.95f, 0.2f), 150.f, Tuning);
+	const CrowdRouteChoice::FStep Escalator = CrowdCrushTests::EscalatorStep(0.f, 0.f);
+	TestTrue(TEXT("A commuter walks on the belt"), CrowdRouteChoice::WalksBelt(Escalator, true, 0., Commuter, Tuning));
+	const double CommuterEscalator = CrowdCrushTests::PassCost(Escalator, Commuter, Tuning);
+	const double CommuterStairs = CrowdCrushTests::PassCost(CrowdCrushTests::StairsStep(), Commuter, Tuning);
+	TestTrue(TEXT("...and prefers the escalator to the stairs"), CommuterEscalator < CommuterStairs);
+	const CrowdRouteChoice::FStepCost Walked = CrowdRouteChoice::StepCost(Escalator, true, Commuter, Tuning);
+	const CrowdRouteChoice::FStepCost Stairs = CrowdRouteChoice::StepCost(CrowdCrushTests::StairsStep(), true, Commuter, Tuning);
+	TestTrue(TEXT("Walking it takes less time than the stairs"), Walked.Time < Stairs.Time);
+	TestTrue(TEXT("...and less effort"), Walked.Effort < Stairs.Effort);
+
+	// The same commuter with the escalator's lanes jammed (more than they hold, standing ones too): the queue costs more than the climb
+	const CrowdRouteChoice::FStep Jammed = CrowdCrushTests::EscalatorStep(20.f, 20.f);
+	TestTrue(TEXT("A jammed escalator has a wait"), CrowdRouteChoice::EntryWaitSeconds(20., 1000., 200., 0., Tuning) > 0.);
+	TestTrue(TEXT("A commuter takes the stairs instead"), CrowdCrushTests::PassCost(Jammed, Commuter, Tuning) > CommuterStairs);
+
+	// An elderly agent (slow, patient) stands on it, and queues for it rather than climb the stairs, even jammed
+	const FCrowdRoutePreference Elderly = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.3f, 0.8f), 80.f, Tuning);
+	TestFalse(TEXT("The elderly stand on the belt"), CrowdRouteChoice::WalksBelt(Escalator, true, 0., Elderly, Tuning));
+	const double ElderlyStairs = CrowdCrushTests::PassCost(CrowdCrushTests::StairsStep(), Elderly, Tuning);
+	TestTrue(TEXT("...and prefer it to the stairs"), CrowdCrushTests::PassCost(Escalator, Elderly, Tuning) < ElderlyStairs);
+	TestTrue(TEXT("Even jammed, the patient queue rather than climb"), CrowdCrushTests::PassCost(Jammed, Elderly, Tuning) < ElderlyStairs);
+
+	// One that doesn't walk on belts (belt etiquette, from Pace and Patience), or a belt with no lanes to walk on (a one-lane
+	// escalator), stands, as it will; a jammed walking lane sends a walker to stand
+	FCrowdRoutePreference NoWalking = Commuter;
+	NoWalking.bMayWalkOnBelts = false;
+	TestFalse(TEXT("A commuter who doesn't walk on belts stands on it"), CrowdRouteChoice::WalksBelt(Escalator, true, 0., NoWalking, Tuning));
+	TestFalse(TEXT("A belt without walking lanes: standing"), CrowdRouteChoice::WalksBelt(Escalator, false, 0., Commuter, Tuning));
+	TestFalse(TEXT("Walking lanes jammed, standing ones free: it stands"), CrowdRouteChoice::WalksBelt(CrowdCrushTests::EscalatorStep(20.f, 0.f), true, 0., Commuter, Tuning));
+	TestFalse(TEXT("No belt: nothing to walk"), CrowdRouteChoice::WalksBelt(CrowdCrushTests::StairsStep(), true, 0., Commuter, Tuning));
+
+	// Walking against a belt: slowed by it, never below MinNetSpeedShare of its pace, and more steps for each metre gained
+	CrowdRouteChoice::FStep Against{ .LengthCm = 1000.f, .ClimbCm = 400.f, .BeltCmPerSecond = -100.f };
+	const CrowdRouteChoice::FStepCost AgainstCost = CrowdRouteChoice::StepCost(Against, true, Commuter, Tuning);
+	TestNearlyEqual(TEXT("Against a belt: its pace less the belt's"), AgainstCost.Time, 1000.f / 50.f, 0.001f);
+	TestNearlyEqual(TEXT("...with 3 times the steps for a metre"), AgainstCost.Effort, 4.f * Tuning.ClimbEffortSecondsPerMetre * 3.f, 0.001f);
+	Against.BeltCmPerSecond = -140.f;
+	TestNearlyEqual(TEXT("A belt faster than it walks: the least it is costed as getting along"),
+		CrowdRouteChoice::StepCost(Against, true, Commuter, Tuning).Time, 1000.f / (150.f * Tuning.MinNetSpeedShare), 0.001f);
+
+	// A step can't be negative: it doesn't make a route free
+	TestTrue(TEXT("A negative length costs nothing, not less than nothing"), CrowdRouteChoice::StepCost({ .LengthCm = -500.f }, true, Commuter, Tuning).Total >= 0.f);
+
+	// A gate's wait is the wait (once: its lane's wait isn't added on top), and dearer to the hurried
+	TestNearlyEqual(TEXT("The gate's own wait"), CrowdRouteChoice::EntryWaitSeconds(1., 200., 150., 12., Tuning), 12., 0.001);
+	TestNearlyEqual(TEXT("... or the lane's, if larger: not both"), CrowdRouteChoice::EntryWaitSeconds(20., 200., 150., 1., Tuning),
+		CrowdRouteChoice::LaneWaitSeconds(20., 200., 150., Tuning.HeadwayCm), 0.001);
+	const FCrowdRoutePreference Patient = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.2f, 0.9f), 150.f, Tuning);
+	TestTrue(TEXT("The same queue costs the impatient more"), Commuter.WaitWeight > Patient.WaitWeight);
+
+	// Open floor: the walk and the climb of a ramp that's plain navmesh, in cost units of the pace
+	const CrowdRouteChoice::FStepCost Ramp = CrowdRouteChoice::StepCost({ .LengthCm = 1500.f, .ClimbCm = 300.f }, true, FCrowdRoutePreference::Default(), Tuning);
+	TestNearlyEqual(TEXT("The walk's time"), Ramp.Time, 10.f, 0.001f);
+	TestNearlyEqual(TEXT("...and its climb"), Ramp.Effort, 3.f * Tuning.ClimbEffortSecondsPerMetre, 0.001f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesPersonality, "CrowdCrush.Routes.Personality", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesPersonality::RunTest(const FString& Parameters) {
+	const FCrowdRouteChoiceTuning Tuning;
+	// What the personality sets: hurried agents value time and queues and not effort, the nervous crowds, the curious misjudge
+	const FCrowdRoutePreference Hurried = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(1.f, 0.f), 150.f, Tuning);
+	const FCrowdRoutePreference Relaxed = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.f, 1.f), 150.f, Tuning);
+	TestTrue(TEXT("Hurried: time dearer"), Hurried.TimeWeight > Relaxed.TimeWeight);
+	TestTrue(TEXT("Hurried: waiting dearer"), Hurried.WaitWeight > Relaxed.WaitWeight);
+	TestTrue(TEXT("Hurried: effort cheaper"), Hurried.EffortWeight < Relaxed.EffortWeight);
+	TestTrue(TEXT("Nervous: crowds dearer"), CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 1.f), 150.f, Tuning).CrowdWeight
+		> CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 0.f), 150.f, Tuning).CrowdWeight);
+	TestTrue(TEXT("Curious: misjudges more"), CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 0.5f, 1.f), 150.f, Tuning).PerceptionNoise
+		> CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f, 0.5f, 0.f), 150.f, Tuning).PerceptionNoise);
+	const FCrowdRoutePreference Default = FCrowdRoutePreference::Default();
+	TestTrue(TEXT("Default: every weight 1, no misjudging"), Default.TimeWeight == 1.f && Default.WaitWeight == 1.f
+		&& Default.EffortWeight == 1.f && Default.CrowdWeight == 1.f && Default.PerceptionNoise == 0.f);
+
+	// Weights never go negative, whatever the ranges are set to (a queue must not become a reward)
+	FCrowdRouteChoiceTuning Wrong;
+	Wrong.WaitWeightByHurry = FFloatInterval(-2.f, -1.f);
+	Wrong.EffortWeightByHurry = FFloatInterval(-3.f, 0.5f);
+	const FCrowdRoutePreference Clamped = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.5f, 0.5f), 150.f, Wrong);
+	TestTrue(TEXT("Negative ranges give weights of 0 at the least"), Clamped.WaitWeight == 0.f && Clamped.EffortWeight >= 0.f);
+
+	// Misjudging a zone: a factor within 1 +- the share, the same for the same agent and zone, different for others
+	TestEqual(TEXT("No share: exact"), CrowdRouteChoice::NoiseFactor(5, 3, 0.), 1.);
+	double Sum = 0., Lowest = 2., Highest = 0.;
+	for (int32 Zone{}; Zone < 400; ++Zone) {
+		const double Factor = CrowdRouteChoice::NoiseFactor(7, Zone, 0.3);
+		Sum += Factor;
+		Lowest = FMath::Min(Lowest, Factor);
+		Highest = FMath::Max(Highest, Factor);
+	}
+	TestTrue(TEXT("Within the share"), Lowest >= 0.7 && Highest <= 1.3);
+	TestTrue(TEXT("...spread over it, about 1 on average"), Lowest < 0.8 && Highest > 1.2 && FMath::Abs(Sum / 400. - 1.) < 0.05);
+	TestEqual(TEXT("The same agent and zone: the same factor"), CrowdRouteChoice::NoiseFactor(7, 11, 0.3), CrowdRouteChoice::NoiseFactor(7, 11, 0.3));
+	TestTrue(TEXT("Another agent: another factor"), CrowdRouteChoice::NoiseFactor(7, 11, 0.3) != CrowdRouteChoice::NoiseFactor(8, 11, 0.3));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesSmartPathing, "CrowdCrush.Routes.SmartPathing", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesSmartPathing::RunTest(const FString& Parameters) {
+	// Two one-way zones with a Max inside of 1 (gantries without their cabinets), each between two walls (a corridor), with an open
+	// strip between the two corridors: three ways to get from one side to the other. Paths are found as Walk To Destination finds
+	// them (UBaseControllerProcessor::RequestPath, the real runtime navmesh and zones), each by the cost of the agent: nothing says
+	// which way it goes. With nobody queued, through the zone in line with it (the shortest and as cheap); with a queue of others
+	// heading into that zone, another way, because the queue costs it more than the walk
+	CrowdCrushTests::FTestWorld TestWorld([](UWorld& World) {
+		FNavigationSystem::AddNavigationSystemToWorld(World, FNavigationSystemRunMode::GameMode);
+	});
+	UWorld* World = TestWorld.World;
+	ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+	UCrowdZoneSubsystem* Zones = World->GetSubsystem<UCrowdZoneSubsystem>();
+	if (!TestNotNull(TEXT("Layout editor"), Layout) || !TestNotNull(TEXT("Zone subsystem"), Zones)) return false;
+	AActor* Floor = Layout->SpawnObject(Layout->FindObjectType(TEXT("Floor")), FVector(0, 0, 0), 0.f);
+	if (!TestNotNull(TEXT("Floor placed"), Floor)) return false;
+	Floor->SetActorScale3D(FVector(4., 3., 0.4));	// 40 x 30 m
+	FVector FloorOrigin, FloorExtent;
+	Floor->GetActorBounds(true, FloorOrigin, FloorExtent);
+	const double Top{ FloorOrigin.Z + FloorExtent.Z };
+	// Plain zones, not the Gantry objects: their cabinets and hidden nav edges leave a passage in this navmesh that is only walkable for
+	// some line-ups with its cells, which would make the test about those. Walls 14 m long and 20 cm thick either side of each,
+	// longer than the zone, so the corridor between them is polygons the zone covers
+	FCrowdZoneSettings OneAtATime;
+	OneAtATime.Flow = ECrowdLaneFlow::OneWay;
+	OneAtATime.MaxAgentsInside = 1;
+	const int32 ZoneA = Zones->AddCorridor({ FVector(-500., -300., Top), FVector(500., -300., Top) }, 300.f, OneAtATime);
+	const int32 ZoneB = Zones->AddCorridor({ FVector(-500., 300., Top), FVector(500., 300., Top) }, 300.f, OneAtATime);
+	for (const double Y : { -470., -130., 130., 470. }) {
+		AActor* Wall = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector(0., Y, Top), 0.f);
+		if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+		Wall->SetActorScale3D(FVector(14., 0.2, 3.));
+	}
+
+	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	URuntimeNavigationSubsystem* RuntimeNavigation = World->GetSubsystem<URuntimeNavigationSubsystem>();
+	if (!TestNotNull(TEXT("Navigation system"), NavSys) || !TestNotNull(TEXT("Runtime navigation"), RuntimeNavigation)) return false;
+	// Ticked by hand, only what makes the navmesh and the zones: ticking the world would draw the layout editor's ImGui panels
+	// every time (more than once a frame, which ImGui refuses once an earlier test has made its context)
+	for (int32 Frame{}; Frame < 3000; ++Frame) {
+		RuntimeNavigation->Tick(0.05f);
+		NavSys->Tick(0.05f);
+		Zones->Tick(0.05f);
+		if (Frame > 40 && NavSys->GetDefaultNavDataInstance() && !NavSys->IsNavigationBuildInProgress() && Zones->GetNumZones() == 2) break;
+		FPlatformProcess::Sleep(0.005f);
+	}
+	if (!TestTrue(TEXT("Navmesh built, two zones"), !NavSys->IsNavigationBuildInProgress() && Zones->GetNumZones() == 2)) return false;
+	// Zones made since the last tick join the ones routes see only here
+	Zones->ApplyChanges();
+	// The world's time doesn't pass here (nothing ticks it): look at the zones afresh for every path, as if time had
+	UCrowdLaneSettings* Settings = GetMutableDefault<UCrowdLaneSettings>();
+	const float OldRefresh = Settings->RouteChoice.ZoneCostRefreshSeconds;
+	const bool bWasEnabled = Settings->RouteChoice.bEnabled;
+	Settings->RouteChoice.ZoneCostRefreshSeconds = 0.f;
+	ON_SCOPE_EXIT {
+		Settings->RouteChoice.ZoneCostRefreshSeconds = OldRefresh;
+		Settings->RouteChoice.bEnabled = bWasEnabled;
+	};
+
+	// In line with corridor A, at its mouths: through A (1600 cm), the open strip between (about 2000), or B (about 2600)
+	const FVector Left(-800., -300., Top), Right(800., -300., Top);
+	// The zones an agent's route goes through, from its lane claims (none: it went by the open strip)
+	const auto Plan = [&](FMassEntityHandle Agent, const FCrowdRoutePreference* Preference, bool bKeepClaims = false) {
+		FMassNavMeshCachedPathFragment Cached;
+		FMassNavMeshShortPathFragment Short;
+		FMassMoveTargetFragment MoveTarget;
+		TArray<int32> Taken;
+		if (!UBaseControllerProcessor::RequestPath(*World, *NavSys, Left, Right, 40.f, 180.f, 150.f,
+			Cached, Short, MoveTarget, FCrowdLanePreference::Default(), Agent, true, Preference)) {
+			AddError(TEXT("RequestPath found no path from (-800, -300) to (800, -300)"));
+			return Taken;
+		}
+		for (const FCrowdLaneKey& Lane : Zones->GetLaneClaims().LanesOf(Agent)) Taken.AddUnique(Lane.ZoneId);
+		// Its walk ends here: its claims go (one that stayed would count in the next agent's queue)
+		if (!bKeepClaims) Zones->ReleaseLanes(Agent);
+		return Taken;
+	};
+
+	// Without a preference: the shortest, the navmesh's own path
+	const TArray<int32> Shortest = Plan(FMassEntityHandle(1, 1), nullptr);
+	if (!TestTrue(TEXT("The shortest goes through the zone in line with it"), Shortest == TArray<int32>{ ZoneA })) return false;
+
+	// What the path searches see: the zones, nobody heading into either
+	{
+		const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot = Zones->GetZoneCostSnapshot();
+		TestEqual(TEXT("Both zones are in the snapshot"), Snapshot->Zones.Num(), 2);
+		for (const FCrowdZoneCost& Cost : Snapshot->Zones) {
+			TestTrue(TEXT("Open along its line, nobody heading in, its gate empty"), Cost.Ways[0].bOpen && Cost.Ways[0].WalkLoad == 0.f && Cost.Ways[0].GateWaitSeconds == 0.f);
+			TestTrue(TEXT("...closed the other way (one-way)"), !Cost.Ways[1].bOpen);
+		}
+	}
+
+	// With a preference (costs of its own, all weights 1) and nobody queued: still through it, the cheapest as well as the shortest
+	const FCrowdRoutePreference Preference = FCrowdRoutePreference::Default();
+	TestTrue(TEXT("Nobody queued: through the zone"), Plan(FMassEntityHandle(2, 1), &Preference) == Shortest);
+
+	// Agents planning together (a spawner's batch) see each other: no time passes here and the refresh time is long, but an agent
+	// claiming lanes makes the next path search look at the zones afresh. The first goes through the zone; the second sees it
+	// heading in (a turn of the gate: 6.7 s, more than the walk round costs) and goes another way
+	Settings->RouteChoice.ZoneCostRefreshSeconds = 100.f;
+	const TArray<int32> First = Plan(FMassEntityHandle(20, 1), &Preference, true);
+	const TArray<int32> Second = Plan(FMassEntityHandle(21, 1), &Preference, true);
+	TestTrue(TEXT("Planning together: the first through the zone"), First == Shortest);
+	TestFalse(TEXT("... the second sees the first heading in, and goes another way"), Second.Contains(ZoneA));
+	Zones->ReleaseLanes(FMassEntityHandle(20, 1));
+	Zones->ReleaseLanes(FMassEntityHandle(21, 1));
+	Settings->RouteChoice.ZoneCostRefreshSeconds = 0.f;
+
+	// Twelve others heading into it: its gate's queue costs more than the walk by another way, so the path doesn't go through it
+	for (int32 i{}; i < 12; ++i) Zones->ClaimLanes(FMassEntityHandle(10 + i, 1), { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneA, 0 }, 1e6 } });
+	{
+		const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot = Zones->GetZoneCostSnapshot();
+		const FCrowdZoneCost* Cost = Snapshot->Zones.FindByPredicate([ZoneA](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneA; });
+		if (TestNotNull(TEXT("Zone A in the snapshot"), Cost)) {
+			// The zone has two lanes (its width fits two) and the snapshot gives the emptier, the one an agent would take: the twelve are
+			// all in lane 0, so lane 1 is empty; then six more in lane 1 make the emptier one hold six
+			TestEqual(TEXT("The emptier of its two lanes has nobody heading into it"), Cost->Ways[0].WalkLoad, 0.f);
+			for (int32 i{}; i < 6; ++i) Zones->ClaimLanes(FMassEntityHandle(40 + i, 1), { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneA, 1 }, 1e6 } });
+			const FCrowdZoneCost* Both = Zones->GetZoneCostSnapshot()->Zones.FindByPredicate([ZoneA](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneA; });
+			TestEqual(TEXT("With six in the other, the emptier holds six"), Both ? Both->Ways[0].WalkLoad : -1.f, 6.f);
+			for (int32 i{}; i < 6; ++i) Zones->ReleaseLanes(FMassEntityHandle(40 + i, 1));
+			TestTrue(*FString::Printf(TEXT("... and a long wait at its gate (%.1f s)"), Cost->Ways[0].GateWaitSeconds), Cost->Ways[0].GateWaitSeconds > 50.f);
+			// An agent that already heads into the zone isn't its own queue: one fewer ahead of it
+			TestTrue(TEXT("... and a shorter one for an agent that is one of them"), Cost->Ways[0].GateWaitIfOneFewer < Cost->Ways[0].GateWaitSeconds);
+		}
+	}
+	const TArray<int32> Busy = Plan(FMassEntityHandle(3, 1), &Preference);
+	TestFalse(TEXT("A queue at the zone: not through it"), Busy.Contains(ZoneA));
+
+	// An agent that doesn't take part (a short walk up a queue) still takes the shortest, queue or not
+	TestTrue(TEXT("Without a preference: through it"), Plan(FMassEntityHandle(4, 1), nullptr) == Shortest);
+
+	// Switched off in the settings: the shortest for everyone
+	Settings->RouteChoice.bEnabled = false;
+	TestTrue(TEXT("Smart pathing off: through it"), Plan(FMassEntityHandle(5, 1), &Preference) == Shortest);
+	Settings->RouteChoice.bEnabled = true;
+
+	for (int32 i{ 1 }; i <= 5; ++i) Zones->ReleaseLanes(FMassEntityHandle(i, 1));
+
+	// An agent queued at the zone's gate stays in its queue: planning again doesn't send it away (ChooseOtherGate moves it when that's
+	// worth it to it). One in the zone makes it full, the agent queues behind it, with a long queue heading in
+	const FMassEntityHandle Queued(6, 1);
+	Zones->CountAgents({ { FMassEntityHandle(7, 1), FVector(0., -300., Top), true } });
+	Zones->ClaimLanes(Queued, { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneA, 0 }, 1e6 } });
+	for (int32 i{}; i < 12; ++i) Zones->ClaimLanes(FMassEntityHandle(10 + i, 1), { FCrowdLaneClaim{ FCrowdLaneKey{ ZoneA, 0 }, 1e6 } });
+	FVector QueuePlace, Inward;
+	TestFalse(TEXT("The zone is taken: it queues"), Zones->AskToWalkOn(Queued, FVector(-700., -300., Top), 30.f, 100.f, QueuePlace, Inward));
+	TestTrue(TEXT("It is at a gate"), Zones->IsAtGate(Queued));
+	TestTrue(TEXT("Queued, with a queue behind: still through it"), Plan(Queued, &Preference).Contains(ZoneA));
+	for (int32 i{}; i < 12; ++i) Zones->ReleaseLanes(FMassEntityHandle(10 + i, 1));
+	Zones->ReleaseLanes(Queued);
+	Zones->CountAgents({});
+
+	// A zone closed to the agent's way (one-way the other way) costs it a way's worth of waiting to go into: it goes another way
+	const TArray<FVector> Reversed{ FVector(500., -300., Top), FVector(-500., -300., Top) };
+	Zones->UpdateCorridor(ZoneA, Reversed, 300.f, OneAtATime);
+	Zones->ApplyChanges();
+	{
+		const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot = Zones->GetZoneCostSnapshot();
+		const FCrowdZoneCost* Cost = Snapshot->Zones.FindByPredicate([ZoneA](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneA; });
+		// Its line goes the other way now (from x = 500): the way along it is open, the way the agent goes (against it) is closed
+		TestTrue(TEXT("The snapshot sees the zone closed to the agent's way (against its line)"),
+			Cost && Cost->CentreLine[0].X > 0. && Cost->Ways[0].bOpen && !Cost->Ways[1].bOpen);
+	}
+	TestFalse(TEXT("A zone closed to its way: not through it"), Plan(FMassEntityHandle(8, 1), &Preference).Contains(ZoneA));
+	// Zone B wasn't touched by the reversal: still open along its line
+	TestTrue(TEXT("The other zone is unchanged"), Zones->GetZoneCostSnapshot()->Zones.ContainsByPredicate([ZoneB](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneB && Zone.Ways[0].bOpen; }));
+
+	// A one-way zone the other way stays closed; an alternating zone (an accessible gantry) facing the other way for now will turn
+	// to the agent's way when asked, so its way costs the turning (SwitchWaitSeconds), not a closed way's penalty
+	FCrowdZoneSettings Alternating = OneAtATime;
+	Alternating.Flow = ECrowdLaneFlow::Alternating;
+	Zones->UpdateCorridor(ZoneB, { FVector(500., 300., Top), FVector(-500., 300., Top) }, 300.f, Alternating);
+	Zones->ApplyChanges();
+	{
+		const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot = Zones->GetZoneCostSnapshot();
+		const FCrowdZoneCost* OneWay = Snapshot->Zones.FindByPredicate([ZoneA](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneA; });
+		const FCrowdZoneCost* Turns = Snapshot->Zones.FindByPredicate([ZoneB](const FCrowdZoneCost& Zone) { return Zone.ZoneId == ZoneB; });
+		TestTrue(TEXT("The one-way zone's closed way stays closed"), OneWay && !OneWay->Ways[1].bOpen && !OneWay->Ways[1].bClosedForNow);
+		TestTrue(TEXT("The alternating zone's way is closed for now: it will turn"), Turns && !Turns->Ways[1].bOpen && Turns->Ways[1].bClosedForNow);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesCostSpeed, "CrowdCrush.Routes.CostSpeed", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesCostSpeed::RunTest(const FString& Parameters) {
+	// A path search asks the cost of every step it looks at (hundreds per path, for every agent that plans): it is arithmetic, no
+	// allocation. A very loose bound (the average cost of one step, in microseconds, about a hundred times what it takes) that
+	// only a mistake such as a lookup of the zones would break; a loaded machine must not fail it
+	const FCrowdRouteChoiceTuning Tuning;
+	const FCrowdRoutePreference Preference = CrowdCrushTests::MakePreference(CrowdCrushTests::MakePersonality(0.8f, 0.3f), 150.f, Tuning);
+	const CrowdRouteChoice::FStep Steps[] = { CrowdCrushTests::EscalatorStep(8.f, 3.f), CrowdCrushTests::StairsStep(), { .LengthCm = 300.f } };
+	constexpr int32 Count = 200000;
+	float Sink{};
+	const double Start = FPlatformTime::Seconds();
+	for (int32 i{}; i < Count; ++i) Sink += CrowdRouteChoice::StepCost(Steps[i % 3], i % 2 == 0, Preference, Tuning).Total;
+	const double MicrosecondsPerStep = (FPlatformTime::Seconds() - Start) * 1.0e6 / Count;
+	AddInfo(FString::Printf(TEXT("Costing one step: %.3f us (%.0f)"), MicrosecondsPerStep, Sink));
+	TestTrue(TEXT("A step's cost is cheap"), MicrosecondsPerStep < 20.);
 	return true;
 }
 

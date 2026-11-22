@@ -3,6 +3,7 @@
 #include "BaseWaypoint.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdLaneSettings.h"
+#include "CrowdRoutePreference.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
@@ -75,10 +76,15 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 		UCrowdLaneSettings::Get().Belts) };
 	const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
 
+	// Smart pathing: its path is the one that costs it least (CrowdRoutePreference.h), found by its own path search
+	const FCrowdRoutePreference RoutePreference{ FCrowdRoutePreference::FromPersonality(Crowd.Personality, Speed, Crowd.DecisionSeed,
+		LanePreference.bWalksOnBelts, UCrowdLaneSettings::Get().RouteChoice) };
+
 	return UBaseControllerProcessor::RequestPath(*World, *NavSys,
 		Context.GetExternalData(TransformHandle).GetTransform().GetLocation(), Crowd.Destination,
 		Context.GetExternalData(AgentRadiusHandle).Radius, Context.GetExternalData(AgentHeightHandle).Height, Speed,
-		Context.GetExternalData(CachedPathHandle), Context.GetExternalData(ShortPathHandle), MoveTarget, LanePreference, Entity);
+		Context.GetExternalData(CachedPathHandle), Context.GetExternalData(ShortPathHandle), MoveTarget, LanePreference, Entity, true,
+		&RoutePreference);
 }
 
 void FWalkToDestinationTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const {
