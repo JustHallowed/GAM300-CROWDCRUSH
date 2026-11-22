@@ -4,6 +4,7 @@
 #include "CrowdLaneZone.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplayTypes.h"
+#include "DensityArea.h"
 #include "ThroughputTrigger.h"
 
 namespace {
@@ -80,6 +81,9 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 	if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&Actor)) {
 		bChanged |= SetIfDifferent(bEscalatorDown, Escalator->bRunsDown);
 	}
+	if (const ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) {
+		bChanged |= SetIfDifferent(DensityAreaType, DensityArea->AreaType);
+	}
 	return bChanged;
 }
 
@@ -103,6 +107,9 @@ void FLayoutObjectState::ApplyTo(AActor& Actor) const {
 	if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
 		ApplyLaneZoneSettings(*Zone);
 	}
+	if (ADensityArea* DensityArea = Cast<ADensityArea>(&Actor); DensityArea && DensityArea->AreaType != DensityAreaType) {
+		DensityArea->SetAreaType(DensityAreaType);
+	}
 }
 
 void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
@@ -118,6 +125,9 @@ void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
 	// Before BeginPlay, so its lanes are first built with them (as loading a layout does)
 	if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
 		ApplyLaneZoneSettings(*Zone);
+	}
+	if (ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) {
+		DensityArea->SetAreaType(DensityAreaType);
 	}
 }
 
@@ -186,6 +196,14 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 	if (FileVersion >= 3) {
 		Ar << ArrivalArea << ArrivalTolerance;
 	}
+	// Format 4: Density Areas' kind of area (older files keep the default)
+	if (FileVersion >= 4) {
+		uint8 AreaType = uint8(DensityAreaType);
+		Ar << AreaType;
+		if (Ar.IsLoading()) {
+			DensityAreaType = EFruinAreaType(FMath::Min<uint8>(AreaType, uint8(FruinAreaTypeCount - 1)));
+		}
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
@@ -196,5 +214,6 @@ bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
-		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown;
+		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown
+		&& DensityAreaType == Other.DensityAreaType;
 }

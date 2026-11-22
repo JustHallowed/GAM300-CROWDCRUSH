@@ -77,7 +77,7 @@ void UCongestionMarkerSubsystem::Update(double MaxSeconds) {
 
 	if (bFullMeasurePending) {
 		// Partial results of a full measure aren't shown: the markers from before stay until it has caught up
-		if (!Probes.IsEmpty() && NextSample < Track.GetEndSample()) {
+		if (!Heatmaps.IsEmpty() && NextSample < Track.GetEndSample()) {
 			return;
 		}
 		bFullMeasurePending = false;
@@ -96,23 +96,29 @@ bool UCongestionMarkerSubsystem::UpdateProbes() {
 		}
 	}
 
-	// The same heatmaps, each with the box and cells its probe was made with
+	// The same heatmaps, each with the box, cells and set-up its probes were made with
 	bool bSame = Current.Num() == Heatmaps.Num();
 	for (int32 Index = 0; bSame && Index < Current.Num(); ++Index) {
-		const UBoxComponent& Box = *Current[Index]->Area;
-		const FDensityProbe& Probe = Probes[Index];
-		bSame = Heatmaps[Index].Get() == Current[Index] && Box.GetComponentTransform().Equals(Probe.GetAreaTransform())
-			&& Box.GetUnscaledBoxExtent().Equals(Probe.GetExtent()) && Current[Index]->CellSize == Probe.GetCellSize();
+		const ADensityHeatmap& Heatmap = *Current[Index];
+		const FMeasuredHeatmap& Measured = Heatmaps[Index];
+		bSame = Measured.Heatmap.Get() == &Heatmap && Heatmap.Area->GetComponentTransform().Equals(Measured.AreaTransform)
+			&& Heatmap.Area->GetUnscaledBoxExtent().Equals(Measured.Extent) && Heatmap.CellSize == Measured.CellSize
+			&& Heatmap.GetSetupRevision() == Measured.SetupRevision;
 	}
 	if (bSame) {
 		return false;
 	}
 
 	Heatmaps.Reset();
-	Probes.Reset();
 	for (const ADensityHeatmap* Heatmap : Current) {
-		Heatmaps.Add(Heatmap);
-		Probes.Add(FDensityProbe::FromHeatmap(*Heatmap));
+		FMeasuredHeatmap& Measured = Heatmaps.AddDefaulted_GetRef();
+		Measured.Heatmap = Heatmap;
+		Measured.AreaTransform = Heatmap->Area->GetComponentTransform();
+		Measured.Extent = Heatmap->Area->GetUnscaledBoxExtent();
+		Measured.CellSize = Heatmap->CellSize;
+		Measured.SetupRevision = Heatmap->GetSetupRevision();
+		Measured.Probes = FDensityProbe::FromHeatmapLevels(*Heatmap);
+		Measured.Scales = Heatmap->Scales;
 	}
 	return true;
 }
@@ -145,7 +151,7 @@ bool UCongestionMarkerSubsystem::DropStaleSamples(const FReplayAgentTrack& Track
 
 bool UCongestionMarkerSubsystem::MeasureNewSamples(const FReplayAgentTrack& Track, double MaxSeconds) {
 	const int32 End = Track.GetEndSample();
-	if (Probes.IsEmpty() || NextSample >= End) {
+	if (Heatmaps.IsEmpty() || NextSample >= End) {
 		return false;
 	}
 
@@ -159,11 +165,16 @@ bool UCongestionMarkerSubsystem::MeasureNewSamples(const FReplayAgentTrack& Trac
 			[&](int32 Sample, TConstArrayView<FVector> Positions) {
 				FDensitySample& Measured = Samples.AddDefaulted_GetRef();
 				Measured.Time = Track.GetSampleTime(Sample);
-				for (FDensityProbe& Probe : Probes) {
-					const FDensityProbeResult Result = Probe.Measure(Positions);
-					if (Result.PeakDensity > Measured.Peak) {
-						Measured.Peak = Result.PeakDensity;
-						Measured.Location = Result.PeakLocation;
+				// The worst cell of any level of any heatmap, by its own kind of area's table
+				for (FMeasuredHeatmap& Heatmap : Heatmaps) {
+					for (FDensityLevelProbe& LevelProbe : Heatmap.Probes) {
+						const FDensityProbeResult Result = LevelProbe.Probe.Measure(Positions, &Heatmap.Scales);
+						if (Result.PeakLevelValue > Measured.Peak) {
+							Measured.Peak = Result.PeakLevelValue;
+							Measured.Density = Result.PeakDensity;
+							Measured.AreaType = Result.PeakAreaType;
+							Measured.Location = Result.PeakLocation;
+						}
 					}
 				}
 				NextSample = Sample + 1;
@@ -187,8 +198,9 @@ void UCongestionMarkerSubsystem::Rescan(UCrowdReplaySubsystem& Replay) {
 			Marker.Color = CongestionMarkers::MarkerColor;
 			Marker.Focus = Breach.PeakLocation;
 			Marker.FocusTime = Breach.PeakTime;	// Its worst moment, for the hover picture
-			Marker.Label = FString::Printf(TEXT("Congestion: peak %.1f people/m² (%c) for %.1f s"),
-				Breach.PeakDensity, FruinLOS::GetLevel(Breach.PeakDensity), Breach.End - Breach.Start);
+			Marker.Label = FString::Printf(TEXT("Congestion: peak %.1f people/m² (%c, %s) for %.1f s"),
+				Breach.PeakDensity, FruinLOS::GetLevelFromValue(Breach.Peak), *FString(GetFruinAreaTypeName(Breach.PeakAreaType)).ToLower(),
+				Breach.End - Breach.Start);
 		}
 	}
 

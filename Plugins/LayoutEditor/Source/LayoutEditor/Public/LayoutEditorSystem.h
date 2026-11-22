@@ -184,6 +184,9 @@ public:
 	/** The Wall type (what generated floorplan walls are placed as), or INDEX_NONE. */
 	int32 GetWallType() const { return WallTypeIndex; }
 
+	/** The Density Area type (ADensityArea: a kind of area for the heatmap), or INDEX_NONE. */
+	int32 GetDensityAreaType() const { return DensityAreaTypeIndex; }
+
 	/** Smallest width, length or height a block can be given, in metres. */
 	static constexpr double MinBlockSize = 0.05;
 
@@ -256,6 +259,7 @@ private:
 	int32 WaypointTypeIndex = INDEX_NONE;
 	int32 GateTypeIndex = INDEX_NONE;
 	int32 SpawnerTypeIndex = INDEX_NONE;
+	int32 DensityAreaTypeIndex = INDEX_NONE;
 
 	/** Set in OnWorldBeginPlay: from then on, levels that stream in are added (see HandleLevelAdded). */
 	bool bAddStreamedLevels = false;

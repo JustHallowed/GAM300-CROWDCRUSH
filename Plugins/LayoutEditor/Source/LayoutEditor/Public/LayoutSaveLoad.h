@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "DensityHeatmapTypes.h"
 #include "FloorplanImage.h"
 #include "SiteImportSubsystem.h"
 #include "LayoutSaveLoad.generated.h"
@@ -104,6 +105,9 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	bool bFromFloorplan = false;	//Walls made by the floorplan importer: generating again replaces them (USiteImportSubsystem)
+
+	UPROPERTY()
+	FString DensityAreaType;	//Density Areas only (version 13): "Walkway", "Stairway" or "Queuing" (EFruinAreaType). Empty keeps the default (queuing)
 };
 
 /**
@@ -150,6 +154,21 @@ struct FLayoutSaveFloorplan {
 };
 
 /**
+ * The density heatmap's settings (UHeatmapLayoutSubsystem, the Heatmap panel): Fruin tables, levels, colours, mode, cell
+ * size. A file without them (before version 13) gets the defaults: Fruin's standard tables, levels found in the navmesh.
+ */
+USTRUCT()
+struct FLayoutSaveHeatmap {
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FDensityHeatmapSettings Settings;
+
+	UPROPERTY()
+	bool bAutoLevels = true;	//The levels are found in the navmesh (false: Settings.Levels were set by hand)
+};
+
+/**
  * Everything in a layout file. Unreal's reflection (UPROPERTY) converts this to JSON and back,
  * so adding a field to the file is just adding a UPROPERTY here.
  */
@@ -158,7 +177,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 12;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, ArrivalArea and ArrivalTolerance, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason)
+	int32 Version = 13;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, ArrivalArea and ArrivalTolerance, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason). 13: the Density Area type and its DensityAreaType, and the Heatmap settings (the same reason)
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;
@@ -168,6 +187,9 @@ struct FLayoutSaveFile {
 
 	UPROPERTY()
 	FLayoutSaveFloorplan Floorplan;
+
+	UPROPERTY()
+	FLayoutSaveHeatmap Heatmap;
 };
 
 /**

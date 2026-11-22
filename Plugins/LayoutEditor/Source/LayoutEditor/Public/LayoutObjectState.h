@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "SpawnerWaypoint.h"
 #include "CrowdZoneTypes.h"
+#include "FruinScale.h"
 
 class ACrowdLaneZone;
 
@@ -36,6 +37,8 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	int32 MaxAgentsInside = 0;	//0: no limit
 	bool bEscalatorDown = false;	//Escalators: runs down
 
+	EFruinAreaType DensityAreaType = EFruinAreaType::Queuing;	//Density Areas (ADensityArea): the kind of area it marks
+
 	// Read the object into this photo. Returns true if anything changed
 	bool Refresh(const AActor& Actor);
 
@@ -58,6 +61,7 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	bool operator==(const FLayoutObjectState& Other) const;
 
 	// Writes or reads every field (replay files). Steps by path (FControllerEntryPaths); a damaged count sets Ar's error.
-	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on); writing, always the current one
+	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on, arrival from 3, Density Area kind from
+	// 4); writing, always the current one
 	void Serialize(FArchive& Ar, int32 FileVersion);
 };

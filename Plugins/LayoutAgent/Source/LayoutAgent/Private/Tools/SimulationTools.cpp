@@ -119,7 +119,23 @@ namespace {
 			const FBox Area = It->Area->Bounds.GetBox();
 			TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
 			Entry->SetField(TEXT("peak_density"), Number(It->GetPeakDensity(), 2));
-			Entry->SetStringField(TEXT("peak_level"), FString::Chr(ADensityHeatmap::GetFruinLevel(It->GetPeakDensity())));
+			// The worst level of service of any spot, each by its kind of area's Fruin table (the layout's, View > Heatmap)
+			Entry->SetStringField(TEXT("peak_level"), FString::Chr(It->GetWorstLevel()));
+			TArray<TSharedPtr<FJsonValue>> LevelValues;
+			for (const FHeatmapLevelPeak& Peak : It->GetLevelPeaks()) {
+				TSharedRef<FJsonObject> LevelEntry = MakeShared<FJsonObject>();
+				if (It->GetLevels().IsValidIndex(Peak.LevelIndex)) {
+					const FHeatmapLevel& Level = It->GetLevels()[Peak.LevelIndex];
+					LevelEntry->SetStringField(TEXT("name"), Level.Name);
+					LevelEntry->SetField(TEXT("floor_z"), Number(Level.FloorZ / CmPerMetre, 2));
+				}
+				LevelEntry->SetField(TEXT("peak_density"), Number(Peak.PeakDensity, 2));
+				LevelEntry->SetStringField(TEXT("worst_level"), FString::Chr(Peak.WorstLevel));
+				LevelEntry->SetField(TEXT("worst_density"), Number(Peak.WorstDensity, 2));
+				LevelEntry->SetStringField(TEXT("worst_area_type"), FString(GetFruinAreaTypeName(Peak.WorstAreaType)).ToLower());
+				LevelValues.Add(MakeShared<FJsonValueObject>(LevelEntry));
+			}
+			Entry->SetArrayField(TEXT("levels"), LevelValues);
 			Entry->SetArrayField(TEXT("area_min"), ToJson(Area.Min / CmPerMetre));
 			Entry->SetArrayField(TEXT("area_max"), ToJson(Area.Max / CmPerMetre));
 			HeatmapValues.Add(MakeShared<FJsonValueObject>(Entry));
@@ -173,8 +189,12 @@ namespace {
 				for (int32 Column = 0; Column < Columns; ++Column) {
 					const FVector2D Centre = FVector2D(Bounds.Min) + FVector2D(Row + 0.5, Column + 0.5) * Cell * CmPerMetre;
 					double Density = 0.0;
+					// Every level of every heatmap: read in the middle of each level's height band
 					for (const ADensityHeatmap* Heatmap : Heatmaps) {
-						Density = FMath::Max(Density, double(Heatmap->GetDensityAt(FVector(Centre, Heatmap->Area->GetComponentLocation().Z))));
+						for (const FDensityHeatmapLayer& Layer : Heatmap->GetLevelLayers()) {
+							const double BandMiddle = 0.5 * (Layer.Band.Bottom + Layer.Band.Top);
+							Density = FMath::Max(Density, double(Heatmap->GetDensityAt(FVector(Centre, BandMiddle))));
+						}
 					}
 					Densest = FMath::Max(Densest, Density);
 					Cells.Add(Number(Density, 2));
@@ -336,10 +356,12 @@ void AgentTools::RegisterSimulationTools(FMcpServer& Server) {
 
 	AddLayoutTool(Server, TEXT("get_metrics"),
 		TEXT("Reads the simulation now: time, whether it's paused, agents per spawner, each heatmap's peak density (people/m², with "
-			"its Fruin level of service A-F; E and F are crowded), each gate's count and flow per minute, congestion (the stretches of "
-			"the recording where the densest spot stayed at or above congestion_level, the editor's timeline markers: start and end "
-			"in seconds on the replay timeline, a label with the peak, location = the densest spot in metres), and optionally a "
-			"density grid over the layout (grid_cell metres) to find hot spots."),
+			"peak_level = the worst Fruin level of service A-F of any spot, each judged by its kind of area's table (walkway, stairway "
+			"for escalators, queuing for Density Areas marked so); E and F are crowded; and the same per level of the station in "
+			"'levels'), each gate's count and flow per minute, congestion (the stretches of "
+			"the recording where the worst spot stayed at or above congestion_level, the editor's timeline markers: start and end "
+			"in seconds on the replay timeline, a label with the peak, location = the worst spot in metres), and optionally a "
+			"density grid over the layout (grid_cell metres; the densest level at each spot) to find hot spots."),
 		TEXT(R"({"type":"object","properties":{
 			"grid_cell":{"type":"number","description":"Density grid cell size in metres; 0 or absent for no grid."}
 		}})"),

@@ -100,7 +100,7 @@ namespace {
 		};
 		if (bShowHeatmap) {
 			for (TActorIterator<ADensityHeatmap> It(&World); It; ++It) {
-				if (It->Decal && !It->Decal->IsVisible()) {
+				if (!It->IsHeatmapVisible()) {
 					It->SetHeatmapVisible(true);
 					HeatmapsToHide.Add(*It);
 				}

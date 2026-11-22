@@ -17,6 +17,7 @@
 #include "CrowdReplaySubsystem.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
+#include "DensityArea.h"
 #include "DensityHeatmap.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/PostProcessVolume.h"
@@ -668,6 +669,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawSimulationBar();
 	DrawSaveLoadWindow(*Layout);
 	DrawSiteImportWindow();
+	DrawHeatmapWindow();
 	DrawReplayWindow();
 	DrawPerformanceWindow();
 	DrawExitPopup();
@@ -736,6 +738,8 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 			ImGui::MenuItem(CrowdSettingsWindowName, nullptr, &bShowCrowdSettingsWindow);
 			ImGui::MenuItem(ObjectsWindowName, nullptr, &bShowObjectsWindow);
 			ImGui::MenuItem(PerformanceWindowName, nullptr, &bShowPerformanceWindow);
+			ImGui::MenuItem("Heatmap", nullptr, &bShowHeatmapWindow);
+			ImGui::SetItemTooltip("Density heatmap: levels, Fruin levels of service per kind of area, colours");
 #if !UE_BUILD_SHIPPING
 			ImGui::Separator();
 			ImGui::MenuItem("ImGui demo", nullptr, &bShowDemoWindow);
@@ -1438,6 +1442,8 @@ void UImGuiSystem::DrawSelectedBlockSection(const ULayoutEditorSystem& Layout) {
 				DrawSelectedEscalatorSettings(*Escalator);
 			}
 			DrawSelectedLaneZoneSettings(*Zone);
+		} else if (ADensityArea* DensityArea = Cast<ADensityArea>(Block)) {
+			DrawSelectedDensityAreaSettings(*DensityArea);
 		}
 	}
 	ImGui::PopID();

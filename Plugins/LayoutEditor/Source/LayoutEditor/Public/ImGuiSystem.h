@@ -14,6 +14,7 @@ class AStaticMeshActor;
 class AThroughputTrigger;
 class ACrowdEscalator;
 class ACrowdLaneZone;
+class ADensityArea;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
 struct FCameraFramingResult;
@@ -247,6 +248,10 @@ private:
 	void OpenSiteImportWindow();
 	void DrawSiteImportWindow();
 
+	/** View > Heatmap: the density heatmap's levels, Fruin tables per kind of area and display (UHeatmapLayoutSubsystem,
+	 *  saved with the layout). In ImGuiHeatmap.cpp */
+	void DrawHeatmapWindow();
+
 	/** The Import Floorplan panel's settings for a DXF drawing (units, wall layers, ...) and for a picture (scale, threshold, ...) */
 	void DrawDrawingSettings(USiteImportSubsystem& Importer);
 	void DrawPictureSettings(USiteImportSubsystem& Importer);
@@ -307,6 +312,9 @@ private:
 	void DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone);
 	// An escalator's own settings (which way it runs), above its lane zone settings
 	void DrawSelectedEscalatorSettings(ACrowdEscalator& Escalator);
+
+	/** The selected Density Area's kind of area (walkway, stairway, queuing), in the Place / Edit panel. In ImGuiHeatmap.cpp */
+	void DrawSelectedDensityAreaSettings(ADensityArea& DensityArea);
 
 	/** Batch size, spawn delay and the list of steps its agents go through, for the selected spawner in the Place / Edit panel. */
 	void DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout, ASpawnerWaypoint& Spawner);
@@ -371,6 +379,10 @@ private:
 	bool bShowDemoWindow = false;
 	bool bShowCrowdAudioWindow = false;
 	bool bShowSiteImportWindow = false;
+	bool bShowHeatmapWindow = false;
+
+	/** The Heatmap panel's last warning (Detect levels found nothing); empty: none */
+	FString HeatmapMessage;
 
 	/** View > Reset Layout: put every panel back in its default place on the next frame. */
 	bool bResetDockLayout = false;

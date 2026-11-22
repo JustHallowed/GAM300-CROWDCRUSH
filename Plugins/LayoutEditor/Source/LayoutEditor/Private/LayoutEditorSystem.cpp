@@ -6,6 +6,7 @@
 #include "CrowdEscalator.h"
 #include "CrowdGantry.h"
 #include "CrowdLaneZone.h"
+#include "DensityArea.h"
 #include "SpawnerWaypoint.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
@@ -35,11 +36,13 @@ namespace {
 			Gate->SetClickable(true);
 		}
 		if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) Zone->SetClickable(true);
+		if (ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) DensityArea->SetClickable(true);
 	}
 
 	/** How far above Location an actor class's pivot goes so it stands on the floor. Waypoints have their pivot at their feet. */
 	double GetPivotHeight(TSubclassOf<AActor> ActorClass) {
 		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(ActorClass->GetDefaultObject())) return Zone->GetHalfHeight();
+		if (const ADensityArea* DensityArea = Cast<ADensityArea>(ActorClass->GetDefaultObject())) return DensityArea->GetHalfHeight();
 		const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(ActorClass->GetDefaultObject());
 		return Gate ? Gate->GetPlaneHalfHeight() : 0.0;
 	}
@@ -89,6 +92,9 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	AddObjectType(TEXT("Escalator (1 lane)"), ACrowdSingleLaneEscalator::StaticClass());
 	AddObjectType(TEXT("Gantry"), ACrowdGantry::StaticClass());
 	AddObjectType(TEXT("Gantry (accessible)"), ACrowdAccessibleGantry::StaticClass());
+	// Marks part of the station as a walkway, stairway or queuing area for the density heatmap's Fruin levels; its scale X,
+	// Y, Z is its size in metres
+	DensityAreaTypeIndex = AddObjectType(TEXT("Density Area"), ADensityArea::StaticClass());
 
 	// The level's own floors, ramps, cubes...: listed and editable, but not in the Add palette
 	FLayoutObjectType& LevelType = ObjectTypes.AddDefaulted_GetRef();
@@ -467,6 +473,9 @@ FVector ULayoutEditorSystem::GetDefaultSize(int32 TypeIndex) const {
 }
 
 double ULayoutEditorSystem::GetPivotHeightAboveBase(const AActor& Actor) {
+	if (const ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) {
+		return DensityArea->GetHalfHeight();
+	}
 	if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
 		return Gate->GetPlaneHalfHeight() * Actor.GetActorScale3D().Z;
 	}

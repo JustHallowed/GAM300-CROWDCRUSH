@@ -3,6 +3,8 @@
 #include "LayoutSaveLoad.h"
 #include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
+#include "DensityArea.h"
+#include "HeatmapLayoutSubsystem.h"
 
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplaySubsystem.h"
@@ -323,6 +325,9 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Object.Actor)) {
 			SaveObject.EscalatorDown = Escalator->bRunsDown ? 1 : 0;
 		}
+		if (const ADensityArea* DensityArea = Cast<ADensityArea>(Object.Actor)) {
+			SaveObject.DensityAreaType = StaticEnum<EFruinAreaType>()->GetNameStringByValue(int64(DensityArea->AreaType));
+		}
 		if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object.Actor)) {
 			SaveObject.WaypointName = Waypoint->GetWaypointName();
 			SaveObject.WaypointSets = Waypoint->WaypointSets;
@@ -402,6 +407,11 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			FileManager.DeleteDirectory(*CopyFolder, false, true);
 			ModelsNotCopied.Add(TypeName);
 		}
+	}
+
+	if (const UHeatmapLayoutSubsystem* HeatmapLayout = UWorld::GetSubsystem<UHeatmapLayoutSubsystem>(Layout.GetWorld())) {
+		SaveFile.Heatmap.Settings = HeatmapLayout->GetSettings();
+		SaveFile.Heatmap.bAutoLevels = HeatmapLayout->AreLevelsAuto();
 	}
 
 	// The floorplan picture goes in <name>_Reference. Not copying it doesn't stop the save (the walls are what matter); old
@@ -625,6 +635,12 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&NewActor); Escalator && SaveObject.EscalatorDown >= 0) {
 				Escalator->SetRunsDown(SaveObject.EscalatorDown != 0);
 			}
+			if (ADensityArea* DensityArea = Cast<ADensityArea>(&NewActor); DensityArea && !SaveObject.DensityAreaType.IsEmpty()) {
+				const int64 AreaType = StaticEnum<EFruinAreaType>()->GetValueByNameString(SaveObject.DensityAreaType);
+				if (AreaType != INDEX_NONE) {
+					DensityArea->SetAreaType(EFruinAreaType(AreaType));
+				}
+			}
 			if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&NewActor)) {
 				if (SaveObject.BatchCount >= 0) {
 					Spawner->batchCount = SaveObject.BatchCount;
@@ -654,6 +670,11 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		if (Actor && SaveObject.bFromFloorplan) {
 			GeneratedWalls.Add(Actor);
 		}
+	}
+
+	// The heatmap's settings (a file before version 13 has the defaults: standard tables, levels found in the navmesh)
+	if (UHeatmapLayoutSubsystem* HeatmapLayout = UWorld::GetSubsystem<UHeatmapLayoutSubsystem>(Layout.GetWorld())) {
+		HeatmapLayout->ApplyLayoutSettings(SaveFile.Heatmap.Settings, SaveFile.Heatmap.bAutoLevels);
 	}
 
 	// Clear undo after loading a layout, so undo will not bring back old changes from previous layout
