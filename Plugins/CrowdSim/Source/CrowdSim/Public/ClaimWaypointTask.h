@@ -8,6 +8,10 @@ class UWaypointHandlerSubsystem;
 struct FCrowdAgentFragment;
 struct FControllerStorageFragment;
 struct FControllerIndexFragment;
+struct FTransformFragment;
+struct FAgentRadiusFragment;
+struct FAgentHeightFragment;
+struct FMassMovementParameters;
 
 USTRUCT()
 struct FClaimWaypointInstanceData {
@@ -30,4 +34,9 @@ struct CROWDSIM_API FClaimWaypointTask : public FMassStateTreeTaskBase {
 	TStateTreeExternalDataHandle<FControllerStorageFragment, EStateTreeExternalDataRequirement::Optional> StorageHandle;
 	TStateTreeExternalDataHandle<FControllerIndexFragment, EStateTreeExternalDataRequirement::Optional> IndexHandle;
 	TStateTreeExternalDataHandle<UWaypointHandlerSubsystem> WaypointsHandle;
+	// To weigh the members of a SET by what getting to each costs (CrowdDestinationChoice)
+	TStateTreeExternalDataHandle<FTransformFragment> TransformHandle;
+	TStateTreeExternalDataHandle<FAgentRadiusFragment> AgentRadiusHandle;
+	TStateTreeExternalDataHandle<FAgentHeightFragment> AgentHeightHandle;
+	TStateTreeExternalDataHandle<FMassMovementParameters> MovementParamsHandle;
 };

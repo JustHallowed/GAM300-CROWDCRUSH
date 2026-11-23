@@ -1,4 +1,7 @@
 #include "CrowdRoutePreference.h"
+#include "CrowdAgentFragment.h"
+#include "CrowdLanePreference.h"
+#include "CrowdLaneSettings.h"
 #include "CrowdLaneTuning.h"
 #include "CrowdPersonality.h"
 
@@ -17,4 +20,9 @@ FCrowdRoutePreference FCrowdRoutePreference::FromPersonality(const FCrowdPersona
 	Preference.CrowdWeight = Weight(Tuning.CrowdWeightByNervousness, Personality.Nervousness);
 	Preference.PerceptionNoise = FMath::Min(Weight(Tuning.PerceptionNoiseByCuriosity, Personality.Curiosity), FCrowdRouteChoiceTuning::MaxPerceptionNoise);
 	return Preference;
+}
+
+FCrowdRoutePreference FCrowdRoutePreference::FromAgent(const FCrowdAgentFragment& Crowd, float WalkSpeedCmPerSecond, const UCrowdLaneSettings& Settings) {
+	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, Settings.Flow, Settings.Belts) };
+	return FromPersonality(Crowd.Personality, WalkSpeedCmPerSecond, Crowd.DecisionSeed, LanePreference.bWalksOnBelts, Settings.RouteChoice);
 }

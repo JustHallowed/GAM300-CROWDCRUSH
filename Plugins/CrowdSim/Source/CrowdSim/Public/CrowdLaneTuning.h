@@ -528,6 +528,25 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.05", ClampMax = "1"))
 	float MinDensitySpeedShare{ 0.3f };
 
+	// Choosing among the members of a SET step (CrowdDestinationChoice): the agent weighs this many of the nearest by what getting to
+	// each costs it (one path search each), not any of them at random
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	int32 DestinationCandidates{ 4 };
+
+	// How much further away a destination counts for each cm of height it differs by, when the nearest are picked: a level up or down
+	// is a ramp or an escalator away, not a straight line. 1: straight-line distance
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	float DestinationHeightFactor{ 3.f };
+
+	// Destinations that cost no more than the cheapest times (1 + this) plus the slack are the same to it, and it takes one of them at
+	// random: a crowd spreads over them instead of all taking the one that is a little cheaper. 0 and 0: always the cheapest
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float DestinationToleranceShare{ 0.15f };
+
+	// ... in cm of walking at its pace (the unit of a path's cost): 300 cm is about two seconds of walking
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float DestinationToleranceSlackCm{ 300.f };
+
 	// Limited vision: an agent only knows the queues, lane loads and crowds it can see. Within this far (cm) of a zone, or of a stretch
 	// of open floor, it sees it as it is; over the next VisionFadeCm less and less (it guesses it empty); beyond, not at all. So an agent
 	// far from the escalators heads for the nearest as it would without knowing, and finds the queue as it comes into view (it

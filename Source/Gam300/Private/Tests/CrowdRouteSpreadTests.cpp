@@ -6,6 +6,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "BaseControllerProcessor.h"
+#include "CrowdDestinationChoice.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdRouteChoice.h"
 #include "CrowdRoutePreference.h"
@@ -296,6 +297,96 @@ bool FCrowdCrushRoutesPlanPerformance::RunTest(const FString& Parameters) {
 	}
 	UE_LOG(LogSpreadTest, Display, TEXT("PlanPerf %.1f us per plan (best of 5 x %d)"), BestUs, Plans);
 	TestTrue(*FString::Printf(TEXT("A plan costs under 5 ms (%.0f us)"), BestUs), BestUs < 5000.);
+	return true;
+}
+
+// Choosing among equivalent destinations: the pure weighing, then a SET of two destinations behind the escalators
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesDestinationPure, "CrowdCrush.Routes.DestinationPure", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesDestinationPure::RunTest(const FString& Parameters) {
+	const TArray<double> Distances{ 900., 100., 400., 100., 2500. };
+	TestEqual(TEXT("The nearest two, ties by index"), CrowdDestinationChoice::NearestCandidates(Distances, 2), TArray<int32>({ 1, 3 }));
+	TestEqual(TEXT("More wanted than there are: all, nearest first"), CrowdDestinationChoice::NearestCandidates(Distances, 9).Num(), 5);
+
+	// Height counts: a destination on the level above is further than one beside it, though it is straight up
+	const FVector Here(0., 0., 0.);
+	TestTrue(TEXT("500 cm up is further than 1000 cm along when height counts 3 times"),
+		CrowdDestinationChoice::WeighedDistanceSquared(Here, FVector(0., 0., 500.), 3.) > CrowdDestinationChoice::WeighedDistanceSquared(Here, FVector(1000., 0., 0.), 3.));
+	TestEqual(TEXT("Factor 1: the straight line"), CrowdDestinationChoice::WeighedDistanceSquared(Here, FVector(300., 400., 0.), 1.), 250000.);
+	TestEqual(TEXT("A factor under 1 is 1: height never counts for less"), CrowdDestinationChoice::WeighedDistanceSquared(Here, FVector(0., 0., 100.), 0.), 10000.);
+
+	// The cheapest, with nothing in tolerance
+	TestEqual(TEXT("The cheapest"), CrowdDestinationChoice::PickByCost({ 500., 300., 800. }, 0., 0., 0.9), 1);
+	// Within tolerance (300 * 1.5 = 450 reaches 440, and 300 itself): Unit picks between those two, not the 800
+	TestEqual(TEXT("Equal ones: Unit 0 the first"), CrowdDestinationChoice::PickByCost({ 440., 300., 800. }, 0.5, 0., 0.0), 0);
+	TestEqual(TEXT("Equal ones: Unit near 1 the last"), CrowdDestinationChoice::PickByCost({ 440., 300., 800. }, 0.5, 0., 0.99), 1);
+	TestEqual(TEXT("Slack counts: 300 + 200 reaches 480"), CrowdDestinationChoice::PickByCost({ 480., 300. }, 0., 200., 0.0), 0);
+	TestEqual(TEXT("Unreachable (negative) is never picked"), CrowdDestinationChoice::PickByCost({ -1., 900. }, 0., 0., 0.), 1);
+	TestEqual(TEXT("None reachable: none"), CrowdDestinationChoice::PickByCost({ -1., -1. }, 0.5, 100., 0.5), int32(INDEX_NONE));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesDestinationChoice, "CrowdCrush.Routes.DestinationChoice", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesDestinationChoice::RunTest(const FString& Parameters) {
+	FTwoEscalators Scene;
+	if (!Scene.Build(*this)) return false;
+	FCrowdRouteChoiceTuning& Choice = Scene.Settings->RouteChoice;
+	const FCrowdRouteChoiceTuning OldChoice{ Choice };
+	ON_SCOPE_EXIT { Choice = OldChoice; };
+	Choice.DestinationCandidates = 4;
+	Choice.DestinationToleranceShare = 0.f;
+	Choice.DestinationToleranceSlackCm = 0.f;
+
+	// Two destinations behind the partition, one in line with each escalator
+	const auto Place = [&](const FVector& Location) {
+		AActor* Actor = Scene.World->SpawnActor<AActor>(Location, FRotator::ZeroRotator);
+		USceneComponent* Root = NewObject<USceneComponent>(Actor);
+		Actor->SetRootComponent(Root);
+		Root->RegisterComponent();
+		Actor->SetActorLocation(Location);
+		return Actor;
+	};
+	AActor* East1 = Place(FVector(800., -300., Scene.Top));
+	AActor* East2 = Place(FVector(800., 300., Scene.Top));
+	const TArray<AActor*> Members{ East1, East2 };
+	const FCrowdRoutePreference Preference = FCrowdRoutePreference::Default();
+	const FVector Start(-800., -300., Scene.Top);
+	const auto Choose = [&](int32 Seed) {
+		return CrowdDestinationChoice::ChooseWaypoint(*Scene.World, *Scene.NavSys, Members, Start, 40.f, 180.f, FMassEntityHandle(1, 1), Preference, Choice, FRandomStream(Seed));
+	};
+
+	TestNull(TEXT("One member: nothing to weigh"), CrowdDestinationChoice::ChooseWaypoint(*Scene.World, *Scene.NavSys, TArray<AActor*>({ East1 }), Start, 40.f, 180.f, FMassEntityHandle(1, 1), Preference, Choice, FRandomStream(1)));
+
+	// Nobody queued: the one in line with it costs least
+	int32 Chose1{}, Chose2{};
+	for (int32 Seed{}; Seed < 20; ++Seed) (Choose(Seed) == East1 ? Chose1 : Chose2)++;
+	TestTrue(*FString::Printf(TEXT("No queue: the destination in line with it (%d, %d)"), Chose1, Chose2), Chose1 == 20);
+
+	// A long queue at the escalator in line with the first: the other destination, through the other escalator, costs less
+	Scene.FloodA();
+	Chose1 = Chose2 = 0;
+	for (int32 Seed{}; Seed < 20; ++Seed) (Choose(Seed) == East1 ? Chose1 : Chose2)++;
+	TestTrue(*FString::Printf(TEXT("A queue at its escalator: the other destination (%d, %d)"), Chose1, Chose2), Chose2 == 20);
+	Scene.UnfloodZone(Scene.ZoneA);
+
+	// Costs that are the same to it (a wide tolerance): a crowd spreads over both
+	Choice.DestinationToleranceShare = 2.f;
+	Chose1 = Chose2 = 0;
+	for (int32 Seed{}; Seed < 40; ++Seed) (Choose(Seed) == East1 ? Chose1 : Chose2)++;
+	TestTrue(*FString::Printf(TEXT("Equal in its eyes: both are taken (%d, %d)"), Chose1, Chose2), Chose1 >= 8 && Chose2 >= 8);
+
+	// A member it can't get to (off the floor, no navmesh): never picked, however near, even where its partial path would look cheap
+	AActor* Island = Place(FVector(-800., 4000., Scene.Top));
+	const TArray<AActor*> WithIsland{ Island, East1 };
+	for (int32 Seed{}; Seed < 10; ++Seed) {
+		TestTrue(TEXT("An unreachable member: the reachable one"), CrowdDestinationChoice::ChooseWaypoint(*Scene.World, *Scene.NavSys, WithIsland, Start, 40.f, 180.f,
+			FMassEntityHandle(1, 1), Preference, Choice, FRandomStream(Seed)) == East1);
+	}
+	Island->Destroy();
+
+	// Smart pathing off: not weighed (the caller picks at random)
+	Choice.bEnabled = false;
+	TestNull(TEXT("Switched off: nothing weighed"), Choose(3));
+	for (AActor* Actor : Members) Actor->Destroy();
 	return true;
 }
 

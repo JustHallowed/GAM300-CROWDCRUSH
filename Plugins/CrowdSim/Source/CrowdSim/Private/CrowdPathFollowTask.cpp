@@ -14,6 +14,9 @@ void FCrowdPathFollowTask::GetDependencies(UE::MassBehavior::FStateTreeDependenc
 }
 
 EStateTreeRunStatus FCrowdPathFollowTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const {
+	// No target: the task that finds it (Wander's Find Random Reachable Target) found nothing, as when the agent stands where the navmesh
+	// has no polygon. Fail as the engine's task does, without its error for what is the other task's failure
+	if (!Context.GetInstanceData<FMassNavMeshPathFollowTaskInstanceData>(*this).TargetLocation.EndOfPathPosition.IsSet()) return EStateTreeRunStatus::Failed;
 	// The engine's path, corridor and speed first. It keeps the last path when the one it found has a single point (already
 	// there): only a path it just found is looked at, not the agent's last walk's
 	FMassNavMeshCachedPathFragment& CachedPath{ Context.GetExternalData(CachedPathHandle) };

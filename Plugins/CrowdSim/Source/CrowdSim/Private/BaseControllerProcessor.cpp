@@ -9,6 +9,8 @@
 #include "WaypointHandlerSubsystem.h"
 #include "MassCommonFragments.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdLaneSettings.h"
+#include "CrowdZoneInternal.h"
 
 
 // Named, not anonymous: unity builds compile this file together with CrowdAgentProcessor.cpp, which has the same names
@@ -51,6 +53,30 @@ void UBaseControllerProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 	entityQuery.AddConstSharedRequirement<FControllerStorageFragment>(EMassFragmentPresence::All);
 }
 
+namespace ControllerSearch {
+	// What a path search for an agent needs: its navigation data, where it starts on it and the filter of its costs
+	struct FSearch {
+		const ANavigationData* NavData{};
+		FVector Start{};
+		FSharedConstNavQueryFilter Filter;
+	};
+
+	bool PrepareSearch(UWorld& World, UNavigationSystemV1& NavSys, const FNavAgentProperties& AgentProps, const FVector& Start, FMassEntityHandle Entity,
+		const FCrowdRoutePreference* RoutePreference, bool bThroughZones, FSearch& Out) {
+		Out.NavData = NavSys.GetNavDataForProps(AgentProps, Start);
+		if (!Out.NavData) return false;
+		// An agent can be off the navmesh, e.g. inside a wall placed on top of it: start from the nearest walkable point
+		FNavLocation StartOnNav;
+		Out.Start = NavSys.ProjectPointToNavigation(Start, StartOnNav, ControllerPath::AgentProjectExtent, Out.NavData) ? StartOnNav.Location : Start;
+		// Smart pathing: the path that costs this agent least (its time, effort, queues and crowds, by its personality) rather than
+		// the shortest, if it has a preference. Not one queuing at or let into a gate: it stays in its queue, which planning again
+		// mustn't send to another gantry every time the costs shift (ChooseOtherGate moves it when that's worth it to it)
+		UCrowdZoneSubsystem* Zones{ World.GetSubsystem<UCrowdZoneSubsystem>() };
+		if (RoutePreference && bThroughZones && Zones && !Zones->IsAtGate(Entity)) Out.Filter = Zones->MakeAgentQueryFilter(*Out.NavData, *RoutePreference, Entity, Out.Start);
+		return true;
+	}
+}
+
 bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, const FVector& End,
 	float AgentRadius, float AgentHeight, float DesiredSpeed,
 	FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget,
@@ -59,19 +85,12 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 
 	// Mirrors FMassNavMeshPathFollowTask::RequestPath, without needing a StateTree
 	const FNavAgentProperties AgentProps(AgentRadius, AgentHeight);
-	const ANavigationData* NavData{ NavSys.GetNavDataForProps(AgentProps, Start) };
-	if (!NavData) return false;
-
-	// An agent can be off the navmesh, e.g. inside a wall placed on top of it: start from the nearest walkable point
-	FNavLocation StartOnNav;
-	const FVector PathStart{ NavSys.ProjectPointToNavigation(Start, StartOnNav, ControllerPath::AgentProjectExtent, NavData) ? StartOnNav.Location : Start };
-
-	// Smart pathing: the path that costs this agent least (its time, effort, queues and crowds, by its personality) rather than
-	// the shortest, if it has a preference. Not one queuing at or let into a gate: it stays in its queue, which planning again
-	// mustn't send to another gantry every time the costs shift (ChooseOtherGate moves it when that's worth it to it)
+	ControllerSearch::FSearch Search;
+	if (!ControllerSearch::PrepareSearch(World, NavSys, AgentProps, Start, Entity, RoutePreference, bThroughZones, Search)) return false;
+	const ANavigationData* NavData{ Search.NavData };
+	const FVector PathStart{ Search.Start };
+	const FSharedConstNavQueryFilter AgentFilter{ Search.Filter };
 	UCrowdZoneSubsystem* Zones{ World.GetSubsystem<UCrowdZoneSubsystem>() };
-	FSharedConstNavQueryFilter AgentFilter;
-	if (RoutePreference && bThroughZones && Zones && !Zones->IsAtGate(Entity)) AgentFilter = Zones->MakeAgentQueryFilter(*NavData, *RoutePreference, Entity, PathStart);
 	const FPathFindingQuery Query(&NavSys, *NavData, PathStart, End, AgentFilter);
 	const FPathFindingResult Result{ NavData->FindPath(AgentProps, Query) };
 	if (!Result.IsSuccessful()) return false;
@@ -108,6 +127,23 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	MoveTarget.DesiredSpeed.Set(DesiredSpeed);
 	MoveTarget.CreateNewAction(EMassMovementAction::Move, World);
 	return true;
+}
+
+void UBaseControllerProcessor::EstimatePathCosts(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, TConstArrayView<FVector> Ends,
+	float AgentRadius, float AgentHeight, FMassEntityHandle Entity, const FCrowdRoutePreference& RoutePreference, TArray<double>& OutCosts) {
+	OutCosts.Init(-1., Ends.Num());
+	ControllerSearch::FSearch Search;
+	if (!ControllerSearch::PrepareSearch(World, NavSys, FNavAgentProperties(AgentRadius, AgentHeight), Start, Entity, &RoutePreference, true, Search)) return;
+	for (int32 i{}; i < Ends.Num(); ++i) {
+		const FPathFindingQuery Query(&NavSys, *Search.NavData, Search.Start, Ends[i], Search.Filter);
+		const FPathFindingResult Result{ Search.NavData->FindPath(FNavAgentProperties(AgentRadius, AgentHeight), Query) };
+		// Only a path that gets there: a partial one ends short (and cheap) wherever the search could reach, such as a destination
+		// only reachable through a zone it may not take
+		if (!Result.IsSuccessful() || !Result.Path.IsValid() || Result.Path->IsPartial()) continue;
+		const double Cost{ double(Result.Path->GetCost()) };
+		// A step Detour is not asked to skip but costs FLT_MAX (a goal inside a forbidden way) is no cost to compare
+		if (Cost < double(FLT_MAX) * 0.5) OutCosts[i] = Cost;
+	}
 }
 
 void UBaseControllerProcessor::StartShortPath(FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath,

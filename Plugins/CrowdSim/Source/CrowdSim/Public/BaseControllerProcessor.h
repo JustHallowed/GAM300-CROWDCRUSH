@@ -46,6 +46,13 @@ public:
 		const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones = true,
 		const FCrowdRoutePreference* RoutePreference = nullptr);
 
+	// What a path from Start to each of Ends costs the agent (its search's cost, in cm of walking at its pace, as its weights see it:
+	// smart pathing's filter, made once for all of them), without planning a route: no corridor, no lane claims, nothing changed.
+	// Negative for an end it can't get to (no path, or only a partial one). For weighing destinations against each other
+	// (CrowdDestinationChoice)
+	static void EstimatePathCosts(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, TConstArrayView<FVector> Ends,
+		float AgentRadius, float AgentHeight, FMassEntityHandle Entity, const FCrowdRoutePreference& RoutePreference, TArray<double>& OutCosts);
+
 	static void ContinuePath(float AgentRadius, FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath);
 
 	// Starts following CachedPath's corridor from its beginning (its first short path; the engine's path follower does the

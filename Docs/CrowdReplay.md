@@ -284,7 +284,7 @@ the same choices again:
 
 | Random choice | Where | Stream | In the replay |
 |---|---|---|---|
-| Waypoint of a set | `ChooseRandomWaypoint` (Claim Waypoint) | Agent | Result in the state (class + name); the same pick again after a resume |
+| Waypoint of a set | `CrowdDestinationChoice::ChooseWaypoint` (Claim Waypoint; the old `ChooseRandomWaypoint` when it can't weigh) | Agent: one draw when it weighs, one more for the fallback | Result in the state (class + name), kept on a resume (Claim Waypoint returns early when it has a target). The pick weighs live costs (queues, crowds, vision), not only the seed, so a resumed agent that claims again may pick another member |
 | Point inside the waypoint's area | `GetWalkDestination` (Claim Waypoint) | Agent | `Destination` in the state |
 | Linger and wander rolls | Personality Roll condition | Agent | Rolled again from the decision point: same results |
 | Linger and wait durations | Pick Duration | Agent | Same |

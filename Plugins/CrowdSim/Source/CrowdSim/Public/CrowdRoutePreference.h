@@ -2,6 +2,8 @@
 
 #include "CoreMinimal.h"
 
+struct FCrowdAgentFragment;
+class UCrowdLaneSettings;
 struct FCrowdPersonality;
 struct FCrowdRouteChoiceTuning;
 
@@ -39,6 +41,10 @@ struct CROWDSIM_API FCrowdRoutePreference {
 
 	// Every weight 1, no misjudging: what an agent with no personality, or the tests, use
 	static FCrowdRoutePreference Default() { return FCrowdRoutePreference(); }
+
+	// From an agent's fragment: its personality, decision seed and whether its belt etiquette has it walk on belts, with the settings'
+	// tuning, at WalkSpeedCmPerSecond (its own: the task knows its movement parameters)
+	static FCrowdRoutePreference FromAgent(const FCrowdAgentFragment& Crowd, float WalkSpeedCmPerSecond, const UCrowdLaneSettings& Settings);
 
 	// From its traits (Pace, Patience, Nervousness, Curiosity), its own walking speed (cm/s), its seed and whether its belt etiquette
 	// has it walk on belts (FCrowdLanePreference::bWalksOnBelts)

@@ -56,11 +56,7 @@ bool FWalkToDestinationTask::IsAtDestination(FStateTreeExecutionContext& Context
 }
 
 FCrowdRoutePreference FWalkToDestinationTask::MakeRoutePreference(FStateTreeExecutionContext& Context) const {
-	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
-	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, UCrowdLaneSettings::Get().Flow,
-		UCrowdLaneSettings::Get().Belts) };
-	return FCrowdRoutePreference::FromPersonality(Crowd.Personality, GetWalkSpeed(Context), Crowd.DecisionSeed, LanePreference.bWalksOnBelts,
-		UCrowdLaneSettings::Get().RouteChoice);
+	return FCrowdRoutePreference::FromAgent(Context.GetExternalData(CrowdHandle), GetWalkSpeed(Context), UCrowdLaneSettings::Get());
 }
 
 bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) const {
