@@ -78,15 +78,28 @@ USTRUCT()
 struct CROWDSIM_API FCrowdRouteTuning {
 	GENERATED_BODY()
 
-	// A path that runs along a zone for less than this walks the navmesh there: crossing a corridor, not going along it
+	// A path that runs along a zone for less than this walks the navmesh there: crossing a corridor, not going along it. For a lane-only
+	// zone (gantry, escalator) at most half its length (CrowdZones::MinStretchOf), or a short gantry could never be run along
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
 	float MinLaneStretch{ 150.f };
+
+	// A route's corridor keeps out of the lane-only zones it isn't routed along (a gantry, an escalator beside its path): they are kept out
+	// of by this much (cm, each side) more than the zone is wide: polygons are told apart by their centres, which a polygon reaching past a
+	// zone's edge has outside it
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float CorridorKeepOutMargin{ 60.f };
+
+	// ... and a corridor that still goes through one (its polygons are not all in the zone) is made again this wide (cm: tight round
+	// the path, which was searched round the zone), much narrower than the engine's default corridor (ControllerPath::CorridorWidth)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "10", Units = "Centimeters"))
+	float TightCorridorWidth{ 120.f };
 
 	// Zones one route goes through along their lanes at most (more are walked on the navmesh)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
 	int32 MaxZonesPerRoute{ 4 };
 
-	// Zones closed to an agent that one route goes round at most (each one more path search; more and it waits)
+	// Zones closed to an agent, or whose mandatory flow a planned route went against, that one route goes round at most (each one more path
+	// search; more and it waits)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
 	int32 MaxClosedZonesPerRoute{ 4 };
 
@@ -458,11 +471,24 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "CentimetersPerSecond"))
 	float UnmeasuredTurnSpeedCmPerSecond{ 150.f };
 
-	// What walking into a zone the wrong way (a one-way zone the other way, an alternating one going the other way) adds to a
-	// path, in seconds, before the weight of waiting: the path goes another way if there is one, and if not, it is planned as
-	// before (the agent goes round the zone, or waits for it)
+	// An agent that stands in a zone it may not walk against (pushed in, or recovering from a failed walk) can back out against its flow
+	// this far (cm along it) from where it is, to leave by the end it is nearest: not through the whole zone
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ZoneBackOutCm{ 80.f };
+
+	// Walking into a zone against its flow (a one-way zone the other way): a path never goes that way if the zone's flow is mandatory
+	// (Flow mandatory). Where it isn't, it is nearly as bad: an agent only ever considers it with a small chance by its Defiance (0 at
+	// Defiance 0: never; the range's other end for the most defiant). Whether it does is its own for each zone for as long as its
+	// decision seed stays (a hash of the seed and the zone, as how it misjudges a zone: the same all walk, no random numbers used, and
+	// a replay, which restores the seed, judges the same); an agent that doesn't treats the zone as a mandatory flow. (An alternating
+	// zone facing the other way is only waited for: SwitchWaitSeconds)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	FFloatInterval AgainstFlowChanceByDefiance{ 0.f, 0.03f };
+
+	// ... and when it does consider it, it costs this many seconds of waiting (before the weight of waiting): a way round that is not
+	// much longer is taken instead
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
-	float ClosedWaySeconds{ 120.f };
+	float AgainstFlowSeconds{ 120.f };
 
 	// The room one agent takes in a line (centre to centre, cm): a lane passes one agent every Headway / speed seconds, and a
 	// stretch of lane holds its length / Headway of them before the rest queue at its mouth
@@ -606,8 +632,8 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	static constexpr float MaxPerceptionNoise{ 0.9f };
 
 	// How long (s) an alternating zone (an accessible gantry) is expected to take to turn to an agent's way when it faces the
-	// other way now: its hold, and the time to empty. A path through it for then costs this much waiting at its way in, not
-	// ClosedWaySeconds, which is for a way that stays closed (a one-way zone the other way)
+	// other way now: its hold, and the time to empty. A path through it for then costs this much waiting at its way in (a way that
+	// stays closed, a one-way zone the other way, is AgainstFlowChanceByDefiance's and AgainstFlowSeconds')
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
 	float SwitchWaitSeconds{ 20.f };
 };

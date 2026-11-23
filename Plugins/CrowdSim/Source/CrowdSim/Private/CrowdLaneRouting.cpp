@@ -173,6 +173,41 @@ namespace CrowdLaneRouting {
 			&& FMath::Abs(OnLine.Location.Z - Point.Z) <= FloorTolerance;
 	}
 
+	bool IsPolygonInZone(TConstArrayView<FVector> Corners, const FVector& Centre, TConstArrayView<FVector> CentreLine, float Width, double FloorTolerance) {
+		if (CentreLine.Num() < 2) return false;
+		if (IsInZone(CentreLine, Width, Centre, FloorTolerance)) return true;
+		if (Corners.Num() < 3) return false;
+		// A passage's polygon is small: a big one (a concourse the zone's line crosses) is not in the zone for that
+		constexpr double PassagePolygonReach{ 500. };
+		const double Total{ Length2D(CentreLine) };
+		for (const double Share : { 0.5, 0.25, 0.75 }) {
+			// The point that far along the line
+			double Left{ Total * Share };
+			FVector OnLine{ CentreLine.Last() };
+			for (int32 i{ 1 }; i < CentreLine.Num(); ++i) {
+				const double Segment{ FVector::Dist2D(CentreLine[i - 1], CentreLine[i]) };
+				if (Left <= Segment || i == CentreLine.Num() - 1) {
+					OnLine = FMath::Lerp(CentreLine[i - 1], CentreLine[i], Segment > UE_SMALL_NUMBER ? FMath::Clamp(Left / Segment, 0., 1.) : 0.);
+					break;
+				}
+				Left -= Segment;
+			}
+			// Inside the outline: on the same side of every edge (either winding)
+			bool bPositive{ false }, bNegative{ false };
+			for (int32 i{}; i < Corners.Num(); ++i) {
+				const FVector2D Edge{ FVector2D(Corners[(i + 1) % Corners.Num()] - Corners[i]) };
+				const double Cross{ FVector2D::CrossProduct(Edge, FVector2D(OnLine - Corners[i])) };
+				bPositive |= Cross > 0.;
+				bNegative |= Cross < 0.;
+			}
+			if (bPositive && bNegative || FMath::Abs(Centre.Z - OnLine.Z) > FloorTolerance) continue;
+			bool bSmall{ true };
+			for (const FVector& Corner : Corners) bSmall &= FVector::Dist2D(Corner, OnLine) <= PassagePolygonReach;
+			if (bSmall) return true;
+		}
+		return false;
+	}
+
 	bool IsAtZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, double NearEnd, double FloorTolerance) {
 		if (CentreLine.Num() < 2) return false;
 		const double Reach{ Width * 0.5 + NearEnd };

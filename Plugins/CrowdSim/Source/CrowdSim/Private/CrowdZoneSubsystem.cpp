@@ -797,4 +797,3 @@ void UCrowdZoneSubsystem::Build(FCrowdZone& Zone) {
 	CrowdZoneFlow::OnBuilt(Zone.Alternating, Direction, Zone.BuiltDirection, GetWorld()->GetTimeSeconds());
 	Zone.BuiltDirection = Direction;
 }
-

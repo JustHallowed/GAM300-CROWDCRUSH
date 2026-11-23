@@ -104,8 +104,7 @@ bool UCrowdZoneSubsystem::FindZoneHit(TConstArrayView<FVector> Path, TConstArray
 	for (const TPair<int32, FCrowdZone>& Zone : Zones) {
 		if (SkipZones.Contains(Zone.Key) || !GetStorage(Zone.Key)) continue;
 		FCrowdZoneRun Run;
-		if (!CrowdLaneRouting::FindZoneRun(Samples, Zone.Value.BuiltCentreLine, Zone.Value.BuiltWidth, Tuning.Routes.MinLaneStretch,
-			Tuning.Layout.FloorTolerance, Run)) {
+		if (!CrowdZones::RunsAlong(Zone.Value, Samples, Run)) {
 			continue;
 		}
 		// The zone the path reaches first
@@ -116,13 +115,49 @@ bool UCrowdZoneSubsystem::FindZoneHit(TConstArrayView<FVector> Path, TConstArray
 		OutHit.Run = Run;
 	}
 	if (OutHit.ZoneId == INDEX_NONE) return false;
-	OutHit.Lanes = CrowdLaneRouting::LanesForRun(OutHit.Run, *GetStorage(OutHit.ZoneId), Tuning.Routes.MinLaneStretch);
+	OutHit.Lanes = CrowdLaneRouting::LanesForRun(OutHit.Run, *GetStorage(OutHit.ZoneId), CrowdZones::MinStretchOf(Zones[OutHit.ZoneId], Tuning.Routes.MinLaneStretch));
 	for (FCrowdLaneCrossing& Crossing : OutHit.Lanes) Crossing.ZoneId = OutHit.ZoneId;
 	return true;
 }
 
 ECrowdRouteResult UCrowdZoneSubsystem::BuildRoute(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath,
 	const FVector& End, const FNavCorridorParams& Params, FNavCorridor& OutCorridor, FNavPathSharedPtr& OutNavPath) {
+	// A route is made with all the rules (the zones' flows, lanes, gates, belts: PlanRoute). One that comes out Planned but whose corridor
+	// still goes against a mandatory flow is made again with that zone avoided: round it as a closed zone is gone round, with its lanes
+	// planned along the way (by distance, not by the agent's costs: PlanAlong searches with the plain filter once a zone is closed to it).
+	// If there is no way round there is no route now (Blocked: the agent tries again by ST_Crowd's Retry, no waiter is registered as the
+	// zone is wrong-way for good), never a plain path
+	TArray<int32> Avoid;
+	for (;;) {
+		ECrowdRouteResult Result{ PlanRoute(NavData, Agent, NavPath, End, Params, OutCorridor, OutNavPath, Avoid) };
+		const bool bReplanned{ !Avoid.IsEmpty() };
+		int32 Against{ INDEX_NONE };
+		if (Result == ECrowdRouteResult::Planned) {
+			Against = FindCorridorAgainstFlow(OutCorridor);
+			if (Against == INDEX_NONE) return Result;
+			if (!Avoid.Contains(Against) && Avoid.Num() < UCrowdLaneSettings::Get().Routes.MaxClosedZonesPerRoute) {
+				UE_LOG(LogCrowdZones, Verbose, TEXT("Route against zone %d's flow: planned again round it"), Against);
+				Avoid.Add(Against);
+				continue;
+			}
+			Result = ECrowdRouteResult::Blocked;
+		}
+		else if (!bReplanned) return Result;
+		// A first plan that was Planned and claimed lanes has been replaced by one that isn't: its claims, gates and waiting go
+		// (NoRoute would send the agent along the original path, which goes against the flow)
+		UE_LOG(LogCrowdZones, Verbose, TEXT("Route against a flow, and no way round: %s"), Result == ECrowdRouteResult::ToWaitingSpot ? TEXT("waiting") : TEXT("no route now"));
+		ReleaseLanes(Agent.Entity);
+		if (Result != ECrowdRouteResult::ToWaitingSpot) {
+			OutCorridor.Reset();
+			OutNavPath.Reset();
+			return ECrowdRouteResult::Blocked;
+		}
+		return Result;
+	}
+}
+
+ECrowdRouteResult UCrowdZoneSubsystem::PlanRoute(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath,
+	const FVector& End, const FNavCorridorParams& Params, FNavCorridor& OutCorridor, FNavPathSharedPtr& OutNavPath, TConstArrayView<int32> Avoid) {
 	OutCorridor.Reset();
 	OutNavPath.Reset();
 	if (NavPath.GetPathPoints().IsEmpty()) return ECrowdRouteResult::NoRoute;
@@ -134,7 +169,8 @@ ECrowdRouteResult UCrowdZoneSubsystem::BuildRoute(const ANavigationData& NavData
 	// Along the path; if it goes through a zone closed to it, the path again without that zone (and any closed before), or,
 	// where the zone and the agent allow it, through the zone against its flow
 	TArray<int32> Closed, AgainstFlow;
-	FSharedConstNavQueryFilter Filter{ NavData.GetDefaultQueryFilter() };
+	// Its corridors keep out of the lane-only zones it isn't routed along (MakeCorridorFilter)
+	FSharedConstNavQueryFilter Filter{ MakeCorridorFilter(NavData, NavPath) };
 	// Planning again: it waits for nothing until this route says it does
 	Waiters.Remove(Agent.Entity);
 	const FNavigationPath* Path{ &NavPath };
@@ -153,17 +189,25 @@ ECrowdRouteResult UCrowdZoneSubsystem::BuildRoute(const ANavigationData& NavData
 		Waiters.Wait(Agent.Entity, Route.ClosedZone, Route.ClosedRun.Direction, Now + WalkSeconds + Tuning.Waiting.WaiterRegistrationSeconds);
 		if (!ToSpot) return ECrowdRouteResult::Blocked;
 		OutCorridor.Reset();
-		OutCorridor.BuildFromPath(*ToSpot, NavData.GetDefaultQueryFilter(), Params);
+		BuildCorridorKeepingOut(OutCorridor, *ToSpot, MakeCorridorFilter(NavData, *ToSpot), Params);
 		OutNavPath = ToSpot;
 		return ECrowdRouteResult::ToWaitingSpot;
 	};
 	// Going round zones: the route from here on is the way round them, its navmesh paths keeping out of them too
 	const auto GoRound = [&](TConstArrayView<int32> RoundZones, const FNavPathSharedPtr& Round, const FSharedConstNavQueryFilter& RoundFilter) {
 		Closed.Append(RoundZones);
-		Filter = RoundFilter;
+		// The way round keeps out of the zones it went round and of the others it doesn't run along (it was found keeping out of the first)
+		Filter = Round.IsValid() ? MakeCorridorFilter(NavData, *Round, Closed) : RoundFilter;
 		OutNavPath = Round;
 		Path = OutNavPath.Get();
 	};
+	// Zones this route must not go through (a first plan went against their flow): the way round them first
+	if (!Avoid.IsEmpty()) {
+		FSharedConstNavQueryFilter RoundFilter;
+		const FNavPathSharedPtr Round{ FindWayRound(NavData, Agent, Start, End, NavPath.IsPartial(), Avoid, RoundFilter) };
+		if (!Round) return ECrowdRouteResult::Blocked;
+		GoRound(Avoid, Round, RoundFilter);
+	}
 	// Stuck at a zone a moment ago: round it if that's not much further, otherwise into the same zone again (other lanes)
 	if (const FCrowdStuckMemory::FEntry* Stuck{ StuckMemory.Find(Agent.Entity, Now) }) {
 		FSharedConstNavQueryFilter RoundFilter;
@@ -194,7 +238,9 @@ ECrowdRouteResult UCrowdZoneSubsystem::BuildRoute(const ANavigationData& NavData
 		const FNavPathSharedPtr Round{ FindWayRound(NavData, Agent, Start, End, NavPath.IsPartial(), LeftOut, RoundFilter) };
 		const double ExtraRound{ Round ? Round->GetLength() - Path->GetLength() : 0. };
 		const FCrowdZone& ClosedZone{ Zones[Route.ClosedZone] };
-		if (CrowdZoneFlow::ShouldGoAgainstFlow(ClosedZone.BuiltSettings, Agent.LanePreference, Agent.Speed,
+		// A path found by its own costs that goes against a flow the zone lets it (Route.bOnlyAsked: not mandatory, and it may) did so
+		// because that costs it less than the way round, queues and all: that is the choice. Otherwise by the way round's distance
+		if ((Agent.bPathByCost && Route.bOnlyAsked) || CrowdZoneFlow::ShouldGoAgainstFlow(ClosedZone.BuiltSettings, Agent.LanePreference, Agent.Speed,
 			FVector::Dist(Route.ClosedRun.PathIn, Route.ClosedRun.PathOut), Round.IsValid(), ExtraRound, Tuning.Flow)) {
 			AgainstFlow.Add(Route.ClosedZone);
 			UE_LOG(LogCrowdZones, Verbose, TEXT("Going against zone %d's flow (way round: %s)"), Route.ClosedZone,
@@ -212,6 +258,108 @@ ECrowdRouteResult UCrowdZoneSubsystem::BuildRoute(const ANavigationData& NavData
 	return Wait(Route);
 }
 
+FSharedConstNavQueryFilter UCrowdZoneSubsystem::MakeCorridorFilter(const ANavigationData& NavData, const FNavigationPath& Path, TConstArrayView<int32> AlwaysExclude) const {
+	const TArray<FNavPathPoint>& Points{ Path.GetPathPoints() };
+	if (Points.Num() < 2) return NavData.GetDefaultQueryFilter();
+	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	const TArray<FVector> Samples{ CrowdLaneRouting::SamplePath(CrowdZones::PathPoints(Path)) };
+	TArray<FCrowdZoneQueryFilter::FZone> Excluded;
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.bRemoved || !GetStorage(Pair.Key) || !CrowdZoneFlow::IsLaneOnly(Zone.BuiltSettings)) continue;
+		FCrowdZoneRun Run;
+		const bool bRunsAlong{ !AlwaysExclude.Contains(Pair.Key) && CrowdZones::RunsAlong(Zone, Samples, Run) };
+		if (!bRunsAlong) {
+			const float Reach{ Zone.BuiltWidth + 2.f * Tuning.Routes.CorridorKeepOutMargin };
+			Excluded.Add({ Zone.BuiltCentreLine, Reach, Zone.BuiltBounds.ExpandBy(FVector(Reach, Reach, Tuning.Layout.FloorTolerance)) });
+		}
+	}
+	if (Excluded.IsEmpty()) return NavData.GetDefaultQueryFilter();
+	return FCrowdZoneQueryFilter::Make(NavData, MoveTemp(Excluded), { Points[0].Location, Points.Last().Location }, Tuning.Layout.FloorTolerance);
+}
+
+namespace CrowdZones {
+	// How far apart a route's points are taken when it is looked at against a zone (cm)
+	constexpr double RouteSampleCm{ 25. };
+
+	// The points of a route's pulled-taut line, those of its portals
+	inline TArray<FVector> PulledLine(const FNavCorridor& Corridor) {
+		TArray<FVector> Line;
+		Line.Reserve(Corridor.Portals.Num());
+		for (const FNavCorridorPortal& Portal : Corridor.Portals) Line.Add(Portal.Location);
+		return Line;
+	}
+
+	// Calls Visit(Point) for the points of Line every RouteSampleCm (and its corners)
+	template <class FVisit> void ForEachSample(TConstArrayView<FVector> Line, FVisit&& Visit) {
+		for (int32 i{ 1 }; i < Line.Num(); ++i) {
+			const int32 Steps{ FMath::Max<int32>(1, FMath::CeilToInt32(FVector::Dist(Line[i - 1], Line[i]) / RouteSampleCm)) };
+			for (int32 Step{}; Step <= Steps; ++Step) Visit(FMath::Lerp(Line[i - 1], Line[i], double(Step) / Steps));
+		}
+	}
+
+	// Whether a point is in the zone (its box first: most points are nowhere near)
+	inline bool ZoneHas(const FCrowdZone& Zone, const FVector& Point, double FloorTolerance) {
+		return Zone.MayContain(Point, 0., FloorTolerance) && CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Point, FloorTolerance);
+	}
+}
+
+int32 UCrowdZoneSubsystem::FindCorridorAgainstFlow(const FNavCorridor& Corridor) const {
+	if (Corridor.Portals.Num() < 2) return INDEX_NONE;
+	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	const double FloorTolerance{ Tuning.Layout.FloorTolerance };
+	const TArray<FVector> Pulled{ CrowdZones::PulledLine(Corridor) };
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.bRemoved || !GetStorage(Pair.Key) || !CrowdZoneFlow::IsMandatoryOneWay(Zone.BuiltSettings) || Zone.BuiltCentreLine.Num() < 2) continue;
+		// How far along the zone's line (cm from its start; its flow is along it) the route is at the first and the last of its points inside
+		double First{}, Last{};
+		bool bAny{ false };
+		CrowdZones::ForEachSample(Pulled, [&](const FVector& Point) {
+			if (!CrowdZones::ZoneHas(Zone, Point, FloorTolerance)) return;
+			const double Along{ CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Point, 1) };
+			if (!bAny) First = Along;
+			Last = Along;
+			bAny = true;
+		});
+		// A route that starts in the zone (the agent stands in it) backs out of it as far as the search let it (ZoneBackOutCm)
+		if (bAny && Last - First < -double(Tuning.RouteChoice.ZoneBackOutCm)) return Pair.Key;
+	}
+	return INDEX_NONE;
+}
+
+FNavCorridorParams UCrowdZoneSubsystem::TightCorridorParams(const FNavCorridorParams& Params) const {
+	FNavCorridorParams Tight{ Params };
+	Tight.SetFromWidth(UCrowdLaneSettings::Get().Routes.TightCorridorWidth);
+	return Tight;
+}
+
+bool UCrowdZoneSubsystem::CorridorCutsZone(const FNavCorridor& Corridor, const FNavigationPath& Path, TConstArrayView<int32> RoutedZones) const {
+	if (Corridor.Portals.IsEmpty() || Path.GetPathPoints().Num() < 2) return false;
+	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	const double FloorTolerance{ Tuning.Layout.FloorTolerance };
+	const TArray<FVector> PathSamples{ CrowdLaneRouting::SamplePath(CrowdZones::PathPoints(Path)) };
+	const TArray<FVector> Pulled{ CrowdZones::PulledLine(Corridor) };
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.bRemoved || !GetStorage(Pair.Key) || !CrowdZoneFlow::IsLaneOnly(Zone.BuiltSettings) || RoutedZones.Contains(Pair.Key)) continue;
+		// The path itself goes through it (along it, or across it): not the corridor's doing, and the search's costs already judged it
+		if (PathSamples.ContainsByPredicate([&](const FVector& Sample) { return CrowdZones::ZoneHas(Zone, Sample, FloorTolerance); })) continue;
+		bool bCuts{ false };
+		CrowdZones::ForEachSample(Pulled, [&](const FVector& Point) { bCuts = bCuts || CrowdZones::ZoneHas(Zone, Point, FloorTolerance); });
+		if (bCuts) return true;
+	}
+	return false;
+}
+
+void UCrowdZoneSubsystem::BuildCorridorKeepingOut(FNavCorridor& Out, const FNavigationPath& Path, const FSharedConstNavQueryFilter& Filter, const FNavCorridorParams& Params,
+	TConstArrayView<int32> RoutedZones) const {
+	Out.BuildFromPath(Path, Filter, Params);
+	if (!CorridorCutsZone(Out, Path, RoutedZones)) return;
+	Out.Reset();
+	Out.BuildFromPath(Path, Filter, TightCorridorParams(Params));
+}
+
 FNavPathSharedPtr UCrowdZoneSubsystem::KeepOutOfZones(const ANavigationData& NavData, const FNavAgentProperties& Properties,
 	const FNavPathSharedPtr& Path, FSharedConstNavQueryFilter& OutFilter) const {
 	OutFilter = NavData.GetDefaultQueryFilter();
@@ -225,8 +373,7 @@ FNavPathSharedPtr UCrowdZoneSubsystem::KeepOutOfZones(const ANavigationData& Nav
 		if (Zone.bRemoved || !GetStorage(Pair.Key) || !CrowdZoneFlow::IsLaneOnly(Zone.BuiltSettings)) continue;
 		KeptOut.Add(Pair.Key);
 		FCrowdZoneRun Run;
-		bRunsAlongOne = bRunsAlongOne || CrowdLaneRouting::FindZoneRun(Samples, Zone.BuiltCentreLine, Zone.BuiltWidth,
-			Tuning.Routes.MinLaneStretch, Tuning.Layout.FloorTolerance, Run);
+		bRunsAlongOne = bRunsAlongOne || CrowdZones::RunsAlong(Zone, Samples, Run);
 	}
 	if (!bRunsAlongOne) return Path;
 	// Round all of them, not only the one it ran along: the way round one gantry is often through the next of its bank
@@ -256,7 +403,9 @@ FNavPathSharedPtr UCrowdZoneSubsystem::FindWayRound(const ANavigationData& NavDa
 	for (int32 i{}; i < LeftOutZones.Num(); ++i) {
 		const FCrowdZone* Zone{ LeftOutZones[i] };
 		FCrowdZoneRun Run;
-		if (CrowdLaneRouting::FindZoneRun(Samples, Zone->BuiltCentreLine, Zone->BuiltWidth, Tuning.Routes.MinLaneStretch, Tuning.Layout.FloorTolerance, Run)) {
+		// An agent standing in the zone walking out of it (the way round starts inside it) isn't going along it
+		const bool bStartsInside{ CrowdLaneRouting::IsInZone(Zone->BuiltCentreLine, Zone->BuiltWidth, Start, Tuning.Layout.FloorTolerance) };
+		if (CrowdZones::RunsAlong(*Zone, Samples, Run) && !(bStartsInside && Run.PathIn.Equals(Samples[0], 1.))) {
 			UE_LOG(LogCrowdZones, Verbose, TEXT("Way round still runs along a left-out zone, from %s to %s"), *Run.PathIn.ToCompactString(),
 				*Run.PathOut.ToCompactString());
 			return nullptr;
@@ -271,14 +420,20 @@ UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigat
 	OutCorridor.Reset();
 	FRouteAttempt Attempt;
 	const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+	// The zones the route has gone along so far (and those closed): a piece of navmesh that ends at one's mouth doesn't cut it
+	TArray<int32> UsedZones{ Closed };
 	const auto AppendNavmesh = [&](const FNavigationPath& Path) {
 		FNavCorridor Piece;
-		Piece.BuildFromPath(Path, Filter, Params);
+		BuildCorridorKeepingOut(Piece, Path, Filter, Params, UsedZones);
 		CrowdLaneRouting::AppendPortals(Piece.Portals, OutCorridor);
 	};
 	// Navmesh paths to and from lanes keep out of the zones closed to the agent too
+	// With its own costs while no zone is gone round (a way round is found keeping out of the closed zones, by Filter)
+	const FSharedConstNavQueryFilter& SearchFilter{ Closed.IsEmpty() && Agent.CostFilter.IsValid() ? Agent.CostFilter : Filter };
 	const auto FindPath = [&](const FVector& From, const FVector& To) {
-		return CrowdZones::FindNavPath(NavData, Agent.Properties, From, To, Filter, this);
+		const FNavPathSharedPtr Found{ CrowdZones::FindNavPath(NavData, Agent.Properties, From, To, SearchFilter, this) };
+		// A goal inside a way it may not take costs FLT_MAX to reach (Detour doesn't skip a goal's step): no path
+		return Found && Found->GetCost() >= double(FLT_MAX) * 0.5 ? FNavPathSharedPtr() : Found;
 	};
 	// The route's ends: an agent in a zone, or going to a place in one, is let through it whichever way
 	const FVector Start{ NavPath.GetPathPoints()[0].Location };
@@ -293,7 +448,6 @@ UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigat
 
 	// Along the navmesh path until it runs along a zone; the navmesh up to a clear lane there, the lane, then on from where
 	// it leaves it. A zone none of whose lanes can be taken is walked on the navmesh (and not looked at again)
-	TArray<int32> UsedZones{ Closed };
 	FNavPathSharedPtr Remaining;	// owns the path Current points into, after the first lane
 	const FNavigationPath* Current{ &NavPath };
 	double WalkedBefore{};	// how far the route has gone up to Current's start

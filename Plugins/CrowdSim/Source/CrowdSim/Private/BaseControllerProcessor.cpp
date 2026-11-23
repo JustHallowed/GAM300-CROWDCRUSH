@@ -94,6 +94,8 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	const FPathFindingQuery Query(&NavSys, *NavData, PathStart, End, AgentFilter);
 	const FPathFindingResult Result{ NavData->FindPath(AgentProps, Query) };
 	if (!Result.IsSuccessful()) return false;
+	// A goal inside a way it may not take costs FLT_MAX to reach (Detour doesn't skip a goal's step): no path
+	if (Result.Path->GetCost() >= double(FLT_MAX) * 0.5) return false;
 
 	Result.Path->RemoveOverlappingPoints(FNavCorridor::OverlappingPointTolerance);
 	if (Result.Path->GetPathPoints().Num() < 2) return false;
@@ -106,7 +108,9 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	CorridorParams.SetFromWidth(ControllerPath::CorridorWidth);
 	CorridorParams.PathOffsetFromBoundaries = ControllerPath::OffsetFromBoundaries;
 	// Through corridor zones along their lanes (hybrid navigation); without zones, the navmesh path as it is
-	const FCrowdRouteAgent RouteAgent{ AgentProps, DesiredSpeed, LanePreference, Entity };
+	FCrowdRouteAgent RouteAgent{ AgentProps, DesiredSpeed, LanePreference, Entity };
+	RouteAgent.bPathByCost = AgentFilter.IsValid();
+	RouteAgent.CostFilter = AgentFilter;
 	FNavPathSharedPtr RoundPath;
 	const ECrowdRouteResult Route{ bThroughZones && Zones && Zones->GetNumZones() > 0
 		? Zones->BuildRoute(*NavData, RouteAgent, *CachedPath.NavPath, End, CorridorParams, *CachedPath.Corridor, RoundPath)
@@ -114,7 +118,9 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	// Its way is through a zone closed to it with no way round: no path for now (Walk To Destination fails, Retry waits)
 	if (Route == ECrowdRouteResult::Blocked) return false;
 	if (Route == ECrowdRouteResult::NoRoute) {
-		CachedPath.Corridor->BuildFromPath(*CachedPath.NavPath, NavData->GetDefaultQueryFilter(), CorridorParams);
+		// No lane to plan: the corridor round the path keeps out of the lane-only zones, which it was searched round, not through
+		if (Zones) Zones->BuildCorridorKeepingOut(*CachedPath.Corridor, *CachedPath.NavPath, Zones->MakeCorridorFilter(*NavData, *CachedPath.NavPath), CorridorParams);
+		else CachedPath.Corridor->BuildFromPath(*CachedPath.NavPath, NavData->GetDefaultQueryFilter(), CorridorParams);
 	} else if (RoundPath) {
 		// It goes round a closed zone (or to a spot beside it to wait): that's its navmesh path now
 		CachedPath.NavPath = RoundPath;

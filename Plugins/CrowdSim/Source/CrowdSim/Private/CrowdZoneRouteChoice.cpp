@@ -36,6 +36,7 @@ TSharedRef<FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::MakeZoneCostSnapshot(dou
 		Cost.Bounds = Zone.BuiltBounds.ExpandBy(FVector(0., 0., Settings.Layout.FloorTolerance));
 		Cost.LengthCm = float(CrowdLaneRouting::Length(Zone.BuiltCentreLine));
 		Cost.BeltCmPerSecond = Zone.BuiltSettings.BeltCmPerSecond;
+		Cost.bFlowMandatory = Zone.BuiltSettings.bFlowMandatory;
 		Snapshot->MaxBeltCmPerSecond = FMath::Max(Snapshot->MaxBeltCmPerSecond, Cost.BeltCmPerSecond);
 
 		for (int32 Way{}; Way < 2; ++Way) {
@@ -45,7 +46,7 @@ TSharedRef<FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::MakeZoneCostSnapshot(dou
 			Run.Direction = Direction;
 			Run.PathIn = Direction > 0 ? Zone.BuiltCentreLine[0] : Zone.BuiltCentreLine.Last();
 			Run.PathOut = Direction > 0 ? Zone.BuiltCentreLine.Last() : Zone.BuiltCentreLine[0];
-			const TArray<FCrowdLaneCrossing> Lanes{ CrowdLaneRouting::LanesForRun(Run, *Storage, Settings.Routes.MinLaneStretch) };
+			const TArray<FCrowdLaneCrossing> Lanes{ CrowdLaneRouting::LanesForRun(Run, *Storage, CrowdZones::MinStretchOf(Zone, Settings.Routes.MinLaneStretch)) };
 			FCrowdZoneCost::FWay& Out{ Cost.Ways[Way] };
 
 			// Closed to that way for now (one-way the other way, alternating and going the other way), or a zone only lanes may

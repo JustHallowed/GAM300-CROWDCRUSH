@@ -32,6 +32,10 @@ struct CROWDSIM_API FCrowdRoutePreference {
 	// of Seed and the zone): 0, it judges every zone as it is
 	float PerceptionNoise{ 0.f };
 
+	// How defiant it is (0..1, its personality's Defiance): its chance of considering going against a zone's flow where the zone allows
+	// it (FCrowdRouteChoiceTuning::AgainstFlowChanceByDefiance). 0: never
+	float Defiance{ 0.f };
+
 	// What its factors come from: its decision seed (FCrowdAgentFragment::DecisionSeed), the same all walk to a waypoint
 	int32 Seed{ 0 };
 

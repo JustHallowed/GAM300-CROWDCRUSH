@@ -94,6 +94,13 @@ struct FCrowdRouteAgent {
 	// Its lane claims are kept under this, replaced by its next route, released when its walk ends. Invalid: claims nobody
 	// can replace, which only end by time
 	FMassEntityHandle Entity;
+	// Its path was found by its own costs (smart pathing: FCrowdAgentCostFilter): a way against a zone's flow that it takes was weighed
+	// there (never where the flow is mandatory, by its Defiance where it isn't), so BuildRoute doesn't judge it again by distance
+	bool bPathByCost{ false };
+	// The filter of its costs (smart pathing: FCrowdAgentCostFilter) its path was searched with: the navmesh paths the route is made of,
+	// between and after the zones it goes along, are searched with it too, not with the shortest path's (which went through a gantry
+	// against its flow, or past its queue). Null: the shortest
+	FSharedConstNavQueryFilter CostFilter;
 };
 
 // What UCrowdZoneSubsystem::BuildRoute made of a navmesh path
@@ -287,11 +294,36 @@ public:
 	 * it), OutNavPath then being the new navmesh path. Where the zone's flow isn't mandatory and the agent goes against
 	 * flows (FCrowdLanePreference::AgainstFlowDetour), it goes through the zone against its flow instead if there's no way
 	 * round or the way round is longer than it would walk. Blocked if there's no way round, or the way found still runs along a
-	 * closed zone (the navmesh is left out by polygon centres, which a large polygon can get past). Nothing is claimed
-	 * unless Planned
+	 * closed zone (the navmesh is left out by polygon centres, which a large polygon can get past). A route planned that still
+	 * goes against a mandatory flow (FindCorridorAgainstFlow) is planned again with that zone avoided like a closed one, Blocked
+	 * (and its claims dropped) if there is no way round: never a plain path. Nothing is claimed unless Planned
 	 */
 	ECrowdRouteResult BuildRoute(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,
 		const FNavCorridorParams& Params, FNavCorridor& OutCorridor, FNavPathSharedPtr& OutNavPath);
+
+	// The filter a route's corridor is widened and pulled taut with: it keeps out of every lane-only zone (a gantry, a one-way zone, an
+	// escalator) that Path doesn't run along, and of AlwaysExclude. Without it the corridor round a path (600 cm wide, pulled taut)
+	// cuts through a gantry or escalator beside the path, against its flow and ungated: the path was searched round it, the corridor the
+	// agent steers along went through. The zone filter of a zone the path does run along is not applied: its lanes are planned instead.
+	// The navmesh's default filter if there is nothing to keep out
+	FSharedConstNavQueryFilter MakeCorridorFilter(const ANavigationData& NavData, const FNavigationPath& Path, TConstArrayView<int32> AlwaysExclude = {}) const;
+
+	// Params with the corridor made tight (FCrowdRouteTuning::TightCorridorWidth)
+	FNavCorridorParams TightCorridorParams(const FNavCorridorParams& Params) const;
+
+	// Out is Path's corridor, made with Filter (MakeCorridorFilter's) and Params, and checked: one whose pulled-taut route goes through a
+	// lane-only zone Path doesn't run along is made again tight round Path (TightCorridorParams), as the filter keeps out of polygons by
+	// their centres and a gantry's polygons are not always inside it
+	// RoutedZones: the zones the route goes along (lanes planned): a piece that ends at one's mouth is not cutting it
+	void BuildCorridorKeepingOut(FNavCorridor& Out, const FNavigationPath& Path, const FSharedConstNavQueryFilter& Filter, const FNavCorridorParams& Params,
+		TConstArrayView<int32> RoutedZones = {}) const;
+
+	// BuildRoute's check after planning: the id of the first mandatory-flow one-way zone Corridor's pulled-taut route goes through against
+	// its flow (further than FCrowdRouteChoiceTuning::ZoneBackOutCm, which an agent standing in a zone may back out), INDEX_NONE if none does
+	int32 FindCorridorAgainstFlow(const FNavCorridor& Corridor) const;
+
+	// Whether Corridor's route goes through a lane-only zone that Path doesn't run along
+	bool CorridorCutsZone(const FNavCorridor& Corridor, const FNavigationPath& Path, TConstArrayView<int32> RoutedZones = {}) const;
 
 	// For a plain navmesh walk that takes no lanes (wandering, FCrowdPathFollowTask): Path as it is if it runs along no
 	// lane-only zone (CrowdZoneFlow::IsLaneOnly), otherwise the way round all of them, with OutFilter the filter it was found
@@ -434,6 +466,10 @@ private:
 
 	FNavPathSharedPtr FindWayRound(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FVector& Start, const FVector& End,
 		bool bPartialAllowed, TConstArrayView<int32> LeftOut, FSharedConstNavQueryFilter& OutFilter) const;
+	// BuildRoute's one plan: Avoid are zones the route goes round first (as zones closed to it are)
+	ECrowdRouteResult PlanRoute(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,
+		const FNavCorridorParams& Params, FNavCorridor& OutCorridor, FNavPathSharedPtr& OutNavPath, TConstArrayView<int32> Avoid);
+
 	FRouteAttempt PlanAlong(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,
 		const FNavCorridorParams& Params, const FSharedConstNavQueryFilter& Filter, TConstArrayView<int32> Closed, TConstArrayView<int32> AgainstFlow,
 		double Now, FNavCorridor& OutCorridor);

@@ -57,6 +57,9 @@ namespace CrowdZoneFlow {
 
 	// Only routes along its lanes may go through it (a plain navmesh walk, wandering, keeps out; a route none of whose lanes
 	// it can take treats it as closed): its flow is directional, it has a Max inside (a gantry) or a belt (an escalator)
+	// Agents must go its one way, whoever they are (its Flow mandatory is on): a way against it is not taken
+	inline bool IsMandatoryOneWay(const FCrowdZoneSettings& Settings) { return Settings.bFlowMandatory && Settings.Flow == ECrowdLaneFlow::OneWay; }
+
 	inline bool IsLaneOnly(const FCrowdZoneSettings& Settings) {
 		return IsDirectional(Settings.Flow) || Settings.MaxAgentsInside > 0 || Settings.BeltCmPerSecond > 0.f;
 	}

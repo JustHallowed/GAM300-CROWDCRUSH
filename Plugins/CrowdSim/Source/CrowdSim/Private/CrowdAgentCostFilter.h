@@ -52,6 +52,10 @@ private:
 	struct FZoneJudgement {
 		// Its misjudging of the zone: every cost in it times this (near 1)
 		double Noise{ 1. };
+		// The agent stands in the zone (where it plans from) and how far along its line it is (cm from the start): it may back out
+		// against the flow a little (ZoneBackOutCm), not walk through it
+		bool bOriginInside{ false };
+		double OriginAlong{};
 		// Per way (0 along the zone's line, 1 against it): what getting through it is to this agent as a whole
 		CrowdRouteChoice::FWayJudgement Ways[2];
 	};

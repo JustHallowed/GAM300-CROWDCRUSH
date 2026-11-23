@@ -103,6 +103,10 @@ namespace CrowdRouteChoice {
 	// seed, judges the same
 	CROWDSIM_API double NoiseFactor(int32 Seed, int32 Key, double Share);
 
+	// A number from 0 to 1 that is the same for the same Seed and Key and different for others (the hash NoiseFactor spreads): an
+	// agent's own, stable chance of doing something for a zone, without drawing from its random stream
+	CROWDSIM_API double HashUnit(int32 Seed, int32 Key);
+
 	// How much of what is DistanceCm away an agent sees (0..1): all of it within VisionReachCm, less and less over VisionFadeCm,
 	// none beyond. VisionReachCm 0: everything (limited vision off)
 	CROWDSIM_API double Visibility(double DistanceCm, const FCrowdRouteChoiceTuning& Tuning);
@@ -118,6 +122,10 @@ namespace CrowdRouteChoice {
 		// waiting and its pace (cm), and its misjudging of the zone (Noise)
 		double WaitSeconds{};
 		double EntryCm{};
+		// Walking into the zone this way is against its flow and not allowed to this agent (the flow is mandatory, or it doesn't
+		// consider going against it: AgainstFlowChanceByDefiance): a path never takes it. WaitSeconds is still filled in: the filter clears this for an agent that already
+		// stands in the zone, which must be able to leave it, and then uses it
+		bool bForbidden{ false };
 	};
 	CROWDSIM_API FWayJudgement JudgeZoneWay(const FCrowdZoneCost& Zone, int32 Way, bool bOwn, const FCrowdRoutePreference& Preference,
 		const FCrowdRouteChoiceTuning& Tuning, double Noise, double Seen);

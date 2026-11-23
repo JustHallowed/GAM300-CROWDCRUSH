@@ -107,6 +107,11 @@ namespace CrowdRouteChoice {
 
 	double NoiseFactor(int32 Seed, int32 Key, double Share) {
 		if (Share <= 0.) return 1.;
+		// Spread over -1..1
+		return 1. + Share * (HashUnit(Seed, Key) * 2. - 1.);
+	}
+
+	double HashUnit(int32 Seed, int32 Key) {
 		// The two mixed so that near numbers (an agent's seed and a zone's index are both small) end up far apart: a multiplicative
 		// combine and a finalizer (murmur3's), whose bits all depend on all of the input
 		uint32 Hash{ uint32(Seed) * 0x9E3779B1u + (uint32(Key) + 0x7F4A7C15u) * 0x85EBCA6Bu };
@@ -115,10 +120,11 @@ namespace CrowdRouteChoice {
 		Hash ^= Hash >> 13;
 		Hash *= 0xC2B2AE35u;
 		Hash ^= Hash >> 16;
-		// Spread over -1..1
-		const double Unit{ double(Hash) / double(TNumericLimits<uint32>::Max()) * 2. - 1. };
-		return 1. + Share * Unit;
+		return double(Hash) / double(TNumericLimits<uint32>::Max());
 	}
+
+	// A key for this decision of its own, not the one NoiseFactor uses for the same zone (how it misjudges it)
+	constexpr int32 AgainstFlowKeySalt{ 0x2F6E2B1 };
 
 	FWayJudgement JudgeZoneWay(const FCrowdZoneCost& Zone, int32 Way, bool bOwn, const FCrowdRoutePreference& Preference,
 		const FCrowdRouteChoiceTuning& Tuning, double Noise, double Seen) {
@@ -143,8 +149,21 @@ namespace CrowdRouteChoice {
 		Whole.LaneStretchCm = Zone.LengthCm;
 		Out.bWalks = W.BeltCmPerSecond <= 0.f || WalksBelt(Whole, W.bHasWalkingLanes, GateWait, Preference, Tuning);
 		double WaitSeconds{ PassCost(Whole, Out.bWalks, GateWait, Preference, Tuning).EntryWaitSeconds };
-		// A way closed for now (an alternating zone that will turn) costs the time to turn; one that stays closed, much more
-		if (!W.bOpen) WaitSeconds += double(W.bClosedForNow ? Tuning.SwitchWaitSeconds : Tuning.ClosedWaySeconds);
+		// A way closed for now (an alternating zone that will turn) costs the time to turn
+		if (!W.bOpen) {
+			if (W.bClosedForNow) {
+				WaitSeconds += double(Tuning.SwitchWaitSeconds);
+			} else {
+				// Against the flow: never where it is mandatory; elsewhere only an agent that happens to consider it (a small chance
+				// by its Defiance, its own for this zone for good) can, and it costs it dearly
+				WaitSeconds += double(Tuning.AgainstFlowSeconds);
+				// None at Defiance 0, whatever the chance's range says: lane planning (FCrowdLanePreference) agrees an agent with none never goes
+				// against a flow
+				const double Chance{ Preference.Defiance > 0.f ? FMath::Clamp(CrowdTuning::ByTrait(Tuning.AgainstFlowChanceByDefiance, Preference.Defiance), 0., 1.) : 0. };
+				const bool bConsiders{ Chance > 0. && HashUnit(Preference.Seed, Zone.ZoneId + AgainstFlowKeySalt) < Chance };
+				Out.bForbidden = Zone.bFlowMandatory || !bConsiders;
+			}
+		}
 		Out.WaitSeconds = WaitSeconds;
 		Out.EntryCm = WaitSeconds * double(Preference.WaitWeight) * Walk * Noise;
 		return Out;

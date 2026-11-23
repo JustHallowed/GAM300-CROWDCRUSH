@@ -17,6 +17,9 @@ struct FCrowdZoneCost {
 	FBox Bounds{ ForceInit };
 	// The line's length (cm): the lane agents queue to fill
 	float LengthCm{};
+	// Whether agents must go its way (FCrowdZoneSettings::bFlowMandatory): off, agents with Defiance may go against it
+	bool bFlowMandatory{ true };
+
 	// How fast its belt carries along its lanes (cm/s); 0 without one
 	float BeltCmPerSecond{};
 
@@ -24,7 +27,9 @@ struct FCrowdZoneCost {
 	struct FWay {
 		// Not closed to that way for now. If it is closed: bClosedForNow says it will open (an alternating zone facing the other
 		// way, holding or switching: FCrowdRouteChoiceTuning::SwitchWaitSeconds), otherwise it stays closed (a one-way zone the
-		// other way, nothing gets through: ClosedWaySeconds). Either way a path through it pays that much waiting
+		// other way, nothing gets through: a path never goes that way where the zone's flow is mandatory (bFlowMandatory) and for an
+		// agent that doesn't consider it (FCrowdRouteChoiceTuning::AgainstFlowChanceByDefiance), and elsewhere pays AgainstFlowSeconds).
+		// A way closed for now pays the wait for it to turn
 		bool bOpen{ true };
 		bool bClosedForNow{ false };
 		// Whether it has lanes to walk on that way (a one-lane escalator has only standing ones)

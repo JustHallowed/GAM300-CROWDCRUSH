@@ -5,6 +5,7 @@
 #include "NavMesh/RecastHelpers.h"
 #include "NavMesh/RecastNavMesh.h"
 #include "Detour/DetourNavMesh.h"
+#include "Detour/DetourNavMeshQuery.h"
 
 namespace {
 	// The search's guess of what's left is this share of the cheapest a centimetre can cost: a bit less, so rounding never makes it
@@ -28,7 +29,10 @@ namespace {
 				Direction = Segment;
 			}
 		}
-		return FVector2D::DotProduct(FVector2D(B - A), Direction) >= 0. ? 0 : 1;
+		// Against the line only when the step clearly goes against it (more than 120 degrees from it): a step across a wide zone, or a
+		// side entry, is not a way against its flow (which is not a way at all where it is mandatory)
+		const FVector2D Step{ FVector2D(B - A) };
+		return FVector2D::DotProduct(Step, Direction) < -0.5 * Step.Size() * Direction.Size() ? 1 : 0;
 	}
 }
 
@@ -50,8 +54,12 @@ FCrowdAgentCostFilter::FCrowdAgentCostFilter(const FRecastQueryFilter& Default, 
 		const bool bOwn{ OwnZones.Contains(Zone.ZoneId) };
 		// How much of its queue it sees from where it plans (from the nearest point of the zone's box)
 		const double Seen{ CrowdRouteChoice::Visibility(FMath::Sqrt(Zone.Bounds.ComputeSquaredDistanceToPoint(Origin)), Tuning) };
+		// An agent already in the zone (pushed in, or its path starts there) can back out the way it came, a little (ZoneBackOutCm)
+		Out.bOriginInside = CrowdLaneRouting::IsInZone(Zone.CentreLine, Zone.Width, Origin, Snapshot->FloorTolerance);
+		if (Out.bOriginInside) Out.OriginAlong = CrowdLaneRouting::DepthInZone(Zone.CentreLine, Origin, 1);
 		for (int32 Way{}; Way < 2; ++Way) {
 			Out.Ways[Way] = CrowdRouteChoice::JudgeZoneWay(Zone, Way, bOwn, Preference, Tuning, Out.Noise, Seen);
+
 		}
 	}
 
@@ -83,15 +91,22 @@ int32 FCrowdAgentCostFilter::ZoneOf(dtPolyRef Ref, const dtMeshTile* Tile, const
 	}
 	// The polygon's centre, in Unreal space (as FCrowdZoneQueryFilter finds it)
 	dtReal Sum[3]{};
+	TArray<FVector, TInlineAllocator<8>> Corners;
 	for (int32 i{}; i < Poly->vertCount; ++i) {
 		dtReal Vertex[3];
 		Tile->verts[Poly->verts[i]].toWorld(Tile->header->bmin, Vertex);
 		for (int32 Axis{}; Axis < 3; ++Axis) Sum[Axis] += Vertex[Axis];
+		Corners.Add(Recast2UnrealPoint(FVector(Vertex[0], Vertex[1], Vertex[2])));
 	}
 	const FVector Centre{ Recast2UnrealPoint(FVector(Sum[0], Sum[1], Sum[2]) / double(Poly->vertCount)) };
 	int32 FoundId{ INDEX_NONE };
+	FBox PolygonBox(ForceInit);
+	for (const FVector& Corner : Corners) PolygonBox += Corner;
+	PolygonBox = PolygonBox.ExpandBy(FVector(0., 0., Snapshot->FloorTolerance));
 	for (const FCrowdZoneCost& Zone : Snapshot->Zones) {
-		if (Zone.Bounds.IsInsideOrOn(Centre) && CrowdLaneRouting::IsInZone(Zone.CentreLine, Zone.Width, Centre, Snapshot->FloorTolerance)) {
+		// The polygon's centre in the zone, or the zone's line through it (a large polygon of a passage has its centre outside)
+		if (Zone.Bounds.Intersect(PolygonBox)
+			&& CrowdLaneRouting::IsPolygonInZone(Corners, Centre, Zone.CentreLine, Zone.Width, Snapshot->FloorTolerance)) {
 			FoundId = Zone.ZoneId;
 			break;
 		}
@@ -130,11 +145,21 @@ dtReal FCrowdAgentCostFilter::getVirtualCost(const dtReal* pa, const dtReal* pb,
 	const FZoneJudgement& Judgement{ Judged[Zone] };
 	const int32 Way{ WayOf(Cost, Recast2UnrealPoint(FVector(pa[0], pa[1], pa[2])), Recast2UnrealPoint(FVector(pb[0], pb[1], pb[2]))) };
 	const CrowdRouteChoice::FWayJudgement& ThisWay{ Judgement.Ways[Way] };
+	// Against a mandatory flow: not a way at all (Detour skips a step of this cost)
+	if (ThisWay.bForbidden) {
+		// Backing out of the zone it stands in: not through it (how far from where it stands the step ends, going that way along the line)
+		const double Progress{ (Way == 0 ? 1. : -1.) * (CrowdLaneRouting::DepthInZone(Cost.CentreLine, Recast2UnrealPoint(FVector(pb[0], pb[1], pb[2])), 1) - Judgement.OriginAlong) };
+		if (!Judgement.bOriginInside || Progress > double(Tuning.ZoneBackOutCm)) return dtReal(DT_UNWALKABLE_POLY_COST);
+	}
+	// Inside a zone only the zone's own numbers count (its zone graph: line, belt, lane loads, gate), not the navmesh's: the climb is the
+	// zone line's slope, not the polygons' heights, and the navmesh's area cost doesn't scale it. The steps only say how far along it goes
+	const double ClimbPerCm{ Cost.LengthCm > 0.f && Cost.CentreLine.Num() >= 2 ? (Cost.CentreLine.Last().Z - Cost.CentreLine[0].Z) / double(Cost.LengthCm) : 0. };
+	Step.ClimbCm = float((Way == 0 ? ClimbPerCm : -ClimbPerCm) * double(Length));
 	Step.BeltCmPerSecond = Cost.Ways[Way].BeltCmPerSecond;
 	Step.WalkLoadPerLane = ThisWay.WalkLoad;
 	Step.StandLoadPerLane = ThisWay.StandLoad;
 	Step.LaneStretchCm = Cost.LengthCm;
-	double Total{ double(CrowdRouteChoice::StepCost(Step, ThisWay.bWalks, Preference, Tuning).Total) * Walk * AreaFactor * Judgement.Noise };
+	double Total{ double(CrowdRouteChoice::StepCost(Step, ThisWay.bWalks, Preference, Tuning).Total) * Walk * Judgement.Noise };
 	// Getting in: where a queue forms, once, not for every polygon of the zone. Not for a path that starts in the zone (no polygon
 	// before: it is in already)
 	if (PrevPoly && ZoneOf(PrevRef, PrevTile, PrevPoly) != Zone) Total += ThisWay.EntryCm;
