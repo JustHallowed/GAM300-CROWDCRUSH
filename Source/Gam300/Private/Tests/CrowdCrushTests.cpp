@@ -36,6 +36,7 @@
 #include "Algo/Count.h"
 #include "CrowdLaneZone.h"
 #include "PersonalityRollCondition.h"
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassNavMeshNavigationFragments.h"
@@ -143,29 +144,6 @@ namespace CrowdCrushTests {
 			Settings->Gates = SingleFileGates();
 		}
 		~FSingleFileGates() { GetMutableDefault<UCrowdLaneSettings>()->Gates = Saved; }
-	};
-
-	/**
-	 * While it exists, named layouts are saved in a new temporary folder (FLayoutSaveLoad::SetLayoutDirectoryOverride)
-	 * instead of StationLayouts/, where they would be stations; deleted with everything in it when it goes out of scope.
-	 * Write puts a layout file there by hand.
-	 */
-	struct FTempLayoutFiles {
-		const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushTest_") + FGuid::NewGuid().ToString()) / TEXT("Layouts");
-
-		FTempLayoutFiles() { FLayoutSaveLoad::SetLayoutDirectoryOverride(Directory); }
-
-		void Write(const FString& Name, const FString& Json) {
-			FFileHelper::SaveStringToFile(Json, *(FLayoutSaveLoad::GetLayoutDirectory() / (Name + TEXT(".json"))));
-		}
-
-		/** Only names a layout the test saves itself or expects not to exist; nothing to clean up beyond the folder */
-		FString Reserve(const FString& Name) { return Name; }
-
-		~FTempLayoutFiles() {
-			FLayoutSaveLoad::SetLayoutDirectoryOverride(FString());
-			IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Directory), false, true);
-		}
 	};
 
 	/** Actor agent as the heatmap counts them. APawn has no root component, so a character is used. */
@@ -851,7 +829,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 13);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 14);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -4435,7 +4413,11 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	Source->spawnDelay = 2.5f;
 	Source->spawnLength = 4.f;
 	Source->spawnWidth = 3.f;
-	UCrowdPersonalityProfile* TestProfile = NewObject<UCrowdPersonalityProfile>(GetTransientPackage(), TEXT("PP_SaveLoadTester"));
+	// One of the shared personalities (UCrowdPersonalityLibrary), referred to by id in the layout
+	UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(TestWorld.World);
+	if (!TestNotNull(TEXT("Personality library exists"), Library)) return false;
+	UCrowdPersonalityProfile* TestProfile = Library->Create();
+	Library->RenamePersonality(*TestProfile, TEXT("SaveLoadTester"));
 	Source->personality = TestProfile;
 	FControllerEntry& Walk = Source->controllers.AddDefaulted_GetRef();
 	Walk.Fragment.InitializeAs<FControllerFloorFragment>();
@@ -4466,7 +4448,8 @@ bool FCrowdCrushLayoutSpawnerRoundTrip::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Delay"), Loaded->spawnDelay, 2.5f);
 	TestEqual(TEXT("Spawn area length"), Loaded->spawnLength, 4.f);
 	TestEqual(TEXT("Spawn area width"), Loaded->spawnWidth, 3.f);
-	TestTrue(TEXT("Personality"), Loaded->personality == TestProfile);
+	TestTrue(TEXT("Personality"), Loaded->personality != nullptr && Loaded->personality->Id == TestProfile->Id
+		&& Loaded->personality->GetDisplayName() == TEXT("SaveLoadTester"));
 	if (!TestEqual(TEXT("Both steps"), Loaded->controllers.Num(), 2)) return false;
 	TestTrue(TEXT("Walk step"), Loaded->controllers[0].Fragment.GetScriptStruct() == FControllerFloorFragment::StaticStruct());
 	TestTrue(TEXT("Walk target class"), Loaded->controllers[0].ActorClass == AWaypoint::StaticClass());
@@ -4533,6 +4516,11 @@ bool FCrowdCrushLayoutSpawnerPersonality::RunTest(const FString& Parameters) {
 	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Personality"));
 	ASpawnerWaypoint* Source = Cast<ASpawnerWaypoint>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Spawner")), FVector::ZeroVector));
 	if (!TestNotNull(TEXT("Spawner placed"), Source)) return false;
+	// Spawners use the shared copy of the asset (UCrowdPersonalityLibrary)
+	UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(TestWorld.World);
+	if (!TestNotNull(TEXT("Library exists"), Library)) return false;
+	Profile = Library->FindCopyOfAsset(FSoftObjectPath(Profile));
+	if (!TestNotNull(TEXT("The shared copy of the profile"), Profile)) return false;
 	Source->personality = Profile;
 
 	FString Message;
@@ -4542,7 +4530,8 @@ bool FCrowdCrushLayoutSpawnerPersonality::RunTest(const FString& Parameters) {
 	if (!TestEqual(TEXT("One spawner"), Layout->GetObjects().Num(), 1)) return false;
 	const ASpawnerWaypoint* Loaded = Cast<ASpawnerWaypoint>(Layout->GetObjects()[0].Actor);
 	if (TestNotNull(TEXT("Spawner loaded"), Loaded)) {
-		TestTrue(TEXT("Same profile"), Loaded->personality == Profile);
+		// Loading a station never changes the shared personalities: the very same one
+		TestTrue(TEXT("Same personality"), Loaded->personality == Profile);
 	}
 	return true;
 }
@@ -7443,6 +7432,9 @@ bool FCrowdCrushReplaySerialize::RunTest(const FString& Parameters) {
 	Agent.ConfigRef = Track.AddString(TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent"));
 	Agent.SpawnerRef = Track.AddPoint(TEXT("/Script/CrowdSim.SpawnerWaypoint"), TEXT("Entrance"));
 	Agent.Personality.WalkSpeed = 142.f;
+	Agent.ProfileRef = Track.AddString(TEXT("6F9619FF-8B86-D011-B42D-00C04FC964FF"));
+	Agent.ProfileNameRef = Track.AddString(TEXT("Office worker"));
+	Agent.ProfileColor = FColor(10, 20, 30, 255);
 	const int32 Index = Track.AddAgent(MoveTemp(Agent), FMassEntityHandle(1, 1));
 	Track.AddPose(Index, FReplayPose::Encode(FVector(150, 250, 0), 45.0, Track.GetOrigin()));
 	FReplayAgentState State;
@@ -7471,6 +7463,9 @@ bool FCrowdCrushReplaySerialize::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Pose"), Read.Poses[0] == Track.GetAgents()[0].Poses[0]);
 	TestEqual(TEXT("Personality"), Read.Personality.WalkSpeed, 142.f);
 	TestEqual(TEXT("Config path"), Loaded.GetString(Read.ConfigRef), FString(TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent")));
+	TestEqual(TEXT("Personality id"), Loaded.GetString(Read.ProfileRef), FString(TEXT("6F9619FF-8B86-D011-B42D-00C04FC964FF")));
+	TestEqual(TEXT("Personality name"), Loaded.GetString(Read.ProfileNameRef), FString(TEXT("Office worker")));
+	TestEqual(TEXT("Personality colour"), Read.ProfileColor, FColor(10, 20, 30, 255));
 	TestEqual(TEXT("State step"), Read.States[0].StepIndex, 1);
 	TestTrue(TEXT("State wander"), Read.States[0].bWander);
 	TestEqual(TEXT("Decision seed"), Read.States[0].DecisionSeed, -123456);

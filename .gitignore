@@ -82,3 +82,6 @@ TestModels/
 
 # Packaged game builds (PackageProject.bat)
 Packaged/
+
+# The shared personality file's interrupted saves (UCrowdPersonalityLibrary)
+Content/Mass/Config/Personalities/*.tmp

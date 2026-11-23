@@ -8,9 +8,22 @@
 
 class AActor;
 class AReplayPreviewActor;
+class UCrowdPersonalityLibrary;
+class UCrowdPersonalityProfile;
 class UMassEntityConfigAsset;
 struct FMassEntityManager;
 struct FTransformFragment;
+
+namespace CrowdReplay {
+	/**
+	 * The personality profile a recorded agent gets back (FReplayAgent::ProfileRef, ProfileNameRef, ProfileColor): the
+	 * shared personality with that id, even renamed since; for one deleted since (or from another session's file),
+	 * a stand-in with the recorded name and colour. A Ref that isn't an id is a PP_* asset's path (older files, or an
+	 * asset a level's spawner held): the shared copy of it, else the asset. An empty Ref: none (the neutral personality).
+	 */
+	CROWDREPLAY_API const UCrowdPersonalityProfile* ResolveRecordedProfile(UCrowdPersonalityLibrary& Library, const FString& Ref,
+		const FString& Name, const FLinearColor& Color);
+}
 
 /**
  * Records the simulation and lets the user go back in time on a timeline.

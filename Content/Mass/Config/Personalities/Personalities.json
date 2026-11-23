@@ -1,0 +1,286 @@
+{
+	"version": 1,
+	"personalities": [
+		{
+			"id": "B2AF6B61-2648-36D1-8625-FA0D2B2924B2",
+			"name": "Anxious",
+			"source": "/Game/Mass/Config/Personalities/PP_Anxious.PP_Anxious",
+			"values":
+			{
+				"Pace":
+				{
+					"min": 0.10000000149011612,
+					"max": 1
+				},
+				"Curiosity":
+				{
+					"min": 0,
+					"max": 0.30000001192092896
+				},
+				"Sociability":
+				{
+					"min": 0,
+					"max": 0.30000001192092896
+				},
+				"Patience":
+				{
+					"min": 0,
+					"max": 0.30000001192092896
+				},
+				"Nervousness":
+				{
+					"min": 0.69999998807907104,
+					"max": 1
+				},
+				"Defiance":
+				{
+					"min": 0,
+					"max": 0
+				},
+				"WalkSpeed":
+				{
+					"min": 1.2999999523162842,
+					"max": 1.6499999761581421
+				},
+				"PersonalSpace":
+				{
+					"min": 0.44999998807907104,
+					"max": 0.60000002384185791
+				},
+				"DebugColor":
+				{
+					"r": 1,
+					"g": 0.20000000298023224,
+					"b": 0.15000000596046448,
+					"a": 1
+				}
+			}
+		},
+		{
+			"id": "8156274C-1482-3A42-B7F8-406CC5047D56",
+			"name": "Commuter",
+			"source": "/Game/Mass/Config/Personalities/PP_Commuter.PP_Commuter",
+			"values":
+			{
+				"Pace":
+				{
+					"min": 0.89999997615814209,
+					"max": 1
+				},
+				"Curiosity":
+				{
+					"min": 0,
+					"max": 0.20000000298023224
+				},
+				"Sociability":
+				{
+					"min": 0,
+					"max": 0.30000001192092896
+				},
+				"Patience":
+				{
+					"min": 0.10000000149011612,
+					"max": 0.40000000596046448
+				},
+				"Nervousness":
+				{
+					"min": 0,
+					"max": 0.20000000298023224
+				},
+				"Defiance":
+				{
+					"min": 0.30000001192092896,
+					"max": 0.5
+				},
+				"WalkSpeed":
+				{
+					"min": 1.4500000476837158,
+					"max": 1.7000000476837158
+				},
+				"PersonalSpace":
+				{
+					"min": 0.25,
+					"max": 0.2800000011920929
+				},
+				"DebugColor":
+				{
+					"r": 0.10000000149011612,
+					"g": 0.40000000596046448,
+					"b": 1,
+					"a": 1
+				}
+			}
+		},
+		{
+			"id": "0F322CBF-36E1-3BDD-9A18-F26748B4359B",
+			"name": "Elderly",
+			"source": "/Game/Mass/Config/Personalities/PP_Elderly.PP_Elderly",
+			"values":
+			{
+				"Pace":
+				{
+					"min": 0.60000002384185791,
+					"max": 1
+				},
+				"Curiosity":
+				{
+					"min": 0.5,
+					"max": 1
+				},
+				"Sociability":
+				{
+					"min": 0.30000001192092896,
+					"max": 0.60000002384185791
+				},
+				"Patience":
+				{
+					"min": 0.69999998807907104,
+					"max": 1
+				},
+				"Nervousness":
+				{
+					"min": 0.40000000596046448,
+					"max": 0.80000001192092896
+				},
+				"Defiance":
+				{
+					"min": 0,
+					"max": 0
+				},
+				"WalkSpeed":
+				{
+					"min": 0.64999997615814209,
+					"max": 0.94999998807907104
+				},
+				"PersonalSpace":
+				{
+					"min": 0.34999999403953552,
+					"max": 0.44999998807907104
+				},
+				"DebugColor":
+				{
+					"r": 0.60000002384185791,
+					"g": 0.30000001192092896,
+					"b": 0.89999997615814209,
+					"a": 1
+				}
+			}
+		},
+		{
+			"id": "C8619E51-042C-3AD5-81A3-E4C74ECA812A",
+			"name": "Teenager",
+			"source": "/Game/Mass/Config/Personalities/PP_Teenager.PP_Teenager",
+			"values":
+			{
+				"Pace":
+				{
+					"min": 0.80000001192092896,
+					"max": 1
+				},
+				"Curiosity":
+				{
+					"min": 0.5,
+					"max": 0.89999997615814209
+				},
+				"Sociability":
+				{
+					"min": 0.80000001192092896,
+					"max": 1
+				},
+				"Patience":
+				{
+					"min": 0.10000000149011612,
+					"max": 0.5
+				},
+				"Nervousness":
+				{
+					"min": 0,
+					"max": 0.30000001192092896
+				},
+				"Defiance":
+				{
+					"min": 0,
+					"max": 0
+				},
+				"WalkSpeed":
+				{
+					"min": 1.3500000238418579,
+					"max": 1.7999999523162842
+				},
+				"PersonalSpace":
+				{
+					"min": 0.20000000298023224,
+					"max": 0.25
+				},
+				"DebugColor":
+				{
+					"r": 0.20000000298023224,
+					"g": 0.89999997615814209,
+					"b": 0.30000001192092896,
+					"a": 1
+				}
+			}
+		},
+		{
+			"id": "24C4CB08-1840-3908-85D4-5D939B54F5CC",
+			"name": "Tourist",
+			"source": "/Game/Mass/Config/Personalities/PP_Tourist.PP_Tourist",
+			"values":
+			{
+				"Pace":
+				{
+					"min": 0,
+					"max": 0.5
+				},
+				"Curiosity":
+				{
+					"min": 0.69999998807907104,
+					"max": 1
+				},
+				"Sociability":
+				{
+					"min": 0.5,
+					"max": 0.89999997615814209
+				},
+				"Patience":
+				{
+					"min": 0.60000002384185791,
+					"max": 1
+				},
+				"Nervousness":
+				{
+					"min": 0.40000000596046448,
+					"max": 1
+				},
+				"Defiance":
+				{
+					"min": 0,
+					"max": 0
+				},
+				"WalkSpeed":
+				{
+					"min": 0.89999997615814209,
+					"max": 1.1499999761581421
+				},
+				"PersonalSpace":
+				{
+					"min": 0.30000001192092896,
+					"max": 0.5
+				},
+				"DebugColor":
+				{
+					"r": 1,
+					"g": 0.80000001192092896,
+					"b": 0.10000000149011612,
+					"a": 1
+				}
+			}
+		}
+	],
+	"deleted": [
+		{
+			"id": "4DA395AE-48B2-BB1A-4306-67A254D68A50",
+			"replacement": ""
+		}
+	]
+}

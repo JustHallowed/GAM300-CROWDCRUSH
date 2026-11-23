@@ -87,6 +87,40 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Debug")
 	FLinearColor DebugColor{ FLinearColor::White };
 
+	// A shared copy (UCrowdPersonalityLibrary) is known by this id in its file, stations, undo and the replay; it never
+	// changes, even on a rename. Not set on the PP_* assets themselves
+	UPROPERTY()
+	FGuid Id;
+
+	// The PP_* asset a shared copy was made from (Reset to defaults puts its values back); none for a new one
+	UPROPERTY()
+	FSoftObjectPath SourceAsset;
+
+	// Limits of the values (the properties' ClampMin/Max): traits 0..1, WalkSpeed m/s, PersonalSpace m
+	static constexpr float MinWalkSpeed = 0.3f;
+	static constexpr float MaxWalkSpeed = 3.f;
+	static constexpr float MinPersonalSpace = 0.15f;
+	static constexpr float MaxPersonalSpace = 1.f;
+
+	// Made by UCrowdPersonalityLibrary (listed, deleted, or a replay's stand-in: it has an Id) rather than a PP_* asset
+	bool IsLibraryCopy() const { return Id.IsValid(); }
+
+	// The values of a personality: its EditAnywhere properties but its name (the traits, the stats, the debug colour).
+	// Copying, the shared personality file, the Personalities window and the layout agent go through these by reflection, so a new
+	// EditAnywhere property here is copied and saved with no change elsewhere. A new 0..1 trait (FCrowdFloatRange) also
+	// gets its slider in the window; a new stat in other units needs its limits in ClampValues and its own slider
+	static TArray<FProperty*> GetValueProperties();
+
+	// The traits: the value properties that are 0..1 ranges (FCrowdFloatRange), in the order declared here
+	static TArray<FStructProperty*> GetTraitProperties();
+
+	// Copies every value (GetValueProperties); not the Id, name or SourceAsset
+	void CopyValuesFrom(const UCrowdPersonalityProfile& Other);
+
+	// Keeps every value within its limits (traits 0..1, the stats' Min/Max constants), each range's Min at most its Max.
+	// True if any changed
+	bool ClampValues();
+
 	// A personality drawn from Random (a spawner's stream: the same stream state rolls the same personality)
 	FCrowdPersonality Roll(const FRandomStream& Random) const;
 
@@ -95,6 +129,10 @@ public:
 
 	FString GetDisplayName() const;
 
-	// Every profile in the asset registry (loaded), sorted by display name: what a spawner's Personality can be set to
+	// Its name is Name, trimmed and in any case: how personalities are looked up by name (names are unique that way)
+	bool IsNamed(const FString& Name) const;
+
+	// Every PP_* asset in the asset registry (loaded), sorted by display name: the default personalities
+	// (UCrowdPersonalityLibrary adds a copy of each it doesn't have yet); spawners use the library's copies
 	static TArray<TObjectPtr<UCrowdPersonalityProfile>> FindAll();
 };

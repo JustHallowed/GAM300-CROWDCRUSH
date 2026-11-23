@@ -2,10 +2,13 @@
 #include "BaseWaypoint.h"
 #include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplayTypes.h"
 #include "DensityArea.h"
 #include "ThroughputTrigger.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogLayoutObjectState, Log, All);
 
 namespace {
 	//Small changes may not be a change, can be due to decimals numbers changes by 0.000001. so need this tolerance to check is it a actual change or not
@@ -64,7 +67,11 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 		bChanged |= SetIfDifferent(SpawnDelay, Spawner->spawnDelay);
 		bChanged |= SetIfDifferent(SpawnLength, Spawner->spawnLength);
 		bChanged |= SetIfDifferent(SpawnWidth, Spawner->spawnWidth);
-		bChanged |= SetIfDifferent(Personality, FSoftObjectPath(Spawner->personality.Get()));
+		FGuid ProfileId;
+		FSoftObjectPath ProfileAsset;
+		GetPersonalityRef(Spawner->personality.Get(), ProfileId, ProfileAsset);
+		bChanged |= SetIfDifferent(Personality, ProfileId);
+		bChanged |= SetIfDifferent(PersonalityAsset, ProfileAsset);
 		if (!AreSameSteps(Steps, Spawner->controllers)) {
 			Steps = Spawner->controllers;
 			bChanged = true;
@@ -136,12 +143,50 @@ void FLayoutObjectState::ApplyArrivalSettings(ABaseWaypoint& Waypoint) const {
 	Waypoint.SetArrivalTolerance(ArrivalTolerance);
 }
 
+UCrowdPersonalityProfile* FLayoutObjectState::FindPersonality(const ASpawnerWaypoint& Spawner, bool bWarn) const {
+	UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(&Spawner);
+	bool bDeleted = false;
+	UCrowdPersonalityProfile* Profile = Library && Personality.IsValid() ? Library->ResolveId(Personality, bDeleted) : nullptr;
+	if (!Profile && !bDeleted && !PersonalityAsset.IsNull() && Library) {
+		// An id the library doesn't have, or a state holding an asset: by its asset, following its copy's deletion (the asset
+		// itself only for a state that held it)
+		Profile = Library->ResolveAsset(PersonalityAsset, bDeleted, /*bAllowAsset*/ !Personality.IsValid());
+	}
+	// Once per id: a seek or a paste may ask again and again
+	if (!Profile && Personality.IsValid() && bWarn && Library && Library->ShouldWarnMissing(Personality)) {
+		UE_LOG(LogLayoutObjectState, Warning, TEXT("Spawner %s: personality %s no longer exists, set to None"), *Spawner.GetWaypointName(),
+			*Personality.ToString(EGuidFormats::DigitsWithHyphens));
+	}
+	return Profile;
+}
+
+void FLayoutObjectState::GetPersonalityRef(const UCrowdPersonalityProfile* Profile, FGuid& OutId, FSoftObjectPath& OutAsset) {
+	const bool bLibraryCopy = Profile && Profile->IsLibraryCopy();
+	OutId = bLibraryCopy ? Profile->Id : FGuid();
+	if (!Profile) {
+		OutAsset.Reset();
+	} else {
+		OutAsset = bLibraryCopy ? Profile->SourceAsset : FSoftObjectPath(Profile);
+	}
+}
+
+bool FLayoutObjectState::MatchesApplied(const FLayoutObjectState& Live, const AActor& Actor) const {
+	const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&Actor);
+	if (!Spawner) {
+		return Live == *this;
+	}
+	FGuid ResolvedId;
+	FSoftObjectPath ResolvedAsset;
+	GetPersonalityRef(FindPersonality(*Spawner, false), ResolvedId, ResolvedAsset);
+	return Live.SameExceptPersonality(*this) && Live.Personality == ResolvedId && Live.PersonalityAsset == ResolvedAsset;
+}
+
 void FLayoutObjectState::ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const {
 	Spawner.batchCount = BatchCount;
 	Spawner.spawnDelay = SpawnDelay;
 	Spawner.spawnLength = SpawnLength;
 	Spawner.spawnWidth = SpawnWidth;
-	Spawner.personality = Cast<UCrowdPersonalityProfile>(Personality.TryLoad());
+	Spawner.personality = FindPersonality(Spawner);
 	Spawner.controllers = Steps;
 }
 
@@ -162,10 +207,24 @@ void FLayoutObjectState::ApplyLaneZoneSettings(ACrowdLaneZone& Zone) const {
 }
 
 void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
-	FString PersonalityPath = Personality.ToString();
 	Ar << Transform << WaypointName;
 	ReplayArchive::SerializeArray(Ar, WaypointSets, sizeof(int32));
-	Ar << PlaneSize << BatchCount << SpawnDelay << SpawnLength << SpawnWidth << PersonalityPath;
+	Ar << PlaneSize << BatchCount << SpawnDelay << SpawnLength << SpawnWidth;
+	if (FileVersion >= 5) {
+		FString AssetPath = PersonalityAsset.ToString();
+		Ar << Personality << AssetPath;
+		if (Ar.IsLoading()) {
+			PersonalityAsset = FSoftObjectPath(AssetPath);
+		}
+	} else {
+		// Before ids: the asset's path, where the id is now
+		FString PersonalityPath = PersonalityAsset.ToString();
+		Ar << PersonalityPath;
+		if (Ar.IsLoading()) {
+			Personality.Invalidate();
+			PersonalityAsset = FSoftObjectPath(PersonalityPath);
+		}
+	}
 
 	TArray<FControllerEntryPaths> StepPaths;
 	if (Ar.IsSaving()) {
@@ -175,7 +234,6 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 	}
 	ReplayArchive::SerializeSteps(Ar, StepPaths);
 	if (Ar.IsLoading() && !Ar.IsError()) {
-		Personality = FSoftObjectPath(PersonalityPath);
 		Steps.Reset();
 		for (const FControllerEntryPaths& Step : StepPaths) {
 			FControllerEntry Entry;
@@ -207,11 +265,15 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
+	return SameExceptPersonality(Other) && Personality == Other.Personality && PersonalityAsset == Other.PersonalityAsset;
+}
+
+bool FLayoutObjectState::SameExceptPersonality(const FLayoutObjectState& Other) const {
 	// The same fields as Refresh
 	return AreSameTransforms(Transform, Other.Transform) && WaypointName == Other.WaypointName
 		&& WaypointSets == Other.WaypointSets && ArrivalArea == Other.ArrivalArea && ArrivalTolerance == Other.ArrivalTolerance
 		&& PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
-		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
+		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
 		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown

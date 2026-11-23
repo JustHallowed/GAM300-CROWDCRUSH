@@ -15,6 +15,7 @@ class AThroughputTrigger;
 class ACrowdEscalator;
 class ACrowdLaneZone;
 class ADensityArea;
+class UCrowdPersonalityLibrary;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
 struct FCameraFramingResult;
@@ -252,6 +253,16 @@ private:
 	 *  saved with the layout). In ImGuiHeatmap.cpp */
 	void DrawHeatmapWindow();
 
+	/** Edit > Personalities...: the personalities every station shares (UCrowdPersonalityLibrary, in their own file), opened on
+	 *  Select if given. In ImGuiPersonalities.cpp */
+	void OpenPersonalitiesWindow(UCrowdPersonalityProfile* Select);
+	void DrawPersonalitiesWindow();
+	void DrawPersonalityDetails(UCrowdPersonalityLibrary& Library, UCrowdPersonalityProfile& Profile);
+	void DrawDeletePersonalityPopup(UCrowdPersonalityLibrary& Library);
+	/** Deletes a personality, giving its spawners Replacement (here, and other stations' when next opened): not undoable,
+	 *  and not an undo step */
+	void DeletePersonality(UCrowdPersonalityLibrary& Library, UCrowdPersonalityProfile& Profile, UCrowdPersonalityProfile* Replacement);
+
 	/** The Import Floorplan panel's settings for a DXF drawing (units, wall layers, ...) and for a picture (scale, threshold, ...) */
 	void DrawDrawingSettings(USiteImportSubsystem& Importer);
 	void DrawPictureSettings(USiteImportSubsystem& Importer);
@@ -333,6 +344,9 @@ private:
 	/** Stops replay playback before the selection or the layout changes: its next seek would undo the change */
 	void StopReplayPlayback();
 
+	/** Restart Simulation (the Simulation bar's, the Personalities panel's): the crowd removed and spawning started again */
+	void RestartSimulation();
+
 	/** Ctrl+click: adds Actor to the selection, or removes it if it is already selected. The gizmo goes to the last selected object. */
 	void ToggleSelectWithGizmo(AActor* Actor);
 
@@ -380,6 +394,20 @@ private:
 	bool bShowCrowdAudioWindow = false;
 	bool bShowSiteImportWindow = false;
 	bool bShowHeatmapWindow = false;
+	bool bShowPersonalitiesWindow = false;
+	/** The panel was opened to show why the personality file couldn't be read (once) */
+	bool bShownPersonalityLoadWarning = false;
+
+	/** The Personalities panel: the personality shown, the one its Delete asks about and what its spawners get instead */
+	TWeakObjectPtr<UCrowdPersonalityProfile> SelectedPersonality;
+	TWeakObjectPtr<UCrowdPersonalityProfile> PendingDelete;
+	TWeakObjectPtr<UCrowdPersonalityProfile> DeleteReplacement;
+	/** Its Name field (UCrowdPersonalityLibrary::MaxNameLength characters in UTF-8), and the personality it was filled
+	 *  from (filled again when the selection changes) */
+	char PersonalityNameBuffer[257] = {};
+	TWeakObjectPtr<UCrowdPersonalityProfile> NameBufferOwner;
+	/** Why the shared personality file couldn't be saved last time; empty: saved */
+	FString PersonalitySaveError;
 
 	/** The Heatmap panel's last warning (Detect levels found nothing); empty: none */
 	FString HeatmapMessage;
@@ -469,12 +497,6 @@ private:
 	FConfigStore ConfigStore;
 	int32 SelectedConfigIndex{ INDEX_NONE };
 	bool bConfigsLoaded{};
-
-	/** Profiles in a spawner's Personality list, found the first time it opens. Held here so a profile no spawner uses
-	 *  any more stays loaded: its agents still walking only point to it weakly (debug view). */
-	UPROPERTY(Transient)
-	TArray<TObjectPtr<UCrowdPersonalityProfile>> PersonalityProfiles;
-	bool bPersonalityProfilesFound = false;
 
 	/** Actors currently drawn into Custom Depth, i.e. currently outlined */
 	TArray<TWeakObjectPtr<AActor>> OutlinedActors;

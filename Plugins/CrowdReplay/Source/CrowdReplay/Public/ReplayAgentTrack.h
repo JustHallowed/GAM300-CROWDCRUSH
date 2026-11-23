@@ -42,7 +42,9 @@ struct CROWDREPLAY_API FReplayAgent {
 	int32 FirstSample = 0;	// Absolute sample index of Poses[0]
 	int32 SpawnerRef = INDEX_NONE;	// Points
 	int32 ConfigRef = INDEX_NONE;	// Strings: its UMassEntityConfigAsset's path
-	int32 ProfileRef = INDEX_NONE;	// Strings: its UCrowdPersonalityProfile's path, none for the neutral personality
+	int32 ProfileRef = INDEX_NONE;	// Strings: its personality's id in the shared personalities (track version 4; before, and for a PP_* asset, its path), none for the neutral personality
+	int32 ProfileNameRef = INDEX_NONE;	// Strings: its personality's name when recorded (version 4), for a stand-in once it's deleted
+	FColor ProfileColor = FColor::White;	// Its personality's debug colour when recorded (version 4), the same
 	int32 StepListRef = INDEX_NONE;	// Step lists
 	FCrowdPersonality Personality;	// As rolled when it spawned
 	TArray<FReplayPose> Poses;	// One per sample from FirstSample on
@@ -96,8 +98,9 @@ public:
 	 * Format of Serialize; a file with a newer one is refused. Bump it when the saved fields change.
 	 * 2: random seeds (FReplayAgentState::DecisionSeed, FReplaySpawnerTimer::RandomSeed). Version 1 files still load.
 	 * 3: the personality's Defiance and FReplayAgentState::bLastWalkFailed (lane zones). Version 1 and 2 files still load.
+	 * 4: the personality's id, name and colour (ProfileRef is the id). Older files still load.
 	 */
-	static constexpr int32 Version = 3;
+	static constexpr int32 Version = 4;
 
 	void Reset();
 

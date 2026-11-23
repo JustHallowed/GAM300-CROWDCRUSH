@@ -7,6 +7,7 @@
 #include "ControllerLoopFragment.h"
 #include "ControllerQueueFragment.h"
 #include "CrowdReplaySubsystem.h"
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
@@ -323,10 +324,24 @@ bool AgentTools::StepFromJson(UWorld& World, const FJsonObject& Json, FControlle
 	return true;
 }
 
-UCrowdPersonalityProfile* AgentTools::FindPersonality(const FString& Name) {
-	for (UCrowdPersonalityProfile* Profile : UCrowdPersonalityProfile::FindAll()) {
-		if (Profile->GetDisplayName().Equals(Name, ESearchCase::IgnoreCase) || Profile->GetName().Equals(Name, ESearchCase::IgnoreCase)
-			|| Profile->GetPathName().Equals(Name, ESearchCase::IgnoreCase)) {
+UCrowdPersonalityProfile* AgentTools::FindPersonality(UWorld& World, const FString& NameOrId) {
+	UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(&World);
+	if (!Library) {
+		return nullptr;
+	}
+	FGuid Id;
+	if (FGuid::Parse(NameOrId, Id)) {
+		return Library->FindById(Id);
+	}
+	UCrowdPersonalityProfile* Named = Library->FindByName(NameOrId);
+	if (Named) {
+		return Named;
+	}
+	// An asset's name or path, as before personalities could be edited
+	const FString Trimmed = NameOrId.TrimStartAndEnd();
+	for (UCrowdPersonalityProfile* Profile : Library->GetAll()) {
+		if (!Profile->SourceAsset.IsNull() && (Profile->SourceAsset.GetAssetName().Equals(Trimmed, ESearchCase::IgnoreCase)
+			|| Profile->SourceAsset.ToString().Equals(Trimmed, ESearchCase::IgnoreCase))) {
 			return Profile;
 		}
 	}

@@ -17,6 +17,7 @@
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
 #include "CrowdSpawnerMarker.h"
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdSimulationSubsystem.h"
 #include "MassMovementFragments.h"
@@ -55,6 +56,16 @@ void ASpawnerWaypoint::BeginPlay()
 	UpdateSpawnAreaDisplay();
 
 	spawnRandom.Initialize(FMath::Rand32());
+
+	// A level's spawner holds a PP_* asset: use the shared copy of it, so edits in the Personalities window reach it
+	if (personality && !personality->IsLibraryCopy()) {
+		UCrowdPersonalityLibrary* Library{ UCrowdPersonalityLibrary::Get(this) };
+		if (Library) {
+			// Its copy, or what that copy's deletion gave its spawners; the asset itself if it never had a copy
+			bool bDeleted = false;
+			personality = Library->ResolveAsset(FSoftObjectPath(personality), bDeleted, /*bAllowAsset*/ true);
+		}
+	}
 
 	// Spawners placed at runtime have no level settings: use the project's crowd agent
 	if (!entityConfig) {

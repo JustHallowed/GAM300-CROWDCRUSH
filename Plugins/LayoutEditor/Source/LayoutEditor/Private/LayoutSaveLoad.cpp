@@ -6,6 +6,7 @@
 #include "DensityArea.h"
 #include "HeatmapLayoutSubsystem.h"
 
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplaySubsystem.h"
 #include "Engine/World.h"
@@ -169,16 +170,9 @@ namespace {
 		return true;
 	}
 
-	/** A spawner's personality profile from its saved path; none if the path is empty or isn't a profile (e.g. renamed since) */
-	UCrowdPersonalityProfile* LoadPersonality(const FString& Path) {
-		if (Path.IsEmpty()) {
-			return nullptr;
-		}
-		UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(FSoftObjectPath(Path).TryLoad());
-		if (!Profile) {
-			UE_LOG(LogLayoutSaveLoad, Warning, TEXT("Spawner personality %s not found or not a personality profile, the spawner has none"), *Path);
-		}
-		return Profile;
+	/** How a spawner is named in warnings: its waypoint name, else where it stands */
+	FString GetSpawnerLabel(const FLayoutSaveObject& SaveObject) {
+		return SaveObject.WaypointName.IsEmpty() ? FString::Printf(TEXT("at %s"), *SaveObject.Location.ToCompactString()) : SaveObject.WaypointName;
 	}
 
 	/** A waypoint's or spawner's saved arrival area and arrival tolerance; a missing one (negative: an older file) keeps the default */
@@ -338,7 +332,16 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			SaveObject.BatchCount = Spawner->batchCount;
 			SaveObject.SpawnDelay = Spawner->spawnDelay;
 			SaveObject.SpawnArea = FVector2D(Spawner->spawnLength, Spawner->spawnWidth);
-			SaveObject.Personality = FSoftObjectPath(Spawner->personality.Get()).ToString();
+			// The shared personality by id, with its name and asset to find it by if the shared file doesn't have that id
+			// (UCrowdPersonalityLibrary::ResolveSaved); an asset held instead of a copy by its path
+			const UCrowdPersonalityProfile* Personality = Spawner->personality.Get();
+			if (Personality && Personality->IsLibraryCopy()) {
+				SaveObject.PersonalityId = Personality->Id.ToString(EGuidFormats::DigitsWithHyphens);
+				SaveObject.PersonalityName = Personality->GetDisplayName();
+				SaveObject.Personality = Personality->SourceAsset.ToString();
+			} else if (Personality) {
+				SaveObject.Personality = FSoftObjectPath(Personality).ToString();
+			}
 			for (const FControllerEntry& Entry : Spawner->controllers) {
 				SaveObject.Steps.Add(ToSaveStep(Entry));
 			}
@@ -549,6 +552,14 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		}
 	}
 
+	// Spawners refer to the shared personalities (UCrowdPersonalityLibrary) by id, a version 13 file's by asset. Loading a
+	// station never changes them
+	UCrowdPersonalityLibrary* PersonalityLibrary = UCrowdPersonalityLibrary::Get(Layout.GetWorld());
+	auto LoadSpawnerPersonality = [PersonalityLibrary](const FLayoutSaveObject& SaveObject) -> UCrowdPersonalityProfile* {
+		return PersonalityLibrary ? PersonalityLibrary->ResolveSaved(SaveObject.PersonalityId, SaveObject.PersonalityName,
+			SaveObject.Personality, GetSpawnerLabel(SaveObject)) : nullptr;
+	};
+
 	// Files saved before waypoints (version 1), throughput gates or spawners were part of the layout: keep the current
 	// ones instead of leaving none. Deleted spawners take their agents with them. Two branches both used versions 4 and 5
 	// (4: gates or imported models, 5: spawners or gates), so for those the file's contents decide. Spawners before
@@ -602,6 +613,11 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 				if (LevelWaypoint) {
 					LoadArrivalSettings(*LevelWaypoint, SaveObject);
 				}
+				// A level's spawner keeps its own personality in older files (its asset's copy since its BeginPlay)
+				ASpawnerWaypoint* LevelSpawner = Cast<ASpawnerWaypoint>(Actor);
+				if (LevelSpawner && SaveFile.Version >= 14) {
+					LevelSpawner->personality = LoadSpawnerPersonality(SaveObject);
+				}
 			} else {
 				++MissingLevelObjectCount;
 			}
@@ -616,7 +632,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			TypeIndex = Layout.FindObjectType(TEXT("Escalator (2 lanes)"));
 		}
 		// A waypoint registers its name and joins its sets in BeginPlay, so they're set before that
-		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject](AActor& NewActor) {
+		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject, &LoadSpawnerPersonality](AActor& NewActor) {
 			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
 				Waypoint->WaypointName = SaveObject.WaypointName;
 				Waypoint->SetWaypointSets(SaveObject.WaypointSets);
@@ -651,7 +667,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 					Spawner->spawnLength = SaveObject.SpawnArea.X;
 					Spawner->spawnWidth = SaveObject.SpawnArea.Y;
 				}
-				Spawner->personality = LoadPersonality(SaveObject.Personality);
+				Spawner->personality = LoadSpawnerPersonality(SaveObject);
 				Spawner->controllers.Reset();
 				for (const FLayoutSaveStep& Step : SaveObject.Steps) {
 					FControllerEntry Entry;

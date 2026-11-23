@@ -372,6 +372,9 @@ void FReplayAgentTrack::SerializeFields(FArchive& Ar) {
 	});
 	ReplayArchive::SerializeArray(Ar, Agents, AgentBytes, [FileVersion](FArchive& InAr, FReplayAgent& Agent) {
 		InAr << Agent.FirstSample << Agent.SpawnerRef << Agent.ConfigRef << Agent.ProfileRef << Agent.StepListRef;
+		if (FileVersion >= 4) {
+			InAr << Agent.ProfileNameRef << Agent.ProfileColor;
+		}
 		SerializePersonality(InAr, Agent.Personality, FileVersion);
 		ReplayArchive::SerializeArray(InAr, Agent.Poses, PoseBytes);
 		ReplayArchive::SerializeArray(InAr, Agent.States, StateBytes, [FileVersion](FArchive& StateAr, FReplayAgentState& State) {
@@ -398,7 +401,7 @@ bool FReplayAgentTrack::IsConsistent() const {
 	int32 PreviousFirst = BaseSample;
 	for (const FReplayAgent& Agent : Agents) {
 		if (Agent.FirstSample < PreviousFirst || Agent.Poses.IsEmpty() || Agent.GetEndSample() > GetEndSample() || Agent.States.IsEmpty()
-			|| !IsRef(Agent.SpawnerRef, Points.Num()) || !IsRef(Agent.ConfigRef, Strings.Num()) || !IsRef(Agent.ProfileRef, Strings.Num())
+			|| !IsRef(Agent.SpawnerRef, Points.Num()) || !IsRef(Agent.ConfigRef, Strings.Num()) || !IsRef(Agent.ProfileRef, Strings.Num()) || !IsRef(Agent.ProfileNameRef, Strings.Num())
 			|| !IsRef(Agent.StepListRef, StepLists.Num())) {
 			return false;
 		}

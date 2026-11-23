@@ -69,7 +69,8 @@ moment can't be re-simulated from the start: it is rebuilt from what was recorde
     About 4.8 KB per agent-minute: 300 agents for 30 minutes take about 45 MB;
   - its state when it changes (`FReplayAgentState`): step index, target waypoint (registered class + name),
     destination, wander and arrived-in-crowd flags;
-  - once per agent: its spawner, entity config, personality profile (by path), rolled `FCrowdPersonality`, and its
+  - once per agent: its spawner, entity config, personality (its id in the shared personalities, with its name and colour
+    for a stand-in if it's deleted later; a `PP_*` asset by path), rolled `FCrowdPersonality`, and its
     step list (stored once per distinct list);
   - every spawner's batch timer (`ASpawnerWaypoint::GetSpawnTimerState`).
   Skipped while Mass is processing.
@@ -246,7 +247,7 @@ Agents of the old `ACrowdSpawner` (`Prototype1`) aren't recorded: they have no s
 layouts. Format (little-endian `FArchive`):
 - header: magic `CCRP`, file version (1), compressed flag, uncompressed size;
 - payload (zlib when `bCompressFiles`): recording version, level package name, start and end time, the agent track
-  (its own version first: 2 since random seeds were added, 3 since the personality's Defiance and the agent's `bLastWalkFailed` (lane zones) were added; versions 1 and 2 still load), then each track as `name + byte block` (its own version first; a track this build doesn't
+  (its own version first: 2 since random seeds were added, 3 since the personality's Defiance and the agent's `bLastWalkFailed` (lane zones) were added, 4 since the personality's id, name and colour (`ProfileRef` is the id; `CrowdReplay::ResolveRecordedProfile`: the personality with that id even renamed, else a stand-in with the recorded name and colour, else for an older file the copy of the asset path); older versions still load), then each track as `name + byte block` (its own version first; a track this build doesn't
   have is skipped).
 
 Every version is checked: a file with a newer one is refused. Steps are stored by path with the mode by name
@@ -360,6 +361,6 @@ Needs replay work, or it's lost on resume:
   - fill it in `SampleAgents` and apply it in `RestoreAtHead`;
   - list the field as Recorded in `CrowdCrush.Replay.Contracts.AgentFieldsKnown`.
 - **A new layout setting**: add it to `FLayoutObjectState` (undo and copy need it anyway) and to
-  `FLayoutObjectState::Serialize`, then bump `FLayoutReplayTrack::Version` (2: lane zones' settings, read only from version 2 files; 3: waypoints' arrival area and tolerance; 4: Density Areas' kind of area).
+  `FLayoutObjectState::Serialize`, then bump `FLayoutReplayTrack::Version` (2: lane zones' settings, read only from version 2 files; 3: waypoints' arrival area and tolerance; 4: Density Areas' kind of area; 5: a spawner's personality by id, and its asset (`PersonalityAsset`, which older files' asset path is read into)).
 - **A new part of the world** (e.g. trains): implement `IReplayTrack` in the plugin that can see it and register it
   with `UCrowdReplaySubsystem::RegisterTrack` at BeginPlay. Give it a unique `GetTrackName`.

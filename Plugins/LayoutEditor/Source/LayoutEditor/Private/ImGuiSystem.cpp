@@ -13,6 +13,7 @@
 #include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
 #include "CrowdZoneFlow.h"
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplaySubsystem.h"
 #include "CrowdSettingsSubsystem.h"
@@ -670,6 +671,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawSaveLoadWindow(*Layout);
 	DrawSiteImportWindow();
 	DrawHeatmapWindow();
+	DrawPersonalitiesWindow();
 	DrawReplayWindow();
 	DrawPerformanceWindow();
 	DrawExitPopup();
@@ -930,6 +932,20 @@ void UImGuiSystem::DrawCreateMenu(ULayoutEditorSystem& Layout) {
 	}
 }
 
+void UImGuiSystem::RestartSimulation() {
+	UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>();
+	if (!Simulation) {
+		return;
+	}
+	// Restart first goes back to the end, which may delete or make again objects shown in the past
+	const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
+	if (Replay && Replay->IsScrubbing()) {
+		ReleaseSelection();
+	}
+	LayoutSimulation::Restart(*Simulation);
+	ReplayMessage.Reset();
+}
+
 void UImGuiSystem::DrawEditMenu() {
 	const ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem();
 	if (ImGui::MenuItem(ICON_FA_ARROW_ROTATE_LEFT "  Undo", "Ctrl+Z", false, UndoRedoSystem && UndoRedoSystem->CanUndo())) {
@@ -945,6 +961,10 @@ void UImGuiSystem::DrawEditMenu() {
 	}
 	if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", "Ctrl+V", false, Clipboard && Clipboard->HasCopy())) {
 		PasteCopied();
+	}
+	ImGui::Separator();
+	if (ImGui::MenuItem(ICON_FA_USERS "  Personalities...")) {
+		OpenPersonalitiesWindow(nullptr);
 	}
 }
 
@@ -1920,21 +1940,22 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 			Spawner.personality = nullptr;
 		}
 		SetPersonalityTooltip(nullptr);
-		if (!bPersonalityProfilesFound) {
-			PersonalityProfiles = UCrowdPersonalityProfile::FindAll();	// The game's content doesn't change while it runs
-			bPersonalityProfilesFound = true;
-		}
-		for (UCrowdPersonalityProfile* Profile : PersonalityProfiles) {
-			if (!Profile) {
-				continue;	// Its asset was deleted in the editor during PIE
-			}
-			ImGui::PushID(Profile);	// Two profiles may have the same name
+		// The shared personalities (Edit > Personalities...)
+		UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(GetWorld());
+		const TArray<UCrowdPersonalityProfile*> Profiles = Library ? Library->GetAll() : TArray<UCrowdPersonalityProfile*>();
+		for (UCrowdPersonalityProfile* Profile : Profiles) {
+			ImGui::PushID(Profile);
 			if (ImGui::Selectable(TCHAR_TO_UTF8(*Profile->GetDisplayName()), Profile == Current)) {
 				Spawner.personality = Profile;
 			}
 			SetPersonalityTooltip(Profile);
 			ImGui::PopID();
 		}
+		ImGui::Separator();
+		if (ImGui::Selectable(ICON_FA_PEN "  Edit...")) {
+			OpenPersonalitiesWindow(Spawner.personality);
+		}
+		ImGui::SetItemTooltip("Opens Edit > Personalities... on this one: change its values, or make new personalities.");
 		ImGui::EndCombo();
 	}
 	ImGui::SetItemTooltip("What kind of passengers it spawns: their walking speed, personal space and habits.\nApplies to agents spawned after the change.");
@@ -2224,12 +2245,7 @@ void UImGuiSystem::DrawSimulationBar() {
 			}
 			ImGui::SameLine();
 			if (ImGui::Button(ICON_FA_ROTATE_RIGHT "  Restart Simulation")) {
-				// Restart first goes back to the end, which may delete or make again objects shown in the past
-				if (bScrubbing) {
-					ReleaseSelection();
-				}
-				LayoutSimulation::Restart(*Simulation);
-				ReplayMessage.Reset();
+				RestartSimulation();
 			}
 
 			if (Replay) {

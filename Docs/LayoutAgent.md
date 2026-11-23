@@ -35,7 +35,7 @@ also by their `name` (what spawner steps target).
 | `delete_objects` | By id, or every placed object (`all`) |
 | `undo`, `redo` | The editor's own history |
 | `configure_spawner` | Batch count, delay, spawn area, personality, steps (`walk` NAME/SET, `end`), within the editor's limits (`ASpawnerWaypoint::MaxBatchCount` etc.); returns problems and warnings |
-| `list_personalities` | The `PP_*` profiles (walk speed, personal space) |
+| `list_personalities` | The shared personalities (`UCrowdPersonalityLibrary`): id, name, source asset, each trait's [min, max], walk speed, personal space; `configure_spawner` takes a name, id or `PP_*` asset name |
 | `validate_layout` | Every spawner's steps: targets exist, everything is on the navmesh, and a path goes from each step's waypoints to the next |
 | `simulation` | play / pause / restart (as the Simulation bar); optional `speed` 0.25–8 (the speed slider); its state has `following_recording` (true while a Run from Here in the editor still follows the recording) |
 | `run_simulation` | Restarts (by default), runs N simulated seconds, pauses, returns the metrics. Answers when done; one run at a time (stopping the server ends it with an error) |

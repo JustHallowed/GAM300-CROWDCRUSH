@@ -51,7 +51,8 @@ public:
 	// 2: objects' lane zone settings (FLayoutObjectState: flow, lanes, belt, hold, Max inside, escalator way)
 	// 3: waypoints' arrival area and arrival tolerance
 	// 4: Density Areas' kind of area
-	static constexpr int32 Version = 4;
+	// 5: spawners' personality by its id in the shared personalities (FLayoutObjectState::Personality) and its asset, not an asset path
+	static constexpr int32 Version = 5;
 
 	explicit FLayoutReplayTrack(UWorld& InWorld);
 

@@ -222,7 +222,8 @@ void FLayoutReplayTrack::Seek(double Time) {
 		if (AActor* Actor = FindActor(Pair.Key, Object)) {
 			FLayoutObjectState Current;
 			Current.Refresh(*Actor);
-			if (!(Current == Object.State)) {
+			// As applying it would leave it: a personality deleted or renumbered since isn't a difference every time
+			if (!Object.State.MatchesApplied(Current, *Actor)) {
 				Object.State.ApplyTo(*Actor);
 				bChanged = true;
 			}
@@ -294,7 +295,7 @@ bool FLayoutReplayTrack::MatchesRecordingAt(double Time) const {
 		}
 		FLayoutObjectState Current;
 		Current.Refresh(*Object.Actor);
-		if (!(Current == Recorded->State)) {
+		if (!Recorded->State.MatchesApplied(Current, *Object.Actor)) {
 			return false;
 		}
 	}
