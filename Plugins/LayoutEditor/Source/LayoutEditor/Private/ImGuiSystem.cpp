@@ -1229,7 +1229,7 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		}
 	}
 
-	if (!IO.WantTextInput && ImGui::IsKeyPressed(/*ImGuiKey_Escape*/ ImGuiKey_GraveAccent, false)) {
+	if (!IO.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
 		if (IsTakingFloorplanClicks()) {
 			StopFloorplanClicks();
 		} else if (PlacingTypeIndex != INDEX_NONE) {

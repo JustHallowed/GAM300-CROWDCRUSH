@@ -27,7 +27,7 @@ A full UX review of the whole app: flow, intuitiveness and wording, from launch 
 ### P1 — discoverability and input
 | # | Finding | Evidence |
 |---|---|---|
-| 8 | **Cancel is the backtick key**; Esc is commented out. Right-click doesn't cancel either. | `ImGuiSystem.cpp:1209` |
+| 8 | *(Esc fixed 2026-11-25)* **Cancel is the backtick key**; Esc is commented out. Right-click doesn't cancel either. | `ImGuiSystem.cpp:1209` |
 | 9 | **Shortcuts listed nowhere**: R (gizmo mode), 1, 3, `, Delete, M, Ctrl+Shift+Z, Ctrl+click. There is no Help menu and no keybinding card. The gizmo mode isn't shown on screen. | `ImGuiSystem.cpp:1169-1217`; BP_CCPawn |
 | 10 | *(Fixed 2026-11-24)* **Camera focus trap**: after clicking any panel, WASD/R/arrows go to ImGui keyboard navigation and the camera stops until the 3D view is clicked. Nothing shows where focus is. Key-ups swallowed over a panel may leave the camera drifting *(inferred)*. | `ImGuiContext.cpp:334` NavEnableKeyboard + `SImGuiOverlay.cpp:124,146` |
 | 11 | **No placement preview.** No ghost, no rotate-before-place, placing ends after one click (3 repeats it, and only a grey hint says so). | `ImGuiSystem.cpp:1245-1257, 1407` |

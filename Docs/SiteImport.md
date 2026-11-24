@@ -218,7 +218,7 @@ to 0.
 *Metres per pixel* = a known length in metres / its length in pixels on the picture. **Measure on the picture**: click both ends of
 something whose length you know (a platform, a gantry line) on the picture, type that length, **Set scale**.
 - The clicks hit the picture's plane, not the walls (`GetFloorPointUnderMouse`); a line follows the mouse until the second click
-  (`DrawScaleMeasurement`, ImGui's background draw list via `ProjectToImGui`). Esc (the `` ` `` key) or closing the panel stops.
+  (`DrawScaleMeasurement`, ImGui's background draw list via `ProjectToImGui`). Esc or closing the panel stops.
 - `GetPixelsBetween` turns the points into pixels at the scale they were clicked at; `SetScaleFromMeasurement` sets it (refused outside
   0.0005–10 m per pixel). The picture resizes at once; generate again for the walls.
 - `BP_CCPawn` also handles left-clicks: a click on a wall while measuring may also move the gizmo to it (open item 3 in CLAUDE.md).
