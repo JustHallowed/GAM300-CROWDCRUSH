@@ -1,4 +1,5 @@
 #include "CrowdReplaySubsystem.h"
+#include "CrowdAvoidanceBody.h"
 
 #include "BaseWaypoint.h"
 #include "ControllerEndFragment.h"
@@ -680,6 +681,7 @@ int32 UCrowdReplaySubsystem::SpawnRecordedAgents(TConstArrayView<FReplayAgentAtT
 			if (FCrowdAgentFragment* Crowd = View.GetFragmentDataPtr<FCrowdAgentFragment>()) {
 				Crowd->Personality = Agent.Personality;
 				Crowd->PersonalityProfile = Profile;
+				CrowdAvoidance::ApplyPersonalSpace(View, Crowd->Personality, *World);
 				// Its random stream as at its last decision point: the StateTree starts again from its root, so it makes
 				// the same choices from there as it did (a file from before seeds were recorded: a fresh one)
 				Crowd->SeedRandom(At.State && At.State->bHasSeed ? At.State->DecisionSeed : FMath::Rand32());

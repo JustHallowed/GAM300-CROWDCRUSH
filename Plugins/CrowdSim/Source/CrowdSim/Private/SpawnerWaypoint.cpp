@@ -2,6 +2,7 @@
 
 
 #include "SpawnerWaypoint.h"
+#include "CrowdAvoidanceBody.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityManager.h"
 #include "MassEntityView.h"
@@ -229,6 +230,7 @@ void ASpawnerWaypoint::SpawnAgent()
 			crowd->Personality = personality ? personality->Roll(spawnRandom) : FCrowdPersonality{};
 			crowd->PersonalityProfile = personality;
 			crowd->SeedRandom(int32(spawnRandom.GetUnsignedInt()));
+			CrowdAvoidance::ApplyPersonalSpace(entityView, crowd->Personality, *world);
 		}
 
 		// Randomly setting spawnpoint based on spawn area width and length (two statements: argument order is unspecified)
