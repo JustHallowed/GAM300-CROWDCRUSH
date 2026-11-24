@@ -6,6 +6,7 @@
 
 #include "CameraFraming.h"
 #include "CongestionMarkerSubsystem.h"
+#include "CrowdReportStyle.h"
 #include "HeatmapLayoutSubsystem.h"
 #include "CrowdReplaySubsystem.h"
 #include "Engine/Texture2D.h"
@@ -328,12 +329,8 @@ void UImGuiSystem::DrawReplayWindow() {
 			}
 			return true;
 		};
-		if (bExists) {
-			Confirm({ TEXT("Overwrite?"), FString::Printf(TEXT("The saved replay \"%s\" is replaced by this run."), *ReplayName), TEXT("Overwrite"), false, Save });
-		} else {
-			FString Unused;
-			Save(Unused);
-		}
+		ConfirmIf(bExists, FLayoutConfirmRequest::Ask(TEXT("Overwrite?"),
+			FString::Printf(TEXT("The saved replay \"%s\" is replaced by this run."), *ReplayName), TEXT("Overwrite"), Save));
 	}
 	ImGui::EndDisabled();
 	ImGui::SetItemTooltip("Saves everything recorded so far: the crowd, the layout's changes and the gate counts");
@@ -349,16 +346,10 @@ void UImGuiSystem::DrawReplayWindow() {
 			}
 			return true;
 		};
-		// Nothing to lose before a second has been recorded
-		const double Recorded = Replay->GetEndTime() - Replay->GetStartTime();
-		if (Recorded >= 1.0) {
-			Confirm({ FString::Printf(TEXT("Load \"%s\"?"), *ReplayName),
-				FString::Printf(TEXT("The current run (%s recorded) and its layout are replaced by the replay.\nSave it first to keep it."), *FormatReplayTime(Recorded, false)),
-				TEXT("Load"), false, Load });
-		} else {
-			FString Unused;
-			Load(Unused);
-		}
+		ConfirmIf(IsRecordingWorthAsking(*Replay), FLayoutConfirmRequest::Ask(FString::Printf(TEXT("Load \"%s\"?"), *ReplayName),
+			FString::Printf(TEXT("The current run (%s recorded) and its layout are replaced by the replay.\nSave it first to keep it."),
+				*CrowdReportStyle::FormatTime(GetRecordedSeconds(*Replay))),
+			TEXT("Load"), Load));
 	}
 	ImGui::EndDisabled();
 	ImGui::SetItemTooltip("Replaces the current run with the replay, shown paused at its end.\nRun from Here carries on from any moment of it.");

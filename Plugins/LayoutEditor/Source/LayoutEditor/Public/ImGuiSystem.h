@@ -37,8 +37,13 @@ struct FLayoutConfirmRequest {
 	FString Title;	// The popup's title, e.g. "Restart?"
 	FString Text;	// What is lost
 	FString ConfirmLabel;	// The button that does it, e.g. "Restart"
-	bool bOfferSave = false;	// Also offer "Save and <ConfirmLabel>" (for leaving with unsaved changes)
+	bool bOfferSave = false;	// Also offer "Save and <ConfirmLabel>" (only UImGuiSystem::ConfirmLeave sets it)
 	TFunction<bool(FString& OutError)> OnConfirm;
+
+	/** A question with the one button that does it (and Cancel) */
+	static FLayoutConfirmRequest Ask(FString InTitle, FString InText, FString InConfirmLabel, TFunction<bool(FString& OutError)> InOnConfirm) {
+		return { MoveTemp(InTitle), MoveTemp(InText), MoveTemp(InConfirmLabel), false, MoveTemp(InOnConfirm) };
+	}
 };
 
 //Set up and handle things to be drawn on screen, and handle what happens next when click.
@@ -61,9 +66,6 @@ public:
 	 * placed objects (a replay seek or load, code outside the editor), so the gizmo isn't left on a destroyed actor.
 	 */
 	void ReleaseSelection();
-
-	/** UCrowdReplaySubsystem::OnRecordingCut: says in the Simulation bar how much of the recording was dropped */
-	void HandleRecordingCut(double OldEnd, double NewEnd);
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -194,11 +196,25 @@ private:
 	/** Asks Request in a popup (DrawConfirmPopup, next frame, outside any menu). Replaces a question not answered yet */
 	void Confirm(FLayoutConfirmRequest&& Request);
 
+	/** Asks Request if bAsk, else does it at once, showing its error (if any) in the top bar */
+	void ConfirmIf(bool bAsk, FLayoutConfirmRequest&& Request);
+
 	/**
 	 * Leaving the layout (Exit, Back to Menu, opening another project or layout): does Action at once if nothing is
-	 * unsaved, else asks with Save / Don't save / Cancel. Action's error, if any, is shown in the top bar.
+	 * unsaved, else asks with Save and ... / Don't save / Cancel. bCanSave false leaves Save out: the dialog's Load,
+	 * whose name box (what Save saves under) holds the layout being loaded. Action's error is shown in the top bar.
 	 */
-	void ConfirmLeave(const FString& Title, const FString& ConfirmLabel, TFunction<bool(FString& OutError)> Action);
+	void ConfirmLeave(const FString& Title, const FString& ConfirmLabel, TFunction<bool(FString& OutError)> Action, bool bCanSave = true);
+
+	/** UCrowdReplaySubsystem::OnRecordingCut: says in the Simulation bar how much of the recording was dropped */
+	void HandleRecordingCut(double OldEnd, double NewEnd);
+
+	/** Seconds recorded so far, and whether that's enough to ask before throwing it away (Restart, loading a replay) */
+	static double GetRecordedSeconds(const UCrowdReplaySubsystem& Replay);
+	static bool IsRecordingWorthAsking(const UCrowdReplaySubsystem& Replay) { return GetRecordedSeconds(Replay) >= MinRecordedSecondsToAsk; }
+
+	/** Less than this recorded: nothing worth a question before throwing it away */
+	static constexpr double MinRecordedSecondsToAsk = 1.0;
 
 	/** Has the layout changed since it was saved or loaded (ULayoutUndoRedoSystem::HasUnsavedChanges) */
 	bool HasUnsavedChanges() const;

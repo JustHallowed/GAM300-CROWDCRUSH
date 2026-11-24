@@ -17,6 +17,7 @@
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutUndoRedoSystem.h"
+#include "LayoutWaypointNames.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ModelImportSubsystem.h"
@@ -593,22 +594,17 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 	}
 
 	// The level's waypoints get their saved names (they may have been renamed) before any placed waypoint registers its
-	// own, so a placed one doesn't find its name still held by a level one. Names are saved from version 7 on. A name one
-	// level waypoint holds until the next is renamed (a swap) is tried again once the others have theirs
+	// own, so a placed one doesn't find its name still held by a level one. Names are saved from version 7 on. Level
+	// waypoints that hold each other's saved names, swapped included, get them all (LayoutWaypointNames::ApplyWaypointNames)
 	const bool bFileHasWaypointNames = SaveFile.Version >= 7;
 	if (bFileHasWaypointNames) {
-		TArray<TPair<ABaseWaypoint*, const FString*>> NameRetries;
+		TArray<TPair<ABaseWaypoint*, FString>> LevelWaypointNames;
 		for (const FLayoutSaveObject& SaveObject : SaveFile.Objects) {
-			ABaseWaypoint* LevelWaypoint = SaveObject.LevelActor.IsEmpty() ? nullptr : Cast<ABaseWaypoint>(Layout.FindLevelObject(SaveObject.LevelActor));
-			const bool bRename = LevelWaypoint && !SaveObject.WaypointName.IsEmpty()
-				&& !SaveObject.WaypointName.Equals(LevelWaypoint->GetWaypointName(), ESearchCase::CaseSensitive);
-			if (bRename && !LevelWaypoint->SetWaypointName(SaveObject.WaypointName)) {
-				NameRetries.Emplace(LevelWaypoint, &SaveObject.WaypointName);
+			if (ABaseWaypoint* LevelWaypoint = SaveObject.LevelActor.IsEmpty() ? nullptr : Cast<ABaseWaypoint>(Layout.FindLevelObject(SaveObject.LevelActor))) {
+				LevelWaypointNames.Emplace(LevelWaypoint, SaveObject.WaypointName);
 			}
 		}
-		for (const TPair<ABaseWaypoint*, const FString*>& Retry : NameRetries) {
-			Retry.Key->SetWaypointName(*Retry.Value);
-		}
+		LayoutWaypointNames::ApplyWaypointNames(LevelWaypointNames);
 	}
 
 	int32 SkippedCount = 0;

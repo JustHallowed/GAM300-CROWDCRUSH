@@ -6,12 +6,7 @@
 #include "Components/ActorComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/PrimitiveComponent.h"
-#include "Components/ShapeComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "Engine/BlueprintGeneratedClass.h"
-#include "Engine/SCS_Node.h"
-#include "Engine/SimpleConstructionScript.h"
-#include "Materials/MaterialInstanceDynamic.h"
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
@@ -45,9 +40,9 @@
 #include "LayoutSaveLoad.h"
 #include "LayoutSimulation.h"
 #include "LayoutUndoRedoSystem.h"
+#include "LayoutWaypointNames.h"
 #include "MainMenuGameMode.h"
 #include "Materials/MaterialInterface.h"
-#include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
 #include "ProjectSystem.h"
@@ -80,8 +75,7 @@ namespace {
 	const char* const EditPopupName = "EditMenu";
 	const char* const CreatePopupName = "CreateMenu";
 	const char* const ViewPopupName = "ViewMenu";
-	const char* const HelpPopupName = "HelpMenu";
-	const char* const ControlsWindowName = "Controls";
+	const char* const HelpPopupName = "HelpMenu";	// Its items and the Controls window: ImGuiHelp.cpp
 	const char* const NewProjectPopupName = "New Project";
 	// The popup Confirm opens; its title is shown before the ###
 	const char* const ConfirmPopupId = "###ConfirmPopup";
@@ -102,6 +96,10 @@ namespace {
 
 	// How long "Recording cut at ..." stays in the Simulation bar
 	constexpr double RecordingCutMessageSeconds = 10.0;
+
+	// The timeline head this close to the recording's end has nothing after it that Run from Here could drop (half a
+	// sample at the replay's 10 Hz)
+	constexpr double HeadAtEndSeconds = 0.05;
 	const char* const BackToMenuLabel = "Back to Menu";
 	const char* const BackToMapLabel = "Back to Map";
 	const char* const ExitLabel = "Exit";
@@ -174,27 +172,6 @@ namespace {
 	bool IsTopBarMenuOpen() {
 		return ImGui::IsPopupOpen(FilePopupName) || ImGui::IsPopupOpen(EditPopupName) || ImGui::IsPopupOpen(CreatePopupName) || ImGui::IsPopupOpen(ViewPopupName)
 			|| ImGui::IsPopupOpen(HelpPopupName);
-	}
-
-	/** Where the first-run Controls window is remembered (GGameUserSettingsIni: per user, kept in the .exe too). */
-	const TCHAR* const FirstRunConfigSection = TEXT("/Script/LayoutEditor.ImGuiSystem");
-	const TCHAR* const ShownControlsConfigKey = TEXT("bShownControls");
-
-	/** One row of the Controls window's table: the key or mouse action, then what it does. */
-	void ControlsRow(const char* Keys, const char* Action) {
-		ImGui::TableNextRow();
-		ImGui::TableNextColumn();
-		ImGui::TextUnformatted(Keys);
-		ImGui::TableNextColumn();
-		ImGui::TextWrapped("%s", Action);
-	}
-
-	/** A group heading row of the Controls window's table (Camera, Gizmo, ...). */
-	void ControlsGroupRow(const char* Group) {
-		ImGui::TableNextRow();
-		ImGui::TableNextColumn();
-		ImGui::Spacing();
-		ImGui::TextDisabled("%s", Group);
 	}
 
 	/**
@@ -972,12 +949,12 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	// A station saved in the .exe keeps the user's copy: this goes back to the team's layout
 	if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to team layout")) {
 		// Deletes the user's copy and reopens the level: always asks, saved or not
-		Confirm({ TEXT("Revert to team layout?"),
+		Confirm(FLayoutConfirmRequest::Ask(TEXT("Revert to team layout?"),
 			FString::Printf(TEXT("Your changes to \"%s\" are deleted, saved ones too,\nand the team's layout is opened again."), *Projects->GetCurrentProjectName()),
-			TEXT("Revert"), false, [this](FString& OutError) {
+			TEXT("Revert"), [this](FString& OutError) {
 				UProjectSystem* ProjectSystem = GetProjectSystem();
 				return ProjectSystem && ProjectSystem->RevertToTeamLayout(OutError);
-			} });
+			}));
 	}
 
 	ImGui::Separator();
@@ -1113,94 +1090,6 @@ void UImGuiSystem::SelectAllPlaced(const ULayoutEditorSystem& Layout) {
 	}
 }
 
-void UImGuiSystem::DrawHelpMenu() {
-	if (ImGui::MenuItem(ICON_FA_KEYBOARD "  Controls...")) {
-		bShowControlsWindow = true;
-		ImGui::SetWindowFocus(ControlsWindowName);
-	}
-	if (ImGui::MenuItem(ICON_FA_CIRCLE_QUESTION "  Getting started")) {
-		bShowControlsWindow = true;
-		bScrollToGettingStarted = true;
-		ImGui::SetWindowFocus(ControlsWindowName);
-	}
-}
-
-void UImGuiSystem::ShowControlsOnFirstRun() {
-	if (bCheckedFirstRun || !GConfig) {
-		return;
-	}
-	bCheckedFirstRun = true;
-	bool bShownControls = false;
-	GConfig->GetBool(FirstRunConfigSection, ShownControlsConfigKey, bShownControls, GGameUserSettingsIni);
-	if (bShownControls) {
-		return;
-	}
-	bShowControlsWindow = true;
-	bScrollToGettingStarted = true;
-	// Written straight away, so a crash or a closed PIE session doesn't show it again
-	GConfig->SetBool(FirstRunConfigSection, ShownControlsConfigKey, true, GGameUserSettingsIni);
-	GConfig->Flush(false, GGameUserSettingsIni);
-}
-
-void UImGuiSystem::DrawControlsWindow() {
-	if (!bShowControlsWindow) {
-		return;
-	}
-	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSize(ImVec2(520.f, 560.f), ImGuiCond_Appearing);
-	if (!ImGui::Begin(ControlsWindowName, &bShowControlsWindow, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse)) {
-		ImGui::End();
-		return;
-	}
-
-	constexpr ImGuiTableFlags TableFlags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg;
-	if (ImGui::BeginTable("##Controls", 2, TableFlags)) {
-		ImGui::TableSetupColumn("Keys", ImGuiTableColumnFlags_WidthStretch, 0.4f);
-		ImGui::TableSetupColumn("Does", ImGuiTableColumnFlags_WidthStretch, 0.6f);
-
-		ControlsGroupRow("Camera");
-		ControlsRow("W A S D / arrow keys", "Fly forward, left, back, right");
-		ControlsRow("Q / E", "Fly down / up");
-		ControlsRow("Hold right mouse", "Look around");
-		ControlsRow("Mouse wheel", "Zoom in / out");
-
-		ControlsGroupRow("Gizmo");
-		ControlsRow("R", "Switch move / rotate / scale");
-		ControlsRow("1", "Switch World / Local axes (move and rotate)");
-
-		ControlsGroupRow("Editing");
-		ControlsRow("Click", "Select an object");
-		ControlsRow("Ctrl+click", "Add to or remove from the selection");
-		ControlsRow("Delete", "Delete the selected objects");
-		ControlsRow("Ctrl+Z", "Undo");
-		ControlsRow("Ctrl+Y / Ctrl+Shift+Z", "Redo");
-		ControlsRow("Ctrl+C / Ctrl+V", "Copy / paste");
-		ControlsRow("Ctrl+D", "Duplicate the selected objects");
-		ControlsRow("Ctrl+A", "Select every placed object");
-		ControlsRow("3", "Place the last placed type again");
-		ControlsRow("Shift+click", "Place and keep placing");
-		ControlsRow("Esc (` in the editor)", "Stop placing, or clear the selection");
-
-		ControlsGroupRow("Station");
-		ControlsRow("M", "Back to the station map (a station opened from the map)");
-		ImGui::EndTable();
-	}
-
-	ImGui::Spacing();
-	ImGuiTheme::SeparatorHeading("Getting started");
-	if (bScrollToGettingStarted) {
-		ImGui::SetScrollHereY(0.f);
-		bScrollToGettingStarted = false;
-	}
-	ImGui::TextWrapped("A first station in five steps:");
-	ImGui::TextWrapped("1. Lay out the floor and walls: pick blocks in Place / Edit (or Create) and click in the 3D view.");
-	ImGui::TextWrapped("2. Click Add Start Point and Add End Point in Place / Edit, and place one of each.");
-	ImGui::TextWrapped("3. Select the start point and give it a Walk to step that targets the end point.");
-	ImGui::TextWrapped("4. Press Run Simulation in the bar under the 3D view.");
-	ImGui::TextWrapped("5. Watch the heatmap (View > Heatmap) and press Report in the same bar for the analysis.");
-	ImGui::End();
-}
-
 void UImGuiSystem::PasteCopied() {
 	ULayoutClipboard* Clipboard = GetClipboard();
 	if (!Clipboard) {
@@ -1313,7 +1202,7 @@ void UImGuiSystem::HandleRecordingCut(double OldEnd, double NewEnd) {
 }
 
 void UImGuiSystem::ReturnToMenu() {
-	ConfirmLeave(TEXT("Back to menu?"), TEXT("Leave"), [this](FString&) {
+	ConfirmLeave(TEXT("Back to Menu?"), TEXT("Leave"), [this](FString&) {
 		if (UProjectSystem* Projects = GetProjectSystem()) {
 			Projects->ReturnToMenu();
 		}
@@ -1340,17 +1229,27 @@ void UImGuiSystem::Confirm(FLayoutConfirmRequest&& Request) {
 	bOpenConfirmPopup = true;
 }
 
-void UImGuiSystem::ConfirmLeave(const FString& Title, const FString& ConfirmLabel, TFunction<bool(FString& OutError)> Action) {
-	if (!HasUnsavedChanges()) {
-		FString Error;
-		if (!Action(Error) && !Error.IsEmpty()) {
-			SaveLoadMessage = Error;
-			bSaveLoadFailed = true;
-			SaveLoadMessageTime = FPlatformTime::Seconds();
-		}
+void UImGuiSystem::ConfirmIf(bool bAsk, FLayoutConfirmRequest&& Request) {
+	if (bAsk) {
+		Confirm(MoveTemp(Request));
 		return;
 	}
-	Confirm({ Title, TEXT("This layout has changes that aren't saved."), ConfirmLabel, true, MoveTemp(Action) });
+	FString Error;
+	if (!Request.OnConfirm(Error) && !Error.IsEmpty()) {
+		ShowTopBarMessage(Error, true);
+	}
+}
+
+void UImGuiSystem::ConfirmLeave(const FString& Title, const FString& ConfirmLabel, TFunction<bool(FString& OutError)> Action, bool bCanSave) {
+	FLayoutConfirmRequest Request = FLayoutConfirmRequest::Ask(Title,
+		bCanSave ? TEXT("This layout has changes that aren't saved.") : TEXT("This layout has changes that aren't saved: they will be lost."),
+		ConfirmLabel, MoveTemp(Action));
+	Request.bOfferSave = bCanSave;
+	ConfirmIf(HasUnsavedChanges(), MoveTemp(Request));
+}
+
+double UImGuiSystem::GetRecordedSeconds(const UCrowdReplaySubsystem& Replay) {
+	return Replay.GetEndTime() - Replay.GetStartTime();
 }
 
 void UImGuiSystem::SaveOrAskForName(ULayoutEditorSystem& Layout) {
@@ -1433,13 +1332,20 @@ void UImGuiSystem::SetGameViewRect(const FVector2f& Origin, const FVector2f& Siz
 void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	const ImGuiIO& IO = ImGui::GetIO();
 
+	// No shortcut while a popup is open: a question (Overwrite?, Load?) must not have the layout change behind it.
+	// ImGui closes an open popup on Esc (before this runs, so it's checked as of last frame too): that Esc was only for the popup
+	const bool bPopupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+	const bool bKeysForPopup = bPopupOpen || bPopupOpenLastFrame;
+	bPopupOpenLastFrame = bPopupOpen;
+	const bool bShortcuts = !IO.WantTextInput && !bKeysForPopup;
+
 	// Delete key removes the selected objects, unless the user is typing into an ImGui text field
-	if (!IO.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+	if (bShortcuts && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
 		DeleteSelectedWithGizmo(Layout);
 	}
 
 	// Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes. Not while typing (a text box has its own undo) or in the middle of a drag.
-	if (!IO.WantTextInput && IO.KeyCtrl && !IsUserEditing()) {
+	if (bShortcuts && IO.KeyCtrl && !IsUserEditing()) {
 		const bool bUndo = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !IO.KeyShift;
 		const bool bRedo = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && IO.KeyShift);
 		if (bUndo || bRedo) {
@@ -1462,7 +1368,7 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	}
 
 	// Key 1 switches the gizmo between World and Local (not while scaling: scale is always Local)
-	if (!IO.WantTextInput && !IO.KeyCtrl && !IsUserEditing() && !bGizmoScaling && ImGui::IsKeyPressed(ImGuiKey_1, false)) {
+	if (bShortcuts && !IO.KeyCtrl && !IsUserEditing() && !bGizmoScaling && ImGui::IsKeyPressed(ImGuiKey_1, false)) {
 		bLocalGizmoSpace = !bLocalGizmoSpace;
 	}
 	if (FPlatformTime::Seconds() - NothingCopiedTime < NothingCopiedSeconds) {
@@ -1470,7 +1376,7 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	}
 
 	// Key 3 places the last placed type again at its last size
-	if (!IO.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_3, false) && Layout.IsPlaceableType(LastPlacedTypeIndex) && PlacingTypeIndex != LastPlacedTypeIndex) {
+	if (bShortcuts && ImGui::IsKeyPressed(ImGuiKey_3, false) && Layout.IsPlaceableType(LastPlacedTypeIndex) && PlacingTypeIndex != LastPlacedTypeIndex) {
 		StartPlacing(Layout, LastPlacedTypeIndex);
 		if (Layout.IsMeshType(LastPlacedTypeIndex)) {
 			PlacementSize = LastPlacedSize;
@@ -1478,13 +1384,9 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	}
 
 	// Esc stops placing (or measuring on the floorplan), else clears the selection. In the editor Esc also ends Play-in-Editor,
-	// so ` does the same there. ImGui closes an open popup on Esc (before this runs, so it's checked as of last frame too):
-	// that Esc was only for the popup
-	const bool bPopupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-	const bool bEscapeForPopup = bPopupOpen || bPopupOpenLastFrame;
-	bPopupOpenLastFrame = bPopupOpen;
+	// so ` does the same there
 	const bool bEscape = ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GraveAccent, false);
-	if (!IO.WantTextInput && !bEscapeForPopup && bEscape) {
+	if (bShortcuts && bEscape) {
 		if (IsTakingFloorplanClicks()) {
 			StopFloorplanClicks();
 		} else if (PlacingTypeIndex != INDEX_NONE) {
@@ -1968,193 +1870,6 @@ FVector UImGuiSystem::GetPlacementSizeMultiplier(const ULayoutEditorSystem& Layo
 	return PlacementSize / Layout.GetDefaultSize(PlacingTypeIndex).ComponentMax(FVector(UE_KINDA_SMALL_NUMBER));
 }
 
-namespace PlacementGhostBounds {
-	/** Tint of the ghost: pale blue, mostly see-through */
-	const FLinearColor Tint(0.55f, 0.8f, 1.f, 0.35f);
-	// Parameters of the engine's Widget3DPassThrough materials (as UHeatmapLayoutSubsystem's area planes set them)
-	const FName TextureParameter(TEXT("SlateUI"));
-	const FName TintParameter(TEXT("TintColorAndOpacity"));
-	const FName OpacityFromTextureParameter(TEXT("OpacityFromTexture"));
-
-	/** Adds a component's box in actor space to Box: shapes and meshes only (not arrows, text or editor sprites, which stick out) */
-	void AddPrimitiveBounds(const USceneComponent& Component, const FTransform& ComponentToActor, FBox& Box) {
-		const UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(&Component);
-		if (!Primitive || Primitive->IsEditorOnly()) {
-			return;
-		}
-		const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Primitive);
-		if (!Primitive->IsA<UShapeComponent>() && !(MeshComponent && MeshComponent->GetStaticMesh())) {
-			return;
-		}
-		Box += Primitive->CalcBounds(ComponentToActor).GetBox();
-	}
-
-	/** A Blueprint component and those under it. The actor's root (a Blueprint without a native root) is the actor's space itself */
-	void AddNodeBounds(const USCS_Node& Node, UBlueprintGeneratedClass* ActualClass, const FTransform& ParentToActor, bool bActorRoot, FBox& Box) {
-		const USceneComponent* Template = Cast<USceneComponent>(Node.GetActualComponentTemplate(ActualClass));
-		// Parts placed in world space (an escalator's ramp, a gantry's cabinets) are only placed by the actor itself
-		if (!Template || Template->IsUsingAbsoluteLocation()) {
-			return;
-		}
-		const FTransform ToActor = bActorRoot ? FTransform::Identity : Template->GetRelativeTransform() * ParentToActor;
-		AddPrimitiveBounds(*Template, ToActor, Box);
-		for (const USCS_Node* Child : Node.GetChildNodes()) {
-			if (Child) {
-				AddNodeBounds(*Child, ActualClass, ToActor, false, Box);
-			}
-		}
-	}
-
-	/**
-	 * Box around an actor class's default components (native and Blueprint), in actor space, i.e. relative to a spawned
-	 * actor's transform. Invalid when it has none. Approximate where a Blueprint attaches to a named native component
-	 * (taken as the root) or the actor sizes its parts in its construction (they keep their default size).
-	 */
-	FBox GetClassLocalBox(TSubclassOf<AActor> ActorClass) {
-		FBox Box(ForceInit);
-		const AActor* Default = ActorClass ? ActorClass->GetDefaultObject<AActor>() : nullptr;
-		if (!Default) {
-			return Box;
-		}
-
-		const USceneComponent* Root = Default->GetRootComponent();
-		for (const UActorComponent* Component : Default->GetComponents()) {
-			const USceneComponent* SceneComponent = Cast<USceneComponent>(Component);
-			if (!SceneComponent) {
-				continue;
-			}
-			// Up the attachment to the root, whose transform is the actor's own
-			FTransform ToActor = FTransform::Identity;
-			bool bInActorSpace = true;
-			for (const USceneComponent* Part = SceneComponent; Part && Part != Root; Part = Part->GetAttachParent()) {
-				if (Part->IsUsingAbsoluteLocation()) {
-					bInActorSpace = false;
-					break;
-				}
-				ToActor = ToActor * Part->GetRelativeTransform();
-			}
-			if (bInActorSpace) {
-				AddPrimitiveBounds(*SceneComponent, ToActor, Box);
-			}
-		}
-
-		UBlueprintGeneratedClass* ActualClass = Cast<UBlueprintGeneratedClass>(ActorClass.Get());
-		if (ActualClass) {
-			bool bRootTaken = Root != nullptr;
-			UBlueprintGeneratedClass::ForEachGeneratedClassInHierarchy(ActualClass, [&](const UBlueprintGeneratedClass* Class) {
-				if (const USimpleConstructionScript* Script = Class->SimpleConstructionScript) {
-					for (const USCS_Node* Node : Script->GetRootNodes()) {
-						if (Node) {
-							AddNodeBounds(*Node, ActualClass, FTransform::Identity, !bRootTaken, Box);
-							bRootTaken = true;
-						}
-					}
-				}
-				return true;
-			});
-		}
-		return Box;
-	}
-}
-
-AStaticMeshActor* UImGuiSystem::GetOrMakePlacementGhost() {
-	if (AStaticMeshActor* Existing = PlacementGhost.Get()) {
-		return Existing;
-	}
-	UWorld* World = GetWorld();
-	if (!World || !PlacementGhostCube || !PlacementGhostMaterial) {
-		return nullptr;
-	}
-
-	// A plain mesh actor, transient, made after BeginPlay so the layout editor never adopts it as a level object; no
-	// collision (traces, TraceUnderMouse included, go through it), navmesh or shadow
-	FActorSpawnParameters Params;
-	Params.ObjectFlags = RF_Transient;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	Params.bDeferConstruction = true;
-	AStaticMeshActor* Ghost = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), FTransform::Identity, Params);
-	if (!Ghost) {
-		return nullptr;
-	}
-	UStaticMeshComponent* Mesh = Ghost->GetStaticMeshComponent();
-	Mesh->SetMobility(EComponentMobility::Movable);
-	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Mesh->SetCanEverAffectNavigation(false);
-	Mesh->SetCastShadow(false);
-	Mesh->SetStaticMesh(PlacementGhostCube);
-
-	// A white pixel tinted with the ghost's colour and opacity (the material's tint)
-	UTexture2D* White = UTexture2D::CreateTransient(1, 1, PF_B8G8R8A8);
-	FColor* Pixel = static_cast<FColor*>(White->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE));
-	*Pixel = FColor::White;
-	White->GetPlatformData()->Mips[0].BulkData.Unlock();
-	White->UpdateResource();
-	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(PlacementGhostMaterial, Ghost);
-	Material->SetTextureParameterValue(PlacementGhostBounds::TextureParameter, White);
-	Material->SetScalarParameterValue(PlacementGhostBounds::OpacityFromTextureParameter, 1.f);
-	Material->SetVectorParameterValue(PlacementGhostBounds::TintParameter, PlacementGhostBounds::Tint);
-	Mesh->SetMaterial(0, Material);
-
-	Ghost->SetActorEnableCollision(false);
-	Ghost->SetActorHiddenInGame(true);
-	Ghost->FinishSpawning(FTransform::Identity);
-
-	PlacementGhost = Ghost;
-	PlacementGhostTypeIndex = INDEX_NONE;
-	return Ghost;
-}
-
-void UImGuiSystem::UpdatePlacementGhost(const ULayoutEditorSystem& Layout) {
-	// Set again by HandleWorldInput every frame the mouse is over something to place on
-	const TOptional<FVector> Location = PlacementGhostLocation;
-	PlacementGhostLocation.Reset();
-
-	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
-	const bool bShow = Location.IsSet() && Layout.IsPlaceableType(PlacingTypeIndex)
-		&& (Types[PlacingTypeIndex].ActorClass || Types[PlacingTypeIndex].Mesh);
-	if (!bShow) {
-		if (AStaticMeshActor* Ghost = PlacementGhost.Get(); Ghost && !Ghost->IsHidden()) {
-			Ghost->SetActorHiddenInGame(true);
-		}
-		return;
-	}
-
-	AStaticMeshActor* Ghost = GetOrMakePlacementGhost();
-	if (!Ghost) {
-		return;
-	}
-	const FLayoutObjectType& Type = Types[PlacingTypeIndex];
-	UStaticMeshComponent* MeshComponent = Ghost->GetStaticMeshComponent();
-	if (PlacementGhostTypeIndex != PlacingTypeIndex) {
-		PlacementGhostTypeIndex = PlacingTypeIndex;
-		PlacementGhostClassBox = Type.ActorClass ? PlacementGhostBounds::GetClassLocalBox(Type.ActorClass) : FBox(ForceInit);
-		// The type's mesh (blocks, imported models) or a cube the size of the actor class; every slot see-through
-		UMaterialInterface* GhostMaterial = MeshComponent->GetMaterial(0);
-		MeshComponent->SetStaticMesh(Type.ActorClass ? PlacementGhostCube.Get() : Type.Mesh.Get());
-		for (int32 Slot = 0; Slot < MeshComponent->GetNumMaterials(); ++Slot) {
-			MeshComponent->SetMaterial(Slot, GhostMaterial);
-		}
-	}
-
-	// Where and how big SpawnObject would make it (lifted to stand on Location, the placement size)
-	FTransform GhostTransform = Layout.GetSpawnTransform(PlacingTypeIndex, *Location, 0.f, GetPlacementSizeMultiplier(Layout));
-	if (Type.ActorClass) {
-		constexpr double CubeSize = 100.0; // cm, the engine cube
-		if (PlacementGhostClassBox.IsValid && PlacementGhostClassBox.GetSize().GetMax() > 1.0) {
-			// The cube over the class's components, in the new actor's space
-			const FTransform BoxToActor(FQuat::Identity, PlacementGhostClassBox.GetCenter(), (PlacementGhostClassBox.GetSize() / CubeSize).ComponentMax(FVector(0.01)));
-			GhostTransform = BoxToActor * GhostTransform;
-		} else {
-			// Nothing to measure: a 1 m cube standing on Location
-			GhostTransform = FTransform(FQuat::Identity, *Location + FVector(0.0, 0.0, CubeSize / 2.0));
-		}
-	}
-	Ghost->SetActorTransform(GhostTransform);
-	if (Ghost->IsHidden()) {
-		Ghost->SetActorHiddenInGame(false);
-	}
-}
-
 void UImGuiSystem::SelectFromList(AActor* Actor) {
 	// Ctrl+click adds or removes it, a plain click selects only it
 	if (IsCtrlDown()) {
@@ -2559,39 +2274,11 @@ void UImGuiSystem::DrawSelectedPointName(ABaseWaypoint& Point) {
 	}
 
 	if (ImGui::IsItemDeactivatedAfterEdit()) {
-		const FString NewName = FString(UTF8_TO_TCHAR(PointNameBuffer)).TrimStartAndEnd();
-		const FString OldName = Point.GetWaypointName();
-		if (NewName.IsEmpty()) {
-			PointNameError = TEXT("A point needs a name");
+		// The point and every spawner whose steps go to it by name change together, as one undo step
+		FString Error;
+		if (!LayoutWaypointNames::RenameWaypoint(Point, UTF8_TO_TCHAR(PointNameBuffer), &Error)) {
+			PointNameError = Error;	// Empty, or another point of its kind has it: nothing changed
 			PointNameErrorFor = &Point;
-		} else if (!NewName.Equals(OldName, ESearchCase::CaseSensitive)) {
-			// The point and every spawner whose steps go to it by name change together, as one undo step
-			const UClass* PointClass = Point.GetRegisteredClass();
-			TArray<ASpawnerWaypoint*> Spawners;
-			if (const ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
-				Spawners = FLayoutObjectState::FindSpawnersTargeting(*Layout, PointClass, OldName);
-			}
-			TArray<AActor*> Changed;
-			Changed.Add(&Point);
-			for (ASpawnerWaypoint* Spawner : Spawners) {
-				Changed.AddUnique(Spawner);
-			}
-			bool bRenamed = false;
-			auto Rename = [&Point, &Spawners, PointClass, &OldName, &NewName, &bRenamed]() {
-				bRenamed = Point.SetWaypointName(NewName);
-				if (bRenamed) {
-					FLayoutObjectState::RetargetSteps(Spawners, PointClass, OldName, NewName);
-				}
-			};
-			if (ULayoutUndoRedoSystem* UndoRedo = GetUndoRedoSystem()) {
-				UndoRedo->RecordChange(Changed, Rename);
-			} else {
-				Rename();
-			}
-			if (!bRenamed) {
-				PointNameError = TEXT("Name in use");	// Another point of its kind has it: nothing changed
-				PointNameErrorFor = &Point;
-			}
 		}
 	}
 	if (!PointNameError.IsEmpty() && PointNameErrorFor.Get() == &Point) {
@@ -2787,15 +2474,14 @@ void UImGuiSystem::DrawSimulationBar() {
 				};
 				if (!bScrubbing) {
 					Simulation->SetPaused(!bPaused);
-				} else if (Replay->GetHeadTime() < Replay->GetEndTime() - 0.05 && !Replay->CanKeepFuture()) {
-					// Edited here: what was recorded after this moment can't be followed and is dropped
-					Confirm({ TEXT("Run from here?"),
-						FString::Printf(TEXT("The layout was changed at %s, so the %s recorded after it will be dropped."),
-							*CrowdReportStyle::FormatTime(Replay->GetHeadTime()), *CrowdReportStyle::FormatTime(Replay->GetEndTime() - Replay->GetHeadTime())),
-						TEXT("Run from here"), false, RunFromHere });
 				} else {
-					FString Unused;
-					RunFromHere(Unused);
+					// Edited here: what was recorded after this moment can't be followed and is dropped
+					const double SecondsAfterHead = Replay->GetEndTime() - Replay->GetHeadTime();
+					const bool bDropsFuture = SecondsAfterHead > HeadAtEndSeconds && !Replay->CanKeepFuture();
+					ConfirmIf(bDropsFuture, FLayoutConfirmRequest::Ask(TEXT("Run from Here?"),
+						FString::Printf(TEXT("The layout was changed at %s, so the %s recorded after it will be dropped."),
+							*CrowdReportStyle::FormatTime(Replay->GetHeadTime()), *CrowdReportStyle::FormatTime(SecondsAfterHead)),
+						TEXT("Run from Here"), RunFromHere));
 				}
 			}
 			if (bScrubbing) {
@@ -2816,17 +2502,10 @@ void UImGuiSystem::DrawSimulationBar() {
 					ReplayMessage.Reset();
 					return true;
 				};
-				// Nothing to lose before a second has been recorded
-				const double Recorded = Replay ? Replay->GetEndTime() - Replay->GetStartTime() : 0.0;
-				if (Recorded >= 1.0) {
-					Confirm({ TEXT("Restart the simulation?"),
-						FString::Printf(TEXT("The recording (%s), the heatmaps and the gate counts are cleared.\nThe layout stays as it is."),
-							*CrowdReportStyle::FormatTime(Recorded)),
-						TEXT("Restart"), false, Restart });
-				} else {
-					FString Unused;
-					Restart(Unused);
-				}
+				ConfirmIf(Replay && IsRecordingWorthAsking(*Replay), FLayoutConfirmRequest::Ask(TEXT("Restart the simulation?"),
+					FString::Printf(TEXT("The recording (%s), the heatmaps and the gate counts are cleared.\nThe layout stays as it is."),
+						Replay ? *CrowdReportStyle::FormatTime(GetRecordedSeconds(*Replay)) : TEXT("")),
+					TEXT("Restart"), Restart));
 			}
 			ImGui::SetItemTooltip("Removes every agent and starts the spawners again. Clears the recording, heatmaps and gate counts");
 
@@ -3629,15 +3308,15 @@ void UImGuiSystem::DrawThroughputSection(const ULayoutEditorSystem& Layout) {
 		for (const FGateRow& Row : Rows) {
 			Gates.Add(Row.Gate);
 		}
-		Confirm({ TEXT("Reset gate counts?"), FString::Printf(TEXT("The counts of all %d gates go back to 0."), Gates.Num()), TEXT("Reset"), false,
-			[Gates](FString&) {
+		Confirm(FLayoutConfirmRequest::Ask(TEXT("Reset gate counts?"), FString::Printf(TEXT("The counts of all %d gates go back to 0."), Gates.Num()),
+			TEXT("Reset"), [Gates](FString&) {
 				for (const TWeakObjectPtr<AThroughputTrigger>& Gate : Gates) {
 					if (Gate.IsValid()) {
 						Gate->ResetCounts();
 					}
 				}
 				return true;
-			} });
+			}));
 	}
 	ImGui::TextDisabled("Only agents walking along the green arrow are counted.\nScale a gate with the gizmo to cover the whole opening.");
 }
@@ -3680,22 +3359,22 @@ void UImGuiSystem::DrawSaveLoadWindow(ULayoutEditorSystem& Layout) {
 
 	// The button says Overwrite when a file with this name already exists
 	if (ImGui::Button(bLayoutExists ? "Overwrite" : "Save")) {
-		if (bLayoutExists) {
-			Confirm({ TEXT("Overwrite?"), FString::Printf(TEXT("The saved layout \"%s\" is replaced by this one."), *LayoutName), TEXT("Overwrite"), false,
-				[this](FString&) {
-					if (ULayoutEditorSystem* LayoutNow = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
-						SaveLayout(*LayoutNow);
-					}
-					return true;
-				} });
-		} else {
-			SaveLayout(Layout);
-		}
+		ConfirmIf(bLayoutExists, FLayoutConfirmRequest::Ask(TEXT("Overwrite?"),
+			FString::Printf(TEXT("The saved layout \"%s\" is replaced by this one."), *LayoutName), TEXT("Overwrite"), [this](FString&) {
+				if (ULayoutEditorSystem* LayoutNow = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
+					SaveLayout(*LayoutNow);
+				}
+				return true;
+			}));
 	}
 
 	ImGui::SameLine();
 	ImGui::BeginDisabled(!bLayoutExists);
 	if (ImGui::Button("Load")) {
+		// With no project open, Save saves under the name box, which now holds the layout being loaded: it would be
+		// overwritten by this one. So no "Save and load" then
+		const UProjectSystem* Projects = GetProjectSystem();
+		const bool bCanSave = Projects && Projects->HasOpenProject();
 		ConfirmLeave(FString::Printf(TEXT("Load \"%s\"?"), *LayoutName), TEXT("Load"), [this, LayoutName](FString&) {
 			if (ULayoutEditorSystem* LayoutNow = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
 				// Loading destroys every placed object, so let go of the gizmo and selection first
@@ -3705,7 +3384,7 @@ void UImGuiSystem::DrawSaveLoadWindow(ULayoutEditorSystem& Layout) {
 				SaveLoadMessageTime = FPlatformTime::Seconds();
 			}
 			return true;
-		});
+		}, bCanSave);
 	}
 	ImGui::EndDisabled();
 

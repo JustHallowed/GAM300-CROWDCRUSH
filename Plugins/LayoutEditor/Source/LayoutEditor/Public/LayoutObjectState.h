@@ -6,7 +6,6 @@
 #include "FruinScale.h"
 
 class ACrowdLaneZone;
-class ULayoutEditorSystem;
 
 // A "photo" of one layout object: its transform and the settings the editor can change.
 // Used by undo / redo (ULayoutUndoRedoSystem), copy / paste (ULayoutClipboard) and the replay timeline (FLayoutReplayTrack).
@@ -45,19 +44,8 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	// Put this photo back onto the object. A waypoint is renamed to the photo's name (ABaseWaypoint::SetWaypointName);
 	// returns false if another waypoint holds that name, leaving the name as it was (everything else is applied).
-	// Spawner steps aimed at the name are the spawners' own photos, not changed here
+	// Spawner steps aimed at the name are the spawners' own photos, not changed here (renaming with them: LayoutWaypointNames)
 	bool ApplyTo(AActor& Actor) const;
-
-	// True if the spawner has a NAME step going to the waypoint of that class with that name
-	static bool HasStepTargeting(const ASpawnerWaypoint& Spawner, const UClass* WaypointClass, const FString& Name);
-
-	// The layout's spawners (placed and the level's) with a NAME step going to that waypoint: the ones a rename changes
-	static TArray<ASpawnerWaypoint*> FindSpawnersTargeting(const ULayoutEditorSystem& Layout, const UClass* WaypointClass, const FString& Name);
-
-	// Points the spawners' NAME steps at other waypoints: (waypoint class, old name) -> new name (a rename, or paste aiming
-	// pasted spawners at the copies of waypoints pasted with them). SET steps are left alone. Returns how many steps changed
-	static int32 RetargetSteps(TConstArrayView<ASpawnerWaypoint*> Spawners, const TMap<TPair<const UClass*, FString>, FString>& NewNames);
-	static int32 RetargetSteps(TConstArrayView<ASpawnerWaypoint*> Spawners, const UClass* WaypointClass, const FString& OldName, const FString& NewName);
 
 	// Before a new object starts (undoing a delete, or a paste): give it the saved name, sets, spawner and lane zone settings
 	void ApplyBeforeBeginPlay(AActor& Actor) const;

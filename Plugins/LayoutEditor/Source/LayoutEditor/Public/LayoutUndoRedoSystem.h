@@ -76,7 +76,9 @@ public:
 	void ClearHistory();
 
 	// Has the layout changed since it was last saved or loaded (FLayoutSaveLoad calls MarkSaved). Every recorded step,
-	// undo and redo counts, so undoing back to the saved layout still counts as a change. An edit still settling counts too
+	// undo and redo counts, so undoing back to the saved layout still counts as a change. An edit still settling counts too.
+	// A replay seek that changed objects counts too, even one back to Live with the layout as saved (asking once too often
+	// is the safe side)
 	bool HasUnsavedChanges() const { return EditRevision != SavedRevision || bPendingChange; }
 
 	// The layout was just saved or loaded: records an edit still settling first, so it is part of what was saved

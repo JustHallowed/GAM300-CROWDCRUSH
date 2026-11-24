@@ -158,11 +158,13 @@ FString UWaypointHandlerSubsystem::RegisterWaypoint(const UClass* waypointClass,
 		if (!finalName.IsEmpty()) {
 			UE_LOG(LogCore, Warning, TEXT("Waypoint name %s is taken, %s gets a new one"), *finalName, *waypoint->GetName());
 		}
-		// The first free number, not the count: after a deletion the count is a name still in use
+		// The first free number, not the count: after a deletion the count is a name still in use. A renamed waypoint's old
+		// name isn't free either: agents walking there by it would be sent to this new one instead
+		const TMap<FString, AActor*>* aliases{ waypointAliases.Find(typeKey) };
 		int32 number{};
 		do {
 			finalName = waypointClass->GetName() + TEXT("_") + FString::FromInt(number++);
-		} while (map.Contains(finalName));
+		} while (map.Contains(finalName) || (aliases && aliases->Contains(finalName)));
 	}
 	map.Add(finalName, waypoint);
 	// The name is a waypoint's own again: steps naming it go to this one, not the one renamed from it

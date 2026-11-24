@@ -258,7 +258,7 @@ const FBox2D& USiteImportSubsystem::GetKeepArea() const {
 }
 
 bool USiteImportSubsystem::SetKeepArea(const FBox2D& Area) {
-	MarkLayoutChanged();
+	// Marked changed by SetDrawingSettings / SetSettings, only once the area is accepted
 	// Checked on a copy, so an area that isn't one (a line, wholly off the floorplan) leaves the one there was
 	if (bIsDrawing) {
 		FDxfSettings NewSettings = DrawingSettings;
@@ -412,7 +412,7 @@ double USiteImportSubsystem::GetPixelsBetween(const FVector& From, const FVector
 }
 
 bool USiteImportSubsystem::SetScaleFromMeasurement(double Pixels, double Metres) {
-	MarkLayoutChanged();
+	// Marked changed by SetSettings, only once the measurement is accepted
 	if (Pixels <= 0.0 || Metres <= 0.0 || bIsDrawing) {
 		return false;	// a drawing's scale comes from its units
 	}

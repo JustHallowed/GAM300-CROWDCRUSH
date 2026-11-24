@@ -214,7 +214,7 @@ Agents of the old `ACrowdSpawner` (`Prototype1`) aren't recorded: they have no s
 ## Layout objects
 
 `FLayoutReplayTrack` (LayoutEditor; registered by `ULayoutReplaySubsystem` at BeginPlay):
-- **Names:** a renamed point (layout editor Name box, 2026-11-24) is a recorded change like any other, and a seek renames it back (`FLayoutObjectState::ApplyTo` calls `SetWaypointName`). A rename refused because another point still holds the name is retried after the rest of the seek; two points that swapped names go through a free temporary name. Agents' steps and samples recorded by the old name still find the point through the waypoint subsystem's alias.
+- **Names:** a renamed point (layout editor Name box, 2026-11-24) is a recorded change like any other, and a seek renames it back (`FLayoutObjectState::ApplyTo` calls `SetWaypointName`). A rename refused because another point still holds the name is retried after the rest of the seek (`LayoutWaypointNames::ApplyWaypointNames`, shared with layout loading); two points that swapped names first move aside to a free `<name>~`, and one whose name is still taken after that keeps the name it had before the seek (logged as a warning). Agents' steps and samples recorded by the old name still find the point through the waypoint subsystem's alias.
 - Nothing reports that an object moved (the gizmo moves actors directly), so every `LayoutSampleInterval` (0.25 s)
   each layout object's `FLayoutObjectState` is refreshed and compared with its last recorded one. A change is an
   event: placed or changed (the whole object: type name, level actor name, state) or deleted. Objects have the

@@ -200,6 +200,15 @@ public:
 	FVector GetDefaultSize(int32 TypeIndex) const;
 
 	/**
+	 * Box around a new object of the given type in its own space, i.e. relative to the transform GetSpawnTransform gives it
+	 * (the placement ghost's size). A mesh type: its mesh's box. An actor-class type: its class's default components (native
+	 * and Blueprint; shapes and meshes only), approximate where a Blueprint attaches to a named native component or the actor
+	 * sizes its parts in its construction. Invalid when there is nothing to measure. Walks the class's components each call:
+	 * cache it per type.
+	 */
+	FBox GetTypeLocalBounds(int32 TypeIndex) const;
+
+	/**
 	 * Height in cm of Actor's pivot above the point it stands on, as SpawnObject lifts it: a block's bottom, half a gate's
 	 * plane, zero for waypoints and spawners. Ignores pitch and roll.
 	 */

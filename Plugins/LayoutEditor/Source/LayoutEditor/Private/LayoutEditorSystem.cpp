@@ -2,13 +2,17 @@
 
 #include "LayoutEditorSystem.h"
 
+#include "Components/ShapeComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "CrowdEscalator.h"
 #include "CrowdGantry.h"
 #include "CrowdLaneZone.h"
 #include "DensityArea.h"
 #include "SpawnerWaypoint.h"
+#include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/Level.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/SimpleConstructionScript.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
@@ -476,6 +480,95 @@ FVector ULayoutEditorSystem::GetDefaultSize(int32 TypeIndex) const {
 	}
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 	return GetMeshSize(*Type.Mesh) * Type.Scale.GetAbs() / 100.0;
+}
+
+namespace TypeLocalBounds {
+	/** Adds a component's box in actor space to Box: shapes and meshes only (not arrows, text or editor sprites, which stick out) */
+	void AddPrimitiveBounds(const USceneComponent& Component, const FTransform& ComponentToActor, FBox& Box) {
+		const UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(&Component);
+		if (!Primitive || Primitive->IsEditorOnly()) {
+			return;
+		}
+		const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Primitive);
+		if (!Primitive->IsA<UShapeComponent>() && !(MeshComponent && MeshComponent->GetStaticMesh())) {
+			return;
+		}
+		Box += Primitive->CalcBounds(ComponentToActor).GetBox();
+	}
+
+	/** A Blueprint component and those under it. The actor's root (a Blueprint without a native root) is the actor's space itself */
+	void AddNodeBounds(const USCS_Node& Node, UBlueprintGeneratedClass* ActualClass, const FTransform& ParentToActor, bool bActorRoot, FBox& Box) {
+		const USceneComponent* Template = Cast<USceneComponent>(Node.GetActualComponentTemplate(ActualClass));
+		// Parts placed in world space (an escalator's ramp, a gantry's cabinets) are only placed by the actor itself
+		if (!Template || Template->IsUsingAbsoluteLocation()) {
+			return;
+		}
+		const FTransform ToActor = bActorRoot ? FTransform::Identity : Template->GetRelativeTransform() * ParentToActor;
+		AddPrimitiveBounds(*Template, ToActor, Box);
+		for (const USCS_Node* Child : Node.GetChildNodes()) {
+			if (Child) {
+				AddNodeBounds(*Child, ActualClass, ToActor, false, Box);
+			}
+		}
+	}
+
+	/** Box around an actor class's default components (native and Blueprint), in actor space. Invalid when it has none. */
+	FBox GetClassLocalBox(TSubclassOf<AActor> ActorClass) {
+		FBox Box(ForceInit);
+		const AActor* Default = ActorClass ? ActorClass->GetDefaultObject<AActor>() : nullptr;
+		if (!Default) {
+			return Box;
+		}
+
+		const USceneComponent* Root = Default->GetRootComponent();
+		for (const UActorComponent* Component : Default->GetComponents()) {
+			const USceneComponent* SceneComponent = Cast<USceneComponent>(Component);
+			if (!SceneComponent) {
+				continue;
+			}
+			// Up the attachment to the root, whose transform is the actor's own
+			FTransform ToActor = FTransform::Identity;
+			bool bInActorSpace = true;
+			for (const USceneComponent* Part = SceneComponent; Part && Part != Root; Part = Part->GetAttachParent()) {
+				if (Part->IsUsingAbsoluteLocation()) {
+					bInActorSpace = false;
+					break;
+				}
+				ToActor = ToActor * Part->GetRelativeTransform();
+			}
+			if (bInActorSpace) {
+				AddPrimitiveBounds(*SceneComponent, ToActor, Box);
+			}
+		}
+
+		UBlueprintGeneratedClass* ActualClass = Cast<UBlueprintGeneratedClass>(ActorClass.Get());
+		if (ActualClass) {
+			bool bRootTaken = Root != nullptr;
+			UBlueprintGeneratedClass::ForEachGeneratedClassInHierarchy(ActualClass, [&](const UBlueprintGeneratedClass* Class) {
+				if (const USimpleConstructionScript* Script = Class->SimpleConstructionScript) {
+					for (const USCS_Node* Node : Script->GetRootNodes()) {
+						if (Node) {
+							AddNodeBounds(*Node, ActualClass, FTransform::Identity, !bRootTaken, Box);
+							bRootTaken = true;
+						}
+					}
+				}
+				return true;
+			});
+		}
+		return Box;
+	}
+}
+
+FBox ULayoutEditorSystem::GetTypeLocalBounds(int32 TypeIndex) const {
+	if (!ObjectTypes.IsValidIndex(TypeIndex)) {
+		return FBox(ForceInit);
+	}
+	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
+	if (Type.ActorClass) {
+		return TypeLocalBounds::GetClassLocalBox(Type.ActorClass);
+	}
+	return Type.Mesh ? Type.Mesh->GetBoundingBox() : FBox(ForceInit);
 }
 
 double ULayoutEditorSystem::GetPivotHeightAboveBase(const AActor& Actor) {

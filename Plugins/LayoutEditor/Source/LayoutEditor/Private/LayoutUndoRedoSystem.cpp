@@ -30,6 +30,8 @@ void ULayoutUndoRedoSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 	// Steps that re-create objects of the type can't be done any more, and the slot may be reused by another model.
 	// Fired before the type's objects are destroyed; the next Update watches the selection as it is after that.
 	ClearHistory();
+	// Its objects are about to be deleted: the layout no longer matches the file
+	MarkChanged();
 }
 
 void ULayoutUndoRedoSystem::ClearHistory() {

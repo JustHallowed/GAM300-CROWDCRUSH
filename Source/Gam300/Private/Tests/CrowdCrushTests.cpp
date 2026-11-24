@@ -78,6 +78,7 @@
 #include "LayoutEditorSystem.h"
 #include "LayoutObjectState.h"
 #include "LayoutSaveLoad.h"
+#include "LayoutWaypointNames.h"
 #include "LayoutUndoRedoSystem.h"
 #include "Mass/EntityFragments.h"
 #include "MassCommonFragments.h"
@@ -1954,31 +1955,24 @@ bool FCrowdCrushUndoRename::RunTest(const FString& Parameters) {
 	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
 	const int32 StepsBefore = UndoRedoSystem->GetUndoStepCount();
 
-	// The Name box's rename: the point and the spawners going to it, as one step
-	const TArray<ASpawnerWaypoint*> Spawners = FLayoutObjectState::FindSpawnersTargeting(*Layout, Class, OldName);
-	TestTrue(TEXT("Only the spawner going there"), Spawners == TArray<ASpawnerWaypoint*>{ Going });
-	TArray<AActor*> Changed{ Target };
-	for (ASpawnerWaypoint* Spawner : Spawners) {
-		Changed.Add(Spawner);
-	}
-	bool bRenamed = false;
-	UndoRedoSystem->RecordChange(Changed, [&]() {
-		bRenamed = Target->SetWaypointName(TEXT("Exit A"));
-		if (bRenamed) {
-			FLayoutObjectState::RetargetSteps(Spawners, Class, OldName, TEXT("Exit A"));
-		}
-	});
-	TestTrue(TEXT("Renamed"), bRenamed);
+	// The Name box's rename (and the layout agent's): the point and the spawners going to it, as one step
+	TestTrue(TEXT("Only the spawner going there"), LayoutWaypointNames::FindSpawnersTargeting(*Layout, Class, OldName) == TArray<ASpawnerWaypoint*>{ Going });
+	FString Error;
+	TestTrue(TEXT("Renamed"), LayoutWaypointNames::RenameWaypoint(*Target, TEXT(" Exit A "), &Error));
+	TestEqual(TEXT("Trimmed"), Target->GetWaypointName(), FString(TEXT("Exit A")));
 	TestEqual(TEXT("One undo step"), UndoRedoSystem->GetUndoStepCount(), StepsBefore + 1);
 	TestEqual(TEXT("Step retargeted"), Going->controllers[NameStep].Name, FString(TEXT("Exit A")));
 	TestEqual(TEXT("SET step left alone"), Going->controllers[SetStep].Name, OldName);
 	TestEqual(TEXT("Other spawner left alone"), NotGoing->controllers.Last().Name, Elsewhere->GetWaypointName());
 	TestTrue(TEXT("The step finds it"), Waypoints->ChooseRandomWaypoint(Going->controllers[NameStep]) == Target);
 
-	// A taken name changes nothing and makes no step
-	bRenamed = true;
-	UndoRedoSystem->RecordChange(TArray<AActor*>{ Target }, [&]() { bRenamed = Target->SetWaypointName(Elsewhere->GetWaypointName()); });
-	TestFalse(TEXT("Taken name refused"), bRenamed);
+	// A taken or empty name changes nothing and makes no step, and says why
+	TestFalse(TEXT("Taken name refused"), LayoutWaypointNames::RenameWaypoint(*Target, Elsewhere->GetWaypointName(), &Error));
+	TestEqual(TEXT("Taken: the reason"), Error, FString(TEXT("Name in use")));
+	TestFalse(TEXT("Empty name refused"), LayoutWaypointNames::RenameWaypoint(*Target, TEXT("  "), &Error));
+	TestEqual(TEXT("Empty: the reason"), Error, FString(TEXT("A point needs a name")));
+	TestTrue(TEXT("The same name: nothing to do"), LayoutWaypointNames::RenameWaypoint(*Target, TEXT("Exit A")));
+	TestEqual(TEXT("Name kept"), Target->GetWaypointName(), FString(TEXT("Exit A")));
 	TestEqual(TEXT("No step for a refused rename"), UndoRedoSystem->GetUndoStepCount(), StepsBefore + 1);
 
 	// Undo puts back the name and the step; redo both again
@@ -1993,7 +1987,50 @@ bool FCrowdCrushUndoRename::RunTest(const FString& Parameters) {
 	// Paste shares the retargeting: (class, old name) -> new name for NAME steps only
 	TMap<TPair<const UClass*, FString>, FString> NewNames;
 	NewNames.Add({ Class, TEXT("Exit A") }, TEXT("Exit B"));
-	TestEqual(TEXT("One NAME step changed"), FLayoutObjectState::RetargetSteps(TArray<ASpawnerWaypoint*>{ Going, NotGoing }, NewNames), 1);
+	TestEqual(TEXT("One NAME step changed"), LayoutWaypointNames::RetargetSteps(TArray<ASpawnerWaypoint*>{ Going, NotGoing }, NewNames), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWaypointNamesApply, "CrowdCrush.Layout.WaypointNames.Swap", CC_TEST_FLAGS)
+bool FCrowdCrushWaypointNamesApply::RunTest(const FString& Parameters) {
+	// LayoutWaypointNames::ApplyWaypointNames, which a layout load (level waypoints) and a replay seek give names with
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	if (!TestNotNull(TEXT("Waypoint subsystem exists"), Waypoints)) return false;
+	const UClass* Class = AWaypoint::StaticClass();
+	AWaypoint* First = World->SpawnActor<AWaypoint>();
+	AWaypoint* Second = World->SpawnActor<AWaypoint>();
+	AWaypoint* Outside = World->SpawnActor<AWaypoint>();
+	if (!TestNotNull(TEXT("Waypoints spawned"), First) || !TestNotNull(TEXT("Waypoints spawned"), Second)
+		|| !TestNotNull(TEXT("Waypoints spawned"), Outside)) return false;
+	TestTrue(TEXT("Named"), First->SetWaypointName(TEXT("Exit A")) && Second->SetWaypointName(TEXT("Exit B")) && Outside->SetWaypointName(TEXT("Exit C")));
+
+	// A true swap: each wants the name the other holds, in either order
+	TArray<TPair<ABaseWaypoint*, FString>> Names;
+	Names.Emplace(First, TEXT("Exit B"));
+	Names.Emplace(Second, TEXT("Exit A"));
+	LayoutWaypointNames::ApplyWaypointNames(Names);
+	TestEqual(TEXT("First swapped"), First->GetWaypointName(), FString(TEXT("Exit B")));
+	TestEqual(TEXT("Second swapped"), Second->GetWaypointName(), FString(TEXT("Exit A")));
+	TestTrue(TEXT("Found by its new name"), Waypoints->GetWaypointByName(Class, TEXT("Exit B")) == First);
+	TestTrue(TEXT("The other too"), Waypoints->GetWaypointByName(Class, TEXT("Exit A")) == Second);
+
+	// A name a waypoint outside the list holds: refused, and it keeps the name it had, not a moved-aside one
+	AddExpectedErrorPlain(TEXT("couldn't get the name"), EAutomationExpectedErrorFlags::Contains, 1);
+	Names.Reset();
+	Names.Emplace(First, TEXT("Exit C"));
+	LayoutWaypointNames::ApplyWaypointNames(Names);
+	TestEqual(TEXT("Kept its name"), First->GetWaypointName(), FString(TEXT("Exit B")));
+	TestTrue(TEXT("The holder keeps it"), Waypoints->GetWaypointByName(Class, TEXT("Exit C")) == Outside);
+
+	// Empty names and names already held are skipped
+	Names.Reset();
+	Names.Emplace(First, FString());
+	Names.Emplace(Second, TEXT("Exit A"));
+	LayoutWaypointNames::ApplyWaypointNames(Names);
+	TestEqual(TEXT("Empty skipped"), First->GetWaypointName(), FString(TEXT("Exit B")));
+	TestEqual(TEXT("Same kept"), Second->GetWaypointName(), FString(TEXT("Exit A")));
 	return true;
 }
 
@@ -2195,6 +2232,12 @@ bool FCrowdCrushWaypointRename::RunTest(const FString& Parameters) {
 
 	// Agents whose steps were copied at spawn still find it by the old name
 	TestTrue(TEXT("Old name is an alias"), Waypoints->GetWaypointByName(Class, OldName) == Exit);
+
+	// A new waypoint's made-up <Class>_<n> name skips it, or those agents would walk to the new one
+	AWaypoint* AutoNamed = World->SpawnActor<AWaypoint>();
+	TestNotEqual(TEXT("Auto name skips the alias"), AutoNamed->GetWaypointName(), OldName);
+	TestTrue(TEXT("Alias still finds the renamed one"), Waypoints->GetWaypointByName(Class, OldName) == Exit);
+	AutoNamed->Destroy();
 
 	// Refused, changing nothing: a name another waypoint holds, an empty one, or a waypoint that isn't registered
 	TestFalse(TEXT("Taken name refused"), Exit->SetWaypointName(Other->GetWaypointName()));

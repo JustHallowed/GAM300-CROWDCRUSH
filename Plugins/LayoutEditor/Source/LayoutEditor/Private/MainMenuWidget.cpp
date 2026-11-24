@@ -228,6 +228,7 @@ void UMainMenuWidget::SetUpHomeAndGettingStartedText() {
 	};
 	SetText(SloganText, TEXT("Design safer stations"));
 	SetText(ExplanationText, TEXT("Build an MRT station layout, run a crowd through it and see where it gets congested."));
+	// Keep steps 2-5 in step with the editor's Help > Getting started list (UImGuiSystem::DrawControlsWindow, ImGuiHelp.cpp)
 	SetText(GettingStartedBody, TEXT(
 		"1. Start a New Project, or open a station from My Projects or the Station Map tab.\n"
 		"2. Lay out the floor and walls: pick blocks in the Place / Edit panel and click in the 3D view.\n"
@@ -239,8 +240,8 @@ void UMainMenuWidget::SetUpHomeAndGettingStartedText() {
 		"In the editor, Help > Controls lists every key and mouse control."));
 
 	// Nothing behind these yet: no tutorial video, and past reports aren't listed on Home
-	UWidget* const Unused[] = { WatchTutorialButton.Get(), ReportsBorder.Get(), ReportsTitle.Get(), ReportsSubtitle.Get(), ReportsEmptyText.Get() };
-	for (UWidget* Widget : Unused) {
+	UWidget* const PlaceholderWidgets[] = { WatchTutorialButton.Get(), ReportsBorder.Get(), ReportsTitle.Get(), ReportsSubtitle.Get(), ReportsEmptyText.Get() };
+	for (UWidget* Widget : PlaceholderWidgets) {
 		if (Widget) {
 			Widget->SetVisibility(ESlateVisibility::Collapsed);
 		}

@@ -5,7 +5,6 @@
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplayTypes.h"
 #include "DensityArea.h"
-#include "LayoutEditorSystem.h"
 #include "ThroughputTrigger.h"
 
 namespace {
@@ -121,47 +120,6 @@ bool FLayoutObjectState::ApplyTo(AActor& Actor) const {
 		DensityArea->SetAreaType(DensityAreaType);
 	}
 	return bNameApplied;
-}
-
-bool FLayoutObjectState::HasStepTargeting(const ASpawnerWaypoint& Spawner, const UClass* WaypointClass, const FString& Name) {
-	return Spawner.controllers.ContainsByPredicate([WaypointClass, &Name](const FControllerEntry& Step) {
-		return Step.Mode == EControllerNameMode::NAME && Step.ActorClass.Get() == WaypointClass && Step.Name == Name;
-	});
-}
-
-TArray<ASpawnerWaypoint*> FLayoutObjectState::FindSpawnersTargeting(const ULayoutEditorSystem& Layout, const UClass* WaypointClass, const FString& Name) {
-	TArray<ASpawnerWaypoint*> Spawners;
-	for (const FLayoutObject& Object : Layout.GetObjects()) {
-		ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor);
-		if (IsValid(Spawner) && HasStepTargeting(*Spawner, WaypointClass, Name)) {
-			Spawners.Add(Spawner);
-		}
-	}
-	return Spawners;
-}
-
-int32 FLayoutObjectState::RetargetSteps(TConstArrayView<ASpawnerWaypoint*> Spawners, const TMap<TPair<const UClass*, FString>, FString>& NewNames) {
-	int32 NumChanged = 0;
-	for (ASpawnerWaypoint* Spawner : Spawners) {
-		if (!Spawner) continue;
-		for (FControllerEntry& Step : Spawner->controllers) {
-			if (Step.Mode != EControllerNameMode::NAME) {
-				continue;	// SET steps pick from a set of waypoints, not one by name
-			}
-			const FString* NewName = NewNames.Find({ Step.ActorClass.Get(), Step.Name });
-			if (NewName && !Step.Name.Equals(*NewName, ESearchCase::CaseSensitive)) {
-				Step.Name = *NewName;
-				++NumChanged;
-			}
-		}
-	}
-	return NumChanged;
-}
-
-int32 FLayoutObjectState::RetargetSteps(TConstArrayView<ASpawnerWaypoint*> Spawners, const UClass* WaypointClass, const FString& OldName, const FString& NewName) {
-	TMap<TPair<const UClass*, FString>, FString> NewNames;
-	NewNames.Add({ WaypointClass, OldName }, NewName);
-	return RetargetSteps(Spawners, NewNames);
 }
 
 void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {

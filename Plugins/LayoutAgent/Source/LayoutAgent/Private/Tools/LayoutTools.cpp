@@ -6,8 +6,8 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "LayoutEditorSystem.h"
-#include "LayoutObjectState.h"
 #include "LayoutUndoRedoSystem.h"
+#include "LayoutWaypointNames.h"
 #include "SpawnerWaypoint.h"
 #include "ThroughputTrigger.h"
 #include "WaypointHandlerSubsystem.h"
@@ -346,8 +346,7 @@ namespace {
 		TArray<AActor*> Actors;
 		TArray<FItemEdit> Edits;
 		TArray<int32> ItemIndices;	// Per edit: its index in objects, for errors found while applying
-		TArray<TArray<ASpawnerWaypoint*>> RetargetedSpawners;	// Per edit: the spawners whose steps go to it by its old name (a rename)
-		TArray<AActor*> UndoActors;	// Actors and those spawners
+		TArray<AActor*> UndoActors;	// Actors and the spawners whose steps go to a renamed one by its old name
 		TArray<TSharedPtr<FJsonValue>> Errors;
 		const UWaypointHandlerSubsystem* Waypoints = World.GetSubsystem<UWaypointHandlerSubsystem>();
 		for (int32 Index = 0; Index < Items.Num(); ++Index) {
@@ -374,7 +373,7 @@ namespace {
 					Errors.Add(MakeItemError(Index, FString::Printf(TEXT("The name '%s' is in use."), **Edit.Name)));
 					continue;
 				}
-				Spawners = FLayoutObjectState::FindSpawnersTargeting(Layout, Waypoint->GetRegisteredClass(), Waypoint->GetWaypointName());
+				Spawners = LayoutWaypointNames::FindSpawnersTargeting(Layout, Waypoint->GetRegisteredClass(), Waypoint->GetWaypointName());
 			}
 			Actors.Add(Object->Actor);
 			UndoActors.AddUnique(Object->Actor);
@@ -383,21 +382,15 @@ namespace {
 			}
 			Edits.Add(MoveTemp(Edit));
 			ItemIndices.Add(Index);
-			RetargetedSpawners.Add(MoveTemp(Spawners));
 		}
 
 		TArray<int32> RefusedNames;	// Edits whose name an earlier item of the batch took
-		auto ApplyAll = [&Actors, &Edits, &RetargetedSpawners, &RefusedNames]() {
+		auto ApplyAll = [&Layout, &Actors, &Edits, &RefusedNames]() {
 			for (int32 Index = 0; Index < Actors.Num(); ++Index) {
-				// A rename takes the spawner steps going to the waypoint by name with it
+				// A rename takes the spawner steps going to the waypoint by name with it (their "before" is in UndoActors)
 				ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Actors[Index]);
-				if (Waypoint && Edits[Index].Name) {
-					const FString OldName = Waypoint->GetWaypointName();
-					if (Waypoint->SetWaypointName(*Edits[Index].Name)) {
-						FLayoutObjectState::RetargetSteps(RetargetedSpawners[Index], Waypoint->GetRegisteredClass(), OldName, *Edits[Index].Name);
-					} else {
-						RefusedNames.Add(Index);
-					}
+				if (Waypoint && Edits[Index].Name && !LayoutWaypointNames::RenameWaypointUnrecorded(Layout, *Waypoint, *Edits[Index].Name)) {
+					RefusedNames.Add(Index);
 				}
 				FVector Base = GetBaseLocation(*Actors[Index]);
 				if (const TOptional<FVector>& Location = Edits[Index].LocationCm) {

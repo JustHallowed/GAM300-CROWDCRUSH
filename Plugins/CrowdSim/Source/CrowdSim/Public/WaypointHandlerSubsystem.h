@@ -38,6 +38,9 @@ public:
 
 	 //Registers waypoint under name, or under the first free <Class>_<n> if name is empty or already taken
 	 //(two waypoints with one name would overwrite each other). Returns the name it got.
+	 //A <Class>_<n> it makes up is never an alias (a renamed waypoint's old name, see RenameWaypoint). A name given
+	 //(a layout load, undo, a user's rename) may be one: it was chosen, so it takes the name over and steps naming it,
+	 //agents walking by it included, go to this waypoint from now on.
 	FString RegisterWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& name);
 
 	// Removes the waypoint registered under name, unless another waypoint has that name now.
@@ -46,7 +49,8 @@ public:
 	// Gives the registered waypoint a new name (its sets are kept: they hold the waypoint, not its name). Refuses (false) an
 	// empty name, one another waypoint of the class holds, or a waypoint that isn't registered. The old name stays an alias
 	// of the waypoint (GetWaypointByName), so agents whose steps were copied at spawn and replay samples recorded by name
-	// still find it, until another waypoint takes that name or this one is deregistered
+	// still find it, until another waypoint is given that name (RegisterWaypoint's made-up names skip it) or this one is
+	// deregistered. newName may be another waypoint's alias: it takes it over, as RegisterWaypoint does a given name
 	bool RenameWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& newName);
 
 	// The waypoint of that class registered under name, or null if there is none (e.g. a step names a deleted waypoint).
