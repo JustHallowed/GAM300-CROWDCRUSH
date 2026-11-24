@@ -83,10 +83,11 @@ struct CROWDREPORT_API FCrowdLOSTable {
  */
 struct CROWDREPORT_API FCrowdReportParams {
 	/**
-	 * Density (people/m²) from which a stretch counts as a problem area: the congestion level's minimum in the
-	 * Circulation table (ThresholdFor), so the problem areas and the grade's levels agree. The constructor sets walkway E.
+	 * The level of service from which a stretch counts as a problem area, each cell judged by its own kind of area's
+	 * table in its heatmap's Scales, as the timeline's congestion markers judge it. Off counts as E (a report still has
+	 * problem areas while the markers are off).
 	 */
-	float CongestionThreshold = 0.f;
+	ECongestionLevel CongestionLevel = ECongestionLevel::E;
 	/** Shorter stretches above the threshold aren't problem areas; also the grade's "held for at least" */
 	float MinCongestionSeconds = 2.f;
 	/** Stretches closer than this are one */
@@ -114,24 +115,24 @@ struct CROWDREPORT_API FCrowdReportParams {
 
 	const FCrowdLOSTable& GetTable(ECrowdAreaType Type) const { return Tables[int32(Type)]; }
 
-	/**
-	 * Project settings: Crowd Report (tables, surge, sustained, buckets) and Crowd Heatmap (congestion level, min
-	 * seconds, merge gap); CongestionThreshold = ThresholdFor(Circulation table, the Crowd Heatmap congestion level).
-	 */
-	static FCrowdReportParams FromSettings();
+	/** CongestionLevel's letter, 'D' to 'F' (Off: 'E') */
+	TCHAR GetCongestionLetter() const;
 
-	/**
-	 * The congestion threshold for a level: Circulation's minimum density of the level's letter (Off counts as E, so a
-	 * report still has problem areas while the timeline's markers are off). For a caller using another level than the
-	 * project setting (e.g. the timeline's current one): Params.CongestionThreshold = ThresholdFor(Params.GetTable(Circulation), Level).
-	 */
-	static float ThresholdFor(const FCrowdLOSTable& Circulation, ECongestionLevel Level);
+	/** CongestionLevel as an FFruinScale::GetLevelValue (D 3, E 4, F 5; Off: E's), what station samples' Peak is compared with */
+	float GetCongestionLevelValue() const;
+
+	/** Project settings: Crowd Report (tables, surge, sustained, buckets) and Crowd Heatmap (congestion level, min seconds, merge gap) */
+	static FCrowdReportParams FromSettings();
 };
 
-/** One heatmap region measured as a whole (a heatmap's box): its probe already configured */
+/**
+ * One level of one heatmap (FDensityProbe::FromHeatmapLevels), measured as the heatmap measures it: its probe already
+ * configured with the level's height band and its cells' kinds of area, each cell judged by Scales
+ */
 struct FCrowdReportHeatmapRegion {
 	FString Name;
 	FDensityProbe Probe;
+	FFruinScales Scales;	// The heatmap's tables
 };
 
 /** An area of a known type (none yet: area objects are work in progress). A box like a heatmap's area. */
@@ -155,7 +156,7 @@ struct FCrowdReportGate {
 struct FCrowdReportInput {
 	/** The recording; must outlive the build */
 	const FReplayAgentTrack* Track = nullptr;
-	/** The station as a whole: one probe per heatmap region. Graded with the Circulation table. */
+	/** The station as a whole: one region per level of each heatmap, each cell graded by its kind of area in the region's Scales */
 	TArray<FCrowdReportHeatmapRegion> HeatmapRegions;
 	/** Areas by type; empty while area types are work in progress */
 	TArray<FCrowdReportArea> Areas;
@@ -195,15 +196,17 @@ struct FCrowdReportAreaResult {
 	FCrowdReportSeries Series;
 };
 
-/** A stretch where the peak density stayed at or above the congestion threshold: a bottleneck / area requiring improvement */
+/** A stretch where the worst cell stayed at or above the congestion level: a bottleneck / area requiring improvement */
 struct CROWDREPORT_API FCrowdReportProblemArea {
 	int32 Id = 0;	// Stable within one report; the image key "problem_<Id>"
 	double Start = 0.0;
 	double End = 0.0;
-	float PeakDensity = 0.f;
+	float PeakDensity = 0.f;	// The worst cell's density at the worst moment
+	EFruinAreaType PeakAreaType = EFruinAreaType::Walkway;	// That cell's kind of area
 	FVector PeakLocation = FVector::ZeroVector;
 	double PeakTime = 0.0;
-	TCHAR Level = 'A';	// Of PeakDensity in the circulation table
+	TCHAR Level = 'A';	// Of PeakDensity in its kind of area's table
+	float PeakLevelValue = 0.f;	// The same as an FFruinScale::GetLevelValue: what problem areas are ordered by
 	bool bSustained = false;	// Lasted at least SustainedSeconds
 	FString HeatmapRegionName;	// The heatmap region it was measured in
 	FString Label;	// e.g. "LOS E · 42 s · 2.30 p/m²"
@@ -225,6 +228,8 @@ struct FCrowdReportDensityGrid {
 	/** Index Y * GridX + X, as FDensityProbe::GetDensities */
 	TArray<float> MaxDensity;
 	TArray<float> MeanDensity;	// Over all samples
+	TArray<EFruinAreaType> AreaTypes;	// Each cell's kind of area (FDensityProbe::GetAreaType)
+	FFruinScales Scales;	// The heatmap's tables, which the cells' levels are read from
 };
 
 /** Journey-time figures of a set of completed journeys (spawn to despawn), seconds. Percentiles: nearest rank. */
@@ -322,14 +327,19 @@ struct CROWDREPORT_API FCrowdReport {
 	float PeakSurgePercent = 0.f;	// Largest rise within SurgeWindowSeconds, % of the count at its start (from at least 1)
 	double SurgeStart = 0.0;
 	double SurgeEnd = 0.0;
+	/**
+	 * The worst moment: the cell at the worst level of service by its kind of area (as the heatmap and the congestion
+	 * markers judge it, so not always the densest cell), its density and level
+	 */
 	float PeakDensity = 0.f;
 	double PeakDensityTime = 0.0;
 	FVector PeakDensityLocation = FVector::ZeroVector;
+	EFruinAreaType PeakDensityAreaType = EFruinAreaType::Walkway;
 	TCHAR PeakDensityLevel = 'A';
 
-	// §3 / §17 Overall grade: the worst level held for at least MinCongestionSeconds (circulation table)
+	// §3 / §17 Overall grade: the worst level held for at least MinCongestionSeconds (each cell by its kind of area)
 	TCHAR OverallGrade = 'A';
-	/** Seconds the station's peak density was at or above each level's minimum (index 0 = A .. 5 = F) */
+	/** Seconds the station's worst cell was at or above each level (index 0 = A .. 5 = F) */
 	TStaticArray<double, CrowdLOSLevelCount> SecondsAtOrAbove{InPlace, 0.0};
 
 	// §9 Density over time, the station as a whole
@@ -343,7 +353,7 @@ struct CROWDREPORT_API FCrowdReport {
 	TArray<FCrowdReportProblemArea> ProblemAreas;
 
 	// §10 Peak period: index into ProblemAreas of the one with the highest peak, INDEX_NONE if there is none (then the
-	// peak period is the densest sample, PeakDensityTime)
+	// peak period is the worst sample, PeakDensityTime)
 	int32 PeakPeriodIndex = INDEX_NONE;
 
 	// §6 Bottleneck picture, one grid per heatmap region

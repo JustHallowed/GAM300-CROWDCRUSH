@@ -10,10 +10,11 @@ namespace CrowdReportPictures {
 		return FIntPoint(Grid.GridY, Grid.GridX);
 	}
 
-	void MakeGridPixels(const FCrowdReportDensityGrid& Grid, const FCrowdLOSTable& Table, FColor Empty, TArray<FColor>& OutPixels, FIntPoint& OutSize) {
+	void MakeGridPixels(const FCrowdReportDensityGrid& Grid, FColor Empty, TArray<FColor>& OutPixels, FIntPoint& OutSize) {
 		OutSize = GetGridPictureSize(Grid);
 		OutPixels.Reset();
-		if (Grid.GridX <= 0 || Grid.GridY <= 0 || Grid.MaxDensity.Num() != Grid.GridX * Grid.GridY) {
+		const int32 NumCells = Grid.GridX * Grid.GridY;
+		if (Grid.GridX <= 0 || Grid.GridY <= 0 || Grid.MaxDensity.Num() != NumCells || Grid.AreaTypes.Num() != NumCells) {
 			OutSize = FIntPoint::ZeroValue;
 			return;
 		}
@@ -21,8 +22,10 @@ namespace CrowdReportPictures {
 		for (int32 Row = 0; Row < OutSize.Y; ++Row) {
 			const int32 CellX = Grid.GridX - 1 - Row;	// The top row is the box's +X end
 			for (int32 Column = 0; Column < OutSize.X; ++Column) {
-				const float Density = Grid.MaxDensity[Column * Grid.GridX + CellX];	// Index Y * GridX + X
-				OutPixels[Row * OutSize.X + Column] = Density > 0.f ? CrowdReportStyle::GetLOSColor(Table.GetLevel(Density)) : Empty;
+				const int32 Cell = Column * Grid.GridX + CellX;	// Index Y * GridX + X
+				const float Density = Grid.MaxDensity[Cell];
+				OutPixels[Row * OutSize.X + Column] = Density > 0.f
+					? CrowdReportStyle::GetLOSColor(Grid.Scales.Get(Grid.AreaTypes[Cell]).GetLevel(Density)) : Empty;
 			}
 		}
 	}

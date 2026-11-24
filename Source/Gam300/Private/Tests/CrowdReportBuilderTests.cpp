@@ -8,6 +8,8 @@
 #include "Algo/IsSorted.h"
 #include "CrowdHeatmapSettings.h"
 #include "CrowdReportBuilder.h"
+#include "CrowdReportPictures.h"
+#include "CrowdReportStyle.h"
 #include "ReplayAgentTrack.h"
 
 namespace ReportTestUtil {
@@ -301,7 +303,7 @@ bool FCrowdCrushReportSustained::RunTest(const FString& Parameters) {
 	});
 
 	FCrowdReportInput Input = MakeInput(Track);
-	Input.Params.CongestionThreshold = 1.08f;
+	Input.Params.CongestionLevel = ECongestionLevel::E;
 	Input.Params.SustainedSeconds = 30.f;
 	const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
 	if (!TestEqual(TEXT("One problem area per stretch"), Report.ProblemAreas.Num(), 2)) return false;
@@ -902,19 +904,22 @@ bool FCrowdCrushReportMatchesMarkers::RunTest(const FString& Parameters) {
 	Input.Params.MergeGapSeconds = 1.f;
 	const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
 
-	// What UCongestionMarkerSubsystem does: each recorded sample measured with the region's probe, then the scanner
+	// What UCongestionMarkerSubsystem does: each recorded sample measured with the region's probe and tables (the worst
+	// cell's level value as the peak), then the scanner at the congestion level's value
 	TArray<FDensitySample> Peaks;
-	FDensityProbe Probe = MakeRegion(TEXT("Concourse")).Probe;
+	FCrowdReportHeatmapRegion Region = MakeRegion(TEXT("Concourse"));
 	const TArray<TArray<FVector>> Samples = ReadBack(Track);
 	for (int32 Index = 0; Index < Samples.Num(); ++Index) {
-		const FDensityProbeResult Result = Probe.Measure(Samples[Index]);
+		const FDensityProbeResult Result = Region.Probe.Measure(Samples[Index], &Region.Scales);
 		FDensitySample& Peak = Peaks.AddDefaulted_GetRef();
 		Peak.Time = Track.GetSampleTime(Track.GetBaseSample() + Index);
-		Peak.Peak = Result.PeakDensity;
+		Peak.Peak = Result.PeakLevelValue;
 		Peak.Density = Result.PeakDensity;
+		Peak.AreaType = Result.PeakAreaType;
 		Peak.Location = Result.PeakLocation;
 	}
-	const TArray<FDensityBreach> Breaches = FDensityBreachScanner::Scan(Peaks, Input.Params.CongestionThreshold, Input.Params.MinCongestionSeconds, Input.Params.MergeGapSeconds);
+	const TArray<FDensityBreach> Breaches = FDensityBreachScanner::Scan(Peaks, GetCongestionThreshold(Input.Params.CongestionLevel),
+		Input.Params.MinCongestionSeconds, Input.Params.MergeGapSeconds);
 	TestEqual(TEXT("Two bands: the dip merged, the spike dropped"), Breaches.Num(), 2);
 
 	// The report sorts worst first: compare in time order
@@ -932,29 +937,81 @@ bool FCrowdCrushReportMatchesMarkers::RunTest(const FString& Parameters) {
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportThreshold, "CrowdCrush.Report.Params.ThresholdFollowsCirculationTable", CC_TEST_FLAGS)
-bool FCrowdCrushReportThreshold::RunTest(const FString& Parameters) {
-	// The default circulation table is the heatmap's (FruinLOS) table
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportCongestionLevel, "CrowdCrush.Report.Params.CongestionLevel", CC_TEST_FLAGS)
+bool FCrowdCrushReportCongestionLevel::RunTest(const FString& Parameters) {
+	// The default circulation table is the heatmap's standard walkway table
 	const FCrowdLOSTable Walkway = FCrowdLOSTable::Walkway();
 	for (const TCHAR Level : { TCHAR('B'), TCHAR('C'), TCHAR('D'), TCHAR('E'), TCHAR('F') }) {
 		TestEqual(*FString::Printf(TEXT("Walkway %c = FruinLOS"), Level), Walkway.GetMinDensity(Level), FruinLOS::GetMinDensity(Level));
 	}
-	TestEqual(TEXT("Default threshold: walkway E"), FCrowdReportParams().CongestionThreshold, FruinLOS::GetMinDensity('E'));
 
-	// An edited circulation table moves the threshold with it
-	FCrowdLOSTable Edited = Walkway;
-	Edited.MinD = 0.9f;
-	Edited.MinE = 1.5f;
-	Edited.MinF = 2.5f;
-	TestEqual(TEXT("D"), FCrowdReportParams::ThresholdFor(Edited, ECongestionLevel::D), 0.9f);
-	TestEqual(TEXT("E"), FCrowdReportParams::ThresholdFor(Edited, ECongestionLevel::E), 1.5f);
-	TestEqual(TEXT("F"), FCrowdReportParams::ThresholdFor(Edited, ECongestionLevel::F), 2.5f);
-	TestEqual(TEXT("Off counts as E"), FCrowdReportParams::ThresholdFor(Edited, ECongestionLevel::Off), 1.5f);
+	// The level as the congestion markers compare it
+	FCrowdReportParams Params;
+	TestEqual(TEXT("Default: E"), Params.GetCongestionLetter(), TCHAR('E'));
+	for (const ECongestionLevel Level : { ECongestionLevel::D, ECongestionLevel::E, ECongestionLevel::F }) {
+		Params.CongestionLevel = Level;
+		TestEqual(*FString::Printf(TEXT("%c: the markers' threshold"), GetCongestionLetter(Level)), Params.GetCongestionLevelValue(), GetCongestionThreshold(Level));
+	}
+	Params.CongestionLevel = ECongestionLevel::Off;
+	TestEqual(TEXT("Off counts as E"), Params.GetCongestionLetter(), TCHAR('E'));
+	TestEqual(TEXT("Off's value is E's"), Params.GetCongestionLevelValue(), GetCongestionThreshold(ECongestionLevel::E));
 
-	// From the project settings: the heatmap's level in the report's circulation table
-	const FCrowdReportParams FromSettings = FCrowdReportParams::FromSettings();
-	TestEqual(TEXT("Settings: threshold from the circulation table"), FromSettings.CongestionThreshold,
-		FCrowdReportParams::ThresholdFor(FromSettings.GetTable(ECrowdAreaType::Circulation), UCrowdHeatmapSettings::Get()->CongestionLevel));
+	TestTrue(TEXT("Settings: the heatmap's congestion level"), FCrowdReportParams::FromSettings().CongestionLevel == UCrowdHeatmapSettings::Get()->CongestionLevel);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportAreaTypes, "CrowdCrush.Report.Builder.GradedByKindOfArea", CC_TEST_FLAGS)
+bool FCrowdCrushReportAreaTypes::RunTest(const FString& Parameters) {
+	using namespace ReportTestUtil;
+	// 30 s at 1 Hz, one agent on the hot cell throughout: 1 person/m², LOS D on a walkway but C on a stairway
+	FReplayAgentTrack Track;
+	Record(Track, 30, 1.0, [](int32) { return Crowd(0, 1); });
+
+	auto BuildWith = [&](TOptional<EFruinAreaType> HotCellType) {
+		FCrowdReportInput Input = MakeInput(Track);
+		Input.Params.CongestionLevel = ECongestionLevel::D;
+		if (HotCellType) {
+			FDensityAreaBox Box;
+			Box.Transform = FTransform(HotCell);
+			Box.Extent = FVector(40.0, 40.0, 500.0);
+			Box.Type = *HotCellType;
+			Input.HeatmapRegions[0].Probe.SetAreaTypes({ Box });
+		}
+		return FCrowdReportBuilder::Build(Input);
+	};
+
+	const FCrowdReport Walkway = BuildWith({});
+	TestEqual(TEXT("Walkway: D"), Walkway.PeakDensityLevel, TCHAR('D'));
+	TestEqual(TEXT("Walkway: graded D"), Walkway.OverallGrade, TCHAR('D'));
+	if (TestEqual(TEXT("Walkway: a problem area at D"), Walkway.ProblemAreas.Num(), 1)) {
+		TestEqual(TEXT("Its level"), Walkway.ProblemAreas[0].Level, TCHAR('D'));
+		TestTrue(TEXT("Its kind of area"), Walkway.ProblemAreas[0].PeakAreaType == EFruinAreaType::Walkway);
+		TestEqual(TEXT("Its density"), Walkway.ProblemAreas[0].PeakDensity, 1.f, 1e-3f);
+	}
+
+	const FCrowdReport Stairway = BuildWith(EFruinAreaType::Stairway);
+	TestEqual(TEXT("Stairway: the same density"), Stairway.PeakDensity, 1.f, 1e-3f);
+	TestEqual(TEXT("Stairway: C"), Stairway.PeakDensityLevel, TCHAR('C'));
+	TestTrue(TEXT("Stairway: its kind of area"), Stairway.PeakDensityAreaType == EFruinAreaType::Stairway);
+	TestEqual(TEXT("Stairway: graded C"), Stairway.OverallGrade, TCHAR('C'));
+	TestEqual(TEXT("Stairway: no time at D"), Stairway.SecondsAtOrAbove[GetCrowdLOSIndex('D')], 0.0);
+	TestTrue(TEXT("Stairway: no problem area"), Stairway.ProblemAreas.IsEmpty());
+
+	// The grid keeps the cells' kinds of area, so its picture colours the stairway by its own table
+	if (!TestEqual(TEXT("One grid"), Stairway.Grids.Num(), 1)) return false;
+	const FCrowdReportDensityGrid& Grid = Stairway.Grids[0];
+	const int32 Cell = MakeRegion(TEXT("Concourse")).Probe.GetCellIndex(HotCell);
+	if (!TestTrue(TEXT("Area types per cell"), Grid.AreaTypes.IsValidIndex(Cell))) return false;
+	TestTrue(TEXT("The hot cell is a stairway"), Grid.AreaTypes[Cell] == EFruinAreaType::Stairway);
+	TestTrue(TEXT("Others are walkways"), Grid.AreaTypes[0] == EFruinAreaType::Walkway);
+	TArray<FColor> Pixels;
+	FIntPoint Size;
+	CrowdReportPictures::MakeGridPixels(Grid, FColor(0, 0, 0, 0), Pixels, Size);
+	const int32 CellX = Cell % Grid.GridX;
+	const int32 CellY = Cell / Grid.GridX;
+	if (TestEqual(TEXT("A picture"), Pixels.Num(), Grid.GridX * Grid.GridY)) {
+		TestTrue(TEXT("Hot cell drawn at C"), Pixels[(Grid.GridX - 1 - CellX) * Size.X + CellY] == CrowdReportStyle::GetLOSColor('C'));
+	}
 	return true;
 }
 

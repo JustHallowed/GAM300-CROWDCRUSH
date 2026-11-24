@@ -15,13 +15,21 @@ PDF from the browser).
 ## Where the numbers come from
 
 **Only from density probes over the replay recording.** `FCrowdReportBuilder` walks every recorded sample
-(`FReplayAgentTrack::ForEachSamplePositions`, 10 Hz) and measures it with one `FDensityProbe` per heatmap region (`FCrowdReportHeatmapRegion`, `FCrowdReportInput::HeatmapRegions`). Every
-`ADensityHeatmap` in the world is a heatmap region, but only for its box and cell size (`FDensityProbe::FromHeatmap`). Nothing
-reads a live actor's numbers: no heatmap `GetPeakDensity`, no throughput counts. This means:
+(`FReplayAgentTrack::ForEachSamplePositions`, 10 Hz) and measures it with one `FDensityProbe` per heatmap region (`FCrowdReportHeatmapRegion`, `FCrowdReportInput::HeatmapRegions`).
+A region is one level of an `ADensityHeatmap`, set up exactly as the heatmap measures (`FDensityProbe::FromHeatmapLevels`:
+the level's height band, each cell's kind of area from the heatmap's area boxes) and judged by the heatmap's Fruin tables
+(`Scales`), as `UCongestionMarkerSubsystem` does. Only the set-up is taken from the heatmap: the heatmap keeps no history
+(one live, smoothed grid, or a running total), so the report re-measures every recorded moment with the same code.
+Nothing reads a live actor's numbers: no heatmap `GetPeakDensity`, no throughput counts. This means:
 - a live run and a loaded `.ccreplay` give the same report;
-- with the default Circulation table, the problem areas match the timeline's red congestion markers (same probes, same `FDensityBreachScanner`, same
-  Crowd Heatmap settings);
+- the problem areas are the timeline's red congestion markers (same probes, same tables, same `FDensityBreachScanner`,
+  same Crowd Heatmap settings), and the grid pictures' colours are the heatmap's;
 - the report can be tested without a world.
+
+Each station sample's `Peak` is the worst cell's level of service as a number (`FFruinScale::GetLevelValue` by its kind of
+area: D 3, E 4, F 5), with that cell's density and kind of area beside it. The grade, the time at each level and the
+problem areas compare that number with a level's index, so a stairway or queuing cell is graded by its own table. The
+peak-density KPI is therefore the worst cell's density, which on mixed floors isn't always the densest cell's.
 
 The pictures:
 - **Problem areas and peak period:** replay preview thumbnails (`UReplaySnapshotSubsystem::FindOrRender`, the pictures
@@ -70,8 +78,9 @@ through the layout replay history.
 
 The report knows five area types (circulation, waiting, staircase, escalator, lift), each with its own Fruin table, and
 measures `FCrowdReportInput::Areas` when it's given any. **Nothing supplies areas yet**: placeable area objects and
-staircase/lift geometry are someone else's work. Until then `bAreasAvailable` is false, the per-area sections say
-"Work in progress", and the station as a whole is graded with the circulation (walkway) table. To plug areas in, fill
+staircase/lift geometry are someone else's work. Until then `bAreasAvailable` is false and the per-area sections say
+"Work in progress". The station as a whole is graded by the heatmaps' own kinds of area and tables (above), not these
+tables; the heatmaps' area boxes (escalators, Density Area objects) are what could fill `Areas` later. To plug areas in, fill
 `Areas` in `UCrowdReportSubsystem`'s `MakeInput` (a box and a type each).
 
 ## Settings
@@ -83,11 +92,10 @@ Project Settings → Game → **Crowd Report** (`UCrowdReportSettings`, `Default
 - Journeys: `WaitingSpeed` (20 cm/s). Gates: `GateHeightTolerance` (100 cm), `RecrossSeconds` (2 s), `GateFlowTable`
   (Fruin walkway flow, people per metre per minute: B 23, C 33, D 49, E 66, F 82).
 
-The minimum duration and merge gap are the Crowd Heatmap ones. The congestion **level** is the timeline's (Crowd Heatmap
-setting when the timeline's is Off), and its **threshold** is that level's minimum in the report's Circulation table, so
-problem areas, their LOS letters and the grade always agree. With the default table (Fruin walkway = `FruinLOS`) the
-problem areas are exactly the timeline's congestion markers; an edited Circulation table moves both the threshold and
-the letters together, and the report's problem areas then no longer match the timeline's red bands (which use `FruinLOS`).
+The minimum duration and merge gap are the Crowd Heatmap ones. The congestion **level** (`FCrowdReportParams::CongestionLevel`)
+is the timeline's (Crowd Heatmap setting when the timeline's is Off; Off itself counts as E), compared as a level value
+like the markers' (`GetCongestionLevelValue`). The report's own Circulation table no longer grades the station: it is the
+reference drawn behind the density chart and listed in the Fruin tables section (and will grade areas once there are any).
 
 Colours, ratings, descriptions, section titles and time formatting are in `CrowdReportStyle` (one source for the window
 and the HTML; colours = `FruinLOS::GetColor`, the heatmap's). Times are on the replay's clock, as on the timeline.
@@ -101,4 +109,4 @@ close. `StationLayouts/*.ccreport` is git-ignored.
 ## Tests
 
 `CrowdCrush.Report.*`: the builder on hand-built recordings (KPIs, grade, surge, sustained/temporary, buckets, problem
-areas, grids, chunked build = one-shot build, journeys and routes, gate crossings, re-crossing, busiest minute and flow LOS), the LOS tables (walkway = `FruinLOS`), problem areas = the congestion scanner's bands, the HTML (every section, WIP note, images, escaping), and the subsystem (grid picture, written-text round trip).
+areas, grids, chunked build = one-shot build, journeys and routes, gate crossings, re-crossing, busiest minute and flow LOS), the LOS tables (walkway = `FruinLOS`), problem areas = the congestion scanner's bands, grading by each cell's kind of area (a stairway cell by the stairway table, in the grade, problem areas and grid picture), the HTML (every section, WIP note, images, escaping), and the subsystem (grid picture, written-text round trip).

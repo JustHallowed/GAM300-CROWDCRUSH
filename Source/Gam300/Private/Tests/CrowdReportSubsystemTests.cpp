@@ -21,12 +21,12 @@ bool FCrowdCrushReportSubsystemGridPicture::RunTest(const FString& Parameters) {
 	Grid.MaxDensity.Init(0.f, 6);
 	Grid.MaxDensity[0 * 3 + 2] = 0.1f;	// X 2, Y 0: the +X end, left column
 	Grid.MaxDensity[1 * 3 + 0] = 5.f;	// X 0, Y 1: the -X end, right column
-	const FCrowdLOSTable Table = FCrowdLOSTable::Walkway();
+	Grid.AreaTypes.Init(EFruinAreaType::Walkway, 6);
 	const FColor Empty(1, 2, 3, 0);
 
 	TArray<FColor> Pixels;
 	FIntPoint Size;
-	CrowdReportPictures::MakeGridPixels(Grid, Table, Empty, Pixels, Size);
+	CrowdReportPictures::MakeGridPixels(Grid, Empty, Pixels, Size);
 	TestTrue(TEXT("A column per Y cell, a row per X cell"), Size == FIntPoint(2, 3));
 	TestTrue(TEXT("The size it says"), Size == CrowdReportPictures::GetGridPictureSize(Grid));
 	TestEqual(TEXT("One pixel per cell"), Pixels.Num(), 6);
@@ -39,7 +39,7 @@ bool FCrowdCrushReportSubsystemGridPicture::RunTest(const FString& Parameters) {
 
 	// A grid that doesn't match its size gives no picture
 	Grid.MaxDensity.SetNum(2);
-	CrowdReportPictures::MakeGridPixels(Grid, Table, Empty, Pixels, Size);
+	CrowdReportPictures::MakeGridPixels(Grid, Empty, Pixels, Size);
 	TestTrue(TEXT("Mismatched grid: no pixels"), Pixels.IsEmpty());
 	return true;
 }

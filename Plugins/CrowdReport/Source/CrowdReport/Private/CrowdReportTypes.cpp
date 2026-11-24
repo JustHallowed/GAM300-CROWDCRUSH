@@ -61,12 +61,15 @@ FCrowdReportParams::FCrowdReportParams() {
 	Tables[int32(ECrowdAreaType::Escalator)] = FCrowdLOSTable::Queuing();
 	Tables[int32(ECrowdAreaType::Lift)] = FCrowdLOSTable::Queuing();
 	GateFlowTable = FCrowdLOSTable::WalkwayFlow();
-	CongestionThreshold = ThresholdFor(Tables[int32(ECrowdAreaType::Circulation)], ECongestionLevel::E);
 }
 
-float FCrowdReportParams::ThresholdFor(const FCrowdLOSTable& Circulation, ECongestionLevel Level) {
-	const TCHAR Letter = GetCongestionLetter(Level);
-	return Circulation.GetMinDensity(Letter ? Letter : TCHAR('E'));
+TCHAR FCrowdReportParams::GetCongestionLetter() const {
+	const TCHAR Letter = ::GetCongestionLetter(CongestionLevel);
+	return Letter ? Letter : TCHAR('E');
+}
+
+float FCrowdReportParams::GetCongestionLevelValue() const {
+	return float(FruinLOS::GetLevelIndex(GetCongestionLetter()));
 }
 
 FCrowdReportParams FCrowdReportParams::FromSettings() {
@@ -84,7 +87,7 @@ FCrowdReportParams FCrowdReportParams::FromSettings() {
 	}
 
 	const UCrowdHeatmapSettings* Heatmap = UCrowdHeatmapSettings::Get();
-	Params.CongestionThreshold = ThresholdFor(Params.GetTable(ECrowdAreaType::Circulation), Heatmap->CongestionLevel);
+	Params.CongestionLevel = Heatmap->CongestionLevel;
 	Params.MinCongestionSeconds = Heatmap->MinCongestionSeconds;
 	Params.MergeGapSeconds = Heatmap->CongestionMergeGap;
 	return Params;

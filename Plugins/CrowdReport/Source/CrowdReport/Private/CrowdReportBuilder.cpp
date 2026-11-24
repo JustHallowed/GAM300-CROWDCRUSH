@@ -61,7 +61,7 @@ namespace CrowdReportBuild {
 		SamplesIn.Init(0, NumBuckets);
 		for (int32 Index = 0; Index < Samples.Num(); ++Index) {
 			const int32 Bucket = FMath::Clamp(FMath::FloorToInt32((Samples[Index].Time - StartTime) / BucketSeconds), 0, NumBuckets - 1);
-			Series.PeakDensity[Bucket] = FMath::Max(Series.PeakDensity[Bucket], Samples[Index].Peak);
+			Series.PeakDensity[Bucket] = FMath::Max(Series.PeakDensity[Bucket], Samples[Index].Density);
 			Series.MeanDensity[Bucket] += MeanDensities[Index];
 			Series.AgentCounts[Bucket] = FMath::Max(Series.AgentCounts[Bucket], AgentCounts[Index]);
 			++SamplesIn[Bucket];
@@ -224,11 +224,14 @@ void FCrowdReportBuilder::FState::MeasureDensitySample(FCrowdReport& Report, int
 	int32& PeakRegionIndex = PeakRegionIndices.Add_GetRef(INDEX_NONE);
 	FOccupiedCells Occupied;
 	for (int32 Index = 0; Index < Input.HeatmapRegions.Num(); ++Index) {
-		FDensityProbe& Probe = Input.HeatmapRegions[Index].Probe;
-		const FDensityProbeResult Result = Probe.Measure(Positions);
-		if (Result.PeakDensity > Station.Peak) {
-			Station.Peak = Result.PeakDensity;
+		FCrowdReportHeatmapRegion& Region = Input.HeatmapRegions[Index];
+		FDensityProbe& Probe = Region.Probe;
+		// The worst cell of any region by its own kind of area's table, as UCongestionMarkerSubsystem measures
+		const FDensityProbeResult Result = Probe.Measure(Positions, &Region.Scales);
+		if (Result.PeakLevelValue > Station.Peak) {
+			Station.Peak = Result.PeakLevelValue;
 			Station.Density = Result.PeakDensity;
+			Station.AreaType = Result.PeakAreaType;
 			Station.Location = Result.PeakLocation;
 			PeakRegionIndex = Index;
 		}
@@ -273,7 +276,6 @@ void FCrowdReportBuilder::FState::MeasureDensitySample(FCrowdReport& Report, int
 void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 	using namespace CrowdReportBuild;
 	const FCrowdReportParams& Params = Input.Params;
-	const FCrowdLOSTable& Circulation = Params.GetTable(ECrowdAreaType::Circulation);
 	const double BucketSeconds = FMath::Max(double(Params.BucketSeconds), MinBucketSeconds);
 
 	Report.bValid = true;
@@ -319,19 +321,22 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 		}
 	}
 
-	// Peak density
+	// The worst moment. Station samples' Peak is the worst cell's FFruinScale::GetLevelValue, so a level's threshold is its
+	// index (A 0 ... F 5) whatever the cell's kind of area
 	if (const int32 Peak = FindPeakSample(StationSamples); Peak != INDEX_NONE) {
-		Report.PeakDensity = StationSamples[Peak].Peak;
-		Report.PeakDensityTime = StationSamples[Peak].Time;
-		Report.PeakDensityLocation = StationSamples[Peak].Location;
+		const FDensitySample& Worst = StationSamples[Peak];
+		Report.PeakDensity = Worst.Density;
+		Report.PeakDensityTime = Worst.Time;
+		Report.PeakDensityLocation = Worst.Location;
+		Report.PeakDensityAreaType = Worst.AreaType;
+		Report.PeakDensityLevel = FruinLOS::GetLevelFromValue(Worst.Peak);
 	}
-	Report.PeakDensityLevel = Circulation.GetLevel(Report.PeakDensity);
 
 	// Time at or above each level (A: all of it)
 	for (int32 Index = 0; Index < StationSamples.Num(); ++Index) {
 		const double Duration = GetSampleDuration(StationSamples, Index);
 		for (int32 Level = 0; Level < CrowdLOSLevelCount; ++Level) {
-			if (Level == 0 || StationSamples[Index].Peak >= Circulation.GetMinDensity(GetCrowdLOSLetter(Level))) {
+			if (Level == 0 || StationSamples[Index].Peak >= Level) {
 				Report.SecondsAtOrAbove[Level] += Duration;
 			}
 		}
@@ -340,30 +345,31 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 	// Overall grade: the worst level held long enough, as a problem area must be (a short spike doesn't count)
 	Report.OverallGrade = 'A';
 	for (int32 Level = CrowdLOSLevelCount - 1; Level > 0; --Level) {
-		const TCHAR Letter = GetCrowdLOSLetter(Level);
-		if (!FDensityBreachScanner::Scan(StationSamples, Circulation.GetMinDensity(Letter), Params.MinCongestionSeconds, Params.MergeGapSeconds).IsEmpty()) {
-			Report.OverallGrade = Letter;
+		if (!FDensityBreachScanner::Scan(StationSamples, float(Level), Params.MinCongestionSeconds, Params.MergeGapSeconds).IsEmpty()) {
+			Report.OverallGrade = GetCrowdLOSLetter(Level);
 			break;
 		}
 	}
 
 	Report.StationSeries = MakeSeries(Report.StartTime, Report.EndTime, BucketSeconds, StationSamples, StationMeanDensities, StationAgentCounts);
 
-	// Problem areas: the stretches over the congestion threshold, as the timeline's congestion markers
-	for (const FDensityBreach& Breach : FDensityBreachScanner::Scan(StationSamples, Params.CongestionThreshold, Params.MinCongestionSeconds, Params.MergeGapSeconds)) {
+	// Problem areas: the stretches at or above the congestion level, as the timeline's congestion markers
+	for (const FDensityBreach& Breach : FDensityBreachScanner::Scan(StationSamples, Params.GetCongestionLevelValue(), Params.MinCongestionSeconds, Params.MergeGapSeconds)) {
 		FCrowdReportProblemArea& Problem = Report.ProblemAreas.AddDefaulted_GetRef();
 		Problem.Start = Breach.Start;
 		Problem.End = Breach.End;
 		Problem.PeakDensity = Breach.PeakDensity;
+		Problem.PeakAreaType = Breach.PeakAreaType;
 		Problem.PeakLocation = Breach.PeakLocation;
 		Problem.PeakTime = Breach.PeakTime;
-		Problem.Level = Circulation.GetLevel(Breach.PeakDensity);
+		Problem.PeakLevelValue = Breach.Peak;
+		Problem.Level = FruinLOS::GetLevelFromValue(Breach.Peak);
 		Problem.bSustained = Problem.GetDuration() >= Params.SustainedSeconds;
 
 		// The breach's peak is one of the samples: the one at its time with its peak
 		for (int32 Index = Algo::LowerBoundBy(StationSamples, Breach.PeakTime, &FDensitySample::Time);
 			Index < StationSamples.Num() && StationSamples[Index].Time == Breach.PeakTime; ++Index) {
-			if (StationSamples[Index].Peak == Breach.PeakDensity) {
+			if (StationSamples[Index].Peak == Breach.Peak) {
 				if (Input.HeatmapRegions.IsValidIndex(PeakRegionIndices[Index])) {
 					Problem.HeatmapRegionName = Input.HeatmapRegions[PeakRegionIndices[Index]].Name;
 				}
@@ -372,15 +378,14 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 		}
 		Problem.Label = FString::Printf(TEXT("LOS %c · %.0f s · %.2f p/m²"), Problem.Level, Problem.GetDuration(), Problem.PeakDensity);
 	}
+	// Worst first; the peak period is the worst of them
 	Report.ProblemAreas.StableSort([](const FCrowdReportProblemArea& A, const FCrowdReportProblemArea& B) {
-		return A.Level != B.Level ? A.Level > B.Level : A.PeakDensity > B.PeakDensity;
+		return A.PeakLevelValue > B.PeakLevelValue;
 	});
 	for (int32 Index = 0; Index < Report.ProblemAreas.Num(); ++Index) {
 		Report.ProblemAreas[Index].Id = Index;
-		if (Report.PeakPeriodIndex == INDEX_NONE || Report.ProblemAreas[Index].PeakDensity > Report.ProblemAreas[Report.PeakPeriodIndex].PeakDensity) {
-			Report.PeakPeriodIndex = Index;
-		}
 	}
+	Report.PeakPeriodIndex = Report.ProblemAreas.IsEmpty() ? INDEX_NONE : 0;
 
 	// The grids' mean over every sample
 	for (int32 Index = 0; Index < Report.Grids.Num(); ++Index) {
@@ -656,6 +661,11 @@ void FCrowdReportBuilder::Begin(FCrowdReportInput Input) {
 		const int32 NumCells = HeatmapRegion.Probe.IsConfigured() ? Grid.GridX * Grid.GridY : 0;
 		Grid.MaxDensity.Init(0.f, NumCells);
 		Grid.MeanDensity.Init(0.f, NumCells);
+		Grid.AreaTypes.SetNumUninitialized(NumCells);
+		for (int32 Cell = 0; Cell < NumCells; ++Cell) {
+			Grid.AreaTypes[Cell] = HeatmapRegion.Probe.GetAreaType(Cell);
+		}
+		Grid.Scales = HeatmapRegion.Scales;
 		BuildState.GridSums.AddDefaulted_GetRef().Init(0.0, NumCells);
 	}
 

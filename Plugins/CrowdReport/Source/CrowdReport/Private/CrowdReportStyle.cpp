@@ -81,9 +81,10 @@ namespace CrowdReportStyle {
 		if (Report.Grids.IsEmpty()) {
 			Text += TEXT(" There was no density heatmap, so no density was measured.");
 		} else {
-			Text += FString::Printf(TEXT(" Each recorded moment was measured over each density heatmap's area (cells of %.1f m) as people per m²;")
-				TEXT(" a stretch where the densest cell stayed at or above %.2f p/m² for at least %.0f s (gaps under %.0f s joined) is a problem area."),
-				Report.Grids[0].CellSize / 100.f, Report.Params.CongestionThreshold, Report.Params.MinCongestionSeconds, Report.Params.MergeGapSeconds);
+			Text += FString::Printf(TEXT(" Each recorded moment was measured over each level of each density heatmap (cells of %.1f m) as people per m²,")
+				TEXT(" each cell graded by its own kind of area's Fruin table (walkway, stairway or queuing) as the heatmap grades it;")
+				TEXT(" a stretch where the worst cell stayed at LOS %c or worse for at least %.0f s (gaps under %.0f s joined) is a problem area."),
+				Report.Grids[0].CellSize / 100.f, Report.Params.GetCongestionLetter(), Report.Params.MinCongestionSeconds, Report.Params.MergeGapSeconds);
 		}
 		Text += TEXT(" Levels of service follow Fruin's tables (section 12); journeys and gate crossings are recounted from the recorded paths.");
 		return Text;

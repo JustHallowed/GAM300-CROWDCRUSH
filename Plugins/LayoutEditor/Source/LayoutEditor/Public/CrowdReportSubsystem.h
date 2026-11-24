@@ -13,7 +13,8 @@ class UTexture2D;
  * boxes, the replay pictures and the report window (UImGuiSystem::DrawReportWindow, ImGuiReport.cpp).
  *
  * - BuildReport asks for a report of the replay recording (UCrowdReplaySubsystem::GetAgentTrack), measured with one
- *   FDensityProbe per ADensityHeatmap's box (FDensityProbe::FromHeatmap; nothing is read from the heatmaps themselves)
+ *   FDensityProbe per level of each ADensityHeatmap, set up and judged as the heatmap does (FDensityProbe::FromHeatmapLevels,
+ *   its Scales; nothing the heatmaps measured is read)
  *   and spread over ticks within TickBudgetSeconds. The builder needs the recording unchanged, so a build only begins
  *   once its source (FBuildSource: the recording, the heatmaps' boxes, the gates) has held still: from one tick to the
  *   next while the game is paused, or for SettleSeconds otherwise. While the simulation runs it waits (IsWaitingToBuild:
@@ -178,7 +179,7 @@ private:
 		int32 BaseSample = 0;
 		int32 EndSample = 0;
 		double EndTime = 0.0;
-		/** Each heatmap's box (transform, extent) and cell size: the regions' probes */
+		/** Each heatmap's box (transform, extent), cell size and set-up revision: the regions' probes */
 		uint32 HeatmapsHash = 0;
 		/** The throughput gates' places and sizes: the report recounts them where they are now */
 		uint32 GatesHash = 0;

@@ -400,16 +400,13 @@ namespace {
 		ImGui::EndGroup();
 		ImGui::SameLine(0.f, ImGui::GetFontSize() * 2.f);
 		ImGui::BeginGroup();
-		ImGui::TextDisabled("Time the densest spot was at or above each level (Fruin walkway):");
+		ImGui::TextDisabled("Time the worst spot was at or above each level (each spot by its kind of area's Fruin table):");
 		// A table, not padded text: the font is proportional, so spaces don't line columns up
-		if (ImGui::BeginTable("##GradeLevels", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoHostExtendX)) {
+		if (ImGui::BeginTable("##GradeLevels", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoHostExtendX)) {
 			for (int32 Level = 0; Level < CrowdLOSLevelCount; ++Level) {
-				const TCHAR LevelLetter = GetCrowdLOSLetter(Level);
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
-				LevelBadge(LevelLetter);
-				ImGui::TableNextColumn();
-				ImGui::Text("%.2f+ p/m²", View.GetCirculation().GetMinDensity(LevelLetter));
+				LevelBadge(GetCrowdLOSLetter(Level));
 				ImGui::TableNextColumn();
 				ImGui::TextUnformatted(TCHAR_TO_UTF8(*FormatTime(Report.SecondsAtOrAbove[Level])));
 			}
@@ -559,16 +556,19 @@ namespace {
 			ImPlot::SetupLegend(ImPlotLocation_NorthWest);
 			ImPlot::PlotLine("Peak density", Times.GetData(), Peaks.GetData(), Count);
 			ImPlot::PlotLine("Mean density", Times.GetData(), Means.GetData(), Count);
-			const double Threshold = Report.Params.CongestionThreshold;
-			ImPlotSpec ThresholdSpec;
-			ThresholdSpec.LineColor = ImGuiTheme::FailureColor;
-			ThresholdSpec.Flags = ImPlotInfLinesFlags_Horizontal;
-			ImPlot::PlotInfLines("Congestion threshold", &Threshold, 1, ThresholdSpec);
+			// Congestion starts at another density on stairs and in queues: the line is a walkway's, from the first heatmap's tables
+			if (!Report.Grids.IsEmpty()) {
+				const double Threshold = Report.Grids[0].Scales.Walkway.GetMinDensity(Report.Params.GetCongestionLetter());
+				ImPlotSpec ThresholdSpec;
+				ThresholdSpec.LineColor = ImGuiTheme::FailureColor;
+				ThresholdSpec.Flags = ImPlotInfLinesFlags_Horizontal;
+				ImPlot::PlotInfLines("Congestion (walkway)", &Threshold, 1, ThresholdSpec);
+			}
 			ImPlot::EndPlot();
 		}
 	}
 
-	/** §10: the problem area with the highest peak (its picture and figures), or the densest moment; the user's observations */
+	/** §10: the worst problem area (its picture and figures), or the worst moment; the user's observations */
 	void DrawPeakPeriod(const FReportView& View) {
 		const FCrowdReport& Report = View.Report;
 		SectionHeading(10);
@@ -590,7 +590,7 @@ namespace {
 			}
 			ImGui::EndGroup();
 		} else {
-			ImGui::TextDisabled("No congestion: the densest moment was %s at %.2f p/m² (LOS %c).", TCHAR_TO_UTF8(*FormatTime(Report.PeakDensityTime)),
+			ImGui::TextDisabled("No congestion: the worst moment was %s at %.2f p/m² (LOS %c).", TCHAR_TO_UTF8(*FormatTime(Report.PeakDensityTime)),
 				Report.PeakDensity, char(Report.PeakDensityLevel));
 		}
 		View.Edit("##PeakObservations", View.Text.PeakObservations, "What happened during the peak period?");
@@ -665,7 +665,7 @@ namespace {
 		const FCrowdReport& Report = View.Report;
 		SectionHeading(15);
 		if (Report.ProblemAreas.IsEmpty()) {
-			ImGui::TextDisabled("None: the density stayed under %.2f p/m² (or only briefly).", Report.Params.CongestionThreshold);
+			ImGui::TextDisabled("None: no spot reached LOS %c (or only briefly).", char(Report.Params.GetCongestionLetter()));
 			return;
 		}
 		if (!ImGui::BeginTable("##Problems", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {

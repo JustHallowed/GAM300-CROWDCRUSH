@@ -53,7 +53,7 @@ bool FCrowdCrushReportStyleMethodology::RunTest(const FString& Parameters) {
 	Report.EndTime = 60.0;
 	Report.SampleCount = 121;
 	Report.SampleRate = 2.f;
-	Report.Params.CongestionThreshold = 1.5f;
+	Report.Params.CongestionLevel = ECongestionLevel::F;
 	FCrowdReportDensityGrid Grid;
 	Grid.CellSize = 50.f;
 	Report.Grids.Add(Grid);
@@ -61,7 +61,8 @@ bool FCrowdCrushReportStyleMethodology::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("The report's own rate, not an assumed one"), Text.Contains(TEXT("about 2 times a second")));
 	TestTrue(TEXT("Samples and time"), Text.Contains(TEXT("121 moments over 1:00")));
 	TestTrue(TEXT("Cell size"), Text.Contains(TEXT("cells of 0.5 m")));
-	TestTrue(TEXT("Threshold"), Text.Contains(TEXT("1.50 p/m")));
+	TestTrue(TEXT("Congestion level"), Text.Contains(TEXT("LOS F or worse")));
+	TestTrue(TEXT("Graded by kind of area"), Text.Contains(TEXT("kind of area")));
 
 	Report.SampleRate = 0.5f;
 	TestTrue(TEXT("Slow rates as an interval"), CrowdReportStyle::GetMethodologyText(Report).Contains(TEXT("about every 2.0 s")));
@@ -72,22 +73,27 @@ bool FCrowdCrushReportStyleMethodology::RunTest(const FString& Parameters) {
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportPictures, "CrowdCrush.Report.Pictures.GridAndPng", CC_TEST_FLAGS)
 bool FCrowdCrushReportPictures::RunTest(const FString& Parameters) {
-	// 3 cells along X, 2 along Y: one at A on the +X end, left column; one at F on the -X end, right column
+	// 3 cells along X, 2 along Y: one at A on the +X end, left column; one at F on the -X end, right column; 1 p/m² on a
+	// stairway in the middle of the left column (C there; D on a walkway)
 	FCrowdReportDensityGrid Grid;
 	Grid.GridX = 3;
 	Grid.GridY = 2;
 	Grid.MaxDensity.Init(0.f, 6);
+	Grid.AreaTypes.Init(EFruinAreaType::Walkway, 6);
 	Grid.MaxDensity[0 * 3 + 2] = 0.1f;
 	Grid.MaxDensity[1 * 3 + 0] = 5.f;
+	Grid.MaxDensity[0 * 3 + 1] = 1.f;
+	Grid.AreaTypes[0 * 3 + 1] = EFruinAreaType::Stairway;
 	const FColor Empty(1, 2, 3, 0);
 
 	TestTrue(TEXT("Size: a column per Y cell, a row per X cell"), CrowdReportPictures::GetGridPictureSize(Grid) == FIntPoint(2, 3));
 	TArray<FColor> Pixels;
 	FIntPoint Size;
-	CrowdReportPictures::MakeGridPixels(Grid, FCrowdLOSTable::Walkway(), Empty, Pixels, Size);
+	CrowdReportPictures::MakeGridPixels(Grid, Empty, Pixels, Size);
 	if (!TestEqual(TEXT("One pixel per cell"), Pixels.Num(), 6)) return false;
 	TestTrue(TEXT("Top left: +X end, Y 0, LOS A"), Pixels[0] == CrowdReportStyle::GetLOSColor('A'));
 	TestTrue(TEXT("Bottom right: -X end, Y 1, LOS F"), Pixels[2 * 2 + 1] == CrowdReportStyle::GetLOSColor('F'));
+	TestTrue(TEXT("Middle left: by the stairway table, LOS C"), Pixels[1 * 2 + 0] == CrowdReportStyle::GetLOSColor('C'));
 	TestTrue(TEXT("Nobody: empty"), Pixels[1] == Empty);
 
 	// A bad grid: nothing
@@ -95,8 +101,12 @@ bool FCrowdCrushReportPictures::RunTest(const FString& Parameters) {
 	Bad.MaxDensity.SetNum(5);
 	TArray<FColor> None;
 	FIntPoint NoSize;
-	CrowdReportPictures::MakeGridPixels(Bad, FCrowdLOSTable::Walkway(), Empty, None, NoSize);
+	CrowdReportPictures::MakeGridPixels(Bad, Empty, None, NoSize);
 	TestTrue(TEXT("Mismatched grid: no pixels"), None.IsEmpty() && NoSize == FIntPoint::ZeroValue);
+	Bad = Grid;
+	Bad.AreaTypes.SetNum(5);
+	CrowdReportPictures::MakeGridPixels(Bad, Empty, None, NoSize);
+	TestTrue(TEXT("Area types missing: no pixels"), None.IsEmpty() && NoSize == FIntPoint::ZeroValue);
 
 	// PNG: the signature, and nothing for a wrong size
 	const TArray<uint8> Png = CrowdReportPictures::EncodePng(Pixels, Size, 4);

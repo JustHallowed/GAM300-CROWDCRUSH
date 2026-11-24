@@ -52,7 +52,10 @@ namespace CrowdReportSources {
 		Values.Append({ Location.X, Location.Y, Location.Z, Rotation.X, Rotation.Y, Rotation.Z, Rotation.W, Scale.X, Scale.Y, Scale.Z });
 	}
 
-	/** Changes when a heatmap is added or removed, or its box (the region's probe) is moved, turned or resized, or its cells change */
+	/**
+	 * Changes when a heatmap is added or removed, or its box (the regions' probes) is moved, turned or resized, or its cells
+	 * or set-up (levels, area boxes, Fruin tables: ADensityHeatmap::GetSetupRevision) change
+	 */
 	uint32 HashHeatmaps(const UWorld* World) {
 		TArray<double> Values;
 		int32 Count = 0;
@@ -64,7 +67,7 @@ namespace CrowdReportSources {
 			++Count;
 			AppendTransform(Area->GetComponentTransform(), Values);
 			const FVector Extent = Area->GetUnscaledBoxExtent();
-			Values.Append({ Extent.X, Extent.Y, Extent.Z, double(It->CellSize) });
+			Values.Append({ Extent.X, Extent.Y, Extent.Z, double(It->CellSize), double(It->GetSetupRevision()) });
 		}
 		return HashCombineFast(FCrc::MemCrc32(Values.GetData(), Values.Num() * sizeof(double)), uint32(Count));
 	}
@@ -294,8 +297,9 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 	const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
 	Input.Track = Replay ? &Replay->GetAgentTrack() : nullptr;
 
-	// One region per heatmap: only its box and cell size are used (the probe measures the recorded positions), as the
-	// congestion markers do
+	// One region per level of each heatmap, set up as the heatmap measures (FromHeatmapLevels: the level's height band,
+	// the cells' kinds of area) and judged by its tables, as the congestion markers do. Only the set-up is taken from the
+	// heatmap: the probes measure the recorded positions
 	int32 Index = 0;
 	for (TActorIterator<ADensityHeatmap> It(GetWorld()); It; ++It) {
 		const ADensityHeatmap* Heatmap = *It;
@@ -303,14 +307,21 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 			continue;
 		}
 		++Index;
-		FCrowdReportHeatmapRegion& HeatmapRegion = Input.HeatmapRegions.AddDefaulted_GetRef();
+		FString HeatmapName;
 #if WITH_EDITOR
-		HeatmapRegion.Name = Heatmap->GetActorLabel();
+		HeatmapName = Heatmap->GetActorLabel();
 #endif
-		if (HeatmapRegion.Name.IsEmpty()) {
-			HeatmapRegion.Name = FString::Printf(TEXT("Heatmap %d"), Index);
+		if (HeatmapName.IsEmpty()) {
+			HeatmapName = FString::Printf(TEXT("Heatmap %d"), Index);
 		}
-		HeatmapRegion.Probe = FDensityProbe::FromHeatmap(*Heatmap);
+		const TArray<FHeatmapLevel>& Levels = Heatmap->GetLevels();
+		for (FDensityLevelProbe& LevelProbe : FDensityProbe::FromHeatmapLevels(*Heatmap)) {
+			FCrowdReportHeatmapRegion& HeatmapRegion = Input.HeatmapRegions.AddDefaulted_GetRef();
+			HeatmapRegion.Name = Levels.IsValidIndex(LevelProbe.Band.LevelIndex)
+				? FString::Printf(TEXT("%s · %s"), *HeatmapName, *Levels[LevelProbe.Band.LevelIndex].Name) : HeatmapName;
+			HeatmapRegion.Probe = MoveTemp(LevelProbe.Probe);
+			HeatmapRegion.Scales = Heatmap->Scales;
+		}
 	}
 
 	// Throughput gates where they are now, recounted from the recorded positions
@@ -318,12 +329,11 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 
 	// Areas by type are work in progress elsewhere: none yet
 	Input.Params = FCrowdReportParams::FromSettings();
-	// The congestion level chosen on the timeline, its threshold in the report's own Circulation table, so the problem
-	// areas, their letters and the grade agree (with the default table they're the timeline's red bands)
+	// The congestion level chosen on the timeline, so the problem areas are the timeline's red bands
 	if (const UCongestionMarkerSubsystem* Congestion = GetWorld()->GetSubsystem<UCongestionMarkerSubsystem>()) {
 		const ECongestionLevel Level = Congestion->GetCongestionLevel();
 		if (Level != ECongestionLevel::Off) {
-			Input.Params.CongestionThreshold = FCrowdReportParams::ThresholdFor(Input.Params.GetTable(ECrowdAreaType::Circulation), Level);
+			Input.Params.CongestionLevel = Level;
 		}
 	}
 	Input.StationName = GetStationName();
@@ -543,7 +553,7 @@ UTexture2D* UCrowdReportSubsystem::GetGridTexture(int32 GridIndex) {
 
 	TArray<FColor> Pixels;
 	FIntPoint Size;
-	CrowdReportPictures::MakeGridPixels(Report.Grids[GridIndex], Report.Params.GetTable(ECrowdAreaType::Circulation), FColor(0, 0, 0, 0), Pixels, Size);
+	CrowdReportPictures::MakeGridPixels(Report.Grids[GridIndex], FColor(0, 0, 0, 0), Pixels, Size);
 	if (Pixels.IsEmpty()) {
 		return nullptr;
 	}
@@ -597,7 +607,7 @@ FString UCrowdReportSubsystem::ExportHtml(FString& OutMessage) {
 	for (int32 GridIndex = 0; GridIndex < Report.Grids.Num(); ++GridIndex) {
 		TArray<FColor> Pixels;
 		FIntPoint Size;
-		CrowdReportPictures::MakeGridPixels(Report.Grids[GridIndex], Report.Params.GetTable(ECrowdAreaType::Circulation), FColor::White, Pixels, Size);
+		CrowdReportPictures::MakeGridPixels(Report.Grids[GridIndex], FColor::White, Pixels, Size);
 		if (Pixels.IsEmpty()) {
 			continue;
 		}

@@ -513,8 +513,8 @@ namespace {
 				*Image(Images, CrowdReportHtml::BottleneckImageKey(Index), Grid.HeatmapRegionName), *Escape(Grid.HeatmapRegionName), *FormatDensity(Max));
 		}
 		Out += TEXT("</div>\n");
-		Out.Appendf(TEXT("<p>%d stretch%s at or above %s (see the areas requiring improvement).</p>\n"), Report.ProblemAreas.Num(),
-			Report.ProblemAreas.Num() == 1 ? TEXT("") : TEXT("es"), *FormatDensity(Report.Params.CongestionThreshold));
+		Out.Appendf(TEXT("<p>%d stretch%s at %s or worse (see the areas requiring improvement).</p>\n"), Report.ProblemAreas.Num(),
+			Report.ProblemAreas.Num() == 1 ? TEXT("") : TEXT("es"), *Badge(Report.Params.GetCongestionLetter()));
 		EndSection(Out);
 	}
 
@@ -564,8 +564,8 @@ namespace {
 			Out.Appendf(TEXT("<tr><th>Where</th><td>%s %s</td></tr>\n"), *Escape(Peak.HeatmapRegionName), *FormatLocation(Peak.PeakLocation));
 			Out += TEXT("</table>\n</div>\n");
 		} else {
-			Out.Appendf(TEXT("<p>No stretch reached the congestion threshold (%s). The densest moment was at %s: %s %s at %s.</p>\n"),
-				*FormatDensity(Report.Params.CongestionThreshold), *FormatTime(Report.PeakDensityTime), *Badge(Report.PeakDensityLevel),
+			Out.Appendf(TEXT("<p>No stretch reached the congestion level (%s). The worst moment was at %s: %s %s at %s.</p>\n"),
+				*Badge(Report.Params.GetCongestionLetter()), *FormatTime(Report.PeakDensityTime), *Badge(Report.PeakDensityLevel),
 				*FormatDensity(Report.PeakDensity), *FormatLocation(Report.PeakDensityLocation));
 		}
 		Out += TEXT("<h3>Peak period observations</h3>\n");
@@ -611,7 +611,7 @@ namespace {
 	void WriteImprovements(FString& Out, const FCrowdReport& Report) {
 		BeginSection(Out, 15);
 		if (Report.ProblemAreas.IsEmpty()) {
-			Out.Appendf(TEXT("<p class=\"muted\">No area reached the congestion threshold (%s).</p>\n"), *FormatDensity(Report.Params.CongestionThreshold));
+			Out.Appendf(TEXT("<p class=\"muted\">No area reached the congestion level (%s).</p>\n"), *Badge(Report.Params.GetCongestionLetter()));
 		} else {
 			Out += TEXT("<table class=\"list\"><tr><th>Zone</th><th>Issue</th><th>Severity</th></tr>\n");
 			for (const FCrowdReportProblemArea& Problem : Report.ProblemAreas) {
