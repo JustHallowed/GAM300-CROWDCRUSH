@@ -631,6 +631,9 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	// game window and are saved to Saved/Config/<Platform>/ImGui.ini, so a window stays where it was dragged.
 	ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
 
+	// Turn off ImGui keyboard navigation so the camera keys work right after clicking a panel (typing still goes to the text box)
+	ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+
 	// Colours, sizes and fonts (once per ImGui context, i.e. per game or PIE session)
 	ImGuiTheme::ApplyOnce();
 
