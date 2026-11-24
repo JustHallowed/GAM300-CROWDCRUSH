@@ -9,6 +9,7 @@ class UEditableTextBox;
 class UPanelWidget;
 class UProjectCardWidget;
 class UTextBlock;
+class UWidget;
 class UWidgetSwitcher;
 
 /**
@@ -55,6 +56,19 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> StartNewProjectButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButton> WatchTutorialButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UPanelWidget> RecentProjectsBox;
+	/** Home's slogan and the line under it. Text set in code (the Designer's is placeholder); bound as UWidget and only
+	 *  written when they are text blocks, as their type in WBP_MainMenu can't be checked from code. */
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> SloganText;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> ExplanationText;
+	/** Home's Past Simulation Reports block, hidden until reports are listed there */
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> ReportsBorder;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> ReportsTitle;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> ReportsSubtitle;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> ReportsEmptyText;
+
+	// Getting Started
+	/** The page's steps. Text set in code, so they name the editor's real buttons and panels. */
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> GettingStartedBody;
 
 	// New Project
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UEditableTextBox> ProjectNameBox;
@@ -81,6 +95,9 @@ private:
 	void FillProjects(UPanelWidget* Box, int32 MaxCount);
 	/** Adds the Station Map button to the sidebar under Getting Started, with the same label font, colour and spacing. */
 	void AddStationMapButton();
+	/** Writes the slogan, the explanation and the Getting Started steps, and hides what has nothing behind it yet
+	 *  (Watch tutorial, the reports block). */
+	void SetUpHomeAndGettingStartedText();
 
 	/** Shows Error (may be empty) on the New Project page, with the folder the project will be made in. */
 	void ShowNewProjectMessage(const FString& Error);

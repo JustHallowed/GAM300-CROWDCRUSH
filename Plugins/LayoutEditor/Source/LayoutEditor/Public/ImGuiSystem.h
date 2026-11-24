@@ -27,6 +27,7 @@ class UMaterialInterface;
 class UModelImportSubsystem;
 class UProjectSystem;
 class USiteImportSubsystem;
+class UStaticMesh;
 
 /**
  * A question UImGuiSystem asks in a popup before doing something that loses work. OnConfirm does it: false with a
@@ -101,14 +102,35 @@ private:
 	/** "Throughput" section of the Objects panel: count and flow rate of every throughput gate in the layout, and a button to reset them. */
 	void DrawThroughputSection(const ULayoutEditorSystem& Layout);
 
-	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
+	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View and Help menus, the gizmo's mode and World / Local, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
 	void DrawTopBar(ULayoutEditorSystem& Layout);
 
 	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Revert to team layout, Back to Menu, Exit. */
 	void DrawFileMenu(ULayoutEditorSystem& Layout);
 
-	/** Edit menu's items: Undo, Redo, Copy and Paste. */
-	void DrawEditMenu();
+	/** Edit menu's items: Undo, Redo, Copy, Paste, Duplicate, Delete and Select all. */
+	void DrawEditMenu(ULayoutEditorSystem& Layout);
+
+	/** Help menu's items: Controls... and Getting started, both opening the Controls window. */
+	void DrawHelpMenu();
+
+	/** Help > Controls: every key and mouse control of the editor, and a short "first station" list (Getting started).
+	 *  Floating; opens by itself the first time the editor is used (bShownControls in GameUserSettings.ini). */
+	void DrawControlsWindow();
+
+	/** Opens the Controls window the first time the editor is used on this computer, and notes that it was. */
+	void ShowControlsOnFirstRun();
+
+	bool bShowControlsWindow = false;
+
+	/** Help > Getting started: the Controls window scrolls to its Getting started list when next drawn. */
+	bool bScrollToGettingStarted = false;
+
+	/** ShowControlsOnFirstRun has looked at the flag this session. */
+	bool bCheckedFirstRun = false;
+
+	/** A popup was open last frame: an Esc this frame closed it, so it doesn't also stop placing or deselect. */
+	bool bPopupOpenLastFrame = false;
 
 	/** Create menu's items: every type that can be placed, and Stop placing. */
 	void DrawCreateMenu(ULayoutEditorSystem& Layout);
@@ -130,6 +152,22 @@ private:
 
 	/** Pastes the copied objects and selects the copies, with the gizmo on the last one. */
 	void PasteCopied();
+
+	/** Ctrl+D: copies and pastes the selected objects in one go (ULayoutClipboard::Duplicate) and selects the copies.
+	 *  What was copied with Ctrl+C stays on the clipboard. */
+	void DuplicateSelection();
+
+	/** Ctrl+A: selects every placed object (not level objects), at most MaxSelectAll. */
+	void SelectAllPlaced(const ULayoutEditorSystem& Layout);
+
+	/** Select all stops here (with a top-bar message): a huge selection is slow every frame. */
+	static constexpr int32 MaxSelectAll = 500;
+
+	/** The selected objects that still exist, in selection order. */
+	TArray<AActor*> GetSelectedActorList() const;
+
+	/** Shows Message in the top bar for a few seconds (the save / load result line), green, or red when bFailed. */
+	void ShowTopBarMessage(const FString& Message, bool bFailed);
 
 	/** When Ctrl+C last copied nothing (only level objects selected), and how long the tooltip saying so stays. */
 	double NothingCopiedTime = -1000.0;
@@ -212,6 +250,16 @@ private:
 
 	/** Multiplier of the placing type's own size (ULayoutEditorSystem::SpawnObject) that gives the size typed in the panel. */
 	FVector GetPlacementSizeMultiplier(const ULayoutEditorSystem& Layout) const;
+
+	/**
+	 * Shows the placement ghost where a click would place the placing type (PlacementGhostLocation, set by HandleWorldInput
+	 * this frame), sized as it would be placed; hides it when not placing, over a panel or when nothing is under the mouse.
+	 * Called every frame after HandleWorldInput.
+	 */
+	void UpdatePlacementGhost(const ULayoutEditorSystem& Layout);
+
+	/** The see-through placement ghost, made the first time it's needed (not at BeginPlay, when the layout editor adopts the level's mesh actors). */
+	AStaticMeshActor* GetOrMakePlacementGhost();
 
 	/** A click on an object in a list: selects only it, or with Ctrl adds or removes it. */
 	void SelectFromList(AActor* Actor);
@@ -361,6 +409,10 @@ private:
 	 *  With several points selected it shows and edits the sets they all share, keeping each one's other sets. */
 	void DrawSelectedPointSets(const ABaseWaypoint& Point);
 
+	/** "Name" box of the only selected point, above its Sets box. A rename is one undo step that also points every spawner
+	 *  step going to the point by name at the new name; a name another point of its class holds is refused. */
+	void DrawSelectedPointName(ABaseWaypoint& Point);
+
 	/** Arrival area (where agents walking here pick their spot, and despawn after a last step) and arrival tolerance of the
 	 *  selected point. The value changed goes to every selected point; their other values stay. */
 	void DrawSelectedPointArrival(ABaseWaypoint& Point);
@@ -463,6 +515,25 @@ private:
 	/** PlacementSize the last object was placed at, given back by the 3 key. */
 	FVector LastPlacedSize = FVector::OneVector;
 
+	/** Where a click would place the placing type this frame (on what is under the mouse), unset over a panel or when nothing is hit. */
+	TOptional<FVector> PlacementGhostLocation;
+
+	/**
+	 * See-through copy of the object about to be placed, following the mouse while placing (transient, no collision, so
+	 * traces never hit it). Not a layout object. Destroyed in Deinitialize.
+	 */
+	TWeakObjectPtr<AStaticMeshActor> PlacementGhost;
+
+	/** Type the ghost is set up for, and for an actor class its default components' box in actor space (the ghost cube's size). */
+	int32 PlacementGhostTypeIndex = INDEX_NONE;
+	FBox PlacementGhostClassBox = FBox(ForceInit);
+
+	/** Cube and see-through material of the ghost, loaded in the constructor so they're cooked into the .exe */
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> PlacementGhostCube;
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> PlacementGhostMaterial;
+
 	/** Imported model the "Remove model?" popup is asking about, or INDEX_NONE. */
 	int32 RemovingTypeIndex = INDEX_NONE;
 
@@ -495,6 +566,9 @@ private:
 	/** The gizmo shows its scale handles, which are always Local, so the World / Local button is greyed out. */
 	bool bGizmoScaling = false;
 
+	/** The gizmo's mode as the top bar shows it ("Move", "Rotate" or "Scale"; R switches), read by ApplyGizmoSpace. Empty if unknown. */
+	FString GizmoModeLabel;
+
 	/** True once the "World / Local doesn't work" warning has been logged, so it's only logged once, not every frame. */
 	bool bWarnedGizmoSpace = false;
 
@@ -522,6 +596,15 @@ private:
 
 	/** The Sets box has keyboard focus: PointSetsBuffer keeps the typed text instead of being refilled from the point */
 	bool bTypingPointSets = false;
+
+	/** Text of the selected point's Name box (UTF-8), the point it was filled from, and whether it is being typed in (as the Sets box) */
+	char PointNameBuffer[128] = "";
+	TWeakObjectPtr<const AActor> PointNameBufferFor;
+	bool bTypingPointName = false;
+
+	/** Why the last rename of PointNameErrorFor was refused (name in use, empty), shown under its Name box until it is typed in again */
+	FString PointNameError;
+	TWeakObjectPtr<const AActor> PointNameErrorFor;
 
 	/** Layout name typed in the Save / Load box (UTF-8, as ImGui uses) */
 	char LayoutNameBuffer[64] = "layout";

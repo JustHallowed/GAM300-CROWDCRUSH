@@ -6,7 +6,12 @@
 #include "Components/ActorComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/ShapeComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/SimpleConstructionScript.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
@@ -42,6 +47,7 @@
 #include "LayoutUndoRedoSystem.h"
 #include "MainMenuGameMode.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
 #include "ProjectSystem.h"
@@ -74,6 +80,8 @@ namespace {
 	const char* const EditPopupName = "EditMenu";
 	const char* const CreatePopupName = "CreateMenu";
 	const char* const ViewPopupName = "ViewMenu";
+	const char* const HelpPopupName = "HelpMenu";
+	const char* const ControlsWindowName = "Controls";
 	const char* const NewProjectPopupName = "New Project";
 	// The popup Confirm opens; its title is shown before the ###
 	const char* const ConfirmPopupId = "###ConfirmPopup";
@@ -162,9 +170,31 @@ namespace {
 		return ImGuiTheme::TextButton(Label);
 	}
 
-	/** True if File, Edit, Create or View is open. Call inside the top bar, where they are opened. */
+	/** True if File, Edit, Create, View or Help is open. Call inside the top bar, where they are opened. */
 	bool IsTopBarMenuOpen() {
-		return ImGui::IsPopupOpen(FilePopupName) || ImGui::IsPopupOpen(EditPopupName) || ImGui::IsPopupOpen(CreatePopupName) || ImGui::IsPopupOpen(ViewPopupName);
+		return ImGui::IsPopupOpen(FilePopupName) || ImGui::IsPopupOpen(EditPopupName) || ImGui::IsPopupOpen(CreatePopupName) || ImGui::IsPopupOpen(ViewPopupName)
+			|| ImGui::IsPopupOpen(HelpPopupName);
+	}
+
+	/** Where the first-run Controls window is remembered (GGameUserSettingsIni: per user, kept in the .exe too). */
+	const TCHAR* const FirstRunConfigSection = TEXT("/Script/LayoutEditor.ImGuiSystem");
+	const TCHAR* const ShownControlsConfigKey = TEXT("bShownControls");
+
+	/** One row of the Controls window's table: the key or mouse action, then what it does. */
+	void ControlsRow(const char* Keys, const char* Action) {
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		ImGui::TextUnformatted(Keys);
+		ImGui::TableNextColumn();
+		ImGui::TextWrapped("%s", Action);
+	}
+
+	/** A group heading row of the Controls window's table (Camera, Gizmo, ...). */
+	void ControlsGroupRow(const char* Group) {
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		ImGui::Spacing();
+		ImGui::TextDisabled("%s", Group);
 	}
 
 	/**
@@ -545,6 +575,11 @@ UImGuiSystem::UImGuiSystem() {
 	// Loaded in the constructor so the material is always included in packaged builds
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> OutlineMaterial(TEXT("/Game/CrowdCrush/M_SelectionOutline.M_SelectionOutline"));
 	SelectionOutlineMaterial = OutlineMaterial.Object;
+	// The placement ghost's cube (actor types) and see-through material, as UHeatmapLayoutSubsystem's area planes
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> GhostCube(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> GhostMaterial(TEXT("/Engine/EngineMaterials/Widget3DPassThrough_Translucent"));
+	PlacementGhostCube = GhostCube.Object;
+	PlacementGhostMaterial = GhostMaterial.Object;
 }
 
 void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
@@ -602,6 +637,10 @@ void UImGuiSystem::Deinitialize() {
 	SetGameViewRect(FVector2f::ZeroVector, FVector2f::UnitVector);
 	// Destroys the preview world along with the game world
 	Thumbnails.Reset();
+	if (AStaticMeshActor* Ghost = PlacementGhost.Get()) {
+		Ghost->Destroy();
+	}
+	PlacementGhost.Reset();
 
 	Super::Deinitialize();
 }
@@ -636,6 +675,11 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	// somewhere else whenever the game window moved. In single-viewport mode positions are relative to the
 	// game window and are saved to Saved/Config/<Platform>/ImGui.ini, so a window stays where it was dragged.
 	ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+
+	// Keyboard navigation of a focused panel must not claim the keyboard. The plugin's overlay (SImGuiOverlay) takes every
+	// key while IO.WantCaptureKeyboard is set, and ImGui sets it whenever a panel merely has focus (NavActive), so after
+	// clicking a panel WASD and R stopped reaching the camera pawn. Text boxes and widgets in use still take the keys.
+	ImGui::GetIO().ConfigNavCaptureKeyboard = false;
 
 	// Colours, sizes and fonts (once per ImGui context, i.e. per game or PIE session)
 	ImGuiTheme::ApplyOnce();
@@ -681,11 +725,14 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawReplayWindow();
 	DrawReportWindow();
 	DrawPerformanceWindow();
+	ShowControlsOnFirstRun();
+	DrawControlsWindow();
 	DrawConfirmPopup();
 	DrawProjectPopups();
 	// After the panels: a click in the world first ends any typing in Place / Edit (applied to the object being edited),
 	// then changes the selection
 	HandleWorldInput(*Layout);
+	UpdatePlacementGhost(*Layout);
 	DrawSelectionHighlight(*Layout);
 	DrawArrivalAreas(*Layout);
 	// Not mid-drag: changing the gizmo's axes under the mouse would break the drag
@@ -716,7 +763,7 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 			ImGui::EndPopup();
 		}
 		if (BeginTopBarMenu("Edit", EditPopupName, ButtonY)) {
-			DrawEditMenu();
+			DrawEditMenu(Layout);
 			ImGui::EndPopup();
 		}
 		if (BeginTopBarMenu("Create", CreatePopupName, ButtonY)) {
@@ -775,11 +822,25 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 			}
 			ImGui::EndPopup();
 		}
+		if (BeginTopBarMenu("Help", HelpPopupName, ButtonY)) {
+			DrawHelpMenu();
+			ImGui::EndPopup();
+		}
+
+		// The gizmo's mode, which only the R key changes (BP_CCPawn), while there is a selection for it to be on
+		float GizmoSpaceGap = LogoGap;
+		if (!SelectedActors.IsEmpty() && !GizmoModeLabel.IsEmpty()) {
+			ImGui::SameLine(0.f, LogoGap);
+			ImGui::SetCursorPosY(CentreY - ImGui::GetTextLineHeight() * 0.5f);
+			ImGui::TextDisabled("%s (R)", TCHAR_TO_UTF8(*GizmoModeLabel));
+			ImGui::SetItemTooltip("R switches move / rotate / scale");
+			GizmoSpaceGap = TopBarButtonGap;
+		}
 
 		// World / Local for the gizmo's move and rotate handles, like Unreal's toolbar button. Greyed out while scaling,
 		// which always uses the object's own axes. "###" keeps the button's ID when its label changes
 		ImGui::BeginDisabled(bGizmoScaling);
-		if (TopBarButton(bLocalGizmoSpace ? ICON_FA_CUBE "  Local###GizmoSpace" : ICON_FA_GLOBE "  World###GizmoSpace", ButtonY, LogoGap)) {
+		if (TopBarButton(bLocalGizmoSpace ? ICON_FA_CUBE "  Local###GizmoSpace" : ICON_FA_GLOBE "  World###GizmoSpace", ButtonY, GizmoSpaceGap)) {
 			bLocalGizmoSpace = !bLocalGizmoSpace;
 		}
 		ImGui::EndDisabled();
@@ -925,7 +986,7 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	}
 	// Only when this station was opened from the OSM station map; the subsystem asks first
 	UStationBrowserSubsystem* Browser = GetWorld()->GetSubsystem<UStationBrowserSubsystem>();
-	if (Browser && Browser->CanReturnToMap() && ImGui::MenuItem(ICON_FA_MAP "  Back to Map")) {
+	if (Browser && Browser->CanReturnToMap() && ImGui::MenuItem(ICON_FA_MAP "  Back to Map", "M")) {
 		Browser->RequestReturnToMap();
 	}
 	if (ImGui::MenuItem(ICON_FA_POWER_OFF "  Exit")) {
@@ -959,7 +1020,7 @@ void UImGuiSystem::DrawCreateMenu(ULayoutEditorSystem& Layout) {
 	}
 }
 
-void UImGuiSystem::DrawEditMenu() {
+void UImGuiSystem::DrawEditMenu(ULayoutEditorSystem& Layout) {
 	const ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem();
 	if (ImGui::MenuItem(ICON_FA_ARROW_ROTATE_LEFT "  Undo", "Ctrl+Z", false, UndoRedoSystem && UndoRedoSystem->CanUndo())) {
 		UndoOrRedo(true);
@@ -975,6 +1036,33 @@ void UImGuiSystem::DrawEditMenu() {
 	if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", "Ctrl+V", false, Clipboard && Clipboard->HasCopy())) {
 		PasteCopied();
 	}
+	if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate", "Ctrl+D", false, !SelectedActors.IsEmpty())) {
+		DuplicateSelection();
+	}
+	ImGui::Separator();
+	if (ImGui::MenuItem(ICON_FA_TRASH "  Delete", "Del", false, !SelectedActors.IsEmpty())) {
+		DeleteSelectedWithGizmo(Layout);
+	}
+	if (ImGui::MenuItem(ICON_FA_OBJECT_GROUP "  Select all", "Ctrl+A")) {
+		SelectAllPlaced(Layout);
+	}
+	ImGui::SetItemTooltip("Selects every placed object (not the level's own)");
+}
+
+TArray<AActor*> UImGuiSystem::GetSelectedActorList() const {
+	TArray<AActor*> Actors;
+	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
+		if (AActor* Actor = Selected.Get()) {
+			Actors.Add(Actor);
+		}
+	}
+	return Actors;
+}
+
+void UImGuiSystem::ShowTopBarMessage(const FString& Message, bool bFailed) {
+	SaveLoadMessage = Message;
+	bSaveLoadFailed = bFailed;
+	SaveLoadMessageTime = FPlatformTime::Seconds();
 }
 
 void UImGuiSystem::CopySelection() {
@@ -982,18 +1070,135 @@ void UImGuiSystem::CopySelection() {
 	if (!Clipboard) {
 		return;
 	}
-	TArray<AActor*> ToCopy;
-	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
-		AActor* Actor = Selected.Get();
-		if (Actor) {
-			ToCopy.Add(Actor);
-		}
-	}
+	const TArray<AActor*> ToCopy = GetSelectedActorList();
 	// Only level objects selected: nothing is copied and the last copy stays, so say why Ctrl+V won't paste these
 	const int32 NumCopied = Clipboard->Copy(ToCopy);
 	if (NumCopied == 0 && !ToCopy.IsEmpty()) {
 		NothingCopiedTime = FPlatformTime::Seconds();
+	} else if (NumCopied > 0) {
+		ShowTopBarMessage(FString::Printf(TEXT("Copied %d object%s"), NumCopied, NumCopied == 1 ? TEXT("") : TEXT("s")), false);
 	}
+}
+
+void UImGuiSystem::DuplicateSelection() {
+	ULayoutClipboard* Clipboard = GetClipboard();
+	if (!Clipboard) {
+		return;
+	}
+	const TArray<AActor*> ToDuplicate = GetSelectedActorList();
+	if (ToDuplicate.IsEmpty()) {
+		return;
+	}
+	StopReplayPlayback();	// Its next seek would take the copies away again
+	const TArray<AActor*> Duplicates = Clipboard->Duplicate(ToDuplicate);
+	if (Duplicates.IsEmpty()) {
+		NothingCopiedTime = FPlatformTime::Seconds();	// Only level objects selected: "Level objects can't be copied"
+		return;
+	}
+	// Select the copies, as Paste does
+	SelectWithGizmo(nullptr);
+	AddToSelectionWithGizmo(Duplicates);
+}
+
+void UImGuiSystem::SelectAllPlaced(const ULayoutEditorSystem& Layout) {
+	TArray<AActor*> Placed = Layout.GetPlacedActors();
+	const int32 NumPlaced = Placed.Num();
+	if (NumPlaced > MaxSelectAll) {
+		Placed.SetNum(MaxSelectAll);
+		ShowTopBarMessage(FString::Printf(TEXT("Selected the first %d of %d objects"), MaxSelectAll, NumPlaced), true);
+	}
+	SelectWithGizmo(nullptr);
+	if (!Placed.IsEmpty()) {
+		AddToSelectionWithGizmo(Placed);
+	}
+}
+
+void UImGuiSystem::DrawHelpMenu() {
+	if (ImGui::MenuItem(ICON_FA_KEYBOARD "  Controls...")) {
+		bShowControlsWindow = true;
+		ImGui::SetWindowFocus(ControlsWindowName);
+	}
+	if (ImGui::MenuItem(ICON_FA_CIRCLE_QUESTION "  Getting started")) {
+		bShowControlsWindow = true;
+		bScrollToGettingStarted = true;
+		ImGui::SetWindowFocus(ControlsWindowName);
+	}
+}
+
+void UImGuiSystem::ShowControlsOnFirstRun() {
+	if (bCheckedFirstRun || !GConfig) {
+		return;
+	}
+	bCheckedFirstRun = true;
+	bool bShownControls = false;
+	GConfig->GetBool(FirstRunConfigSection, ShownControlsConfigKey, bShownControls, GGameUserSettingsIni);
+	if (bShownControls) {
+		return;
+	}
+	bShowControlsWindow = true;
+	bScrollToGettingStarted = true;
+	// Written straight away, so a crash or a closed PIE session doesn't show it again
+	GConfig->SetBool(FirstRunConfigSection, ShownControlsConfigKey, true, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+void UImGuiSystem::DrawControlsWindow() {
+	if (!bShowControlsWindow) {
+		return;
+	}
+	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	ImGui::SetNextWindowSize(ImVec2(520.f, 560.f), ImGuiCond_Appearing);
+	if (!ImGui::Begin(ControlsWindowName, &bShowControlsWindow, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse)) {
+		ImGui::End();
+		return;
+	}
+
+	constexpr ImGuiTableFlags TableFlags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg;
+	if (ImGui::BeginTable("##Controls", 2, TableFlags)) {
+		ImGui::TableSetupColumn("Keys", ImGuiTableColumnFlags_WidthStretch, 0.4f);
+		ImGui::TableSetupColumn("Does", ImGuiTableColumnFlags_WidthStretch, 0.6f);
+
+		ControlsGroupRow("Camera");
+		ControlsRow("W A S D / arrow keys", "Fly forward, left, back, right");
+		ControlsRow("Q / E", "Fly down / up");
+		ControlsRow("Hold right mouse", "Look around");
+		ControlsRow("Mouse wheel", "Zoom in / out");
+
+		ControlsGroupRow("Gizmo");
+		ControlsRow("R", "Switch move / rotate / scale");
+		ControlsRow("1", "Switch World / Local axes (move and rotate)");
+
+		ControlsGroupRow("Editing");
+		ControlsRow("Click", "Select an object");
+		ControlsRow("Ctrl+click", "Add to or remove from the selection");
+		ControlsRow("Delete", "Delete the selected objects");
+		ControlsRow("Ctrl+Z", "Undo");
+		ControlsRow("Ctrl+Y / Ctrl+Shift+Z", "Redo");
+		ControlsRow("Ctrl+C / Ctrl+V", "Copy / paste");
+		ControlsRow("Ctrl+D", "Duplicate the selected objects");
+		ControlsRow("Ctrl+A", "Select every placed object");
+		ControlsRow("3", "Place the last placed type again");
+		ControlsRow("Shift+click", "Place and keep placing");
+		ControlsRow("Esc (` in the editor)", "Stop placing, or clear the selection");
+
+		ControlsGroupRow("Station");
+		ControlsRow("M", "Back to the station map (a station opened from the map)");
+		ImGui::EndTable();
+	}
+
+	ImGui::Spacing();
+	ImGuiTheme::SeparatorHeading("Getting started");
+	if (bScrollToGettingStarted) {
+		ImGui::SetScrollHereY(0.f);
+		bScrollToGettingStarted = false;
+	}
+	ImGui::TextWrapped("A first station in five steps:");
+	ImGui::TextWrapped("1. Lay out the floor and walls: pick blocks in Place / Edit (or Create) and click in the 3D view.");
+	ImGui::TextWrapped("2. Click Add Start Point and Add End Point in Place / Edit, and place one of each.");
+	ImGui::TextWrapped("3. Select the start point and give it a Walk to step that targets the end point.");
+	ImGui::TextWrapped("4. Press Run Simulation in the bar under the 3D view.");
+	ImGui::TextWrapped("5. Watch the heatmap (View > Heatmap) and press Report in the same bar for the analysis.");
+	ImGui::End();
 }
 
 void UImGuiSystem::PasteCopied() {
@@ -1030,6 +1235,8 @@ void UImGuiSystem::ApplyGizmoSpace() {
 	}
 	const FString Mode = GetEnumValueName(*Gizmo, GizmoTransformModeVariable);
 	const FString Space = GetEnumValueName(*Gizmo, GizmoAlignSpaceVariable);
+	// ETransformMode's entries are Translation, Rotation and Scale; the top bar shows them as the user knows them
+	GizmoModeLabel = Mode == TEXT("Translation") ? TEXT("Move") : Mode == TEXT("Rotation") ? TEXT("Rotate") : Mode == GizmoScaleMode ? TEXT("Scale") : TEXT("");
 	if (Mode.IsEmpty() || Space.IsEmpty()) {
 		if (!bWarnedGizmoSpace) {
 			UE_LOG(LogImGuiSystem, Warning, TEXT("%s has no AlignSpace / ActiveTransformMode enum variables any more: World / Local doesn't work"), *Gizmo->GetClass()->GetName());
@@ -1245,6 +1452,13 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		if (ImGui::IsKeyPressed(ImGuiKey_V, false)) {
 			PasteCopied();
 		}
+		// Ctrl+D duplicates the selected objects, Ctrl+A selects every placed one (a text box has its own select all)
+		if (ImGui::IsKeyPressed(ImGuiKey_D, false)) {
+			DuplicateSelection();
+		}
+		if (ImGui::IsKeyPressed(ImGuiKey_A, false)) {
+			SelectAllPlaced(Layout);
+		}
 	}
 
 	// Key 1 switches the gizmo between World and Local (not while scaling: scale is always Local)
@@ -1263,7 +1477,14 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		}
 	}
 
-	if (!IO.WantTextInput && ImGui::IsKeyPressed(/*ImGuiKey_Escape*/ ImGuiKey_GraveAccent, false)) {
+	// Esc stops placing (or measuring on the floorplan), else clears the selection. In the editor Esc also ends Play-in-Editor,
+	// so ` does the same there. ImGui closes an open popup on Esc (before this runs, so it's checked as of last frame too):
+	// that Esc was only for the popup
+	const bool bPopupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+	const bool bEscapeForPopup = bPopupOpen || bPopupOpenLastFrame;
+	bPopupOpenLastFrame = bPopupOpen;
+	const bool bEscape = ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GraveAccent, false);
+	if (!IO.WantTextInput && !bEscapeForPopup && bEscape) {
 		if (IsTakingFloorplanClicks()) {
 			StopFloorplanClicks();
 		} else if (PlacingTypeIndex != INDEX_NONE) {
@@ -1299,7 +1520,11 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	if (PlacingTypeIndex != INDEX_NONE) {
 		const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 		if (Types.IsValidIndex(PlacingTypeIndex)) {
-			ImGui::SetTooltip("Click to place %s", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
+			ImGui::SetTooltip("Click to place %s \xC2\xB7 Shift+click to place more \xC2\xB7 Esc to stop", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
+		}
+		// The ghost (UpdatePlacementGhost) shows the object where this click would place it
+		if (bHit) {
+			PlacementGhostLocation = Location;
 		}
 
 		if (bHit && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -1311,7 +1536,10 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 			SelectWithGizmo(Placed);
 			LastPlacedTypeIndex = PlacingTypeIndex; // Remember it for the 3 key, before StartPlacing clears it
 			LastPlacedSize = PlacementSize;
-			StartPlacing(Layout, INDEX_NONE); // Stop placing after one click
+			// Shift+click keeps placing the same type at the same size (each one its own undo step); a plain click stops
+			if (!IO.KeyShift) {
+				StartPlacing(Layout, INDEX_NONE);
+			}
 		}
 	} else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 		// Clicking the gizmo starts a drag and keeps the selection, so a whole multi-selection can be moved without Ctrl.
@@ -1455,13 +1683,13 @@ void UImGuiSystem::DrawBlockPalette(ULayoutEditorSystem& Layout) {
 
 	if (Types.IsValidIndex(PlacingTypeIndex)) {
 		ImGui::AlignTextToFramePadding();
-		ImGui::TextColored(ImGuiTheme::WarningColor, "Placing %s: left-click in the world", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
+		ImGui::TextColored(ImGuiTheme::WarningColor, "Placing %s: click to place \xC2\xB7 Shift+click to place more \xC2\xB7 Esc to stop", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
 		ImGui::SameLine();
 		if (ImGui::Button("Stop")) {
 			StartPlacing(Layout, INDEX_NONE);
 		}
 	} else {
-		ImGui::TextDisabled("Pick a block, then left-click in the world (3: place the last one again)");
+		ImGui::TextDisabled("Pick a block, then click in the world; Shift+click places more (3: place the last one again)");
 	}
 
 	// Imported models become new tiles above (and placing starts, see HandleModelImported).
@@ -1514,6 +1742,8 @@ void UImGuiSystem::DrawSelectedBlockSection(const ULayoutEditorSystem& Layout) {
 		} else if (ADensityArea* DensityArea = Cast<ADensityArea>(Block)) {
 			DrawSelectedDensityAreaSettings(*DensityArea);
 		}
+	} else if (Block) {
+		ImGui::TextDisabled("Select one object to edit its size and settings.");
 	}
 	ImGui::PopID();
 }
@@ -1561,8 +1791,13 @@ AActor* UImGuiSystem::DrawCrowdPointsSection(ULayoutEditorSystem& Layout) {
 	} else {
 		bTypingPointSets = false;	// No point selected: the next one selected shows its own sets, not leftover typing
 	}
-	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Point); Spawner && SelectedActors.Num() == 1) {
-		DrawSelectedSpawnerSettings(Layout, *Spawner);
+	if (ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Point)) {
+		if (SelectedActors.Num() == 1) {
+			DrawSelectedSpawnerSettings(Layout, *Spawner);
+		} else {
+			// Sets and arrival above go to every selected point; a spawner's settings and steps only to one
+			ImGui::TextDisabled("Select one start point to edit its spawner settings and steps.");
+		}
 	}
 	ImGui::PopID();
 	return PointToDelete;
@@ -1731,6 +1966,193 @@ FVector UImGuiSystem::GetPlacementSizeMultiplier(const ULayoutEditorSystem& Layo
 		return FVector::OneVector;
 	}
 	return PlacementSize / Layout.GetDefaultSize(PlacingTypeIndex).ComponentMax(FVector(UE_KINDA_SMALL_NUMBER));
+}
+
+namespace PlacementGhostBounds {
+	/** Tint of the ghost: pale blue, mostly see-through */
+	const FLinearColor Tint(0.55f, 0.8f, 1.f, 0.35f);
+	// Parameters of the engine's Widget3DPassThrough materials (as UHeatmapLayoutSubsystem's area planes set them)
+	const FName TextureParameter(TEXT("SlateUI"));
+	const FName TintParameter(TEXT("TintColorAndOpacity"));
+	const FName OpacityFromTextureParameter(TEXT("OpacityFromTexture"));
+
+	/** Adds a component's box in actor space to Box: shapes and meshes only (not arrows, text or editor sprites, which stick out) */
+	void AddPrimitiveBounds(const USceneComponent& Component, const FTransform& ComponentToActor, FBox& Box) {
+		const UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(&Component);
+		if (!Primitive || Primitive->IsEditorOnly()) {
+			return;
+		}
+		const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Primitive);
+		if (!Primitive->IsA<UShapeComponent>() && !(MeshComponent && MeshComponent->GetStaticMesh())) {
+			return;
+		}
+		Box += Primitive->CalcBounds(ComponentToActor).GetBox();
+	}
+
+	/** A Blueprint component and those under it. The actor's root (a Blueprint without a native root) is the actor's space itself */
+	void AddNodeBounds(const USCS_Node& Node, UBlueprintGeneratedClass* ActualClass, const FTransform& ParentToActor, bool bActorRoot, FBox& Box) {
+		const USceneComponent* Template = Cast<USceneComponent>(Node.GetActualComponentTemplate(ActualClass));
+		// Parts placed in world space (an escalator's ramp, a gantry's cabinets) are only placed by the actor itself
+		if (!Template || Template->IsUsingAbsoluteLocation()) {
+			return;
+		}
+		const FTransform ToActor = bActorRoot ? FTransform::Identity : Template->GetRelativeTransform() * ParentToActor;
+		AddPrimitiveBounds(*Template, ToActor, Box);
+		for (const USCS_Node* Child : Node.GetChildNodes()) {
+			if (Child) {
+				AddNodeBounds(*Child, ActualClass, ToActor, false, Box);
+			}
+		}
+	}
+
+	/**
+	 * Box around an actor class's default components (native and Blueprint), in actor space, i.e. relative to a spawned
+	 * actor's transform. Invalid when it has none. Approximate where a Blueprint attaches to a named native component
+	 * (taken as the root) or the actor sizes its parts in its construction (they keep their default size).
+	 */
+	FBox GetClassLocalBox(TSubclassOf<AActor> ActorClass) {
+		FBox Box(ForceInit);
+		const AActor* Default = ActorClass ? ActorClass->GetDefaultObject<AActor>() : nullptr;
+		if (!Default) {
+			return Box;
+		}
+
+		const USceneComponent* Root = Default->GetRootComponent();
+		for (const UActorComponent* Component : Default->GetComponents()) {
+			const USceneComponent* SceneComponent = Cast<USceneComponent>(Component);
+			if (!SceneComponent) {
+				continue;
+			}
+			// Up the attachment to the root, whose transform is the actor's own
+			FTransform ToActor = FTransform::Identity;
+			bool bInActorSpace = true;
+			for (const USceneComponent* Part = SceneComponent; Part && Part != Root; Part = Part->GetAttachParent()) {
+				if (Part->IsUsingAbsoluteLocation()) {
+					bInActorSpace = false;
+					break;
+				}
+				ToActor = ToActor * Part->GetRelativeTransform();
+			}
+			if (bInActorSpace) {
+				AddPrimitiveBounds(*SceneComponent, ToActor, Box);
+			}
+		}
+
+		UBlueprintGeneratedClass* ActualClass = Cast<UBlueprintGeneratedClass>(ActorClass.Get());
+		if (ActualClass) {
+			bool bRootTaken = Root != nullptr;
+			UBlueprintGeneratedClass::ForEachGeneratedClassInHierarchy(ActualClass, [&](const UBlueprintGeneratedClass* Class) {
+				if (const USimpleConstructionScript* Script = Class->SimpleConstructionScript) {
+					for (const USCS_Node* Node : Script->GetRootNodes()) {
+						if (Node) {
+							AddNodeBounds(*Node, ActualClass, FTransform::Identity, !bRootTaken, Box);
+							bRootTaken = true;
+						}
+					}
+				}
+				return true;
+			});
+		}
+		return Box;
+	}
+}
+
+AStaticMeshActor* UImGuiSystem::GetOrMakePlacementGhost() {
+	if (AStaticMeshActor* Existing = PlacementGhost.Get()) {
+		return Existing;
+	}
+	UWorld* World = GetWorld();
+	if (!World || !PlacementGhostCube || !PlacementGhostMaterial) {
+		return nullptr;
+	}
+
+	// A plain mesh actor, transient, made after BeginPlay so the layout editor never adopts it as a level object; no
+	// collision (traces, TraceUnderMouse included, go through it), navmesh or shadow
+	FActorSpawnParameters Params;
+	Params.ObjectFlags = RF_Transient;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.bDeferConstruction = true;
+	AStaticMeshActor* Ghost = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), FTransform::Identity, Params);
+	if (!Ghost) {
+		return nullptr;
+	}
+	UStaticMeshComponent* Mesh = Ghost->GetStaticMeshComponent();
+	Mesh->SetMobility(EComponentMobility::Movable);
+	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetCanEverAffectNavigation(false);
+	Mesh->SetCastShadow(false);
+	Mesh->SetStaticMesh(PlacementGhostCube);
+
+	// A white pixel tinted with the ghost's colour and opacity (the material's tint)
+	UTexture2D* White = UTexture2D::CreateTransient(1, 1, PF_B8G8R8A8);
+	FColor* Pixel = static_cast<FColor*>(White->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE));
+	*Pixel = FColor::White;
+	White->GetPlatformData()->Mips[0].BulkData.Unlock();
+	White->UpdateResource();
+	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(PlacementGhostMaterial, Ghost);
+	Material->SetTextureParameterValue(PlacementGhostBounds::TextureParameter, White);
+	Material->SetScalarParameterValue(PlacementGhostBounds::OpacityFromTextureParameter, 1.f);
+	Material->SetVectorParameterValue(PlacementGhostBounds::TintParameter, PlacementGhostBounds::Tint);
+	Mesh->SetMaterial(0, Material);
+
+	Ghost->SetActorEnableCollision(false);
+	Ghost->SetActorHiddenInGame(true);
+	Ghost->FinishSpawning(FTransform::Identity);
+
+	PlacementGhost = Ghost;
+	PlacementGhostTypeIndex = INDEX_NONE;
+	return Ghost;
+}
+
+void UImGuiSystem::UpdatePlacementGhost(const ULayoutEditorSystem& Layout) {
+	// Set again by HandleWorldInput every frame the mouse is over something to place on
+	const TOptional<FVector> Location = PlacementGhostLocation;
+	PlacementGhostLocation.Reset();
+
+	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
+	const bool bShow = Location.IsSet() && Layout.IsPlaceableType(PlacingTypeIndex)
+		&& (Types[PlacingTypeIndex].ActorClass || Types[PlacingTypeIndex].Mesh);
+	if (!bShow) {
+		if (AStaticMeshActor* Ghost = PlacementGhost.Get(); Ghost && !Ghost->IsHidden()) {
+			Ghost->SetActorHiddenInGame(true);
+		}
+		return;
+	}
+
+	AStaticMeshActor* Ghost = GetOrMakePlacementGhost();
+	if (!Ghost) {
+		return;
+	}
+	const FLayoutObjectType& Type = Types[PlacingTypeIndex];
+	UStaticMeshComponent* MeshComponent = Ghost->GetStaticMeshComponent();
+	if (PlacementGhostTypeIndex != PlacingTypeIndex) {
+		PlacementGhostTypeIndex = PlacingTypeIndex;
+		PlacementGhostClassBox = Type.ActorClass ? PlacementGhostBounds::GetClassLocalBox(Type.ActorClass) : FBox(ForceInit);
+		// The type's mesh (blocks, imported models) or a cube the size of the actor class; every slot see-through
+		UMaterialInterface* GhostMaterial = MeshComponent->GetMaterial(0);
+		MeshComponent->SetStaticMesh(Type.ActorClass ? PlacementGhostCube.Get() : Type.Mesh.Get());
+		for (int32 Slot = 0; Slot < MeshComponent->GetNumMaterials(); ++Slot) {
+			MeshComponent->SetMaterial(Slot, GhostMaterial);
+		}
+	}
+
+	// Where and how big SpawnObject would make it (lifted to stand on Location, the placement size)
+	FTransform GhostTransform = Layout.GetSpawnTransform(PlacingTypeIndex, *Location, 0.f, GetPlacementSizeMultiplier(Layout));
+	if (Type.ActorClass) {
+		constexpr double CubeSize = 100.0; // cm, the engine cube
+		if (PlacementGhostClassBox.IsValid && PlacementGhostClassBox.GetSize().GetMax() > 1.0) {
+			// The cube over the class's components, in the new actor's space
+			const FTransform BoxToActor(FQuat::Identity, PlacementGhostClassBox.GetCenter(), (PlacementGhostClassBox.GetSize() / CubeSize).ComponentMax(FVector(0.01)));
+			GhostTransform = BoxToActor * GhostTransform;
+		} else {
+			// Nothing to measure: a 1 m cube standing on Location
+			GhostTransform = FTransform(FQuat::Identity, *Location + FVector(0.0, 0.0, CubeSize / 2.0));
+		}
+	}
+	Ghost->SetActorTransform(GhostTransform);
+	if (Ghost->IsHidden()) {
+		Ghost->SetActorHiddenInGame(false);
+	}
 }
 
 void UImGuiSystem::SelectFromList(AActor* Actor) {
@@ -2075,6 +2497,12 @@ void UImGuiSystem::DrawSelectedPointSets(const ABaseWaypoint& Point) {
 			Points.Add(SelectedPoint);
 		}
 	}
+	// Names are unique, so only a point selected on its own has a Name box
+	if (Points.Num() == 1) {
+		DrawSelectedPointName(*Points[0]);
+	} else {
+		bTypingPointName = false;
+	}
 	const TArray<FString> Shared = ABaseWaypoint::FindSharedSets(Points);
 	const bool bSomeHaveOtherSets = Points.ContainsByPredicate([&Shared](const ABaseWaypoint* SelectedPoint) {
 		return SelectedPoint->WaypointSets.Num() > Shared.Num();
@@ -2107,6 +2535,67 @@ void UImGuiSystem::DrawSelectedPointSets(const ABaseWaypoint& Point) {
 		TArray<FString> Typed;
 		FString(UTF8_TO_TCHAR(PointSetsBuffer)).ParseIntoArray(Typed, TEXT(","));
 		ABaseWaypoint::SetSharedSets(Points, Typed);
+	}
+}
+
+void UImGuiSystem::DrawSelectedPointName(ABaseWaypoint& Point) {
+	// Shows the name unless it is being typed in, so a new selection or an undo shows up. Filled again for another point
+	// even mid-typing: the text typed was for the one before
+	if (!bTypingPointName || PointNameBufferFor.Get() != &Point) {
+		const FTCHARToUTF8 NameText(*Point.GetWaypointName());
+		FCStringAnsi::Strncpy(PointNameBuffer, NameText.Get(), UE_ARRAY_COUNT(PointNameBuffer));
+		PointNameBufferFor = &Point;
+	}
+	// Applied when the typing ends (Enter or a click elsewhere), as the Sets box, so steps aren't retargeted per letter
+	ImGui::TextUnformatted("Name");
+	ImGui::PushID(&Point);
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	ImGui::InputText("##Name", PointNameBuffer, UE_ARRAY_COUNT(PointNameBuffer));
+	ImGui::PopID();
+	bTypingPointName = ImGui::IsItemActive();
+	ImGui::SetItemTooltip("Spawner steps go to points by name; renaming updates them.");
+	if (bTypingPointName) {
+		PointNameError.Reset();	// Typing again: the last refusal no longer applies
+	}
+
+	if (ImGui::IsItemDeactivatedAfterEdit()) {
+		const FString NewName = FString(UTF8_TO_TCHAR(PointNameBuffer)).TrimStartAndEnd();
+		const FString OldName = Point.GetWaypointName();
+		if (NewName.IsEmpty()) {
+			PointNameError = TEXT("A point needs a name");
+			PointNameErrorFor = &Point;
+		} else if (!NewName.Equals(OldName, ESearchCase::CaseSensitive)) {
+			// The point and every spawner whose steps go to it by name change together, as one undo step
+			const UClass* PointClass = Point.GetRegisteredClass();
+			TArray<ASpawnerWaypoint*> Spawners;
+			if (const ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
+				Spawners = FLayoutObjectState::FindSpawnersTargeting(*Layout, PointClass, OldName);
+			}
+			TArray<AActor*> Changed;
+			Changed.Add(&Point);
+			for (ASpawnerWaypoint* Spawner : Spawners) {
+				Changed.AddUnique(Spawner);
+			}
+			bool bRenamed = false;
+			auto Rename = [&Point, &Spawners, PointClass, &OldName, &NewName, &bRenamed]() {
+				bRenamed = Point.SetWaypointName(NewName);
+				if (bRenamed) {
+					FLayoutObjectState::RetargetSteps(Spawners, PointClass, OldName, NewName);
+				}
+			};
+			if (ULayoutUndoRedoSystem* UndoRedo = GetUndoRedoSystem()) {
+				UndoRedo->RecordChange(Changed, Rename);
+			} else {
+				Rename();
+			}
+			if (!bRenamed) {
+				PointNameError = TEXT("Name in use");	// Another point of its kind has it: nothing changed
+				PointNameErrorFor = &Point;
+			}
+		}
+	}
+	if (!PointNameError.IsEmpty() && PointNameErrorFor.Get() == &Point) {
+		ImGui::TextColored(ImGuiTheme::FailureColor, "%s", TCHAR_TO_UTF8(*PointNameError));
 	}
 }
 

@@ -54,8 +54,9 @@ void UMainMenuWidget::NativeOnInitialized() {
 		StationMapButton->SetStyle(SidebarButtonStyle);	// Never the selected tab: it leaves the menu
 	}
 	if (StartNewProjectButton) StartNewProjectButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleNewProjectClicked);
-	// NO TUTORIAL VIDEO YET!!
+	// No tutorial video yet: hidden by SetUpHomeAndGettingStartedText, still wired to Getting Started for when it's shown
 	if (WatchTutorialButton) WatchTutorialButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleGettingStartedClicked);
+	SetUpHomeAndGettingStartedText();
 	if (CreateProjectButton) CreateProjectButton->OnClicked.AddUniqueDynamic(this, &UMainMenuWidget::HandleCreateProjectClicked);
 
 	//Project folder controls the Designer doesn't have yet are made here. Remove this once WBP_MainMenu has them.
@@ -216,6 +217,34 @@ void UMainMenuWidget::AddStationMapButton() {
 	CopyStationMapBoxSlot<UHorizontalBoxSlot>(Anchor->Slot, NewSlot);
 
 	StationMapButton = Button;
+}
+
+void UMainMenuWidget::SetUpHomeAndGettingStartedText() {
+	// Only text blocks get text: the Designer's widget types aren't checked when binding to UWidget
+	const auto SetText = [](UWidget* Widget, const TCHAR* Text) {
+		if (UTextBlock* TextBlock = Cast<UTextBlock>(Widget)) {
+			TextBlock->SetText(FText::FromString(Text));
+		}
+	};
+	SetText(SloganText, TEXT("Design safer stations"));
+	SetText(ExplanationText, TEXT("Build an MRT station layout, run a crowd through it and see where it gets congested."));
+	SetText(GettingStartedBody, TEXT(
+		"1. Start a New Project, or open a station from My Projects or the Station Map tab.\n"
+		"2. Lay out the floor and walls: pick blocks in the Place / Edit panel and click in the 3D view.\n"
+		"3. Click Add Start Point and Add End Point, and place one of each.\n"
+		"4. Select the start point and give it a Walk to step that targets the end point.\n"
+		"5. Press Run Simulation under the 3D view, then watch the heatmap and open the Report.\n"
+		"6. File > Save keeps your layout; File > Back to Menu comes back here.\n"
+		"\n"
+		"In the editor, Help > Controls lists every key and mouse control."));
+
+	// Nothing behind these yet: no tutorial video, and past reports aren't listed on Home
+	UWidget* const Unused[] = { WatchTutorialButton.Get(), ReportsBorder.Get(), ReportsTitle.Get(), ReportsSubtitle.Get(), ReportsEmptyText.Get() };
+	for (UWidget* Widget : Unused) {
+		if (Widget) {
+			Widget->SetVisibility(ESlateVisibility::Collapsed);
+		}
+	}
 }
 
 //Open the OSM street map, where clicking a station opens its simulation

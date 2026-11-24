@@ -90,6 +90,20 @@ FVector ABaseWaypoint::FollowSpot(const FVector& spot, const FTransform& fromPos
 	return GetSettledPose().TransformPosition(local);
 }
 
+bool ABaseWaypoint::SetWaypointName(const FString& name) {
+	const FString trimmed{ name.TrimStartAndEnd() };
+	if (!IsWaypointRegistered()) {	// BeginPlay registers it under WaypointName (an empty one gets <Class>_<n>)
+		WaypointName = trimmed;
+		return true;
+	}
+	if (trimmed.IsEmpty()) return false;
+	UWaypointHandlerSubsystem* waypoints{ GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>() };
+	if (!waypoints || !waypoints->RenameWaypoint(GetRegisteredClass(), this, trimmed)) return false;
+	registeredName = trimmed;
+	WaypointName = trimmed;
+	return true;
+}
+
 void ABaseWaypoint::SetWaypointSets(const TArray<FString>& sets) {
 	LeaveSets();
 	WaypointSets = CleanSetNames(sets);

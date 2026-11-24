@@ -118,6 +118,12 @@ public:
 	AActor* SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw = 0.f, const FVector& SizeMultiplier = FVector::OneVector);
 
 	/**
+	 * The transform SpawnObject gives a new object of the given type standing on Location (the placement ghost shows it
+	 * there). Identity for an invalid type.
+	 */
+	FTransform GetSpawnTransform(int32 TypeIndex, const FVector& Location, float Yaw = 0.f, const FVector& SizeMultiplier = FVector::OneVector) const;
+
+	/**
 	 * Spawns an object with an exact transform, e.g. when loading a layout. Returns the new actor, or null on failure.
 	 * BeforeBeginPlay can set up an actor-class object before its BeginPlay runs (e.g. the name a waypoint registers under).
 	 */

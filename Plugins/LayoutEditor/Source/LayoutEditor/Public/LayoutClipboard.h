@@ -23,6 +23,10 @@ public:
 	// Places a copy of everything copied and records it as one undo step. Returns the new objects
 	TArray<AActor*> Paste();
 
+	// Ctrl+D: copies the objects and pastes them straight away as one undo step, as Copy then Paste would, but what was
+	// copied before stays on the clipboard. Returns the new objects (none if only level objects were given)
+	TArray<AActor*> Duplicate(TConstArrayView<AActor*> Actors);
+
 	// How far each paste is from the one before, in world X and Y (cm)
 	static const FVector PasteOffset;
 

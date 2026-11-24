@@ -217,13 +217,18 @@ void FLayoutReplayTrack::Seek(double Time) {
 		bChanged |= Layout->DeleteObject(Actor);
 	}
 
+	// Waypoints whose name another one still held when they were renamed (two swapping names): tried again below
+	TArray<TPair<AActor*, const FLayoutObjectState*>> NameRetries;
+
 	for (const TPair<int32, FLayoutReplayObject>& Pair : Target) {
 		const FLayoutReplayObject& Object = Pair.Value;
 		if (AActor* Actor = FindActor(Pair.Key, Object)) {
 			FLayoutObjectState Current;
 			Current.Refresh(*Actor);
 			if (!(Current == Object.State)) {
-				Object.State.ApplyTo(*Actor);
+				if (!Object.State.ApplyTo(*Actor)) {
+					NameRetries.Emplace(Actor, &Object.State);
+				}
 				bChanged = true;
 			}
 			continue;
@@ -241,11 +246,31 @@ void FLayoutReplayTrack::Seek(double Time) {
 			Object.State.ApplyBeforeBeginPlay(Spawned);
 		});
 		if (NewActor) {
-			Object.State.ApplyTo(*NewActor);
+			if (!Object.State.ApplyTo(*NewActor)) {
+				NameRetries.Emplace(NewActor, &Object.State);
+			}
 			Bind(Pair.Key, *NewActor);
 			bChanged = true;
 			bSeekDisturbedSimulation |= NewActor->IsA<ABaseWaypoint>();
 		}
+	}
+	// Every other object has its name of then now, so the names these wanted are free, unless they swapped names among
+	// themselves: those first move out of each other's way to a free name, then take theirs
+	TArray<TPair<ABaseWaypoint*, const FString*>> StillTaken;
+	for (const TPair<AActor*, const FLayoutObjectState*>& Retry : NameRetries) {
+		ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Retry.Key);
+		if (Waypoint && !Waypoint->SetWaypointName(Retry.Value->WaypointName)) {
+			StillTaken.Emplace(Waypoint, &Retry.Value->WaypointName);
+		}
+	}
+	for (const TPair<ABaseWaypoint*, const FString*>& Retry : StillTaken) {
+		FString FreeName = Retry.Key->GetWaypointName();
+		do {
+			FreeName += TEXT("~");
+		} while (!Retry.Key->SetWaypointName(FreeName) && FreeName.Len() < 1024);
+	}
+	for (const TPair<ABaseWaypoint*, const FString*>& Retry : StillTaken) {
+		Retry.Key->SetWaypointName(*Retry.Value);
 	}
 
 	RestoreGateCounts(Time);

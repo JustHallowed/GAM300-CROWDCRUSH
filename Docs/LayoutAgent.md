@@ -31,7 +31,7 @@ also by their `name` (what spawner steps target).
 | `get_layout` | Every object: id, type, kind (block/waypoint/spawner/gate/density_area/level), location, yaw, size, name, sets, arrival_area and arrival_tolerance, gate plane size, a Density Area's area_type, spawner settings and steps; the layout bounds |
 | `list_object_types` | Placeable types (Wall, Pillar, Barrier, Box, Floor, Waypoint, Throughput Gate, Spawner, imported models) with default sizes |
 | `place_objects` | Places a batch (one undo step): type, location, yaw/pitch/roll, size (blocks, Density Areas), name, sets, arrival_area, arrival_tolerance, plane_size, area_type (Density Areas: walkway/stairway/queuing) |
-| `update_objects` | Moves, rotates, resizes, changes sets, arrival area/tolerance, gate size or a Density Area's area_type by id (one undo step); `[x,y]` keeps the height. An item with an error changes nothing |
+| `update_objects` | Moves, rotates, resizes, renames (waypoints, spawners), changes sets, arrival area/tolerance, gate size or a Density Area's area_type by id (one undo step); `[x,y]` keeps the height. A rename takes every spawner step going to the point by name with it (those spawners are in the same undo step); a name another point of its kind has is an error. An item with an error changes nothing |
 | `delete_objects` | By id, or every placed object (`all`) |
 | `undo`, `redo` | The editor's own history |
 | `configure_spawner` | Batch count, delay, spawn area, personality, steps (`walk` NAME/SET, `end`), within the editor's limits (`ASpawnerWaypoint::MaxBatchCount` etc.); returns problems and warnings |
@@ -82,6 +82,7 @@ through a random gantry to a random stair. Run it for 90 s and tell me where it 
 ## Known gaps
 
 - Not checked yet in a packaged `.exe` (the game target builds; tests and a standalone `-game` run pass).
-- A tool can't rename a waypoint or spawner (names only take effect before BeginPlay): delete and place it again.
+- Two points can't swap names in one `update_objects` call (each new name is checked against the names in use before
+  any is applied): rename one to a spare name first.
 - Imported models can be placed once imported, but the agent can't import a model file.
 - One game at a time per port: a second game window gets "port in use"; start it with another port.

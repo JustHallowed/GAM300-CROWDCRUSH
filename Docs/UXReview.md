@@ -13,6 +13,8 @@ A full UX review of the whole app: flow, intuitiveness and wording, from launch 
 
 ## Review findings (by severity)
 
+**Status (2026-11-24):** all P0 and P1 findings (#1–15) are fixed on branch `ux-p0-p1`: confirm prompts and unsaved-change tracking, the recording-cut notice, Crowd Settings without the dead sliders, Esc, Help → Controls, the gizmo mode chip, the panel focus fix, the placement ghost and Shift+click, renaming points, Edit → Duplicate / Delete / Select all, the multi-select note, and the start menu's texts. Not yet checked in PIE or the `.exe`. P2 and P3 are still open.
+
 ### P0 — data loss / broken trust
 | # | Finding | Evidence |
 |---|---|---|
@@ -64,7 +66,7 @@ A full UX review of the whole app: flow, intuitiveness and wording, from launch 
 
 ---
 
-## Fix plan (not started; done in phases)
+## Fix plan (phases A and B done 2026-11-24; C and D not started)
 
 **Phase A — safety (P0).** All in LayoutEditor, reusing the existing confirm popup pattern (the "Exit?" modal at `ImGuiSystem.cpp:2122-2131` and the Open Recent confirm at `:2184`):
 - Route Back to Menu and Revert through the same confirm modal.

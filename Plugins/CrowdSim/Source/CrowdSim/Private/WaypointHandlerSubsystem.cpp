@@ -165,9 +165,39 @@ FString UWaypointHandlerSubsystem::RegisterWaypoint(const UClass* waypointClass,
 		} while (map.Contains(finalName));
 	}
 	map.Add(finalName, waypoint);
+	// The name is a waypoint's own again: steps naming it go to this one, not the one renamed from it
+	if (TMap<FString, AActor*>* aliases{ waypointAliases.Find(typeKey) }) {
+		aliases->Remove(finalName);
+	}
 
 	UE_LOG(LogCore, Display, TEXT("Added waypoint of type: %s, name: %s"), *typeKey, *finalName);
 	return finalName;
+}
+
+bool UWaypointHandlerSubsystem::RenameWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& newName) {
+	if (!waypoint || newName.IsEmpty()) return false;
+	const FString typeKey{ GetTypeKey(waypointClass) };
+	TMap<FString, AActor*>* map{ waypointStore.Find(typeKey) };
+	const FString* registeredAs{ map ? map->FindKey(waypoint) : nullptr };
+	if (!registeredAs) return false;	// Not registered: nothing to rename
+
+	const FString oldName{ *registeredAs };	// A copy: removing the entry frees the key
+	if (oldName.Equals(newName, ESearchCase::CaseSensitive)) return true;
+	// Map keys ignore case, so a change of case only finds the waypoint itself
+	AActor* const* holder{ map->Find(newName) };
+	if (holder && *holder != waypoint) return false;
+
+	map->Remove(oldName);
+	map->Add(newName, waypoint);
+
+	TMap<FString, AActor*>& aliases{ waypointAliases.FindOrAdd(typeKey) };
+	aliases.Remove(newName);
+	if (!oldName.Equals(newName, ESearchCase::IgnoreCase)) {
+		aliases.Add(oldName, waypoint);
+	}
+
+	UE_LOG(LogCore, Display, TEXT("Renamed waypoint of type: %s, %s to %s"), *typeKey, *oldName, *newName);
+	return true;
 }
 
 void UWaypointHandlerSubsystem::DeregisterWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& name) {
@@ -190,6 +220,12 @@ void UWaypointHandlerSubsystem::DeregisterWaypoint(const UClass* waypointClass, 
 	if (registered && *registered == waypoint) {
 		map->Remove(name);
 		UE_LOG(LogCore, Display, TEXT("Removed waypoint of type: %s, name: %s"), *GetTypeKey(waypointClass), *name);
+	}
+	// Its old names no longer find it
+	if (TMap<FString, AActor*>* aliases{ waypointAliases.Find(GetTypeKey(waypointClass)) }) {
+		for (auto alias{ aliases->CreateIterator() }; alias; ++alias) {
+			if (alias->Value == waypoint) alias.RemoveCurrent();
+		}
 	}
 
 	// Its agents' target is gone: wake them so they stop walking there and look for their step's target again

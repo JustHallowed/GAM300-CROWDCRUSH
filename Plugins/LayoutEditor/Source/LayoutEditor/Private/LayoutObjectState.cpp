@@ -5,6 +5,7 @@
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplayTypes.h"
 #include "DensityArea.h"
+#include "LayoutEditorSystem.h"
 #include "ThroughputTrigger.h"
 
 namespace {
@@ -51,7 +52,11 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 		bChanged = true;
 	}
 	if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor)) {
-		bChanged |= SetIfDifferent(WaypointName, Waypoint->GetWaypointName());
+		// Case counts: FString's == ignores it, and a rename may only change the case
+		if (!WaypointName.Equals(Waypoint->GetWaypointName(), ESearchCase::CaseSensitive)) {
+			WaypointName = Waypoint->GetWaypointName();
+			bChanged = true;
+		}
 		bChanged |= SetIfDifferent(WaypointSets, Waypoint->WaypointSets);
 		bChanged |= SetIfDifferent(ArrivalArea, FVector2D(Waypoint->despawnLength, Waypoint->despawnWidth));
 		bChanged |= SetIfDifferent(ArrivalTolerance, Waypoint->arrivalTolerance);
@@ -87,10 +92,15 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 	return bChanged;
 }
 
-void FLayoutObjectState::ApplyTo(AActor& Actor) const {
+bool FLayoutObjectState::ApplyTo(AActor& Actor) const {
+	bool bNameApplied = true;
 	Actor.SetActorTransform(Transform);
 	ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor);
 	if (Waypoint) {
+		// A rename (undo / redo, a replay seek). Refused, changing nothing, while another waypoint holds the name
+		if (!WaypointName.IsEmpty() && !WaypointName.Equals(Waypoint->GetWaypointName(), ESearchCase::CaseSensitive)) {
+			bNameApplied = Waypoint->SetWaypointName(WaypointName);
+		}
 		if (Waypoint->WaypointSets != WaypointSets) {
 			Waypoint->SetWaypointSets(WaypointSets);	// It has started: leaves its sets and joins these
 		}
@@ -110,6 +120,48 @@ void FLayoutObjectState::ApplyTo(AActor& Actor) const {
 	if (ADensityArea* DensityArea = Cast<ADensityArea>(&Actor); DensityArea && DensityArea->AreaType != DensityAreaType) {
 		DensityArea->SetAreaType(DensityAreaType);
 	}
+	return bNameApplied;
+}
+
+bool FLayoutObjectState::HasStepTargeting(const ASpawnerWaypoint& Spawner, const UClass* WaypointClass, const FString& Name) {
+	return Spawner.controllers.ContainsByPredicate([WaypointClass, &Name](const FControllerEntry& Step) {
+		return Step.Mode == EControllerNameMode::NAME && Step.ActorClass.Get() == WaypointClass && Step.Name == Name;
+	});
+}
+
+TArray<ASpawnerWaypoint*> FLayoutObjectState::FindSpawnersTargeting(const ULayoutEditorSystem& Layout, const UClass* WaypointClass, const FString& Name) {
+	TArray<ASpawnerWaypoint*> Spawners;
+	for (const FLayoutObject& Object : Layout.GetObjects()) {
+		ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor);
+		if (IsValid(Spawner) && HasStepTargeting(*Spawner, WaypointClass, Name)) {
+			Spawners.Add(Spawner);
+		}
+	}
+	return Spawners;
+}
+
+int32 FLayoutObjectState::RetargetSteps(TConstArrayView<ASpawnerWaypoint*> Spawners, const TMap<TPair<const UClass*, FString>, FString>& NewNames) {
+	int32 NumChanged = 0;
+	for (ASpawnerWaypoint* Spawner : Spawners) {
+		if (!Spawner) continue;
+		for (FControllerEntry& Step : Spawner->controllers) {
+			if (Step.Mode != EControllerNameMode::NAME) {
+				continue;	// SET steps pick from a set of waypoints, not one by name
+			}
+			const FString* NewName = NewNames.Find({ Step.ActorClass.Get(), Step.Name });
+			if (NewName && !Step.Name.Equals(*NewName, ESearchCase::CaseSensitive)) {
+				Step.Name = *NewName;
+				++NumChanged;
+			}
+		}
+	}
+	return NumChanged;
+}
+
+int32 FLayoutObjectState::RetargetSteps(TConstArrayView<ASpawnerWaypoint*> Spawners, const UClass* WaypointClass, const FString& OldName, const FString& NewName) {
+	TMap<TPair<const UClass*, FString>, FString> NewNames;
+	NewNames.Add({ WaypointClass, OldName }, NewName);
+	return RetargetSteps(Spawners, NewNames);
 }
 
 void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
@@ -208,7 +260,7 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 	// The same fields as Refresh
-	return AreSameTransforms(Transform, Other.Transform) && WaypointName == Other.WaypointName
+	return AreSameTransforms(Transform, Other.Transform) && WaypointName.Equals(Other.WaypointName, ESearchCase::CaseSensitive)
 		&& WaypointSets == Other.WaypointSets && ArrivalArea == Other.ArrivalArea && ArrivalTolerance == Other.ArrivalTolerance
 		&& PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
 		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality

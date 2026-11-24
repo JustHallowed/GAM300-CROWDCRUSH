@@ -245,6 +245,13 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 	if (!ObjectTypes.IsValidIndex(TypeIndex)) {
 		return nullptr;
 	}
+	return SpawnObjectAt(TypeIndex, GetSpawnTransform(TypeIndex, Location, Yaw, SizeMultiplier));
+}
+
+FTransform ULayoutEditorSystem::GetSpawnTransform(int32 TypeIndex, const FVector& Location, float Yaw, const FVector& SizeMultiplier) const {
+	if (!ObjectTypes.IsValidIndex(TypeIndex)) {
+		return FTransform::Identity;
+	}
 
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
 	const FVector Scale = IsMeshType(TypeIndex) ? Type.Scale * SizeMultiplier : Type.Scale;
@@ -264,8 +271,7 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 			Transform = DefaultRoot->GetRelativeTransform() * Transform;
 		}
 	}
-
-	return SpawnObjectAt(TypeIndex, Transform);
+	return Transform;
 }
 
 AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Transform, TFunction<void(AActor&)> BeforeBeginPlay) {

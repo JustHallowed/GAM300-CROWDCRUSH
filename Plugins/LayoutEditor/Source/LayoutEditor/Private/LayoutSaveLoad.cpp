@@ -592,6 +592,25 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		}
 	}
 
+	// The level's waypoints get their saved names (they may have been renamed) before any placed waypoint registers its
+	// own, so a placed one doesn't find its name still held by a level one. Names are saved from version 7 on. A name one
+	// level waypoint holds until the next is renamed (a swap) is tried again once the others have theirs
+	const bool bFileHasWaypointNames = SaveFile.Version >= 7;
+	if (bFileHasWaypointNames) {
+		TArray<TPair<ABaseWaypoint*, const FString*>> NameRetries;
+		for (const FLayoutSaveObject& SaveObject : SaveFile.Objects) {
+			ABaseWaypoint* LevelWaypoint = SaveObject.LevelActor.IsEmpty() ? nullptr : Cast<ABaseWaypoint>(Layout.FindLevelObject(SaveObject.LevelActor));
+			const bool bRename = LevelWaypoint && !SaveObject.WaypointName.IsEmpty()
+				&& !SaveObject.WaypointName.Equals(LevelWaypoint->GetWaypointName(), ESearchCase::CaseSensitive);
+			if (bRename && !LevelWaypoint->SetWaypointName(SaveObject.WaypointName)) {
+				NameRetries.Emplace(LevelWaypoint, &SaveObject.WaypointName);
+			}
+		}
+		for (const TPair<ABaseWaypoint*, const FString*>& Retry : NameRetries) {
+			Retry.Key->SetWaypointName(*Retry.Value);
+		}
+	}
+
 	int32 SkippedCount = 0;
 	int32 MissingLevelObjectCount = 0;
 	TArray<AActor*> GeneratedWalls;	//Saved as made by the floorplan importer
@@ -602,9 +621,12 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			// A level object: move the one already in the level. It can't be brought back if it was deleted this session.
 			if (AActor* Actor = Layout.FindLevelObject(SaveObject.LevelActor)) {
 				Actor->SetActorTransform(Transform);
-				// Name and sets are fixed once it has started; its area and tolerance can still change
+				// Its name was set above, before the placed objects
 				ABaseWaypoint* LevelWaypoint = Cast<ABaseWaypoint>(Actor);
 				if (LevelWaypoint) {
+					if (bFileHasWaypointNames && LevelWaypoint->WaypointSets != SaveObject.WaypointSets) {
+						LevelWaypoint->SetWaypointSets(SaveObject.WaypointSets);	// Started: leaves its sets and joins these
+					}
 					LoadArrivalSettings(*LevelWaypoint, SaveObject);
 				}
 			} else {

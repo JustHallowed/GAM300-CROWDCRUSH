@@ -119,17 +119,7 @@ TArray<AActor*> ULayoutClipboard::Paste() {
 	}
 
 	// Pasted spawners walk to the copies of waypoints copied with them (other steps keep their target).
-	for (ASpawnerWaypoint* Spawner : PastedSpawners) {
-		for (FControllerEntry& Step : Spawner->controllers) {
-			if (Step.Mode != EControllerNameMode::NAME) {
-				continue;	// SET steps pick from a set of waypoints, not one by name
-			}
-			const FString* NewName = NameOfCopy.Find({ Step.ActorClass.Get(), Step.Name });
-			if (NewName) {
-				Step.Name = *NewName;
-			}
-		}
-	}
+	FLayoutObjectState::RetargetSteps(PastedSpawners, NameOfCopy);
 
 	// One undo removes the whole paste. Recorded last, so redo brings back the fixed steps
 	ULayoutUndoRedoSystem* UndoRedo = GetWorld()->GetSubsystem<ULayoutUndoRedoSystem>();
@@ -137,4 +127,17 @@ TArray<AActor*> ULayoutClipboard::Paste() {
 		UndoRedo->RecordPlaced(Pasted);
 	}
 	return Pasted;
+}
+
+// Copy + Paste through the clipboard, then the earlier copy (and how far its pastes have gone) is put back
+TArray<AActor*> ULayoutClipboard::Duplicate(TConstArrayView<AActor*> Actors) {
+	TArray<FCopiedObject> KeptCopy = Copied;
+	const int32 KeptPasteCount = PasteCount;
+	if (Copy(Actors) == 0) {
+		return {};	// Only level objects: Copy left the clipboard as it was
+	}
+	TArray<AActor*> Duplicates = Paste();
+	Copied = MoveTemp(KeptCopy);
+	PasteCount = KeptPasteCount;
+	return Duplicates;
 }
