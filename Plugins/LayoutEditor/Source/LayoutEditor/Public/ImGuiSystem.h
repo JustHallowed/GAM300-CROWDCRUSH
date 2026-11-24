@@ -542,7 +542,7 @@ private:
 
 	/** Type the ghost is set up for, and for an actor class its default components' box in actor space (the ghost cube's size). */
 	int32 PlacementGhostTypeIndex = INDEX_NONE;
-	FBox PlacementGhostClassBox = FBox(ForceInit);
+	FBox PlacementGhostTypeBox = FBox(ForceInit);
 
 	/** Cube and see-through material of the ghost, loaded in the constructor so they're cooked into the .exe */
 	UPROPERTY()

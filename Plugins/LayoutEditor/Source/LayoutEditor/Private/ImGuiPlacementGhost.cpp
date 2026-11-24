@@ -64,7 +64,7 @@ void UImGuiSystem::UpdatePlacementGhost(const ULayoutEditorSystem& Layout) {
 	if (PlacementGhostTypeIndex != PlacingTypeIndex) {
 		PlacementGhostTypeIndex = PlacingTypeIndex;
 		// Measured once per type: it walks the class's components
-		PlacementGhostClassBox = Layout.GetTypeLocalBounds(PlacingTypeIndex);
+		PlacementGhostTypeBox = Layout.GetTypeLocalBounds(PlacingTypeIndex);
 		// The type's mesh (blocks, imported models) or a cube the size of the actor class; every slot see-through
 		UMaterialInterface* GhostMaterial = MeshComponent->GetMaterial(0);
 		MeshComponent->SetStaticMesh(Type.ActorClass ? PlacementGhostCube.Get() : Type.Mesh.Get());
@@ -77,9 +77,9 @@ void UImGuiSystem::UpdatePlacementGhost(const ULayoutEditorSystem& Layout) {
 	FTransform GhostTransform = Layout.GetSpawnTransform(PlacingTypeIndex, *Location, 0.f, GetPlacementSizeMultiplier(Layout));
 	if (Type.ActorClass) {
 		using PlacementGhostLook::CubeSize;
-		if (PlacementGhostClassBox.IsValid && PlacementGhostClassBox.GetSize().GetMax() > 1.0) {
+		if (PlacementGhostTypeBox.IsValid && PlacementGhostTypeBox.GetSize().GetMax() > 1.0) {
 			// The cube over the class's components, in the new actor's space
-			const FTransform BoxToActor(FQuat::Identity, PlacementGhostClassBox.GetCenter(), (PlacementGhostClassBox.GetSize() / CubeSize).ComponentMax(FVector(0.01)));
+			const FTransform BoxToActor(FQuat::Identity, PlacementGhostTypeBox.GetCenter(), (PlacementGhostTypeBox.GetSize() / CubeSize).ComponentMax(FVector(0.01)));
 			GhostTransform = BoxToActor * GhostTransform;
 		} else {
 			// Nothing to measure: a 1 m cube standing on Location

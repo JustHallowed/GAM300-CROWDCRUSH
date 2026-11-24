@@ -116,13 +116,13 @@ namespace LayoutWaypointNames {
 	void ApplyWaypointNames(TConstArrayView<TPair<ABaseWaypoint*, FString>> Names) {
 		// First try: names nobody holds, or a waypoint of the list holds and gives up further on
 		TArray<const TPair<ABaseWaypoint*, FString>*> Retries;
-		for (const TPair<ABaseWaypoint*, FString>& Name : Names) {
-			ABaseWaypoint* Waypoint = Name.Key;
-			if (!Waypoint || Name.Value.IsEmpty() || Name.Value.Equals(Waypoint->GetWaypointName(), ESearchCase::CaseSensitive)) {
+		for (const TPair<ABaseWaypoint*, FString>& WantedName : Names) {
+			ABaseWaypoint* Waypoint = WantedName.Key;
+			if (!Waypoint || WantedName.Value.IsEmpty() || WantedName.Value.Equals(Waypoint->GetWaypointName(), ESearchCase::CaseSensitive)) {
 				continue;
 			}
-			if (!Waypoint->SetWaypointName(Name.Value)) {
-				Retries.Add(&Name);
+			if (!Waypoint->SetWaypointName(WantedName.Value)) {
+				Retries.Add(&WantedName);
 			}
 		}
 		// Every other one has its name now, so these are free, unless the waypoints swapped names among themselves
