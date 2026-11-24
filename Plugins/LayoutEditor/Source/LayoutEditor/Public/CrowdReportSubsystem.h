@@ -14,8 +14,8 @@ class UTexture2D;
  *
  * - BuildReport asks for a report of the replay recording (UCrowdReplaySubsystem::GetAgentTrack), measured with one
  *   FDensityProbe per level of each ADensityHeatmap, set up and judged as the heatmap does (FDensityProbe::FromHeatmapLevels,
- *   its Scales; nothing the heatmaps measured is read), and one per Density Area and escalator, graded by its area type
- *   and spread over ticks within TickBudgetSeconds. The builder needs the recording unchanged, so a build only begins
+ *   its Scales; nothing the heatmaps measured is read) and one per Density Area and escalator per level (CrowdReportSources::
+ *   MakeAreas); the build is spread over ticks within TickBudgetSeconds. The builder needs the recording unchanged, so a build only begins
  *   once its source (FBuildSource: the recording, the heatmaps' boxes, the gates, the areas) has held still: from one tick to the
  *   next while the game is paused, or for SettleSeconds otherwise. While the simulation runs it waits (IsWaitingToBuild:
  *   the window says to pause). If the source changes during a build, the build stops and, while the window is open,
@@ -183,7 +183,7 @@ private:
 		uint32 HeatmapsHash = 0;
 		/** The throughput gates' places and sizes: the report recounts them where they are now */
 		uint32 GatesHash = 0;
-		/** The Density Areas' and escalators' boxes, types and names: the report measures them where they are now */
+		/** The Density Areas' and escalators' boxes, kinds and names (CrowdReportSources::MakeAreas measures them where they are now) */
 		uint32 AreasHash = 0;
 		/** GetProblemAreaCongestionLevel */
 		ECongestionLevel CongestionLevel = ECongestionLevel::E;
@@ -200,7 +200,8 @@ private:
 	/** A build waits for Source to hold still (see the class comment); a running one stops */
 	void RequestBuild(const FBuildSource& Source);
 
-	/** The input for a build: the recording, a region per heatmap, each throughput gate's plane, the parameters, the station's name */
+	/** The input for a build: the recording, a region per heatmap level, each throughput gate's plane, the areas (per level),
+	 * the parameters, the station's name */
 	FCrowdReportInput MakeInput() const;
 
 	/** The open station or project's name, else the level's */

@@ -407,59 +407,74 @@ bool FCrowdCrushReportBuckets::RunTest(const FString& Parameters) {
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportAreaTypeOfKind, "CrowdCrush.Report.Builder.AreaTypeOfDensityArea", CC_TEST_FLAGS)
-bool FCrowdCrushReportAreaTypeOfKind::RunTest(const FString& Parameters) {
-	// A Density Area's kind of area gives the report's area type, so it's graded by the matching table
-	TestEqual(TEXT("Walkway: circulation"), GetCrowdAreaType(EFruinAreaType::Walkway), ECrowdAreaType::Circulation);
-	TestEqual(TEXT("Queuing: waiting"), GetCrowdAreaType(EFruinAreaType::Queuing), ECrowdAreaType::Waiting);
-	TestEqual(TEXT("Stairway: staircase"), GetCrowdAreaType(EFruinAreaType::Stairway), ECrowdAreaType::Staircase);
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportAreaBand, "CrowdCrush.Report.Builder.AreaOverLevelBand", CC_TEST_FLAGS)
+bool FCrowdCrushReportAreaBand::RunTest(const FString& Parameters) {
+	using namespace ReportTestUtil;
+	// An area over a level band from 1 m below the floor to 2 m above: people on the floor count, also a little below it
+	// (positions are rounded to 2 cm); one exactly at a lower band's top belongs to the band above
+	auto MakeArea = [](bool bIncludesTop) {
+		FCrowdReportArea Area;
+		Area.Name = TEXT("Queue");
+		Area.Kind = EFruinAreaType::Queuing;
+		Area.Scale = FFruinScale::Standard(EFruinAreaType::Queuing);
+		Area.Transform = FTransform(FVector(0.0, 0.0, 50.0));
+		Area.Extent = FVector(RegionExtent.X, RegionExtent.Y, 150.0);
+		Area.bIncludesTop = bIncludesTop;
+		return Area;
+	};
+	auto PeakWith = [&](const FVector& Position, bool bIncludesTop) {
+		FReplayAgentTrack Track;
+		Record(Track, 3, 1.0, [&Position](int32) { return TArray<FVector>{ Position }; });
+		FCrowdReportInput Input = MakeInput(Track);
+		Input.Areas.Add(MakeArea(bIncludesTop));
+		const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
+		return Report.Areas.IsEmpty() ? -1.f : Report.Areas[0].PeakDensity;
+	};
+	TestEqual(TEXT("On the floor"), PeakWith(HotCell, false), 1.f, 0.001f);
+	TestEqual(TEXT("A centimetre under the floor"), PeakWith(HotCell - FVector(0, 0, 1), false), 1.f, 0.001f);
+	TestEqual(TEXT("At a lower band's top: not in it"), PeakWith(HotCell + FVector(0, 0, 200), false), 0.f, 0.001f);
+	TestEqual(TEXT("At the top band's top: in it"), PeakWith(HotCell + FVector(0, 0, 200), true), 1.f, 0.001f);
+	TestEqual(TEXT("Below the band"), PeakWith(HotCell - FVector(0, 0, 120), true), 0.f, 0.001f);
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportAreaTables, "CrowdCrush.Report.Builder.AreaTypeTables", CC_TEST_FLAGS)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportAreaTables, "CrowdCrush.Report.Builder.AreaTables", CC_TEST_FLAGS)
 bool FCrowdCrushReportAreaTables::RunTest(const FString& Parameters) {
 	using namespace ReportTestUtil;
-	// The tables at their boundaries: a level starts at its minimum
+	// The report's own table (walkway, for flows to be checked against) at its boundaries: a level starts at its minimum
 	const FCrowdLOSTable Walkway = FCrowdLOSTable::Walkway();
-	const FCrowdLOSTable Queuing = FCrowdLOSTable::Queuing();
-	const FCrowdLOSTable Stairway = FCrowdLOSTable::Stairway();
 	TestEqual(TEXT("Walkway 0.30 A"), Walkway.GetLevel(0.30f), TCHAR('A'));
 	TestEqual(TEXT("Walkway 0.31 B"), Walkway.GetLevel(0.31f), TCHAR('B'));
 	TestEqual(TEXT("Walkway 1.07 D"), Walkway.GetLevel(1.07f), TCHAR('D'));
 	TestEqual(TEXT("Walkway 1.08 E"), Walkway.GetLevel(1.08f), TCHAR('E'));
 	TestEqual(TEXT("Walkway 2.17 F"), Walkway.GetLevel(2.17f), TCHAR('F'));
-	TestEqual(TEXT("Queuing 0.82 A"), Queuing.GetLevel(0.82f), TCHAR('A'));
-	TestEqual(TEXT("Queuing 0.83 B"), Queuing.GetLevel(0.83f), TCHAR('B'));
-	TestEqual(TEXT("Queuing 1.08 C"), Queuing.GetLevel(1.08f), TCHAR('C'));
-	TestEqual(TEXT("Queuing 3.57 E"), Queuing.GetLevel(3.57f), TCHAR('E'));
-	TestEqual(TEXT("Queuing 5.25 E"), Queuing.GetLevel(5.25f), TCHAR('E'));
-	TestEqual(TEXT("Queuing 5.26 F"), Queuing.GetLevel(5.26f), TCHAR('F'));
-	TestEqual(TEXT("Stairway 0.54 B"), Stairway.GetLevel(0.54f), TCHAR('B'));
-	TestEqual(TEXT("Stairway 1.54 E"), Stairway.GetLevel(1.54f), TCHAR('E'));
-	TestEqual(TEXT("Stairway 2.69 E"), Stairway.GetLevel(2.69f), TCHAR('E'));
-	TestEqual(TEXT("Stairway 2.70 F"), Stairway.GetLevel(2.70f), TCHAR('F'));
 	TestEqual(TEXT("Walkway's minimum for E"), Walkway.GetMinDensity('E'), 1.08f);
 	TestEqual(TEXT("A's minimum is 0"), Walkway.GetMinDensity('A'), 0.f);
 
-	// One person on a cell (1 people/m²) for 4 s, measured by three areas over the same box, each with its type's table
+	// One person on a cell (1 people/m²) for 4 s, measured by four areas over the same box, each graded by its own table:
+	// the heatmap's standard walkway, queuing and stairway, and a walkway table edited so E starts at 0.9
 	FReplayAgentTrack Track;
 	Record(Track, 5, 1.0, [](int32) { return Crowd(0, 1); });
 	FCrowdReportInput Input = MakeInput(Track);
-	const ECrowdAreaType Types[] = { ECrowdAreaType::Circulation, ECrowdAreaType::Waiting, ECrowdAreaType::Staircase };
-	for (const ECrowdAreaType Type : Types) {
+	const EFruinAreaType Kinds[] = { EFruinAreaType::Walkway, EFruinAreaType::Queuing, EFruinAreaType::Stairway, EFruinAreaType::Walkway };
+	for (int32 Index = 0; Index < 4; ++Index) {
 		FCrowdReportArea& Area = Input.Areas.AddDefaulted_GetRef();
-		Area.Name = GetCrowdAreaTypeName(Type);
-		Area.Type = Type;
+		Area.Name = FString::Printf(TEXT("%s %d"), GetFruinAreaTypeName(Kinds[Index]), Index);
+		Area.LevelName = TEXT("Concourse");
+		Area.Kind = Kinds[Index];
+		Area.Scale = FFruinScale::Standard(Kinds[Index]);
 		Area.Extent = RegionExtent;
 	}
+	Input.Areas[3].Scale.E = 0.9f;
 	const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
-	TestTrue(TEXT("Areas available"), Report.bAreasAvailable);
-	if (!TestEqual(TEXT("A result per area"), Report.Areas.Num(), 3)) return false;
-	const TCHAR Expected[] = { 'D', 'B', 'C' };	// Walkway, queuing, stairway at 1 people/m²
-	for (int32 Index = 0; Index < 3; ++Index) {
+	TestTrue(TEXT("Has areas"), Report.HasAreas());
+	if (!TestEqual(TEXT("A result per area"), Report.Areas.Num(), 4)) return false;
+	const TCHAR Expected[] = { 'D', 'B', 'C', 'E' };	// Walkway, queuing, stairway, edited walkway at 1 people/m²
+	for (int32 Index = 0; Index < 4; ++Index) {
 		const FCrowdReportAreaResult& Result = Report.Areas[Index];
 		const FString What = Result.Name;
-		TestEqual(*(What + TEXT(": type kept")), Result.Type, Types[Index]);
+		TestTrue(*(What + TEXT(": kind kept")), Result.Kind == Kinds[Index]);
+		TestEqual(*(What + TEXT(": level name kept")), Result.LevelName, FString(TEXT("Concourse")));
 		TestEqual(*(What + TEXT(": peak")), Result.PeakDensity, 1.f, 0.001f);
 		TestEqual(*(What + TEXT(": mean of occupied cells")), Result.MeanDensity, 1.f, 0.001f);
 		TestEqual(*(What + TEXT(": level in its own table")), Result.Level, Expected[Index]);
@@ -468,10 +483,9 @@ bool FCrowdCrushReportAreaTables::RunTest(const FString& Parameters) {
 		TestEqual(*(What + TEXT(": series")), Result.Series.Num(), 1);
 	}
 
-	// Without areas: none, and marked unavailable
+	// Without areas: none
 	const FCrowdReport NoAreas = FCrowdReportBuilder::Build(MakeInput(Track));
-	TestFalse(TEXT("No areas: unavailable"), NoAreas.bAreasAvailable);
-	TestEqual(TEXT("No area results"), NoAreas.Areas.Num(), 0);
+	TestFalse(TEXT("No areas"), NoAreas.HasAreas());
 	return true;
 }
 

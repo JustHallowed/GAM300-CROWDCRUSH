@@ -8,7 +8,8 @@
 /**
  * Settings for the pedestrian flow analysis report (Project Settings -> Game -> Crowd Report). Baked into the packaged
  * .exe. The congestion level, minimum duration and merge gap come from Crowd Heatmap, as for the timeline markers. The
- * station as a whole is graded spot by spot with its heatmaps' own Fruin tables; the tables here grade areas. Defaults: FCrowdReportParams's (the constructor copies them).
+ * station and its areas are graded with the heatmaps' own Fruin tables (the layout editor's Heatmap panel), so there are
+ * no density tables here. Defaults: FCrowdReportParams's (the constructor copies them).
  */
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Crowd Report"))
 class CROWDREPORT_API UCrowdReportSettings : public UDeveloperSettings {
@@ -20,26 +21,6 @@ public:
 	virtual FName GetCategoryName() const override { return TEXT("Game"); }
 
 	static const UCrowdReportSettings* Get() { return GetDefault<UCrowdReportSettings>(); }
-
-	// Fruin walkway by default
-	UPROPERTY(Config, EditAnywhere, Category = "LOS thresholds")
-	FCrowdLOSTable Circulation;
-
-	// Fruin queuing by default
-	UPROPERTY(Config, EditAnywhere, Category = "LOS thresholds")
-	FCrowdLOSTable Waiting;
-
-	// Fruin stairway by default
-	UPROPERTY(Config, EditAnywhere, Category = "LOS thresholds")
-	FCrowdLOSTable Staircase;
-
-	// Fruin queuing by default (the landing)
-	UPROPERTY(Config, EditAnywhere, Category = "LOS thresholds")
-	FCrowdLOSTable Escalator;
-
-	// Fruin queuing by default (the lobby)
-	UPROPERTY(Config, EditAnywhere, Category = "LOS thresholds")
-	FCrowdLOSTable Lift;
 
 	// A problem area lasting at least this long is sustained, otherwise temporary
 	UPROPERTY(Config, EditAnywhere, Category = "Report", meta = (ClampMin = "0", Units = "s"))
@@ -68,6 +49,4 @@ public:
 	// Gates: Fruin walkway flow levels, people per metre of width per minute (the fields read as the lowest flow of B to F)
 	UPROPERTY(Config, EditAnywhere, Category = "Gates")
 	FCrowdLOSTable GateFlowTable;
-
-	const FCrowdLOSTable& GetTable(ECrowdAreaType Type) const;
 };

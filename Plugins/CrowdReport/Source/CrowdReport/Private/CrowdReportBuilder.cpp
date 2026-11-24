@@ -403,11 +403,11 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 		}
 	}
 
-	// Areas, each with its own type's table
+	// Areas, each with its heatmap table for its kind
 	for (int32 Index = 0; Index < Areas.Num(); ++Index) {
 		const FAreaState& Area = Areas[Index];
 		FCrowdReportAreaResult& Result = Report.Areas[Index];
-		const FCrowdLOSTable& Table = Params.GetTable(Result.Type);
+		const FFruinScale& Table = Input.Areas[Index].Scale;
 		if (const int32 PeakSampleIndex = FindPeakSample(Area.Samples); PeakSampleIndex != INDEX_NONE) {
 			Result.PeakDensity = Area.Samples[PeakSampleIndex].Density;
 			Result.PeakTime = Area.Samples[PeakSampleIndex].Time;
@@ -678,14 +678,15 @@ void FCrowdReportBuilder::Begin(FCrowdReportInput Input) {
 		BuildState.GridSums.AddDefaulted_GetRef().Init(0.0, NumCells);
 	}
 
-	Report.bAreasAvailable = !Input.Areas.IsEmpty();
 	for (const FCrowdReportArea& Area : Input.Areas) {
 		FCrowdReportAreaResult& Result = Report.Areas.AddDefaulted_GetRef();
 		Result.Name = Area.Name;
-		Result.Type = Area.Type;
+		Result.LevelName = Area.LevelName;
+		Result.Kind = Area.Kind;
 
 		FState::FAreaState& AreaState = BuildState.Areas.AddDefaulted_GetRef();
-		AreaState.Probe.Configure(Area.Box, Area.Extent, Input.Params.AreaCellSize);
+		AreaState.Probe.Configure(Area.Transform, Area.Extent, Input.Params.AreaCellSize);
+		AreaState.Probe.SetIncludesTop(Area.bIncludesTop);
 		AreaState.Samples.Reserve(NumSamples);
 		AreaState.PeakDensities.Reserve(NumSamples);
 		AreaState.MeanDensities.Reserve(NumSamples);

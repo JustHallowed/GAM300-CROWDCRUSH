@@ -14,7 +14,7 @@
  * Images, by key (any missing one is left out, with a placeholder):
  * - "problem_<Id>": a problem area's picture (FCrowdReportProblemArea::Id), the replay snapshot of its worst moment
  * - "bottleneck_<Index>": the cumulative density picture of Grids[Index]
- * Sections needing areas, when there are none (bAreasAvailable false), say so: "No areas in this layout: ..." (NoAreasNote).
+ * Sections needing areas, when there are none (HasAreas false), say so (CrowdReportStyle::GetNoAreasNote).
  */
 namespace CrowdReportHtml {
 	/** UserText: the written sections, the user's, not part of the computed report */

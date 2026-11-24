@@ -310,39 +310,47 @@ bool UHeatmapLayoutSubsystem::DetectLevels() {
 }
 
 TArray<FDensityAreaBox> UHeatmapLayoutSubsystem::CollectAreaBoxes() const {
+	TArray<FDensityAreaBox> Boxes;
+	for (const FAreaBoxSource& Source : CollectAreaBoxSources()) {
+		Boxes.Add(Source.Box);
+	}
+	return Boxes;
+}
+
+TArray<UHeatmapLayoutSubsystem::FAreaBoxSource> UHeatmapLayoutSubsystem::CollectAreaBoxSources() const {
 	// Escalators first, so a Density Area placed over one wins; Density Areas in layout order (the last placed wins), and
 	// any not in the layout before them
-	TArray<FDensityAreaBox> EscalatorBoxes;
-	TArray<FDensityAreaBox> AreaBoxes;
-	TSet<const AActor*> Seen;
+	TMap<const AActor*, const FLayoutObject*> LayoutObjectOf;
+	TArray<FAreaBoxSource> LayoutAreas;
 	if (const ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
 		for (const FLayoutObject& Object : Layout->GetObjects()) {
 			if (!IsValid(Object.Actor)) {
 				continue;
 			}
-			Seen.Add(Object.Actor);
+			LayoutObjectOf.Add(Object.Actor, &Object);
 			if (const ADensityArea* Area = Cast<ADensityArea>(Object.Actor)) {
-				AreaBoxes.Add(Area->GetAreaBox());
+				LayoutAreas.Add({ Area, &Object, Area->GetAreaBox() });
 			}
 		}
 	}
-	TArray<FDensityAreaBox> Boxes;
-	for (TActorIterator<ADensityArea> It(GetWorld()); It; ++It) {
-		if (!Seen.Contains(*It)) {
-			Boxes.Add(It->GetAreaBox());
-		}
-	}
+	TArray<FAreaBoxSource> Sources;
 	for (TActorIterator<ACrowdEscalator> It(GetWorld()); It; ++It) {
 		if (const UBoxComponent* Walkway = It->GetBox()) {
-			FDensityAreaBox& Box = EscalatorBoxes.AddDefaulted_GetRef();
-			Box.Transform = Walkway->GetComponentTransform();
-			Box.Extent = Walkway->GetUnscaledBoxExtent();
-			Box.Type = EFruinAreaType::Stairway;
+			FAreaBoxSource& Source = Sources.AddDefaulted_GetRef();
+			Source.Actor = *It;
+			Source.LayoutObject = LayoutObjectOf.FindRef(*It);
+			Source.Box.Transform = Walkway->GetComponentTransform();
+			Source.Box.Extent = Walkway->GetUnscaledBoxExtent();
+			Source.Box.Type = EFruinAreaType::Stairway;
 		}
 	}
-	Boxes.Insert(EscalatorBoxes, 0);
-	Boxes.Append(AreaBoxes);
-	return Boxes;
+	for (TActorIterator<ADensityArea> It(GetWorld()); It; ++It) {
+		if (!LayoutObjectOf.Contains(*It)) {
+			Sources.Add({ *It, nullptr, It->GetAreaBox() });
+		}
+	}
+	Sources.Append(MoveTemp(LayoutAreas));
+	return Sources;
 }
 
 TArray<HeatmapLevels::FWalkablePatch> UHeatmapLayoutSubsystem::CollectWalkablePatches(const UWorld& World, const FBox& Bounds) {

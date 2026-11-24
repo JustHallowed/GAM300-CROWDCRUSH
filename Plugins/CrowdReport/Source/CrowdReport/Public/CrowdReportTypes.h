@@ -12,28 +12,6 @@
 
 class FReplayAgentTrack;
 
-/**
- * What kind of space an area is; each has its own Fruin table. Areas are the layout's Density Area objects (by their kind,
- * GetCrowdAreaType) and escalators; nothing makes a lift yet.
- */
-UENUM()
-enum class ECrowdAreaType : uint8 {
-	Circulation,
-	Waiting,
-	Staircase,
-	Escalator,
-	Lift,
-	Count UMETA(Hidden)
-};
-
-constexpr int32 CrowdAreaTypeCount = int32(ECrowdAreaType::Count);
-
-/** "Circulation area", "Waiting area", "Staircase", "Escalator", "Lift" */
-CROWDREPORT_API FString GetCrowdAreaTypeName(ECrowdAreaType Type);
-
-/** The area type of a Density Area of a heatmap kind of area: walkway → circulation, queuing → waiting, stairway → staircase */
-CROWDREPORT_API ECrowdAreaType GetCrowdAreaType(EFruinAreaType Type);
-
 /** Number of LOS levels, A to F */
 constexpr int32 CrowdLOSLevelCount = 6;
 
@@ -69,14 +47,9 @@ struct CROWDREPORT_API FCrowdLOSTable {
 	/** Lowest density of a level ('A' 0); 0 for anything else */
 	float GetMinDensity(TCHAR Level) const;
 
-	/** Fruin walkway, read from FruinLOS (the heatmap's levels): B 0.31, C 0.43, D 0.72, E 1.08, F 2.17 */
+	/** Fruin walkway, read from FruinLOS (the heatmap's levels): B 0.31, C 0.43, D 0.72, E 1.08, F 2.17. Densities are graded
+	 * with the heatmap's FFruinScale tables; this is for tables of other numbers (flow) to be checked against */
 	static FCrowdLOSTable Walkway();
-
-	/** Fruin queuing: B 0.83, C 1.08, D 1.54, E 3.57, F 5.26 */
-	static FCrowdLOSTable Queuing();
-
-	/** Fruin stairway: B 0.54, C 0.72, D 1.08, E 1.54, F 2.70 */
-	static FCrowdLOSTable Stairway();
 
 	/** Fruin walkway flow, people per metre of width per minute (not a density): B 23, C 33, D 49, E 66, F 82 */
 	static FCrowdLOSTable WalkwayFlow();
@@ -106,8 +79,6 @@ struct CROWDREPORT_API FCrowdReportParams {
 	float BucketSeconds = 5.f;
 	/** Cell size for areas' probes (cm) */
 	float AreaCellSize = 100.f;
-	/** Thresholds per area type, indexed by ECrowdAreaType */
-	TStaticArray<FCrowdLOSTable, CrowdAreaTypeCount> Tables;
 	/** Journeys: moving slower than this (cm/s) between two samples counts as waiting */
 	float WaitingSpeed = 20.f;
 	/** Gates: how far above or below the plane's height (cm) a crossing still counts (positions are agents' origins) */
@@ -118,8 +89,6 @@ struct CROWDREPORT_API FCrowdReportParams {
 	FCrowdLOSTable GateFlowTable;
 
 	FCrowdReportParams();
-
-	const FCrowdLOSTable& GetTable(ECrowdAreaType Type) const { return Tables[int32(Type)]; }
 
 	/** CongestionLevel, Off taken as E */
 	ECongestionLevel GetEffectiveCongestionLevel() const;
@@ -144,12 +113,20 @@ struct FCrowdReportHeatmapRegion {
 	FFruinScales Scales;	// The heatmap's tables
 };
 
-/** An area of a known type (a Density Area object, an escalator's walkway). A box like a heatmap's area: everyone inside it counts. */
+/**
+ * An area (a Density Area object, an escalator's walkway) on one heatmap level, measured and graded as the heatmap
+ * measures and grades it: its footprint over the level's height band, judged by the heatmap's table for its kind
+ */
 struct FCrowdReportArea {
-	FString Name;
-	ECrowdAreaType Type = ECrowdAreaType::Circulation;
-	FTransform Box;
-	FVector Extent = FVector::ZeroVector;	// Unscaled half size (cm)
+	FString Name;	// e.g. "Density Area_2 · Concourse"
+	FString LevelName;	// The heatmap level it's measured on; empty if the heatmap has no levels
+	EFruinAreaType Kind = EFruinAreaType::Walkway;	// Its kind of area, as the heatmap has it (a Density Area's own; an escalator: stairway)
+	FFruinScale Scale;	// The heatmap's table for Kind
+	/** The measured box, like a UBoxComponent's world transform (level, scale stretching it) and unscaled half size (cm) */
+	FTransform Transform;
+	FVector Extent = FVector::ZeroVector;
+	/** Positions exactly at the box's top count (the top level's band) or not (a lower band, whose top is the next one's bottom) */
+	bool bIncludesTop = true;
 };
 
 /** A throughput gate's counting plane: crossings along its local +X (the arrow) are counted */
@@ -167,7 +144,7 @@ struct FCrowdReportInput {
 	const FReplayAgentTrack* Track = nullptr;
 	/** The station as a whole: one region per level of each heatmap, each cell graded by its kind of area in the region's Scales */
 	TArray<FCrowdReportHeatmapRegion> HeatmapRegions;
-	/** Areas by type, each graded by its type's table in Params; empty if the layout has none */
+	/** Areas per level, each graded by the heatmap's table for its kind (Scale); empty if the layout has none */
 	TArray<FCrowdReportArea> Areas;
 	/** Throughput gates, recounted from the recorded positions (their geometry as it is when the report is built) */
 	TArray<FCrowdReportGate> Gates;
@@ -194,12 +171,13 @@ struct FCrowdReportSeries {
 /** One area's results */
 struct FCrowdReportAreaResult {
 	FString Name;
-	ECrowdAreaType Type = ECrowdAreaType::Circulation;
+	FString LevelName;
+	EFruinAreaType Kind = EFruinAreaType::Walkway;	// Its kind of area, whose heatmap table it was graded by
 	float PeakDensity = 0.f;
 	double PeakTime = 0.0;
 	FVector PeakLocation = FVector::ZeroVector;
 	float MeanDensity = 0.f;	// Mean of occupied cells over all samples
-	TCHAR Level = 'A';	// Of PeakDensity in its type's table
+	TCHAR Level = 'A';	// Of PeakDensity in its heatmap table (FCrowdReportArea::Scale)
 	/** Seconds the area's peak was at each level (index 0 = A .. 5 = F) */
 	TStaticArray<double, CrowdLOSLevelCount> SecondsAtLevel{InPlace, 0.0};
 	FCrowdReportSeries Series;
@@ -313,7 +291,7 @@ struct FCrowdReportUserText {
 /** The report. Built by FCrowdReportBuilder; numbers in cm, seconds of simulation time (the replay's clock) and people/m². */
 struct CROWDREPORT_API FCrowdReport {
 	/** Bump when fields change (shown in the header) */
-	static constexpr int32 Version = 3;	// 2: journeys and gates; 3: SampleRate
+	static constexpr int32 Version = 4;	// 2: journeys and gates; 3: SampleRate; 4: areas per level by kind of area
 
 	/** False when there was nothing to measure (no recording, or an empty one) */
 	bool bValid = false;
@@ -354,9 +332,9 @@ struct CROWDREPORT_API FCrowdReport {
 	// §9 Density over time, the station as a whole
 	FCrowdReportSeries StationSeries;
 
-	// §4 / §5 / §9 / §12 Per area, in the input's order: empty and bAreasAvailable false if there were no areas
-	bool bAreasAvailable = false;
+	// §4 / §5 / §9 Per area, in the input's order: empty if there were no areas
 	TArray<FCrowdReportAreaResult> Areas;
+	bool HasAreas() const { return !Areas.IsEmpty(); }
 
 	// §6 / §15 and the problem areas gallery: worst first (level, then peak density)
 	TArray<FCrowdReportProblemArea> ProblemAreas;
@@ -381,9 +359,12 @@ struct CROWDREPORT_API FCrowdReport {
 	 * The table the density charts draw their level bands and congestion line from (window and HTML alike): the first
 	 * heatmap's walkway table, the standard one without heatmaps. Only a reference: each cell is graded by its own kind of area.
 	 */
-	const FFruinScale& GetChartReferenceTable() const {
-		static const FFruinScale StandardWalkway = FFruinScale::Standard(EFruinAreaType::Walkway);
-		return Grids.IsEmpty() ? StandardWalkway : Grids[0].Scales.Walkway;
+	const FFruinScale& GetChartReferenceTable() const { return GetHeatmapScales().Walkway; }
+
+	/** The first heatmap's tables (the standard ones without heatmaps): what §12 lists, and what the areas are graded by */
+	const FFruinScales& GetHeatmapScales() const {
+		static const FFruinScales Standard;
+		return Grids.IsEmpty() ? Standard : Grids[0].Scales;
 	}
 
 	// The written sections (FCrowdReportUserText) are the user's, not computed: kept and passed separately

@@ -1,7 +1,7 @@
 # Crowd report (Pedestrian Flow Analysis Report)
 
 A summary of a simulation run, laid out like the Figma mockup (17 sections plus a problem-areas gallery, then journey times (18) and throughput gates (19)): KPIs, an
-overall Fruin LOS grade, density over time, peaks, bottlenecks, LOS thresholds per area type, areas requiring
+overall Fruin LOS grade, density over time, peaks, bottlenecks, LOS thresholds per kind of area, areas requiring
 improvement, and the user's own written sections. Shown in an ImGui popup and exported as one HTML page (print it to
 PDF from the browser).
 
@@ -60,12 +60,13 @@ The export asks `UReplaySnapshotSubsystem::FindOrRender(Marker, &Pixels)` for th
 | 1, 3, 10, 13, 14, 16, 17 | Written sections | `FCrowdReportUserText`: user-written, never generated |
 | 2, 7 | KPIs | `PeakAgents` (+time), `PeakSurgePercent` (largest rise within `SurgeWindowSeconds`, % of the count at its start), `WorstCellDensity` (+time, place, kind of area, LOS), `GetElapsed()` |
 | 3, 17 | Overall grade | `OverallGrade`: the worst LOS level the station's worst spot held for at least `MinCongestionSeconds` (each spot by its kind of area in its heatmap's tables); `SecondsAtOrAbove` per level |
-| 4, 5, 9, 12 | Per area type | `Areas` (each Density Area and escalator, see below), `bAreasAvailable` false when the layout has none |
+| 4, 5, 9 | Per area | `Areas` (each Density Area and escalator per heatmap level, by kind of area, see below; `HasAreas()` false when the layout has none) |
 | 6 | Bottlenecks | `Grids` (cumulative max/mean per cell) and `ProblemAreas` |
 | 8 | Time | `StartTime`, `EndTime`, elapsed (the replay's simulation clock) |
 | 9 | Density over time | `StationSeries` per `BucketSeconds`: peak, mean of occupied cells, agent counts (`AgentCounts`) |
 | 10 | Peak period | `ProblemAreas[PeakPeriodIndex]` (the highest peak), its thumbnail, sustained or temporary |
-| 11, 12 | LOS thresholds | `Params.Tables`, one per area type |
+| 11 | LOS legend | ratings and meanings (the window adds the heatmap's walkway ranges) |
+| 12 | LOS thresholds | `GetHeatmapScales()`: the first heatmap's walkway / stairway / queuing tables, which grade the station and the areas |
 | 15 + gallery | Areas requiring improvement | `ProblemAreas`, worst first: band, peak, place, LOS, sustained (≥ `SustainedSeconds`) or temporary, thumbnail; clicking one in the popup seeks there like a congestion band |
 | 18 | Journey times | `Journeys`: each recorded agent from its first to its last sample. Completed (despawned within the recording) are timed; still inside at the end and partial (already there at the first kept sample) are only counted. Mean / median / p95 / min / max, time waiting (moving slower than `WaitingSpeed`, 20 cm/s, between two samples), a histogram, and routes (spawner → last waypoint it headed for) |
 | 19 | Throughput gates | `Gates`: crossings **recounted from the recorded paths** (local X of the gate's plane going from behind to in front, within its width and height ± `GateHeightTolerance`, at most once per agent per `RecrossSeconds`), count, mean flow / min, busiest minute, flow per metre per minute with a Fruin walkway-flow LOS (`GateFlowTable`: B 23, C 33, D 49, E 66, F 82), flow over time |
@@ -78,36 +79,44 @@ and CrowdReport doesn't depend on CrowdAnalytics. At 10 Hz the count can differ 
 two. **Gates are counted where they are when the report is built**: one moved during the run isn't followed back
 through the layout replay history.
 
-## Areas by type
+## Areas
 
-The report knows five area types (circulation, waiting, staircase, escalator, lift), each with its own Fruin table in
-Crowd Report settings, and measures every `FCrowdReportInput::Areas` box with its own probe (everyone inside the box,
-its height included; densest cell, mean of occupied cells, time at each level, a series for the density chart).
-`UCrowdReportSubsystem::MakeInput` fills `Areas` from the boxes the heatmaps take their kinds of area from
-(`CrowdReportSources::MakeAreas`, like `UHeatmapLayoutSubsystem::CollectAreaBoxes`), where they are when the report is built:
-- each **Density Area** (`ADensityArea`) by its kind (`GetCrowdAreaType`): walkway → circulation, queuing → waiting,
-  stairway → staircase;
-- each **escalator**'s walkway box (`ACrowdEscalator::GetBox`: run × width × rise in front of its foot) → escalator.
+An area is measured and graded **as the heatmap measures and grades it**, so §4 agrees with the grade, the problem
+areas and the heatmap's colours. Areas are told apart by the heatmap's **kind of area** (`EFruinAreaType`: walkway,
+stairway, queuing); the report has no area types of its own, so a new kind added there (a lift lobby, say) reaches the
+report with its table. `UCrowdReportSubsystem::MakeInput` fills `FCrowdReportInput::Areas` with
+`CrowdReportSources::MakeAreas` (public for the tests), from the very boxes the heatmaps take their kinds of area from
+(`UHeatmapLayoutSubsystem::CollectAreaBoxSources`, which `CollectAreaBoxes` is made from), where they are when the report is built:
+- each **escalator**'s walkway box (run × width × rise in front of its foot): a stairway;
+- each **Density Area** (`ADensityArea`): its own kind.
 
-Taken as level (yaw only), as the heatmaps take them; named as the layout editor shows them (`Density Area_2`), in layout
-order. Moving, resizing, retyping or adding one makes the report stale (`FBuildSource::AreasHash`). Nothing makes a
-**lift** yet. With none of them `bAreasAvailable` is false and the per-area sections say how to add some
-(`CrowdReportStyle::GetNoAreasNote`). The station as a whole is still graded by the heatmaps' own kinds of area and tables
-(above), not these tables, so an escalator is a stairway cell in the grade and problem areas, and an escalator area here.
+For each heatmap whose box holds the area's centre, the area gives one entry per **level** whose height band it reaches
+into (`HeatmapLevels::GetBands`, the same rule as `FDensityProbe::SetAreaTypes`): its footprint, taken as level, over that
+whole band, so whoever stands on that floor under it counts, also a little below the floor (recorded heights are rounded
+to 2 cm), and a lower band's top belongs to the band above. An escalator rising from the concourse to the platform is two
+areas, split where the heatmap splits it. Each is graded by that heatmap's table for its kind (`FCrowdReportArea::Scale`,
+edited per layout in the Heatmap panel) and **named after its level**, as the heatmap regions are:
+`<layout name> · <level name>` (`Escalator (2 lanes)_1 · Concourse`; an unnamed level is `Level <n>`; no suffix without
+levels). Boxes outside every heatmap give no area, as no heatmap marks them. Listed in the heatmap's order (escalators,
+then Density Areas in layout order); §4 shows a card per kind of area, §12 that kind's table.
+
+Moving, resizing, changing the kind of, renaming or adding one makes the report stale (`FBuildSource::AreasHash`; level
+and table changes through `HeatmapsHash`). With no areas the per-area sections say how to add some
+(`CrowdReportStyle::GetNoAreasNote`).
 
 ## Settings
 
 Project Settings → Game → **Crowd Report** (`UCrowdReportSettings`, `DefaultGame.ini`, ships in the `.exe`):
-- LOS tables per area type (lowest density of B–F). Defaults: walkway for circulation; queuing for waiting, escalator
-  and lift; stairway for staircases.
+- No density tables: the station and its areas are graded by the heatmap's tables (Heatmap panel). The five per-type
+  tables (circulation, waiting, staircase, escalator, lift) were removed on 2026-11-24 with the report's own area types.
 - `SustainedSeconds` (30 s), `SurgeWindowSeconds` (60 s), `BucketSeconds` (5 s).
 - Journeys: `WaitingSpeed` (20 cm/s). Gates: `GateHeightTolerance` (100 cm), `RecrossSeconds` (2 s), `GateFlowTable`
   (Fruin walkway flow, people per metre per minute: B 23, C 33, D 49, E 66, F 82).
 
 The minimum duration and merge gap are the Crowd Heatmap ones. The congestion **level** (`FCrowdReportParams::CongestionLevel`)
 is the timeline's (Crowd Heatmap setting when the timeline's is Off; Off itself counts as E), compared as a level value
-like the markers' (`GetCongestionLevelValue`). The report's own Circulation table no longer grades the station: it is the
-reference drawn behind the density chart and listed in the Fruin tables section, and grades circulation areas.
+like the markers' (`GetCongestionLevelValue`). The density charts' level bands and congestion line are the first heatmap's
+walkway table (`GetChartReferenceTable`), only as a reference.
 
 Colours, ratings, descriptions, section titles and time formatting are in `CrowdReportStyle` (one source for the window
 and the HTML; colours = `FruinLOS::GetColor`, the heatmap's). Times are on the replay's clock, as on the timeline.
@@ -121,4 +130,4 @@ close. `StationLayouts/*.ccreport` is git-ignored.
 ## Tests
 
 `CrowdCrush.Report.*`: the builder on hand-built recordings (KPIs, grade, surge, sustained/temporary, buckets, problem
-areas, grids, chunked build = one-shot build, journeys and routes, gate crossings, re-crossing, busiest minute and flow LOS), the LOS tables (walkway = `FruinLOS`), problem areas = the congestion scanner's bands, grading by each cell's kind of area (a stairway cell by the stairway table, in the grade, problem areas and grid picture), a Density Area's kind → area type, the HTML (every section, the no-areas note, images, escaping), and the subsystem (grid picture, written-text round trip).
+areas, grids, chunked build = one-shot build, journeys and routes, gate crossings, re-crossing, busiest minute and flow LOS), the walkway table (= `FruinLOS`), problem areas = the congestion scanner's bands, grading by each cell's kind of area (a stairway cell by the stairway table, in the grade, problem areas and grid picture), areas graded by their own table and measured over their level band (edges included), the HTML (every section, the no-areas note, the table each area is graded by, images, escaping), and the subsystem (grid picture, written-text round trip, areas from a layout: per level, named after it, the heatmap's tables, outside a heatmap none).

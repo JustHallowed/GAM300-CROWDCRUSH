@@ -6,8 +6,8 @@
 #include "CrowdEscalator.h"
 #include "CrowdReplaySubsystem.h"
 #include "CrowdReportHtml.h"
+#include "CrowdReportSources.h"
 #include "CrowdReportPictures.h"
-#include "DensityArea.h"
 #include "DensityHeatmap.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Texture2D.h"
@@ -15,6 +15,7 @@
 #include "EngineUtils.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
+#include "HeatmapLayoutSubsystem.h"
 #include "ImGuiTextureLifetime.h"
 #include "LayoutEditorSystem.h"
 #include "Misc/Crc.h"
@@ -95,68 +96,99 @@ namespace CrowdReportSources {
 		return Name;
 	}
 
-	/**
-	 * The areas the report grades, the boxes the heatmaps take their kinds of area from (UHeatmapLayoutSubsystem::
-	 * CollectAreaBoxes): every Density Area as its kind's area type (GetCrowdAreaType) and every escalator's walkway as an
-	 * escalator. Layout objects in layout order, then any not in the layout. Taken as level, as the heatmaps take them.
-	 */
-	TArray<FCrowdReportArea> MakeAreas(const UWorld* World) {
-		TArray<FCrowdReportArea> Areas;
-		if (!World) {
-			return Areas;
+	/** A heatmap level's name as the report shows it: its own, else "Level <n>"; empty for no level (INDEX_NONE) */
+	FString GetLevelName(const ADensityHeatmap& Heatmap, int32 LevelIndex) {
+		const TArray<FHeatmapLevel>& Levels = Heatmap.GetLevels();
+		if (!Levels.IsValidIndex(LevelIndex)) {
+			return FString();
 		}
-		const ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
-		TArray<const AActor*> Actors;
-		if (Layout) {
-			for (const FLayoutObject& Object : Layout->GetObjects()) {
-				if (IsValid(Object.Actor) && (Object.Actor->IsA<ADensityArea>() || Object.Actor->IsA<ACrowdEscalator>())) {
-					Actors.Add(Object.Actor);
+		return Levels[LevelIndex].Name.IsEmpty() ? FString::Printf(TEXT("Level %d"), LevelIndex + 1) : Levels[LevelIndex].Name;
+	}
+
+	/** Changes when an area is added, removed, moved, turned, resized, renamed or changes kind (its levels and tables: HashHeatmaps) */
+	uint32 HashAreas(const UWorld* World) {
+		const UHeatmapLayoutSubsystem* HeatmapLayout = World ? World->GetSubsystem<UHeatmapLayoutSubsystem>() : nullptr;
+		const ULayoutEditorSystem* Layout = World ? World->GetSubsystem<ULayoutEditorSystem>() : nullptr;
+		TArray<double> Values;
+		int32 Count = 0;
+		if (HeatmapLayout) {
+			for (const UHeatmapLayoutSubsystem::FAreaBoxSource& Source : HeatmapLayout->CollectAreaBoxSources()) {
+				++Count;
+				const FDensityAreaBox& Box = Source.Box;
+				AppendTransform(Box.Transform, Values);
+				Values.Append({ Box.Extent.X, Box.Extent.Y, Box.Extent.Z, double(Box.Type), Source.Actor->IsA<ACrowdEscalator>() ? 1.0 : 0.0 });
+				if (Source.LayoutObject && Layout) {
+					Values.Add(double(FCrc::StrCrc32(*Layout->GetObjectName(*Source.LayoutObject))));
 				}
 			}
 		}
-		for (TActorIterator<ADensityArea> It(World); It; ++It) {
-			Actors.AddUnique(*It);
-		}
-		for (TActorIterator<ACrowdEscalator> It(World); It; ++It) {
-			Actors.AddUnique(*It);
-		}
+		return HashCombineFast(FCrc::MemCrc32(Values.GetData(), Values.Num() * sizeof(double)), uint32(Count));
+	}
 
-		TStaticArray<int32, CrowdAreaTypeCount> CountOfType(InPlace, 0);
-		for (const AActor* Actor : Actors) {
-			FDensityAreaBox Box;
-			ECrowdAreaType Type;
-			if (const ADensityArea* DensityArea = Cast<ADensityArea>(Actor)) {
-				Box = DensityArea->GetAreaBox();
-				Type = GetCrowdAreaType(Box.Type);
-			} else if (const UBoxComponent* Walkway = CastChecked<ACrowdEscalator>(Actor)->GetBox()) {
-				Box.Transform = Walkway->GetComponentTransform();
-				Box.Extent = Walkway->GetUnscaledBoxExtent();
-				Type = ECrowdAreaType::Escalator;
-			} else {
-				continue;
+	TArray<FCrowdReportArea> MakeAreas(const UWorld* World) {
+		TArray<FCrowdReportArea> Areas;
+		const UHeatmapLayoutSubsystem* HeatmapLayout = World ? World->GetSubsystem<UHeatmapLayoutSubsystem>() : nullptr;
+		if (!HeatmapLayout) {
+			return Areas;
+		}
+		const ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+		const TArray<ADensityHeatmap*> Heatmaps = HeatmapLayout->GetHeatmaps();
+		int32 EscalatorCount = 0;
+		int32 DensityAreaCount = 0;
+		for (const UHeatmapLayoutSubsystem::FAreaBoxSource& Source : HeatmapLayout->CollectAreaBoxSources()) {
+			const FDensityAreaBox& HeatmapBox = Source.Box;
+			// Named as the layout editor shows it, else its label in the editor, else "Escalator <n>" / "Density Area <n>"
+			const bool bEscalator = Source.Actor->IsA<ACrowdEscalator>();
+			const int32 NumberOfClass = bEscalator ? ++EscalatorCount : ++DensityAreaCount;
+			FString SourceName = Source.LayoutObject && Layout ? Layout->GetObjectName(*Source.LayoutObject) : FString();
+#if WITH_EDITOR
+			if (SourceName.IsEmpty()) {
+				SourceName = Source.Actor->GetActorLabel();
 			}
-			FCrowdReportArea& Area = Areas.AddDefaulted_GetRef();
-			Area.Type = Type;
-			Area.Box = Box.GetYawOnlyTransform();
-			Area.Extent = Box.Extent;
-			Area.Name = GetObjectName(Layout, Actor);
-			const int32 Number = ++CountOfType[int32(Type)];
-			if (Area.Name.IsEmpty()) {
-				Area.Name = FString::Printf(TEXT("%s %d"), *GetCrowdAreaTypeName(Type), Number);
+#endif
+			if (SourceName.IsEmpty()) {
+				SourceName = FString::Printf(TEXT("%s %d"), bEscalator ? TEXT("Escalator") : TEXT("Density Area"), NumberOfClass);
+			}
+
+			// As the heatmap measures it (FDensityProbe::SetAreaTypes): its footprint, taken as level, on each level whose band
+			// it reaches into, over that whole band (so whoever stands on that floor under it counts), graded by the heatmap's
+			// table for its kind. Outside every heatmap it isn't measured, as no heatmap marks it
+			const FTransform Footprint = HeatmapBox.GetYawOnlyTransform();
+			const FVector Centre = Footprint.GetLocation();
+			const FVector FootprintScale = Footprint.GetScale3D();
+			double BoxBottom, BoxTop;
+			HeatmapBox.GetHeightRange(BoxBottom, BoxTop);
+			for (const ADensityHeatmap* Heatmap : Heatmaps) {
+				if (!Heatmap || !Heatmap->Area) {
+					continue;
+				}
+				FDensityAreaBox HeatmapArea;
+				HeatmapArea.Transform = Heatmap->Area->GetComponentTransform();
+				HeatmapArea.Extent = Heatmap->Area->GetUnscaledBoxExtent();
+				if (!HeatmapArea.ContainsAcross(Centre)) {
+					continue;
+				}
+				double HeatmapBottom, HeatmapTop;
+				HeatmapArea.GetHeightRange(HeatmapBottom, HeatmapTop);
+				const TArray<HeatmapLevels::FBand> Bands = HeatmapLevels::GetBands(Heatmap->GetLevels(), HeatmapBottom, HeatmapTop);
+				for (int32 BandIndex = 0; BandIndex < Bands.Num(); ++BandIndex) {
+					const HeatmapLevels::FBand& Band = Bands[BandIndex];
+					if (BoxTop <= Band.Bottom || BoxBottom >= Band.Top) {
+						continue;	// Doesn't reach into this level
+					}
+					FCrowdReportArea& Area = Areas.AddDefaulted_GetRef();
+					Area.LevelName = GetLevelName(*Heatmap, Band.LevelIndex);
+					Area.Name = Area.LevelName.IsEmpty() ? SourceName : SourceName + TEXT(" · ") + Area.LevelName;
+					Area.Kind = HeatmapBox.Type;
+					Area.Scale = Heatmap->Scales.Get(HeatmapBox.Type);
+					Area.Transform = FTransform(Footprint.GetRotation(), FVector(Centre.X, Centre.Y, 0.5 * (Band.Bottom + Band.Top)),
+						FVector(FootprintScale.X, FootprintScale.Y, 1.0));
+					Area.Extent = FVector(HeatmapBox.Extent.X, HeatmapBox.Extent.Y, 0.5 * (Band.Top - Band.Bottom));
+					Area.bIncludesTop = BandIndex == Bands.Num() - 1;	// A lower band's top is the next one's bottom
+				}
 			}
 		}
 		return Areas;
-	}
-
-	/** Changes when an area is added, removed, moved, turned, resized, renamed or changes type */
-	uint32 HashAreas(const UWorld* World) {
-		const TArray<FCrowdReportArea> Areas = MakeAreas(World);
-		TArray<double> Values;
-		for (const FCrowdReportArea& Area : Areas) {
-			AppendTransform(Area.Box, Values);
-			Values.Append({ Area.Extent.X, Area.Extent.Y, Area.Extent.Z, double(Area.Type), double(FCrc::StrCrc32(*Area.Name)) });
-		}
-		return HashCombineFast(FCrc::MemCrc32(Values.GetData(), Values.Num() * sizeof(double)), uint32(Areas.Num()));
 	}
 
 	/** The counting plane of every throughput gate in World that has begun play: geometry only, its own counts are never read */
@@ -189,12 +221,13 @@ namespace CrowdReportSources {
 		return Gates;
 	}
 
-	/** Changes when a gate is added, removed, moved, turned or resized */
+	/** Changes when a gate is added, removed, moved, turned, resized or renamed (its name is shown, as an area's is) */
 	uint32 HashGates(const UWorld* World) {
 		TArray<AThroughputTrigger*> Triggers;
 		if (World) {
 			AThroughputTrigger::GetTriggers(World, Triggers);
 		}
+		const ULayoutEditorSystem* Layout = World ? World->GetSubsystem<ULayoutEditorSystem>() : nullptr;
 		TArray<double> Values;
 		for (const AThroughputTrigger* Trigger : Triggers) {
 			const USceneComponent* Root = Trigger ? Trigger->GetRootComponent() : nullptr;
@@ -202,7 +235,7 @@ namespace CrowdReportSources {
 				continue;
 			}
 			AppendTransform(Root->GetComponentTransform(), Values);
-			Values.Append({ Trigger->PlaneSize.X, Trigger->PlaneSize.Y });
+			Values.Append({ Trigger->PlaneSize.X, Trigger->PlaneSize.Y, double(FCrc::StrCrc32(*GetObjectName(Layout, Trigger))) });
 		}
 		return HashCombineFast(FCrc::MemCrc32(Values.GetData(), Values.Num() * sizeof(double)), uint32(Triggers.Num()));
 	}
@@ -392,13 +425,11 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 		if (HeatmapName.IsEmpty()) {
 			HeatmapName = FString::Printf(TEXT("Heatmap %d"), Index);
 		}
-		const TArray<FHeatmapLevel>& Levels = Heatmap->GetLevels();
 		for (FDensityLevelProbe& LevelProbe : FDensityProbe::FromHeatmapLevels(*Heatmap)) {
 			FCrowdReportHeatmapRegion& HeatmapRegion = Input.HeatmapRegions.AddDefaulted_GetRef();
 			HeatmapRegion.Name = HeatmapName;
-			if (const int32 LevelIndex = LevelProbe.Band.LevelIndex; Levels.IsValidIndex(LevelIndex)) {
-				const FString& LevelName = Levels[LevelIndex].Name;
-				HeatmapRegion.Name += TEXT(" · ") + (LevelName.IsEmpty() ? FString::Printf(TEXT("Level %d"), LevelIndex + 1) : LevelName);
+			if (const FString LevelName = CrowdReportSources::GetLevelName(*Heatmap, LevelProbe.Band.LevelIndex); !LevelName.IsEmpty()) {
+				HeatmapRegion.Name += TEXT(" · ") + LevelName;
 			}
 			HeatmapRegion.Probe = MoveTemp(LevelProbe.Probe);
 			HeatmapRegion.Scales = Heatmap->Scales;
@@ -408,7 +439,7 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 	// Throughput gates where they are now, recounted from the recorded positions
 	Input.Gates = CrowdReportSources::MakeGates(GetWorld());
 
-	// Density Areas and escalators where they are now, each graded by its area type's table
+	// Density Areas and escalators where they are now, per heatmap level, each graded by the heatmap's table for its kind
 	Input.Areas = CrowdReportSources::MakeAreas(GetWorld());
 	Input.Params = FCrowdReportParams::FromSettings();
 	Input.Params.CongestionLevel = GetProblemAreaCongestionLevel();
