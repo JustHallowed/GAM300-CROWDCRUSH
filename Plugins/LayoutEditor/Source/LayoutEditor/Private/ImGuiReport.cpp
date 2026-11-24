@@ -461,12 +461,16 @@ namespace {
 			Positions.Add(Index);
 			Labels.Add(Report.Areas[Index].Name);
 		}
-		if (ImPlot::BeginPlot("##AreaBars", ImVec2(-1.f, ImGui::GetFontSize() * 16.f), ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect)) {
-			ImPlot::SetupAxes(nullptr, "people/m²", 0, ImPlotAxisFlags_AutoFit);
-			ImPlot::SetupAxisTicks(ImAxis_X1, Positions.GetData(), Positions.Num(), Labels.Get());
-			ImPlot::SetupAxisLimits(ImAxis_X1, -0.6, Report.Areas.Num() - 0.4, ImPlotCond_Always);
-			ImPlot::PlotBars("Peak", Peaks.GetData(), Peaks.Num(), 0.35, -0.18);
-			ImPlot::PlotBars("Mean", Means.GetData(), Means.Num(), 0.35, 0.18);
+		// Horizontal bars with the names down the side (as in the HTML): area names are long, side by side under vertical bars they overlap
+		const float FontSize = ImGui::GetFontSize();
+		const float Height = FMath::Max(FontSize * 8.f, FontSize * (1.8f * Report.Areas.Num() + 4.f));
+		if (ImPlot::BeginPlot("##AreaBars", ImVec2(-1.f, Height), ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect)) {
+			ImPlot::SetupLegend(ImPlotLocation_North, ImPlotLegendFlags_Outside | ImPlotLegendFlags_Horizontal);
+			ImPlot::SetupAxes("people/m²", nullptr, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_Invert);
+			ImPlot::SetupAxisTicks(ImAxis_Y1, Positions.GetData(), Positions.Num(), Labels.Get());
+			ImPlot::SetupAxisLimits(ImAxis_Y1, -0.6, Report.Areas.Num() - 0.4, ImPlotCond_Always);
+			ImPlot::PlotBars("Peak", Peaks.GetData(), Peaks.Num(), 0.35, -0.18, {ImPlotProp_Flags, ImPlotBarsFlags_Horizontal});
+			ImPlot::PlotBars("Mean", Means.GetData(), Means.Num(), 0.35, 0.18, {ImPlotProp_Flags, ImPlotBarsFlags_Horizontal});
 			ImPlot::EndPlot();
 		}
 	}
