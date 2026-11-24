@@ -16,6 +16,9 @@
 #include "MassStateTreeExecutionContext.h"
 #include "MassSignalSubsystem.h"
 
+// Where walking agents are declared stuck (Verbose: log LogCrowdStuck Verbose): position and distance from the goal, to find jams
+DEFINE_LOG_CATEGORY_STATIC(LogCrowdStuck, Log, All);
+
 bool FWalkToDestinationTask::Link(FStateTreeLinker& Linker) {
 	Linker.LinkExternalData(CrowdHandle);
 	Linker.LinkExternalData(TransformHandle);
@@ -228,6 +231,7 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 				case EWalkProgress::Stuck:
 					// Its next routes avoid the jam it's in (a zone, its lane), so it doesn't plan straight back into it
 					if (Zones) Zones->ReportStuck(Agent, Location);
+					UE_LOG(LogCrowdStuck, Verbose, TEXT("Agent stuck at %s, %.0f cm from its goal %s"), *Location.ToCompactString(), FVector::Dist2D(Location, Crowd.Destination), *Crowd.Destination.ToCompactString());
 					return EStateTreeRunStatus::Failed;
 				case EWalkProgress::KeepWalking: break;
 			}

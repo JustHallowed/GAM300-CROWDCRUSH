@@ -638,6 +638,62 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	float SwitchWaitSeconds{ 20.f };
 };
 
+// Agents walking towards each other on open floor: each steers to its own left, so they pass (UCrowdPassingProcessor, CrowdPassing)
+USTRUCT()
+struct CROWDSIM_API FCrowdPassingTuning {
+	GENERATED_BODY()
+
+	// Off: only Mass avoidance, which is symmetric (two agents head on may mirror each other and stop)
+	UPROPERTY(EditAnywhere)
+	bool bEnabled{ true };
+
+	// The side agents pass on: their own left (as people keep left in Singapore, and as lanes do), or right
+	UPROPERTY(EditAnywhere)
+	bool bKeepLeft{ true };
+
+	// How far ahead an oncoming agent starts to ask this one to give way: linked to the agent's avoidance (DA_CrowdAgent's Obstacle
+	// Avoidance): the distance it walks in this share of the avoidance's Predictive Avoidance Time at its speed (a fast agent looks
+	// further), never more than the avoidance's Obstacle Detection Distance and never less than MinReachCm. One place to tune how far
+	// agents look when steering round people
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float HorizonShare{ 0.7f };
+
+	// ... and at least this far, for a slow agent
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float MinReachCm{ 150.f };
+
+	// Added to the width of an agent's two bodies (taken as the same size): how far to the side an oncoming agent can be and still be in the way
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float WidthMarginCm{ 40.f };
+
+	// Below this speed an agent has no heading to pass on, and one this slow isn't passed (never counted below 1)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "CentimetersPerSecond"))
+	float MinSpeedCmPerSecond{ 30.f };
+
+	// How far against each other two headings must be to count as oncoming (1: exactly opposite)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float MinOpposition{ 0.5f };
+
+	// The sideways acceleration at a full ask (one oncoming agent close and right in the way): gentle, a drift to the side rather than a
+	// shove (avoidance's own forces are of the same order)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "CentimetersPerSecondSquared"))
+	float MaxSideAccelerationCmPerSecond2{ 220.f };
+
+	// Several oncoming agents ask for more, up to this many times the single one
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float MaxAsk{ 1.5f };
+
+	// Each agent looks for oncoming agents once in this many frames (staggered by agent), with that many times the force on the frames it
+	// does: the same push on average, if the force lasts one frame (it is one frame's worth of acceleration), for a fraction of the
+	// neighbour lookups. 1: every frame. Halves the effect at 2 (measured), so only for a crowd the lookups are too much for
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", ClampMax = "4"))
+	int32 FrameStride{ 1 };
+
+	// How much less way a fully defiant agent (personality Defiance 1) gives: 0 gives the same as anyone, 1 none
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float DefianceDamping{ 0.5f };
+};
+
 // Agents that stopped making progress in or at a zone
 USTRUCT()
 struct CROWDSIM_API FCrowdStuckTuning {

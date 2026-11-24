@@ -50,6 +50,9 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Stuck", meta = (ShowOnlyInnerProperties))
 	FCrowdStuckTuning Stuck;
 
+	UPROPERTY(Config, EditAnywhere, Category = "Passing", meta = (ShowOnlyInnerProperties))
+	FCrowdPassingTuning Passing;
+
 	UPROPERTY(Config, EditAnywhere, Category = "Route Choice", meta = (ShowOnlyInnerProperties))
 	FCrowdRouteChoiceTuning RouteChoice;
 };
