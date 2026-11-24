@@ -47,7 +47,7 @@ namespace CrowdReportBuild {
 
 	/** Buckets from StartTime to EndTime (at least one); the end itself falls in the last bucket */
 	FCrowdReportSeries MakeSeries(double StartTime, double EndTime, double BucketSeconds, TConstArrayView<FDensitySample> Samples,
-		TConstArrayView<float> Means, TConstArrayView<int32> Agents) {
+		TConstArrayView<float> MeanDensities, TConstArrayView<int32> AgentCounts) {
 		FCrowdReportSeries Series;
 		Series.StartTime = StartTime;
 		Series.BucketSeconds = BucketSeconds;
@@ -55,15 +55,15 @@ namespace CrowdReportBuild {
 		const int32 NumBuckets = FMath::Max(1, FMath::CeilToInt32((EndTime - StartTime) / BucketSeconds - 1e-6));
 		Series.PeakDensity.Init(0.f, NumBuckets);
 		Series.MeanDensity.Init(0.f, NumBuckets);
-		Series.Agents.Init(0, NumBuckets);
+		Series.AgentCounts.Init(0, NumBuckets);
 
 		TArray<int32> SamplesIn;
 		SamplesIn.Init(0, NumBuckets);
 		for (int32 Index = 0; Index < Samples.Num(); ++Index) {
 			const int32 Bucket = FMath::Clamp(FMath::FloorToInt32((Samples[Index].Time - StartTime) / BucketSeconds), 0, NumBuckets - 1);
 			Series.PeakDensity[Bucket] = FMath::Max(Series.PeakDensity[Bucket], Samples[Index].Peak);
-			Series.MeanDensity[Bucket] += Means[Index];
-			Series.Agents[Bucket] = FMath::Max(Series.Agents[Bucket], Agents[Index]);
+			Series.MeanDensity[Bucket] += MeanDensities[Index];
+			Series.AgentCounts[Bucket] = FMath::Max(Series.AgentCounts[Bucket], AgentCounts[Index]);
 			++SamplesIn[Bucket];
 		}
 		for (int32 Bucket = 0; Bucket < NumBuckets; ++Bucket) {
@@ -99,8 +99,8 @@ namespace CrowdReportBuild {
 
 	/** One completed journey (spawn to despawn) */
 	struct FJourney {
-		double Time = 0.0;
-		double Waiting = 0.0;
+		double Duration = 0.0;
+		double WaitingSeconds = 0.0;
 		int32 Route = INDEX_NONE;	// Into the routes being gathered
 	};
 
@@ -165,21 +165,21 @@ struct FCrowdReportBuilder::FState {
 	struct FAreaState {
 		FDensityProbe Probe;
 		TArray<FDensitySample> Samples;
-		TArray<float> Means;
-		TArray<int32> Agents;
+		TArray<float> MeanDensities;
+		TArray<int32> AgentCounts;
 		CrowdReportBuild::FOccupiedCells Occupied;	// Over the whole run
 	};
 
 	FCrowdReportInput Input;
 	TArray<FAreaState> Areas;
 
-	// The station (all regions) per sample, in sample order
-	TArray<FDensitySample> Samples;
-	TArray<int32> PeakRegion;	// Index into Input.Regions of the probe that gave the sample's peak, INDEX_NONE if none
-	TArray<float> Means;
-	TArray<int32> Agents;
+	// The station (all heatmap regions) per sample, in sample order
+	TArray<FDensitySample> StationSamples;
+	TArray<int32> PeakRegionIndices;	// Index into Input.HeatmapRegions of the probe that gave the sample's peak, INDEX_NONE if none
+	TArray<float> StationMeanDensities;
+	TArray<int32> StationAgentCounts;
 
-	/** Per region, each cell's density summed over the samples (the grids' mean once done) */
+	/** Per heatmap region, each cell's density summed over the samples (the grids' mean once done) */
 	TArray<TArray<double>> GridSums;
 
 	int32 FirstSample = 0;
@@ -200,52 +200,52 @@ struct FCrowdReportBuilder::FState {
 	TArray<double> LastCounted;
 	TArray<FVector> PreviousLocal;
 
-	void MeasureSample(FCrowdReport& Report, int32 Sample, TConstArrayView<FVector> Positions);
+	void MeasureDensitySample(FCrowdReport& Report, int32 Sample, TConstArrayView<FVector> Positions);
 
 	/** Everything measured from the samples (all but journeys and gates) */
 	void FinishDensity(FCrowdReport& Report) const;
 
 	/** Sets up the walk over the agents. Needs Report's times and station series (FinishDensity). */
-	void BeginAgents(FCrowdReport& Report);
+	void BeginAgentPaths(FCrowdReport& Report);
 
 	/** One agent: its time waiting, its crossings of every gate (appended unsorted) and its journey */
-	void MeasureAgent(FCrowdReport& Report, const FReplayAgent& Agent);
+	void MeasureAgentPath(FCrowdReport& Report, const FReplayAgent& Agent);
 
 	/** Journey and gate figures once every agent was walked */
-	void FinishAgents(FCrowdReport& Report);
+	void FinishAgentPaths(FCrowdReport& Report);
 };
 
-void FCrowdReportBuilder::FState::MeasureSample(FCrowdReport& Report, int32 Sample, TConstArrayView<FVector> Positions) {
+void FCrowdReportBuilder::FState::MeasureDensitySample(FCrowdReport& Report, int32 Sample, TConstArrayView<FVector> Positions) {
 	using namespace CrowdReportBuild;
 	const double Time = Input.Track->GetSampleTime(Sample);
 
-	FDensitySample& Station = Samples.AddDefaulted_GetRef();
+	FDensitySample& Station = StationSamples.AddDefaulted_GetRef();
 	Station.Time = Time;
-	int32& Region = PeakRegion.Add_GetRef(INDEX_NONE);
+	int32& PeakRegionIndex = PeakRegionIndices.Add_GetRef(INDEX_NONE);
 	FOccupiedCells Occupied;
-	for (int32 Index = 0; Index < Input.Regions.Num(); ++Index) {
-		FDensityProbe& Probe = Input.Regions[Index].Probe;
+	for (int32 Index = 0; Index < Input.HeatmapRegions.Num(); ++Index) {
+		FDensityProbe& Probe = Input.HeatmapRegions[Index].Probe;
 		const FDensityProbeResult Result = Probe.Measure(Positions);
 		if (Result.PeakDensity > Station.Peak) {
 			Station.Peak = Result.PeakDensity;
 			Station.Location = Result.PeakLocation;
-			Region = Index;
+			PeakRegionIndex = Index;
 		}
 		AddCells(Probe.GetDensities(), Occupied, &Report.Grids[Index].MaxDensity, &GridSums[Index]);
 	}
-	Means.Add(Occupied.GetMean());
+	StationMeanDensities.Add(Occupied.GetMean());
 
-	// Each position once, however many regions overlap there
+	// Each position once, however many heatmap regions overlap there
 	int32 Inside = 0;
 	for (const FVector& Position : Positions) {
-		for (const FCrowdReportRegion& Measured : Input.Regions) {
-			if (Measured.Probe.GetCellIndex(Position) != INDEX_NONE) {
+		for (const FCrowdReportHeatmapRegion& HeatmapRegion : Input.HeatmapRegions) {
+			if (HeatmapRegion.Probe.GetCellIndex(Position) != INDEX_NONE) {
 				++Inside;
 				break;
 			}
 		}
 	}
-	Agents.Add(Inside);
+	StationAgentCounts.Add(Inside);
 
 	for (FAreaState& Area : Areas) {
 		const FDensityProbeResult Result = Area.Probe.Measure(Positions);
@@ -256,7 +256,7 @@ void FCrowdReportBuilder::FState::MeasureSample(FCrowdReport& Report, int32 Samp
 
 		FOccupiedCells AreaOccupied;
 		AddCells(Area.Probe.GetDensities(), AreaOccupied);
-		Area.Means.Add(AreaOccupied.GetMean());
+		Area.MeanDensities.Add(AreaOccupied.GetMean());
 		Area.Occupied.Sum += AreaOccupied.Sum;
 		Area.Occupied.Count += AreaOccupied.Count;
 
@@ -264,7 +264,7 @@ void FCrowdReportBuilder::FState::MeasureSample(FCrowdReport& Report, int32 Samp
 		for (const FVector& Position : Positions) {
 			InArea += Area.Probe.GetCellIndex(Position) != INDEX_NONE ? 1 : 0;
 		}
-		Area.Agents.Add(InArea);
+		Area.AgentCounts.Add(InArea);
 	}
 }
 
@@ -275,17 +275,17 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 	const double BucketSeconds = FMath::Max(double(Params.BucketSeconds), MinBucketSeconds);
 
 	Report.bValid = true;
-	Report.SampleCount = Samples.Num();
-	Report.StartTime = Samples.IsEmpty() ? 0.0 : Samples[0].Time;
-	Report.EndTime = Samples.IsEmpty() ? 0.0 : Samples.Last().Time;
+	Report.SampleCount = StationSamples.Num();
+	Report.StartTime = StationSamples.IsEmpty() ? 0.0 : StationSamples[0].Time;
+	Report.EndTime = StationSamples.IsEmpty() ? 0.0 : StationSamples.Last().Time;
 	// Intervals over time: N samples span N - 1 of them
 	Report.SampleRate = Report.GetElapsed() > 0.0 ? float((Report.SampleCount - 1) / Report.GetElapsed()) : 0.f;
 
 	// Peak count
-	for (int32 Index = 0; Index < Agents.Num(); ++Index) {
-		if (Agents[Index] > Report.PeakAgents) {
-			Report.PeakAgents = Agents[Index];
-			Report.PeakAgentsTime = Samples[Index].Time;
+	for (int32 Index = 0; Index < StationAgentCounts.Num(); ++Index) {
+		if (StationAgentCounts[Index] > Report.PeakAgents) {
+			Report.PeakAgents = StationAgentCounts[Index];
+			Report.PeakAgentsTime = StationSamples[Index].Time;
 		}
 	}
 
@@ -294,23 +294,23 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 	// the highest percentage, as the divisor max(count, 1) only grows with the count.
 	{
 		TArray<int32> Window;	// Used as a deque: [WindowFront, Num)
-		Window.Reserve(Agents.Num());
+		Window.Reserve(StationAgentCounts.Num());
 		int32 WindowFront = 0;
-		for (int32 Index = 0; Index < Agents.Num(); ++Index) {
-			while (WindowFront < Window.Num() && Samples[Index].Time - Samples[Window[WindowFront]].Time > Params.SurgeWindowSeconds) {
+		for (int32 Index = 0; Index < StationAgentCounts.Num(); ++Index) {
+			while (WindowFront < Window.Num() && StationSamples[Index].Time - StationSamples[Window[WindowFront]].Time > Params.SurgeWindowSeconds) {
 				++WindowFront;
 			}
 			if (WindowFront < Window.Num()) {
 				const int32 From = Window[WindowFront];
-				const int32 Rise = Agents[Index] - Agents[From];
-				const float Percent = Rise * 100.f / FMath::Max(Agents[From], 1);
+				const int32 Rise = StationAgentCounts[Index] - StationAgentCounts[From];
+				const float Percent = Rise * 100.f / FMath::Max(StationAgentCounts[From], 1);
 				if (Rise > 0 && Percent > Report.PeakSurgePercent) {
 					Report.PeakSurgePercent = Percent;
-					Report.SurgeStart = Samples[From].Time;
-					Report.SurgeEnd = Samples[Index].Time;
+					Report.SurgeStart = StationSamples[From].Time;
+					Report.SurgeEnd = StationSamples[Index].Time;
 				}
 			}
-			while (Window.Num() > WindowFront && Agents[Window.Last()] >= Agents[Index]) {
+			while (Window.Num() > WindowFront && StationAgentCounts[Window.Last()] >= StationAgentCounts[Index]) {
 				Window.Pop(EAllowShrinking::No);
 			}
 			Window.Add(Index);
@@ -318,18 +318,18 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 	}
 
 	// Peak density
-	if (const int32 Peak = FindPeakSample(Samples); Peak != INDEX_NONE) {
-		Report.PeakDensity = Samples[Peak].Peak;
-		Report.PeakDensityTime = Samples[Peak].Time;
-		Report.PeakDensityLocation = Samples[Peak].Location;
+	if (const int32 Peak = FindPeakSample(StationSamples); Peak != INDEX_NONE) {
+		Report.PeakDensity = StationSamples[Peak].Peak;
+		Report.PeakDensityTime = StationSamples[Peak].Time;
+		Report.PeakDensityLocation = StationSamples[Peak].Location;
 	}
 	Report.PeakDensityLevel = Circulation.GetLevel(Report.PeakDensity);
 
 	// Time at or above each level (A: all of it)
-	for (int32 Index = 0; Index < Samples.Num(); ++Index) {
-		const double Duration = GetSampleDuration(Samples, Index);
+	for (int32 Index = 0; Index < StationSamples.Num(); ++Index) {
+		const double Duration = GetSampleDuration(StationSamples, Index);
 		for (int32 Level = 0; Level < CrowdLOSLevelCount; ++Level) {
-			if (Level == 0 || Samples[Index].Peak >= Circulation.GetMinDensity(GetCrowdLOSLetter(Level))) {
+			if (Level == 0 || StationSamples[Index].Peak >= Circulation.GetMinDensity(GetCrowdLOSLetter(Level))) {
 				Report.SecondsAtOrAbove[Level] += Duration;
 			}
 		}
@@ -339,16 +339,16 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 	Report.OverallGrade = 'A';
 	for (int32 Level = CrowdLOSLevelCount - 1; Level > 0; --Level) {
 		const TCHAR Letter = GetCrowdLOSLetter(Level);
-		if (!FDensityBreachScanner::Scan(Samples, Circulation.GetMinDensity(Letter), Params.MinCongestionSeconds, Params.MergeGapSeconds).IsEmpty()) {
+		if (!FDensityBreachScanner::Scan(StationSamples, Circulation.GetMinDensity(Letter), Params.MinCongestionSeconds, Params.MergeGapSeconds).IsEmpty()) {
 			Report.OverallGrade = Letter;
 			break;
 		}
 	}
 
-	Report.Station = MakeSeries(Report.StartTime, Report.EndTime, BucketSeconds, Samples, Means, Agents);
+	Report.StationSeries = MakeSeries(Report.StartTime, Report.EndTime, BucketSeconds, StationSamples, StationMeanDensities, StationAgentCounts);
 
 	// Problem areas: the stretches over the congestion threshold, as the timeline's congestion markers
-	for (const FDensityBreach& Breach : FDensityBreachScanner::Scan(Samples, Params.CongestionThreshold, Params.MinCongestionSeconds, Params.MergeGapSeconds)) {
+	for (const FDensityBreach& Breach : FDensityBreachScanner::Scan(StationSamples, Params.CongestionThreshold, Params.MinCongestionSeconds, Params.MergeGapSeconds)) {
 		FCrowdReportProblemArea& Problem = Report.ProblemAreas.AddDefaulted_GetRef();
 		Problem.Start = Breach.Start;
 		Problem.End = Breach.End;
@@ -359,11 +359,11 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 		Problem.bSustained = Problem.GetDuration() >= Params.SustainedSeconds;
 
 		// The breach's peak is one of the samples: the one at its time with its peak
-		for (int32 Index = Algo::LowerBoundBy(Samples, Breach.PeakTime, &FDensitySample::Time);
-			Index < Samples.Num() && Samples[Index].Time == Breach.PeakTime; ++Index) {
-			if (Samples[Index].Peak == Breach.PeakDensity) {
-				if (Input.Regions.IsValidIndex(PeakRegion[Index])) {
-					Problem.RegionName = Input.Regions[PeakRegion[Index]].Name;
+		for (int32 Index = Algo::LowerBoundBy(StationSamples, Breach.PeakTime, &FDensitySample::Time);
+			Index < StationSamples.Num() && StationSamples[Index].Time == Breach.PeakTime; ++Index) {
+			if (StationSamples[Index].Peak == Breach.PeakDensity) {
+				if (Input.HeatmapRegions.IsValidIndex(PeakRegionIndices[Index])) {
+					Problem.HeatmapRegionName = Input.HeatmapRegions[PeakRegionIndices[Index]].Name;
 				}
 				break;
 			}
@@ -384,7 +384,7 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 	for (int32 Index = 0; Index < Report.Grids.Num(); ++Index) {
 		FCrowdReportDensityGrid& Grid = Report.Grids[Index];
 		for (int32 Cell = 0; Cell < Grid.MeanDensity.Num(); ++Cell) {
-			Grid.MeanDensity[Cell] = Samples.IsEmpty() ? 0.f : float(GridSums[Index][Cell] / Samples.Num());
+			Grid.MeanDensity[Cell] = StationSamples.IsEmpty() ? 0.f : float(GridSums[Index][Cell] / StationSamples.Num());
 		}
 	}
 
@@ -404,11 +404,11 @@ void FCrowdReportBuilder::FState::FinishDensity(FCrowdReport& Report) const {
 			const int32 Level = GetCrowdLOSIndex(Table.GetLevel(Area.Samples[Sample].Peak));
 			Result.SecondsAtLevel[FMath::Max(Level, 0)] += GetSampleDuration(Area.Samples, Sample);
 		}
-		Result.Series = MakeSeries(Report.StartTime, Report.EndTime, BucketSeconds, Area.Samples, Area.Means, Area.Agents);
+		Result.Series = MakeSeries(Report.StartTime, Report.EndTime, BucketSeconds, Area.Samples, Area.MeanDensities, Area.AgentCounts);
 	}
 }
 
-void FCrowdReportBuilder::FState::BeginAgents(FCrowdReport& Report) {
+void FCrowdReportBuilder::FState::BeginAgentPaths(FCrowdReport& Report) {
 	const int32 NumGates = Input.Gates.Num();
 	Report.Gates.SetNum(NumGates);
 	for (int32 Gate = 0; Gate < NumGates; ++Gate) {
@@ -421,13 +421,13 @@ void FCrowdReportBuilder::FState::BeginAgents(FCrowdReport& Report) {
 	NumAgents = FMath::Min(NumAgents, Input.Track->GetAgents().Num());
 }
 
-void FCrowdReportBuilder::FState::MeasureAgent(FCrowdReport& Report, const FReplayAgent& Agent) {
+void FCrowdReportBuilder::FState::MeasureAgentPath(FCrowdReport& Report, const FReplayAgent& Agent) {
 	using namespace CrowdReportBuild;
 	const FReplayAgentTrack& Track = *Input.Track;
 	const FCrowdReportParams& Params = Input.Params;
 	const FVector& Origin = Track.GetOrigin();
 	const int32 NumGates = Input.Gates.Num();
-	FCrowdReportJourneys& Result = Report.Journeys;
+	FCrowdReportJourneys& JourneyResults = Report.Journeys;
 
 	// Only the samples measured (all of them unless the track was cut short under the build)
 	const int32 First = FMath::Max(Agent.FirstSample, FirstSample);
@@ -453,9 +453,9 @@ void FCrowdReportBuilder::FState::MeasureAgent(FCrowdReport& Report, const FRepl
 		}
 
 		for (int32 Gate = 0; Gate < NumGates; ++Gate) {
-			const FCrowdReportGate& Counting = Input.Gates[Gate];
+			const FCrowdReportGate& GatePlane = Input.Gates[Gate];
 			const FVector From = PreviousLocal[Gate];
-			const FVector To = Counting.Plane.InverseTransformPosition(Location);
+			const FVector To = GatePlane.Plane.InverseTransformPosition(Location);
 			PreviousLocal[Gate] = To;
 
 			// Cheap rejects: not from behind the plane to on or in front of it (same side, or crossing back, which
@@ -463,7 +463,7 @@ void FCrowdReportBuilder::FState::MeasureAgent(FCrowdReport& Report, const FRepl
 			if (!(From.X < 0.0 && To.X >= 0.0)) {
 				continue;
 			}
-			const double Reach = Counting.HalfSize.X + GateRejectMargin;
+			const double Reach = GatePlane.HalfSize.X + GateRejectMargin;
 			if ((From.Y > Reach && To.Y > Reach) || (From.Y < -Reach && To.Y < -Reach)) {
 				continue;
 			}
@@ -471,7 +471,7 @@ void FCrowdReportBuilder::FState::MeasureAgent(FCrowdReport& Report, const FRepl
 			// Where and when it crossed, between the two samples
 			const double Alpha = -From.X / (To.X - From.X);
 			const FVector Crossing = FMath::Lerp(From, To, Alpha);
-			if (FMath::Abs(Crossing.Y) > Counting.HalfSize.X || FMath::Abs(Crossing.Z) > Counting.HalfSize.Y + Params.GateHeightTolerance) {
+			if (FMath::Abs(Crossing.Y) > GatePlane.HalfSize.X || FMath::Abs(Crossing.Z) > GatePlane.HalfSize.Y + Params.GateHeightTolerance) {
 				continue;
 			}
 			const double CrossingTime = FMath::Lerp(PreviousTime, Time, Alpha);
@@ -488,18 +488,18 @@ void FCrowdReportBuilder::FState::MeasureAgent(FCrowdReport& Report, const FRepl
 
 	// Alive at the end comes first: an agent there from start to end is still inside, not partial
 	if (Agent.GetEndSample() >= EndSample) {
-		++Result.StillInside;
+		++JourneyResults.StillInside;
 		return;
 	}
 	// Already there at the first measured sample: its start isn't known (trimmed, or there before the recording)
 	if (Agent.FirstSample <= FirstSample) {
-		++Result.Partial;
+		++JourneyResults.Partial;
 		return;
 	}
 
 	FJourney& Journey = Journeys.AddDefaulted_GetRef();
-	Journey.Time = Track.GetSampleTime(End - 1) - Track.GetSampleTime(First);
-	Journey.Waiting = Waiting;
+	Journey.Duration = Track.GetSampleTime(End - 1) - Track.GetSampleTime(First);
+	Journey.WaitingSeconds = Waiting;
 
 	const int32 DestinationRef = FindDestinationRef(Track, Agent);
 	const TPair<int32, int32> Refs(Agent.SpawnerRef, DestinationRef);
@@ -528,32 +528,32 @@ void FCrowdReportBuilder::FState::MeasureAgent(FCrowdReport& Report, const FRepl
 	}
 }
 
-void FCrowdReportBuilder::FState::FinishAgents(FCrowdReport& Report) {
+void FCrowdReportBuilder::FState::FinishAgentPaths(FCrowdReport& Report) {
 	using namespace CrowdReportBuild;
 	const FCrowdReportParams& Params = Input.Params;
 	const int32 NumGates = Input.Gates.Num();
-	FCrowdReportJourneys& Result = Report.Journeys;
+	FCrowdReportJourneys& JourneyResults = Report.Journeys;
 
 	// Journey figures: overall, histogram, per route
-	Result.Completed = Journeys.Num();
+	JourneyResults.Completed = Journeys.Num();
 	{
 		TArray<double> Times;
 		TArray<double> Waiting;
 		Times.Reserve(Journeys.Num());
 		Waiting.Reserve(Journeys.Num());
 		for (const FJourney& Journey : Journeys) {
-			Times.Add(Journey.Time);
-			Waiting.Add(Journey.Waiting);
+			Times.Add(Journey.Duration);
+			Waiting.Add(Journey.WaitingSeconds);
 		}
-		Result.Overall = MakeJourneyStats(MoveTemp(Times), MoveTemp(Waiting));
+		JourneyResults.Overall = MakeJourneyStats(MoveTemp(Times), MoveTemp(Waiting));
 	}
 	if (!Journeys.IsEmpty()) {
-		Result.HistogramBinSeconds = CrowdReportMath::GetNiceStep(Result.Overall.Max, HistogramTargetBins, MinHistogramBinSeconds);
+		JourneyResults.HistogramBinSeconds = CrowdReportMath::GetNiceStep(JourneyResults.Overall.Max, HistogramTargetBins, MinHistogramBinSeconds);
 		// The longest falls in the last bin
-		const int32 NumBins = FMath::FloorToInt32(Result.Overall.Max / Result.HistogramBinSeconds) + 1;
-		Result.Histogram.Init(0, NumBins);
+		const int32 NumBins = FMath::FloorToInt32(JourneyResults.Overall.Max / JourneyResults.HistogramBinSeconds) + 1;
+		JourneyResults.Histogram.Init(0, NumBins);
 		for (const FJourney& Journey : Journeys) {
-			++Result.Histogram[FMath::Clamp(FMath::FloorToInt32(Journey.Time / Result.HistogramBinSeconds), 0, NumBins - 1)];
+			++JourneyResults.Histogram[FMath::Clamp(FMath::FloorToInt32(Journey.Duration / JourneyResults.HistogramBinSeconds), 0, NumBins - 1)];
 		}
 	}
 	for (int32 Index = 0; Index < Routes.Num(); ++Index) {
@@ -561,8 +561,8 @@ void FCrowdReportBuilder::FState::FinishAgents(FCrowdReport& Report) {
 		TArray<double> Waiting;
 		for (const FJourney& Journey : Journeys) {
 			if (Journey.Route == Index) {
-				Times.Add(Journey.Time);
-				Waiting.Add(Journey.Waiting);
+				Times.Add(Journey.Duration);
+				Waiting.Add(Journey.WaitingSeconds);
 			}
 		}
 		Routes[Index].Stats = MakeJourneyStats(MoveTemp(Times), MoveTemp(Waiting));
@@ -573,18 +573,18 @@ void FCrowdReportBuilder::FState::FinishAgents(FCrowdReport& Report) {
 		}
 		return A.Origin != B.Origin ? A.Origin < B.Origin : A.Destination < B.Destination;
 	});
-	Result.Routes = MoveTemp(Routes);
+	JourneyResults.Routes = MoveTemp(Routes);
 
 	// Gate figures
 	const double Elapsed = Report.GetElapsed();
-	const FCrowdReportSeries& Series = Report.Station;
+	const FCrowdReportSeries& Series = Report.StationSeries;
 	for (int32 Gate = 0; Gate < NumGates; ++Gate) {
-		FCrowdReportGateResult& Gated = Report.Gates[Gate];
-		TArray<double>& Times = Gated.CrossingTimes;
+		FCrowdReportGateResult& GateResult = Report.Gates[Gate];
+		TArray<double>& Times = GateResult.CrossingTimes;
 		Times.Sort();
-		Gated.Count = Times.Num();
-		Gated.WidthMetres = float(2.0 * Input.Gates[Gate].HalfSize.X / 100.0);
-		Gated.MeanFlowPerMinute = Elapsed > 0.0 ? float(Gated.Count / FMath::Max(Elapsed / 60.0, UE_DOUBLE_SMALL_NUMBER)) : 0.f;
+		GateResult.Count = Times.Num();
+		GateResult.WidthMetres = float(2.0 * Input.Gates[Gate].HalfSize.X / 100.0);
+		GateResult.MeanFlowPerMinute = Elapsed > 0.0 ? float(GateResult.Count / FMath::Max(Elapsed / 60.0, UE_DOUBLE_SMALL_NUMBER)) : 0.f;
 
 		// The busiest 60 s: for each crossing, the crossings in the window ending with it (two pointers over sorted times)
 		int32 WindowFirst = 0;
@@ -592,24 +592,24 @@ void FCrowdReportBuilder::FState::FinishAgents(FCrowdReport& Report) {
 			while (Times[WindowLast] - Times[WindowFirst] >= PeakWindowSeconds) {
 				++WindowFirst;
 			}
-			if (WindowLast - WindowFirst + 1 > Gated.PeakMinuteCount) {
-				Gated.PeakMinuteCount = WindowLast - WindowFirst + 1;
-				Gated.PeakMinuteStart = Times[WindowFirst];
+			if (WindowLast - WindowFirst + 1 > GateResult.PeakMinuteCount) {
+				GateResult.PeakMinuteCount = WindowLast - WindowFirst + 1;
+				GateResult.PeakMinuteStart = Times[WindowFirst];
 			}
 		}
-		Gated.PeakFlowPerMetre = Gated.PeakMinuteCount / FMath::Max(Gated.WidthMetres, 0.1f);
-		Gated.Level = Params.GateFlowTable.GetLevel(Gated.PeakFlowPerMetre);
+		GateResult.PeakFlowPerMetre = GateResult.PeakMinuteCount / FMath::Max(GateResult.WidthMetres, 0.1f);
+		GateResult.Level = Params.GateFlowTable.GetLevel(GateResult.PeakFlowPerMetre);
 
 		// Per station bucket, as people/min. The last bucket ends with the recording, usually short of a whole bucket:
 		// its count is over its real length (at least MinBucketSeconds), or a short tail would look quiet
-		Gated.FlowPerMinute.Init(0.f, Series.Num());
+		GateResult.FlowPerMinute.Init(0.f, Series.Num());
 		if (Series.Num() > 0) {
 			for (const double Time : Times) {
-				Gated.FlowPerMinute[FMath::Clamp(FMath::FloorToInt32((Time - Series.StartTime) / Series.BucketSeconds), 0, Series.Num() - 1)] += 1.f;
+				GateResult.FlowPerMinute[FMath::Clamp(FMath::FloorToInt32((Time - Series.StartTime) / Series.BucketSeconds), 0, Series.Num() - 1)] += 1.f;
 			}
 			for (int32 Bucket = 0; Bucket < Series.Num(); ++Bucket) {
 				const double Length = FMath::Clamp(Report.EndTime - Series.GetBucketTime(Bucket), MinBucketSeconds, Series.BucketSeconds);
-				Gated.FlowPerMinute[Bucket] *= float(60.0 / Length);
+				GateResult.FlowPerMinute[Bucket] *= float(60.0 / Length);
 			}
 		}
 	}
@@ -624,7 +624,7 @@ void FCrowdReportBuilder::Begin(FCrowdReportInput Input) {
 	Report.SimulationDate = Input.SimulationDate;
 	Report.Params = Input.Params;
 
-	// Any recording makes a valid report: journeys need nothing else. Without regions the figures measured over them
+	// Any recording makes a valid report: journeys need nothing else. Without heatmap regions the figures measured over them
 	// (density, agents inside, problem areas, grids) are simply empty or zero; without gates there are no gate results.
 	if (!Input.Track || Input.Track->IsEmpty()) {
 		bDone = true;
@@ -632,29 +632,29 @@ void FCrowdReportBuilder::Begin(FCrowdReportInput Input) {
 	}
 
 	State = MakeShared<FState>();
-	FState& Build = *State;
-	Build.FirstSample = Build.NextSample = Input.Track->GetBaseSample();
-	Build.EndSample = Input.Track->GetEndSample();
-	Build.NumAgents = Input.Track->GetAgents().Num();
-	const int32 NumSamples = Build.EndSample - Build.FirstSample;
-	Build.Samples.Reserve(NumSamples);
-	Build.PeakRegion.Reserve(NumSamples);
-	Build.Means.Reserve(NumSamples);
-	Build.Agents.Reserve(NumSamples);
+	FState& BuildState = *State;
+	BuildState.FirstSample = BuildState.NextSample = Input.Track->GetBaseSample();
+	BuildState.EndSample = Input.Track->GetEndSample();
+	BuildState.NumAgents = Input.Track->GetAgents().Num();
+	const int32 NumSamples = BuildState.EndSample - BuildState.FirstSample;
+	BuildState.StationSamples.Reserve(NumSamples);
+	BuildState.PeakRegionIndices.Reserve(NumSamples);
+	BuildState.StationMeanDensities.Reserve(NumSamples);
+	BuildState.StationAgentCounts.Reserve(NumSamples);
 
-	for (const FCrowdReportRegion& Region : Input.Regions) {
+	for (const FCrowdReportHeatmapRegion& HeatmapRegion : Input.HeatmapRegions) {
 		FCrowdReportDensityGrid& Grid = Report.Grids.AddDefaulted_GetRef();
-		Grid.RegionName = Region.Name;
-		Grid.AreaTransform = Region.Probe.GetAreaTransform();
-		Grid.Extent = Region.Probe.GetExtent();
-		Grid.CellSize = Region.Probe.GetCellSize();
-		Grid.GridX = Region.Probe.GetGridX();
-		Grid.GridY = Region.Probe.GetGridY();
+		Grid.HeatmapRegionName = HeatmapRegion.Name;
+		Grid.AreaTransform = HeatmapRegion.Probe.GetAreaTransform();
+		Grid.Extent = HeatmapRegion.Probe.GetExtent();
+		Grid.CellSize = HeatmapRegion.Probe.GetCellSize();
+		Grid.GridX = HeatmapRegion.Probe.GetGridX();
+		Grid.GridY = HeatmapRegion.Probe.GetGridY();
 		// An unconfigured probe has no cells (0 x 0) and measures nothing
-		const int32 NumCells = Region.Probe.IsConfigured() ? Grid.GridX * Grid.GridY : 0;
+		const int32 NumCells = HeatmapRegion.Probe.IsConfigured() ? Grid.GridX * Grid.GridY : 0;
 		Grid.MaxDensity.Init(0.f, NumCells);
 		Grid.MeanDensity.Init(0.f, NumCells);
-		Build.GridSums.AddDefaulted_GetRef().Init(0.0, NumCells);
+		BuildState.GridSums.AddDefaulted_GetRef().Init(0.0, NumCells);
 	}
 
 	Report.bAreasAvailable = !Input.Areas.IsEmpty();
@@ -663,14 +663,14 @@ void FCrowdReportBuilder::Begin(FCrowdReportInput Input) {
 		Result.Name = Area.Name;
 		Result.Type = Area.Type;
 
-		FState::FAreaState& AreaState = Build.Areas.AddDefaulted_GetRef();
+		FState::FAreaState& AreaState = BuildState.Areas.AddDefaulted_GetRef();
 		AreaState.Probe.Configure(Area.Box, Area.Extent, Input.Params.AreaCellSize);
 		AreaState.Samples.Reserve(NumSamples);
-		AreaState.Means.Reserve(NumSamples);
-		AreaState.Agents.Reserve(NumSamples);
+		AreaState.MeanDensities.Reserve(NumSamples);
+		AreaState.AgentCounts.Reserve(NumSamples);
 	}
 
-	Build.Input = MoveTemp(Input);
+	BuildState.Input = MoveTemp(Input);
 }
 
 bool FCrowdReportBuilder::Step(double MaxSeconds) {
@@ -683,46 +683,46 @@ bool FCrowdReportBuilder::Step(double MaxSeconds) {
 		return true;
 	}
 
-	FState& Build = *State;
-	const FReplayAgentTrack& Track = *Build.Input.Track;
+	FState& BuildState = *State;
+	const FReplayAgentTrack& Track = *BuildState.Input.Track;
 	const double StopAt = MaxSeconds > 0.0 ? FPlatformTime::Seconds() + MaxSeconds : TNumericLimits<double>::Max();
-	while (Build.NextSample < Build.EndSample) {
-		const int32 ChunkFirst = Build.NextSample;
-		const int32 ChunkLast = FMath::Min(ChunkFirst + CrowdReportBuild::ChunkSamples - 1, Build.EndSample - 1);
+	while (BuildState.NextSample < BuildState.EndSample) {
+		const int32 ChunkFirst = BuildState.NextSample;
+		const int32 ChunkLast = FMath::Min(ChunkFirst + CrowdReportBuild::ChunkSamples - 1, BuildState.EndSample - 1);
 		Track.ForEachSamplePositions(ChunkFirst, ChunkLast, [](int32) { return true; },
 			[&](int32 Sample, TConstArrayView<FVector> Positions) {
-				Build.MeasureSample(Report, Sample, Positions);
-				Build.NextSample = Sample + 1;
+				BuildState.MeasureDensitySample(Report, Sample, Positions);
+				BuildState.NextSample = Sample + 1;
 			});
-		if (Build.NextSample <= ChunkLast) {
+		if (BuildState.NextSample <= ChunkLast) {
 			// The track visited less than asked (it changed under us, against Begin's contract): stop rather than loop forever
-			Build.EndSample = Build.NextSample;
+			BuildState.EndSample = BuildState.NextSample;
 			break;
 		}
-		if (Build.NextSample < Build.EndSample && FPlatformTime::Seconds() >= StopAt) {
+		if (BuildState.NextSample < BuildState.EndSample && FPlatformTime::Seconds() >= StopAt) {
 			return false;
 		}
 	}
 
-	if (Build.EndSample > Build.FirstSample) {
-		if (!Build.bDensityDone) {
-			Build.FinishDensity(Report);
-			Build.BeginAgents(Report);
-			Build.bDensityDone = true;
+	if (BuildState.EndSample > BuildState.FirstSample) {
+		if (!BuildState.bDensityDone) {
+			BuildState.FinishDensity(Report);
+			BuildState.BeginAgentPaths(Report);
+			BuildState.bDensityDone = true;
 		}
 
 		// Journeys and gates, a few agents between checks of the budget
 		const TConstArrayView<FReplayAgent> TrackAgents = Track.GetAgents();
-		while (Build.NextAgent < Build.NumAgents) {
-			const int32 ChunkEnd = FMath::Min(Build.NextAgent + CrowdReportBuild::ChunkAgents, Build.NumAgents);
-			for (; Build.NextAgent < ChunkEnd; ++Build.NextAgent) {
-				Build.MeasureAgent(Report, TrackAgents[Build.NextAgent]);
+		while (BuildState.NextAgent < BuildState.NumAgents) {
+			const int32 ChunkEnd = FMath::Min(BuildState.NextAgent + CrowdReportBuild::ChunkAgents, BuildState.NumAgents);
+			for (; BuildState.NextAgent < ChunkEnd; ++BuildState.NextAgent) {
+				BuildState.MeasureAgentPath(Report, TrackAgents[BuildState.NextAgent]);
 			}
-			if (Build.NextAgent < Build.NumAgents && FPlatformTime::Seconds() >= StopAt) {
+			if (BuildState.NextAgent < BuildState.NumAgents && FPlatformTime::Seconds() >= StopAt) {
 				return false;
 			}
 		}
-		Build.FinishAgents(Report);
+		BuildState.FinishAgentPaths(Report);
 	}
 	State.Reset();
 	bDone = true;

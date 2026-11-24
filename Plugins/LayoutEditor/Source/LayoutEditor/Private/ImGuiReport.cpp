@@ -488,7 +488,7 @@ namespace {
 			if (!Picture || Cells.X <= 0 || Cells.Y <= 0) {
 				continue;
 			}
-			ImGui::Text("%s  (%d x %d cells of %.1f m)", TCHAR_TO_UTF8(*Grid.RegionName), Grid.GridX, Grid.GridY, Grid.CellSize / 100.f);
+			ImGui::Text("%s  (%d x %d cells of %.1f m)", TCHAR_TO_UTF8(*Grid.HeatmapRegionName), Grid.GridX, Grid.GridY, Grid.CellSize / 100.f);
 			// Fitted into a box, keeping the cells square, on a dark background (empty cells are see-through)
 			const float MaxSide = FMath::Min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 26.f);
 			const float Scale = MaxSide / FMath::Max(Cells.X, Cells.Y);
@@ -537,7 +537,7 @@ namespace {
 	void DrawDensityOverTime(const FReportView& View) {
 		const FCrowdReport& Report = View.Report;
 		SectionHeading(9);
-		const int32 Count = Report.Station.Num();
+		const int32 Count = Report.StationSeries.Num();
 		if (Count == 0) {
 			ImGui::TextDisabled("No samples.");
 			return;
@@ -549,9 +549,9 @@ namespace {
 		Peaks.Reserve(Count);
 		Means.Reserve(Count);
 		for (int32 Index = 0; Index < Count; ++Index) {
-			Times.Add(Report.Station.GetBucketTime(Index));
-			Peaks.Add(Report.Station.PeakDensity[Index]);
-			Means.Add(Report.Station.MeanDensity.IsValidIndex(Index) ? Report.Station.MeanDensity[Index] : 0.0);
+			Times.Add(Report.StationSeries.GetBucketTime(Index));
+			Peaks.Add(Report.StationSeries.PeakDensity[Index]);
+			Means.Add(Report.StationSeries.MeanDensity.IsValidIndex(Index) ? Report.StationSeries.MeanDensity[Index] : 0.0);
 		}
 		if (ImPlot::BeginPlot("##DensityOverTime", ImVec2(-1.f, ImGui::GetFontSize() * 16.f), ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect)) {
 			ImPlot::SetupAxes("simulation time (m:ss)", "people/m²", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
@@ -582,7 +582,7 @@ namespace {
 			ImGui::BeginGroup();
 			ImGui::Text("%s - %s  (%.0f s)", TCHAR_TO_UTF8(*FormatTime(Peak.Start)), TCHAR_TO_UTF8(*FormatTime(Peak.End)), Peak.GetDuration());
 			ImGui::TextColored(GetLOSColor(Peak.Level), "Peak %.2f p/m², LOS %c at %s", Peak.PeakDensity, char(Peak.Level), TCHAR_TO_UTF8(*FormatTime(Peak.PeakTime)));
-			ImGui::Text("In %s", TCHAR_TO_UTF8(*Peak.RegionName));
+			ImGui::Text("In %s", TCHAR_TO_UTF8(*Peak.HeatmapRegionName));
 			if (Peak.bSustained) {
 				ImGui::TextColored(ImGuiTheme::FailureColor, "Sustained (at least %.0f s)", Report.Params.SustainedSeconds);
 			} else {
@@ -686,7 +686,7 @@ namespace {
 			ImGui::TableSetColumnIndex(0);
 			ImGui::Text("%d", Index + 1);
 			ImGui::TableSetColumnIndex(1);
-			ImGui::TextUnformatted(TCHAR_TO_UTF8(*Problem.RegionName));
+			ImGui::TextUnformatted(TCHAR_TO_UTF8(*Problem.HeatmapRegionName));
 			ImGui::TableSetColumnIndex(2);
 			ImGui::Text("%s - %s (%.0f s)", TCHAR_TO_UTF8(*FormatTime(Problem.Start)), TCHAR_TO_UTF8(*FormatTime(Problem.End)), Problem.GetDuration());
 			ImGui::TableSetColumnIndex(3);
@@ -886,7 +886,7 @@ namespace {
 				Times.Reset(Count);
 				Flows.Reset(Count);
 				for (int32 Bucket = 0; Bucket < Count; ++Bucket) {
-					Times.Add(Report.Station.GetBucketTime(Bucket));
+					Times.Add(Report.StationSeries.GetBucketTime(Bucket));
 					Flows.Add(Gate.FlowPerMinute[Bucket]);
 				}
 				// Gates may share a name: the index keeps their lines apart

@@ -332,8 +332,8 @@ namespace {
 	/** Each gate's crossings per minute over the simulation clock, one line per gate */
 	FString GateFlowChart(const FCrowdReport& Report) {
 		// Gate buckets are the station series' buckets
-		const double BucketStart = Report.Station.Num() > 0 ? Report.Station.StartTime : Report.StartTime;
-		const double BucketSeconds = Report.Station.BucketSeconds > 0.0 ? Report.Station.BucketSeconds : FMath::Max<double>(Report.Params.BucketSeconds, 1.0);
+		const double BucketStart = Report.StationSeries.Num() > 0 ? Report.StationSeries.StartTime : Report.StartTime;
+		const double BucketSeconds = Report.StationSeries.BucketSeconds > 0.0 ? Report.StationSeries.BucketSeconds : FMath::Max<double>(Report.Params.BucketSeconds, 1.0);
 
 		FChartFrame Frame;
 		float MaxValue = 0.f;
@@ -510,7 +510,7 @@ namespace {
 				Max = FMath::Max(Max, Value);
 			}
 			Out.Appendf(TEXT("<figure>%s<figcaption><b>%s</b> &middot; highest %s</figcaption></figure>\n"),
-				*Image(Images, CrowdReportHtml::BottleneckImageKey(Index), Grid.RegionName), *Escape(Grid.RegionName), *FormatDensity(Max));
+				*Image(Images, CrowdReportHtml::BottleneckImageKey(Index), Grid.HeatmapRegionName), *Escape(Grid.HeatmapRegionName), *FormatDensity(Max));
 		}
 		Out += TEXT("</div>\n");
 		Out.Appendf(TEXT("<p>%d stretch%s at or above %s (see the areas requiring improvement).</p>\n"), Report.ProblemAreas.Num(),
@@ -531,12 +531,12 @@ namespace {
 
 	void WriteDensityOverTime(FString& Out, const FCrowdReport& Report) {
 		BeginSection(Out, 9);
-		if (Report.Station.Num() == 0) {
+		if (Report.StationSeries.Num() == 0) {
 			Out += TEXT("<p class=\"muted\">No samples to chart.</p>\n");
 		} else {
 			TArray<FLineSeries> Lines;
-			Lines.Add({ &Report.Station, false, TEXT("Station peak"), GetSeriesColor(0), false });
-			Lines.Add({ &Report.Station, true, TEXT("Station mean"), GetSeriesColor(0), true });
+			Lines.Add({ &Report.StationSeries, false, TEXT("Station peak"), GetSeriesColor(0), false });
+			Lines.Add({ &Report.StationSeries, true, TEXT("Station mean"), GetSeriesColor(0), true });
 			if (Report.bAreasAvailable) {
 				for (int32 Index = 0; Index < Report.Areas.Num(); ++Index) {
 					if (Report.Areas[Index].Series.Num() == 0) continue;
@@ -561,7 +561,7 @@ namespace {
 			Out.Appendf(TEXT("<tr><th>Window</th><td>%s &ndash; %s (%s)</td></tr>\n"), *FormatTime(Peak.Start), *FormatTime(Peak.End), *FormatTime(Peak.GetDuration()));
 			Out.Appendf(TEXT("<tr><th>Kind</th><td>%s</td></tr>\n"), Peak.bSustained ? TEXT("Sustained") : TEXT("Temporary"));
 			Out.Appendf(TEXT("<tr><th>Peak density</th><td>%s %s at %s</td></tr>\n"), *Badge(Peak.Level), *FormatDensity(Peak.PeakDensity), *FormatTime(Peak.PeakTime));
-			Out.Appendf(TEXT("<tr><th>Where</th><td>%s %s</td></tr>\n"), *Escape(Peak.RegionName), *FormatLocation(Peak.PeakLocation));
+			Out.Appendf(TEXT("<tr><th>Where</th><td>%s %s</td></tr>\n"), *Escape(Peak.HeatmapRegionName), *FormatLocation(Peak.PeakLocation));
 			Out += TEXT("</table>\n</div>\n");
 		} else {
 			Out.Appendf(TEXT("<p>No stretch reached the congestion threshold (%s). The densest moment was at %s: %s %s at %s.</p>\n"),
@@ -616,7 +616,7 @@ namespace {
 			Out += TEXT("<table class=\"list\"><tr><th>Zone</th><th>Issue</th><th>Severity</th></tr>\n");
 			for (const FCrowdReportProblemArea& Problem : Report.ProblemAreas) {
 				Out.Appendf(TEXT("<tr><td>%s <span class=\"muted\">%s</span></td><td>%s</td><td>%s</td></tr>\n"),
-					*Escape(Problem.RegionName), *FormatLocation(Problem.PeakLocation), *Escape(Problem.Label), *Badge(Problem.Level));
+					*Escape(Problem.HeatmapRegionName), *FormatLocation(Problem.PeakLocation), *Escape(Problem.Label), *Badge(Problem.Level));
 			}
 			Out += TEXT("</table>\n");
 		}

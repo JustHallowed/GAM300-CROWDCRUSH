@@ -114,18 +114,18 @@ namespace ReportTestUtil {
 		return Life;
 	}
 
-	FCrowdReportRegion MakeRegion(const FString& Name, const FVector& Centre = FVector::ZeroVector) {
-		FCrowdReportRegion Region;
-		Region.Name = Name;
-		Region.Probe.Configure(FTransform(Centre), RegionExtent, 100.f);
-		return Region;
+	FCrowdReportHeatmapRegion MakeRegion(const FString& Name, const FVector& Centre = FVector::ZeroVector) {
+		FCrowdReportHeatmapRegion HeatmapRegion;
+		HeatmapRegion.Name = Name;
+		HeatmapRegion.Probe.Configure(FTransform(Centre), RegionExtent, 100.f);
+		return HeatmapRegion;
 	}
 
 	/** One region "Concourse" round the origin, default params (not the project settings, which may change) */
 	FCrowdReportInput MakeInput(const FReplayAgentTrack& Track) {
 		FCrowdReportInput Input;
 		Input.Track = &Track;
-		Input.Regions.Add(MakeRegion(TEXT("Concourse")));
+		Input.HeatmapRegions.Add(MakeRegion(TEXT("Concourse")));
 		Input.StationName = TEXT("Test Station");
 		return Input;
 	}
@@ -160,8 +160,8 @@ namespace ReportTestUtil {
 			&& A.SurgeStart == B.SurgeStart && A.SurgeEnd == B.SurgeEnd && A.PeakDensity == B.PeakDensity
 			&& A.PeakDensityTime == B.PeakDensityTime && A.PeakDensityLocation == B.PeakDensityLocation
 			&& A.PeakDensityLevel == B.PeakDensityLevel && A.OverallGrade == B.OverallGrade && A.PeakPeriodIndex == B.PeakPeriodIndex
-			&& A.Station.PeakDensity == B.Station.PeakDensity && A.Station.MeanDensity == B.Station.MeanDensity
-			&& A.Station.Agents == B.Station.Agents && A.ProblemAreas.Num() == B.ProblemAreas.Num() && A.Grids.Num() == B.Grids.Num();
+			&& A.StationSeries.PeakDensity == B.StationSeries.PeakDensity && A.StationSeries.MeanDensity == B.StationSeries.MeanDensity
+			&& A.StationSeries.AgentCounts == B.StationSeries.AgentCounts && A.ProblemAreas.Num() == B.ProblemAreas.Num() && A.Grids.Num() == B.Grids.Num();
 		for (int32 Level = 0; bSame && Level < CrowdLOSLevelCount; ++Level) {
 			bSame = A.SecondsAtOrAbove[Level] == B.SecondsAtOrAbove[Level];
 		}
@@ -170,7 +170,7 @@ namespace ReportTestUtil {
 			const FCrowdReportProblemArea& PB = B.ProblemAreas[Index];
 			bSame = PA.Id == PB.Id && PA.Start == PB.Start && PA.End == PB.End && PA.PeakDensity == PB.PeakDensity
 				&& PA.PeakLocation == PB.PeakLocation && PA.PeakTime == PB.PeakTime && PA.Level == PB.Level
-				&& PA.bSustained == PB.bSustained && PA.RegionName == PB.RegionName && PA.Label == PB.Label;
+				&& PA.bSustained == PB.bSustained && PA.HeatmapRegionName == PB.HeatmapRegionName && PA.Label == PB.Label;
 		}
 		for (int32 Index = 0; bSame && Index < A.Grids.Num(); ++Index) {
 			bSame = A.Grids[Index].MaxDensity == B.Grids[Index].MaxDensity && A.Grids[Index].MeanDensity == B.Grids[Index].MeanDensity;
@@ -203,7 +203,7 @@ bool FCrowdCrushReportPeakCount::RunTest(const FString& Parameters) {
 
 	// The same box twice: an agent in both still counts once
 	FCrowdReportInput Input = MakeInput(Track);
-	Input.Regions.Add(MakeRegion(TEXT("Overlap")));
+	Input.HeatmapRegions.Add(MakeRegion(TEXT("Overlap")));
 	const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
 	if (!TestTrue(TEXT("Valid"), Report.bValid)) return false;
 	TestEqual(TEXT("Station name kept"), Report.StationName, FString(TEXT("Test Station")));
@@ -323,7 +323,7 @@ bool FCrowdCrushReportSustained::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Short's peak"), Short.PeakDensity, 3.f, 0.001f);
 	TestEqual(TEXT("Long's peak moment: its first densest sample"), Long.PeakTime, 10.0);
 	TestTrue(TEXT("Peak location on the hot cell"), Short.PeakLocation.Equals(HotCell, 1.0));
-	TestEqual(TEXT("Region named"), Short.RegionName, FString(TEXT("Concourse")));
+	TestEqual(TEXT("Region named"), Short.HeatmapRegionName, FString(TEXT("Concourse")));
 	TestTrue(TEXT("Labelled with its level"), Short.Label.Contains(TEXT("LOS F")));
 	TestEqual(TEXT("Peak period: the highest peak"), Report.PeakPeriodIndex, 0);
 	TestEqual(TEXT("The 1 s at F isn't held long enough: grade E"), Report.OverallGrade, TCHAR('E'));
@@ -352,12 +352,12 @@ bool FCrowdCrushReportProblemRegions::RunTest(const FString& Parameters) {
 
 	FCrowdReportInput Input;
 	Input.Track = &Track;
-	Input.Regions.Add(MakeRegion(TEXT("A")));
-	Input.Regions.Add(MakeRegion(TEXT("B"), OffsetB));
+	Input.HeatmapRegions.Add(MakeRegion(TEXT("A")));
+	Input.HeatmapRegions.Add(MakeRegion(TEXT("B"), OffsetB));
 	const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
 	if (!TestEqual(TEXT("One problem area per breach"), Report.ProblemAreas.Num(), 2)) return false;
-	TestEqual(TEXT("First in A (F)"), Report.ProblemAreas[0].RegionName, FString(TEXT("A")));
-	TestEqual(TEXT("Second in B (E)"), Report.ProblemAreas[1].RegionName, FString(TEXT("B")));
+	TestEqual(TEXT("First in A (F)"), Report.ProblemAreas[0].HeatmapRegionName, FString(TEXT("A")));
+	TestEqual(TEXT("Second in B (E)"), Report.ProblemAreas[1].HeatmapRegionName, FString(TEXT("B")));
 	TestTrue(TEXT("A's peak where its crowd stood"), Report.ProblemAreas[0].PeakLocation.Equals(HotCell, 1.0));
 	TestTrue(TEXT("B's peak where its crowd stood"), Report.ProblemAreas[1].PeakLocation.Equals(OffsetB + HotCell, 1.0));
 	TestEqual(TEXT("A's band"), Report.ProblemAreas[0].Start, 2.0);
@@ -377,17 +377,17 @@ bool FCrowdCrushReportBuckets::RunTest(const FString& Parameters) {
 	FCrowdReportInput Input = MakeInput(Track);
 	Input.Params.BucketSeconds = 5.f;
 	const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
-	const FCrowdReportSeries& Series = Report.Station;
+	const FCrowdReportSeries& Series = Report.StationSeries;
 	if (!TestEqual(TEXT("Buckets 0-5, 5-10, 10-12"), Series.Num(), 3)) return false;
 	TestEqual(TEXT("Mean per bucket"), Series.MeanDensity.Num(), 3);
-	TestEqual(TEXT("Agents per bucket"), Series.Agents.Num(), 3);
+	TestEqual(TEXT("Agents per bucket"), Series.AgentCounts.Num(), 3);
 	TestEqual(TEXT("Bucket length"), Series.BucketSeconds, 5.0);
 	TestEqual(TEXT("Starts with the recording"), Series.StartTime, 0.0);
 	TestEqual(TEXT("Third bucket's time"), Series.GetBucketTime(2), 10.0);
 
-	TestEqual(TEXT("Most agents, bucket 0"), Series.Agents[0], 4);
-	TestEqual(TEXT("Most agents, bucket 1"), Series.Agents[1], 9);
-	TestEqual(TEXT("Most agents, bucket 2 (the end falls in the last)"), Series.Agents[2], 12);
+	TestEqual(TEXT("Most agents, bucket 0"), Series.AgentCounts[0], 4);
+	TestEqual(TEXT("Most agents, bucket 1"), Series.AgentCounts[1], 9);
+	TestEqual(TEXT("Most agents, bucket 2 (the end falls in the last)"), Series.AgentCounts[2], 12);
 
 	TestEqual(TEXT("Peak, bucket 0: spread"), Series.PeakDensity[0], 0.25f, 0.001f);
 	TestEqual(TEXT("Peak, bucket 1: the hot cell"), Series.PeakDensity[1], 2.f, 0.001f);
@@ -401,7 +401,7 @@ bool FCrowdCrushReportBuckets::RunTest(const FString& Parameters) {
 	// Exactly two buckets long: no bucket holding only the last sample
 	FReplayAgentTrack Even;
 	Record(Even, 11, 1.0, [](int32) { return Crowd(1, 0); });
-	TestEqual(TEXT("10 s in 5 s buckets"), FCrowdReportBuilder::Build(MakeInput(Even)).Station.Num(), 2);
+	TestEqual(TEXT("10 s in 5 s buckets"), FCrowdReportBuilder::Build(MakeInput(Even)).StationSeries.Num(), 2);
 	return true;
 }
 
@@ -480,11 +480,11 @@ bool FCrowdCrushReportGrid::RunTest(const FString& Parameters) {
 	});
 
 	FCrowdReportInput Input = MakeInput(Track);
-	const FDensityProbe Reference = Input.Regions[0].Probe;
+	const FDensityProbe Reference = Input.HeatmapRegions[0].Probe;
 	const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
 	if (!TestEqual(TEXT("One grid"), Report.Grids.Num(), 1)) return false;
 	const FCrowdReportDensityGrid& Grid = Report.Grids[0];
-	TestEqual(TEXT("Region named"), Grid.RegionName, FString(TEXT("Concourse")));
+	TestEqual(TEXT("Region named"), Grid.HeatmapRegionName, FString(TEXT("Concourse")));
 	TestEqual(TEXT("20 cells across"), Grid.GridX, 20);
 	TestEqual(TEXT("20 cells deep"), Grid.GridY, 20);
 	if (!TestEqual(TEXT("A max per cell"), Grid.MaxDensity.Num(), 400) || !TestEqual(TEXT("A mean per cell"), Grid.MeanDensity.Num(), 400)) return false;
@@ -523,7 +523,7 @@ bool FCrowdCrushReportEmpty::RunTest(const FString& Parameters) {
 	using namespace ReportTestUtil;
 	// No recording
 	FCrowdReportInput NoTrack;
-	NoTrack.Regions.Add(MakeRegion(TEXT("Concourse")));
+	NoTrack.HeatmapRegions.Add(MakeRegion(TEXT("Concourse")));
 	NoTrack.StationName = TEXT("Nowhere");
 	NoTrack.Params.SustainedSeconds = 12.f;
 	FCrowdReportBuilder Builder;
@@ -772,7 +772,7 @@ bool FCrowdCrushReportGatesCrossing::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Peak minute starts"), Gate.PeakMinuteStart, 4.5, 1e-3);
 	TestEqual(TEXT("Per metre"), Gate.PeakFlowPerMetre, 1.f, 1e-3f);
 	TestEqual(TEXT("1 p/m/min is A"), Gate.Level, TCHAR('A'));
-	if (TestEqual(TEXT("Flow per station bucket"), Gate.FlowPerMinute.Num(), Report.Station.Num())) {
+	if (TestEqual(TEXT("Flow per station bucket"), Gate.FlowPerMinute.Num(), Report.StationSeries.Num())) {
 		TestEqual(TEXT("2 in the first 5 s: 24 /min"), Gate.FlowPerMinute[0], 24.f, 1e-3f);
 		TestEqual(TEXT("None later"), Gate.FlowPerMinute[1], 0.f);
 	}

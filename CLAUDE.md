@@ -36,7 +36,7 @@ Adding code:
 After implementing any feature (not for one-line fixes, questions or docs-only changes), and before reporting it as done, offer a review by two reviewers that must reach agreement, and run it only on the user's go-ahead:
 
 0. **Ask the user before running the reviewers** (AskUserQuestion). Spawn the `code-reviewer` agents only if they say yes; if they decline, report the feature without the review and say it was skipped.
-1. **Spawn two `code-reviewer` agents in parallel** (`.claude/agents/code-reviewer.md`). Give each one the feature summary, the changed and new files, and its lens: **reviewer A** leads with correctness, **reviewer B** with readability and modularity.
+1. **Spawn two `code-reviewer` agents in parallel** (`.claude/agents/code-reviewer.md`). Give each one the feature summary, the changed and new files, and its lens: **reviewer A** leads with correctness, **reviewer B** with readability (including naming, per the checklist in `.claude/agents/code-reviewer.md`) and modularity.
 2. **Cross-feed:** use SendMessage to give A's findings to B and B's findings to A. Each one answers agree / disagree (with evidence) / agree with change for every finding of the other, and updates its own list.
 3. **Repeat step 2** with the updated lists until both agree on the same findings and verdict, up to **3 rounds**. If they still disagree after that, read the code yourself and decide, and say so in the report.
 4. **Apply the agreed fixes**, rebuild, and rerun the tests. If the fixes were substantial, run one more short round with the same two reviewers on the new diff.

@@ -19,7 +19,7 @@ namespace CrowdReportHtmlTests {
 		Problem.PeakLocation = FVector(1250.0, -340.0, 0.0);
 		Problem.Level = Level;
 		Problem.bSustained = bSustained;
-		Problem.RegionName = TEXT("Concourse");
+		Problem.HeatmapRegionName = TEXT("Concourse");
 		Problem.Label = FString::Printf(TEXT("LOS %s problem %d"), *FString::Chr(Level), Id);
 		return Problem;
 	}
@@ -44,12 +44,12 @@ namespace CrowdReportHtmlTests {
 		Report.PeakDensityLevel = 'F';
 		Report.OverallGrade = 'E';
 
-		Report.Station.StartTime = Report.StartTime;
-		Report.Station.BucketSeconds = 5.0;
+		Report.StationSeries.StartTime = Report.StartTime;
+		Report.StationSeries.BucketSeconds = 5.0;
 		for (int32 Index = 0; Index < 24; ++Index) {
-			Report.Station.PeakDensity.Add(0.2f + 0.08f * Index);
-			Report.Station.MeanDensity.Add(0.1f + 0.03f * Index);
-			Report.Station.Agents.Add(10 + Index * 3);
+			Report.StationSeries.PeakDensity.Add(0.2f + 0.08f * Index);
+			Report.StationSeries.MeanDensity.Add(0.1f + 0.03f * Index);
+			Report.StationSeries.AgentCounts.Add(10 + Index * 3);
 		}
 
 		Report.ProblemAreas.Add(MakeProblem(3, 60.0, 100.0, 2.34f, 'F', true));
@@ -57,7 +57,7 @@ namespace CrowdReportHtmlTests {
 		Report.PeakPeriodIndex = 0;
 
 		FCrowdReportDensityGrid Grid;
-		Grid.RegionName = TEXT("Concourse");
+		Grid.HeatmapRegionName = TEXT("Concourse");
 		Grid.GridX = 2;
 		Grid.GridY = 1;
 		Grid.MaxDensity = { 0.5f, 2.34f };
@@ -78,7 +78,7 @@ namespace CrowdReportHtmlTests {
 		Area.Series.BucketSeconds = 5.0;
 		Area.Series.PeakDensity = { 0.1f, Peak, 0.3f };
 		Area.Series.MeanDensity = { 0.05f, Peak * 0.4f, 0.1f };
-		Area.Series.Agents = { 1, 5, 2 };
+		Area.Series.AgentCounts = { 1, 5, 2 };
 		return Area;
 	}
 
@@ -129,7 +129,7 @@ namespace CrowdReportHtmlTests {
 		Gate.PeakMinuteStart = 40.0;	// 0:40 on the replay clock
 		Gate.PeakFlowPerMetre = 8.4f;
 		Gate.Level = 'A';
-		for (int32 Index = 0; Index < Report.Station.Num(); ++Index) {
+		for (int32 Index = 0; Index < Report.StationSeries.Num(); ++Index) {
 			Gate.FlowPerMinute.Add(float(Index % 5) * 6.f);
 		}
 		Report.Gates.Add(Gate);
@@ -137,7 +137,7 @@ namespace CrowdReportHtmlTests {
 		Gate.Count = 0;
 		Gate.PeakMinuteCount = 0;
 		Gate.Level = 'A';
-		Gate.FlowPerMinute.Init(0.f, Report.Station.Num());
+		Gate.FlowPerMinute.Init(0.f, Report.StationSeries.Num());
 		Report.Gates.Add(Gate);
 	}
 }
@@ -263,7 +263,7 @@ bool FCrowdCrushReportHtmlChart::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Legend"), Html.Contains(TEXT("Station peak")) && Html.Contains(TEXT("Station mean")));
 
 	// No samples, no chart (and no division by zero)
-	Report.Station = FCrowdReportSeries();
+	Report.StationSeries = FCrowdReportSeries();
 	const FString Empty = CrowdReportHtml::Write(Report, {}, {});
 	TestFalse(TEXT("No chart without samples"), Empty.Contains(TEXT("<svg")));
 

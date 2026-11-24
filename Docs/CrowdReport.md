@@ -15,8 +15,8 @@ PDF from the browser).
 ## Where the numbers come from
 
 **Only from density probes over the replay recording.** `FCrowdReportBuilder` walks every recorded sample
-(`FReplayAgentTrack::ForEachSamplePositions`, 10 Hz) and measures it with one `FDensityProbe` per region. Every
-`ADensityHeatmap` in the world is a region, but only for its box and cell size (`FDensityProbe::FromHeatmap`). Nothing
+(`FReplayAgentTrack::ForEachSamplePositions`, 10 Hz) and measures it with one `FDensityProbe` per heatmap region (`FCrowdReportHeatmapRegion`, `FCrowdReportInput::HeatmapRegions`). Every
+`ADensityHeatmap` in the world is a heatmap region, but only for its box and cell size (`FDensityProbe::FromHeatmap`). Nothing
 reads a live actor's numbers: no heatmap `GetPeakDensity`, no throughput counts. This means:
 - a live run and a loaded `.ccreplay` give the same report;
 - with the default Circulation table, the problem areas match the timeline's red congestion markers (same probes, same `FDensityBreachScanner`, same
@@ -27,7 +27,7 @@ The pictures:
 - **Problem areas and peak period:** replay preview thumbnails (`UReplaySnapshotSubsystem::FindOrRender`, the pictures
   shown when hovering a congestion band) of each problem area's worst moment
   (`FCrowdReportProblemArea::ToTimelineMarker`).
-- **Bottleneck picture:** each region's cumulative grid (every cell's highest density over the run), in Fruin colours,
+- **Bottleneck picture:** each heatmap region's cumulative grid (every cell's highest density over the run), in Fruin colours,
   top = the box's +X, right = +Y (as the floorplan import).
 
 The export asks `UReplaySnapshotSubsystem::FindOrRender(Marker, &Pixels)` for the pixels of each picture it embeds; the timeline's hover pictures keep none. A report built from an earlier recording (Restart, load, cut) is shown but makes no new pictures, can't jump and can't be exported until rebuilt; a build only starts once the recording holds still (paused), and closing the window cancels it.
@@ -51,7 +51,7 @@ The export asks `UReplaySnapshotSubsystem::FindOrRender(Marker, &Pixels)` for th
 | 4, 5, 12 | Per area type | `Areas`, `bAreasAvailable`: **work in progress** (see below) |
 | 6 | Bottlenecks | `Grids` (cumulative max/mean per cell) and `ProblemAreas` |
 | 8 | Time | `StartTime`, `EndTime`, elapsed (the replay's simulation clock) |
-| 9 | Density over time | `Station` series per `BucketSeconds`: peak, mean of occupied cells, agents |
+| 9 | Density over time | `StationSeries` per `BucketSeconds`: peak, mean of occupied cells, agent counts (`AgentCounts`) |
 | 10 | Peak period | `ProblemAreas[PeakPeriodIndex]` (the highest peak), its thumbnail, sustained or temporary |
 | 11, 12 | LOS thresholds | `Params.Tables`, one per area type |
 | 15 + gallery | Areas requiring improvement | `ProblemAreas`, worst first: band, peak, place, LOS, sustained (≥ `SustainedSeconds`) or temporary, thumbnail; clicking one in the popup seeks there like a congestion band |

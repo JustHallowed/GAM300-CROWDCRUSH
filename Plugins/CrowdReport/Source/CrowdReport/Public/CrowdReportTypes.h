@@ -128,8 +128,8 @@ struct CROWDREPORT_API FCrowdReportParams {
 	static float ThresholdFor(const FCrowdLOSTable& Circulation, ECongestionLevel Level);
 };
 
-/** One region measured as a whole (a heatmap's box): its probe already configured */
-struct FCrowdReportRegion {
+/** One heatmap region measured as a whole (a heatmap's box): its probe already configured */
+struct FCrowdReportHeatmapRegion {
 	FString Name;
 	FDensityProbe Probe;
 };
@@ -155,8 +155,8 @@ struct FCrowdReportGate {
 struct FCrowdReportInput {
 	/** The recording; must outlive the build */
 	const FReplayAgentTrack* Track = nullptr;
-	/** The station as a whole: one probe per measured region. Graded with the Circulation table. */
-	TArray<FCrowdReportRegion> Regions;
+	/** The station as a whole: one probe per heatmap region. Graded with the Circulation table. */
+	TArray<FCrowdReportHeatmapRegion> HeatmapRegions;
 	/** Areas by type; empty while area types are work in progress */
 	TArray<FCrowdReportArea> Areas;
 	/** Throughput gates, recounted from the recorded positions (their geometry as it is when the report is built) */
@@ -175,7 +175,7 @@ struct FCrowdReportSeries {
 	/** Mean over the bucket's samples of the mean density of occupied cells (cells with anyone in them) */
 	TArray<float> MeanDensity;
 	/** Most agents alive (inside the measured boxes) at any sample in the bucket */
-	TArray<int32> Agents;
+	TArray<int32> AgentCounts;
 
 	int32 Num() const { return PeakDensity.Num(); }
 	double GetBucketTime(int32 Index) const { return StartTime + Index * BucketSeconds; }
@@ -205,7 +205,7 @@ struct CROWDREPORT_API FCrowdReportProblemArea {
 	double PeakTime = 0.0;
 	TCHAR Level = 'A';	// Of PeakDensity in the circulation table
 	bool bSustained = false;	// Lasted at least SustainedSeconds
-	FString RegionName;	// The region it was measured in
+	FString HeatmapRegionName;	// The heatmap region it was measured in
 	FString Label;	// e.g. "LOS E · 42 s · 2.30 p/m²"
 
 	double GetDuration() const { return End - Start; }
@@ -214,9 +214,9 @@ struct CROWDREPORT_API FCrowdReportProblemArea {
 	FReplayTimelineMarker ToTimelineMarker() const;
 };
 
-/** Per region, each cell's highest and mean density over the whole run: the bottleneck picture */
+/** Per heatmap region, each cell's highest and mean density over the whole run: the bottleneck picture */
 struct FCrowdReportDensityGrid {
-	FString RegionName;
+	FString HeatmapRegionName;
 	FTransform AreaTransform;
 	FVector Extent = FVector::ZeroVector;
 	float CellSize = 100.f;
@@ -279,7 +279,7 @@ struct FCrowdReportGateResult {
 	/** PeakMinuteCount / WidthMetres (people per metre per minute) and its level in GateFlowTable */
 	float PeakFlowPerMetre = 0.f;
 	TCHAR Level = 'A';
-	/** Crossings per bucket as people/min (same buckets as FCrowdReport::Station) */
+	/** Crossings per bucket as people/min (same buckets as FCrowdReport::StationSeries) */
 	TArray<float> FlowPerMinute;
 	/** Time of every crossing, in order */
 	TArray<double> CrossingTimes;
@@ -333,7 +333,7 @@ struct CROWDREPORT_API FCrowdReport {
 	TStaticArray<double, CrowdLOSLevelCount> SecondsAtOrAbove{InPlace, 0.0};
 
 	// §9 Density over time, the station as a whole
-	FCrowdReportSeries Station;
+	FCrowdReportSeries StationSeries;
 
 	// §4 / §5 / §9 / §12 Per area: empty and bAreasAvailable false while area types are work in progress
 	bool bAreasAvailable = false;
@@ -346,7 +346,7 @@ struct CROWDREPORT_API FCrowdReport {
 	// peak period is the densest sample, PeakDensityTime)
 	int32 PeakPeriodIndex = INDEX_NONE;
 
-	// §6 Bottleneck picture, one grid per region
+	// §6 Bottleneck picture, one grid per heatmap region
 	TArray<FCrowdReportDensityGrid> Grids;
 
 	// §18 Journey times

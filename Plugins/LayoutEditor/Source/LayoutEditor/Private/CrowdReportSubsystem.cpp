@@ -59,7 +59,7 @@ namespace CrowdReportSources {
 		for (TActorIterator<ADensityHeatmap> It(World); It; ++It) {
 			const UBoxComponent* Area = It->Area;
 			if (!Area) {
-				continue;	// Not a region (MakeInput skips it too)
+				continue;	// Not a heatmap region (MakeInput skips it too)
 			}
 			++Count;
 			AppendTransform(Area->GetComponentTransform(), Values);
@@ -303,14 +303,14 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 			continue;
 		}
 		++Index;
-		FCrowdReportRegion& Region = Input.Regions.AddDefaulted_GetRef();
+		FCrowdReportHeatmapRegion& HeatmapRegion = Input.HeatmapRegions.AddDefaulted_GetRef();
 #if WITH_EDITOR
-		Region.Name = Heatmap->GetActorLabel();
+		HeatmapRegion.Name = Heatmap->GetActorLabel();
 #endif
-		if (Region.Name.IsEmpty()) {
-			Region.Name = FString::Printf(TEXT("Heatmap %d"), Index);
+		if (HeatmapRegion.Name.IsEmpty()) {
+			HeatmapRegion.Name = FString::Printf(TEXT("Heatmap %d"), Index);
 		}
-		Region.Probe = FDensityProbe::FromHeatmap(*Heatmap);
+		HeatmapRegion.Probe = FDensityProbe::FromHeatmap(*Heatmap);
 	}
 
 	// Throughput gates where they are now, recounted from the recorded positions

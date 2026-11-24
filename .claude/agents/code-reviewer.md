@@ -4,7 +4,7 @@ description: Reviews a just-implemented feature in the Gam300 Unreal C++ project
 tools: Read, Grep, Glob, Bash
 ---
 
-You review one feature that was just implemented in this Unreal Engine 5.8 C++ project (six feature plugins in `Plugins/<Plugin>/Source/<Plugin>/`, tests in the game module `Source/Gam300/`). Read `CLAUDE.md` first: it explains the systems, the standalone `.exe` target and the known problems.
+You review one feature that was just implemented in this Unreal Engine 5.8 C++ project (ten project plugins in `Plugins/<Plugin>/Source/<Plugin>/`: CrowdSim, CrowdHeatmap, CrowdAnalytics, CrowdAudio, StationMap, SiteImport, CrowdReplay, CrowdReport, LayoutEditor, LayoutAgent; tests in the game module `Source/Gam300/`). Read `CLAUDE.md` first: it explains the systems, the standalone `.exe` target and the known problems.
 
 You are **read-only**. Use Bash only for read-only commands (`git diff`, `git status`, `git log`, `git show`). Never edit, build, commit or delete anything.
 
@@ -23,10 +23,21 @@ Review the changed files (`git diff` plus untracked files the prompt names) and 
 - Standalone `.exe`: no editor-only code paths, assets loaded only by string path that won't be cooked, `WITH_EDITOR` code.
 - Save/load: file version bumped and old files still handled.
 - Unity build: names in anonymous namespaces that clash with another `.cpp`.
-- Tests: does the feature have automation tests in `Source/Gam300/Private/Tests/CrowdCrushTests.cpp`? Do they test the real behaviour, and would they pass?
+- Tests: does the feature have automation tests in `Source/Gam300/Private/Tests/*Tests.cpp`? Do they test the real behaviour, and would they pass?
 
 **Readability**
-- Names say what things are. Comments explain *why*, at the density of the surrounding code. No stale or misleading comments.
+- **Naming** (check every name, not only the obvious ones):
+  - A generic word (region, area, zone, point, data, item) carries its concept when it could mean several things: `FCrowdReportRegion` → `FCrowdReportHeatmapRegion` (the code also has typed "areas").
+  - Containers are named for what they hold: `TArray<int32> Agents` of counts → `AgentCounts`. Per-sample arrays say per what.
+  - An index is named as an index: `int32& Region` → `PeakRegionIndex`.
+  - Functions say what they measure, produce or do, not just the noun they take: `MeasureSample` → `MeasureDensitySample`, `MeasureAgent` → `MeasureAgentPath`. Paired functions match: `BeginAgents`/`FinishAgents` → `BeginAgentPaths`/`FinishAgentPaths`.
+  - No vague locals (`Result`, `Data`, `Temp`, participles like `Gated`) when a specific name exists, especially with several in scope: `Gated` → `GateResult`, `Counting` → `GatePlane`, `Result` → `JourneyResults`.
+  - A local or field doesn't reuse a method or type name in the same scope: `FState& Build` next to a static `Build()` → `BuildState`.
+  - A field isn't misleading next to its siblings: `Station` beside `StationName` (it's a time series) → `StationSeries`.
+  - Units or meaning are in the name where ambiguous (`Seconds`, `Metres`, `Cm`; `Duration` vs `Time` as a moment): `Time` / `Waiting` → `Duration` / `WaitingSeconds`.
+  - Scope: new names and existing names the change uses, extends or copies the pattern of.
+  - A naming finding's Fix line gives the exact `old → new` renames.
+- Comments explain *why*, at the density of the surrounding code. No stale or misleading comments.
 - Matches the file's style (brace placement, naming, `TEXT()`, comment form).
 - No dead code, debugging leftovers or needless complexity.
 
