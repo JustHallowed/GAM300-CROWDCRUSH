@@ -6,6 +6,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "LayoutUndoRedoSystem.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -41,6 +42,12 @@ namespace {
 		OutMapPath = Projects->GetCurrentProjectMapPath();
 		return true;
 	}
+
+	/** UStationBrowserSubsystem::HasUnsavedChangesHandler: Back to Map asks only when the layout has unsaved changes */
+	bool HasUnsavedLayoutChanges(const UObject* WorldContext) {
+		const ULayoutUndoRedoSystem* Undo = WorldContext ? UWorld::GetSubsystem<ULayoutUndoRedoSystem>(WorldContext->GetWorld()) : nullptr;
+		return !Undo || Undo->HasUnsavedChanges();
+	}
 }
 
 UProjectSystem* UProjectSystem::Get(const UObject* WorldContext) {
@@ -75,6 +82,7 @@ void UProjectSystem::Initialize(FSubsystemCollectionBase& Collection) {
 	MapLoadedHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &UProjectSystem::HandleMapLoaded);	//Load project layout into it after level finish loading
 	// Clicking a station on the station map. A plain function, the same for every game instance (PIE with several clients).
 	UStationBrowserSubsystem::OpenStationHandler.BindStatic(&OpenStationFromMap);
+	UStationBrowserSubsystem::HasUnsavedChangesHandler.BindStatic(&HasUnsavedLayoutChanges);
 }
 
 void UProjectSystem::Deinitialize() {

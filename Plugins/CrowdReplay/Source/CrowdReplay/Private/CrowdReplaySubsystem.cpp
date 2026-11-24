@@ -531,9 +531,13 @@ void UCrowdReplaySubsystem::BranchRecordingAt(double Time, TConstArrayView<FRepl
 	}
 	AgentTrack.Truncate(Time);
 	AgentTrack.RestoreAt(Time, Resumed, Handles);
+	const double OldEnd = EndTime;
 	EndTime = Time;
 	TimeSinceSample = 0.f;
 	// Samples at or before Time are kept as they were: no new revision (sources see the indices after it change times)
+	if (Time < OldEnd - UE_KINDA_SMALL_NUMBER) {
+		OnRecordingCut.Broadcast(OldEnd, Time);
+	}
 }
 
 bool UCrowdReplaySubsystem::RestoreAtHead(FString& OutMessage, bool bKeepFuture) {

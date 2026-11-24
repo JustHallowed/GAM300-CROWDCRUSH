@@ -28,6 +28,18 @@ class UModelImportSubsystem;
 class UProjectSystem;
 class USiteImportSubsystem;
 
+/**
+ * A question UImGuiSystem asks in a popup before doing something that loses work. OnConfirm does it: false with a
+ * reason keeps the popup open and shows the reason (e.g. a project that can't be opened).
+ */
+struct FLayoutConfirmRequest {
+	FString Title;	// The popup's title, e.g. "Restart?"
+	FString Text;	// What is lost
+	FString ConfirmLabel;	// The button that does it, e.g. "Restart"
+	bool bOfferSave = false;	// Also offer "Save and <ConfirmLabel>" (for leaving with unsaved changes)
+	TFunction<bool(FString& OutError)> OnConfirm;
+};
+
 //Set up and handle things to be drawn on screen, and handle what happens next when click.
 //Each of the looks like colours, fonts, icons, button styles are in ImguiTheme.h
 UCLASS()
@@ -48,6 +60,9 @@ public:
 	 * placed objects (a replay seek or load, code outside the editor), so the gizmo isn't left on a destroyed actor.
 	 */
 	void ReleaseSelection();
+
+	/** UCrowdReplaySubsystem::OnRecordingCut: says in the Simulation bar how much of the recording was dropped */
+	void HandleRecordingCut(double OldEnd, double NewEnd);
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -132,8 +147,23 @@ private:
 	/** Shows the Save / Load dialog in front. */
 	void OpenSaveLoadWindow();
 
-	/** Back to the start menu; unsaved changes are lost. */
+	/** Back to the start menu, asking first if the layout has unsaved changes (ConfirmLeave). */
 	void ReturnToMenu();
+
+	/** Exit (top bar, File): quits, asking first if the layout has unsaved changes (ConfirmLeave). */
+	void RequestExit();
+
+	/** Asks Request in a popup (DrawConfirmPopup, next frame, outside any menu). Replaces a question not answered yet */
+	void Confirm(FLayoutConfirmRequest&& Request);
+
+	/**
+	 * Leaving the layout (Exit, Back to Menu, opening another project or layout): does Action at once if nothing is
+	 * unsaved, else asks with Save / Don't save / Cancel. Action's error, if any, is shown in the top bar.
+	 */
+	void ConfirmLeave(const FString& Title, const FString& ConfirmLabel, TFunction<bool(FString& OutError)> Action);
+
+	/** Has the layout changed since it was saved or loaded (ULayoutUndoRedoSystem::HasUnsavedChanges) */
+	bool HasUnsavedChanges() const;
 
 	/**
 	 * Saves the open project (UProjectSystem::SaveCurrentProject). With none open (a level started directly), saves under
@@ -285,10 +315,10 @@ private:
 	/** Where a point in the world appears in ImGui's coordinates. False if it isn't in front of the camera */
 	bool ProjectToImGui(const FVector& WorldLocation, FVector2D& OutPoint) const;
 
-	/** Asks before quitting, since anything not saved is lost. Opened from Exit in the top bar. */
-	void DrawExitPopup();
+	/** The popup of the question Confirm asked. */
+	void DrawConfirmPopup();
 
-	/** File > New Project... (asks for a name) and File > Open Recent (asks first): both switch level, losing unsaved changes. */
+	/** File > New Project...: asks for a name, then switches level (saying unsaved changes are lost if there are any). */
 	void DrawProjectPopups();
 
 	/** Saves the layout under the name in the Save / Load dialog. */
@@ -401,12 +431,15 @@ private:
 	/** Set by the default layout: the Performance panel floats, so it is moved to its place when next drawn. */
 	bool bPlacePerformanceWindow = false;
 
-	/** Set from Exit in the top bar and in File; the popup is opened outside the bar so it has the same ID as DrawExitPopup. */
-	bool bOpenExitPopup = false;
+	/** The question Confirm asked, until it is answered; bOpenConfirmPopup opens its popup outside the menu it came from. */
+	TOptional<FLayoutConfirmRequest> PendingConfirm;
+	bool bOpenConfirmPopup = false;
 
-	/** Set from the File menu, opened in DrawProjectPopups for the same reason. */
+	/** Why the confirmed action failed, shown in the popup. */
+	FString ConfirmError;
+
+	/** Set from the File menu, opened in DrawProjectPopups so the popup has the same ID stack. */
 	bool bOpenNewProjectPopup = false;
-	bool bAskOpenProject = false;
 
 	/** Projects listed in File > Open Recent, read when the File menu opens. */
 	TArray<FProjectInfo> RecentProjects;
@@ -414,11 +447,8 @@ private:
 	/** Name typed for File > New Project (UTF-8) */
 	char NewProjectNameBuffer[64] = "";
 
-	/** Why the last New Project or Open Recent failed, shown in its popup. Empty if it didn't. */
+	/** Why the last New Project failed, shown in its popup. Empty if it didn't. */
 	FString ProjectError;
-
-	/** Project picked in File > Open Recent, opened once confirmed. */
-	FProjectInfo ProjectToOpen;
 
 	/** Part of the game window the 3D view was last fitted to (fractions of the window), to only re-layout on change. */
 	FVector2f GameViewOrigin = FVector2f::ZeroVector;
@@ -536,6 +566,10 @@ private:
 	/** Result of the last replay action (resume, save, load), shown under the timeline */
 	FString ReplayMessage;
 	bool bReplayFailed = false;
+
+	/** Said for a while after the recording was cut (UCrowdReplaySubsystem::OnRecordingCut), and when */
+	FString RecordingCutMessage;
+	double RecordingCutMessageTime = 0.0;
 
 	/** A timeline marker the mouse went down on: shown when let go without dragging (a drag scrubs as usual) */
 	bool bMarkerPressed = false;

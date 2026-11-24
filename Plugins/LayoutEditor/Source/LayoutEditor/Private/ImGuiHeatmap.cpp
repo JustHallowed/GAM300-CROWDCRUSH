@@ -11,6 +11,7 @@
 #include "DensityHeatmap.h"
 #include "Engine/World.h"
 #include "HeatmapLayoutSubsystem.h"
+#include "LayoutUndoRedoSystem.h"
 #include "ThirdParty/IconsFontAwesome6.h"
 
 #include <imgui.h>
@@ -287,6 +288,9 @@ namespace {
 		ImGui::SameLine();
 		if (ImGui::Button(ICON_FA_MAGNIFYING_GLASS "  Detect levels")) {
 			if (HeatmapLayout.DetectLevels()) {
+				if (ULayoutUndoRedoSystem* Undo = UWorld::GetSubsystem<ULayoutUndoRedoSystem>(HeatmapLayout.GetWorld())) {
+					Undo->MarkChanged();	// Saved with the layout, not undoable
+				}
 				Message.Reset();
 			} else {
 				Message = TEXT("No floor big enough for a level in the navmesh yet (it may still be building)");
@@ -447,6 +451,9 @@ void UImGuiSystem::DrawHeatmapWindow() {
 	bChanged |= DrawDisplaySection(Settings, Heatmaps);
 	if (bChanged) {
 		HeatmapLayout->SetSettings(Settings);
+		if (ULayoutUndoRedoSystem* Undo = GetUndoRedoSystem()) {
+			Undo->MarkChanged();	// Saved with the layout, not undoable
+		}
 	}
 	ImGui::End();
 }

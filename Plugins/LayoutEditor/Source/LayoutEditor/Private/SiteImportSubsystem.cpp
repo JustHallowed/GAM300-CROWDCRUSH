@@ -129,6 +129,13 @@ ULayoutUndoRedoSystem* USiteImportSubsystem::GetUndoRedo() const {
 	return GetWorld() ? GetWorld()->GetSubsystem<ULayoutUndoRedoSystem>() : nullptr;
 }
 
+void USiteImportSubsystem::MarkLayoutChanged() const {
+	// The floorplan is saved with the layout but isn't undoable: changing it still needs saving (loading marks it saved after)
+	if (ULayoutUndoRedoSystem* Undo = GetUndoRedo()) {
+		Undo->MarkChanged();
+	}
+}
+
 bool USiteImportSubsystem::OpenFileDialog(FString& OutPath, FString& OutError) const {
 	// The extensions SiteImport::CheckFloorplanFile reads; "All files" lets a PDF or DWG through, so LoadFloorplan can
 	// say what to do with it
@@ -164,6 +171,7 @@ bool USiteImportSubsystem::LoadFloorplan(const FString& Path, FString& OutError)
 }
 
 void USiteImportSubsystem::SetFloorplan(FGrayImage&& Image, const FString& DisplayName, const FString& InSourceFile) {
+	MarkLayoutChanged();
 	bIsDrawing = false;
 	Drawing = FDxfDrawing();
 	Floorplan = MoveTemp(Image);
@@ -174,6 +182,7 @@ void USiteImportSubsystem::SetFloorplan(FGrayImage&& Image, const FString& Displ
 }
 
 void USiteImportSubsystem::SetDrawing(FDxfDrawing&& InDrawing, const FString& DisplayName, const FString& InSourceFile, const FDxfSettings* InSettings) {
+	MarkLayoutChanged();
 	bIsDrawing = true;
 	Drawing = MoveTemp(InDrawing);
 	FloorplanName = DisplayName;
@@ -207,6 +216,7 @@ void USiteImportSubsystem::SetDrawing(FDxfDrawing&& InDrawing, const FString& Di
 }
 
 void USiteImportSubsystem::SetDrawingSettings(const FDxfSettings& NewSettings) {
+	MarkLayoutChanged();
 	FDxfSettings Sanitized = NewSettings;
 	Sanitized.Sanitize();
 	const bool bRedraw = SiteImport::ChangesDrawingPicture(DrawingSettings, Sanitized);
@@ -217,6 +227,7 @@ void USiteImportSubsystem::SetDrawingSettings(const FDxfSettings& NewSettings) {
 }
 
 void USiteImportSubsystem::CentreDrawingOnWallLayers() {
+	MarkLayoutChanged();
 	FDxfSettings Centred = DrawingSettings;
 	Centred.bHasOrigin = false;
 	Centred.Origin = SiteImport::GetDxfOrigin(Drawing, Centred);
@@ -247,6 +258,7 @@ const FBox2D& USiteImportSubsystem::GetKeepArea() const {
 }
 
 bool USiteImportSubsystem::SetKeepArea(const FBox2D& Area) {
+	MarkLayoutChanged();
 	// Checked on a copy, so an area that isn't one (a line, wholly off the floorplan) leaves the one there was
 	if (bIsDrawing) {
 		FDxfSettings NewSettings = DrawingSettings;
@@ -313,6 +325,7 @@ void USiteImportSubsystem::RasterizeDrawing() {
 }
 
 void USiteImportSubsystem::ClearFloorplan() {
+	MarkLayoutChanged();
 	bIsDrawing = false;
 	Drawing = FDxfDrawing();
 	DrawingMetresPerPixel = 0.0;
@@ -333,6 +346,7 @@ void USiteImportSubsystem::KeepUnreadableFloorplan(const FString& Path) {
 }
 
 void USiteImportSubsystem::SetSettings(const FFloorplanSettings& NewSettings) {
+	MarkLayoutChanged();
 	Settings = NewSettings;
 	Settings.Sanitize();
 	UpdateUnderlay();
@@ -347,11 +361,13 @@ double USiteImportSubsystem::DetectWallAngle() const {
 }
 
 void USiteImportSubsystem::SetShowPicture(bool bShow) {
+	MarkLayoutChanged();
 	bShowPicture = bShow;
 	UpdateUnderlay();
 }
 
 void USiteImportSubsystem::SetPictureOpacity(float Opacity) {
+	MarkLayoutChanged();
 	PictureOpacity = FMath::Clamp(Opacity, 0.f, 1.f);
 	UpdateUnderlay();
 }
@@ -396,6 +412,7 @@ double USiteImportSubsystem::GetPixelsBetween(const FVector& From, const FVector
 }
 
 bool USiteImportSubsystem::SetScaleFromMeasurement(double Pixels, double Metres) {
+	MarkLayoutChanged();
 	if (Pixels <= 0.0 || Metres <= 0.0 || bIsDrawing) {
 		return false;	// a drawing's scale comes from its units
 	}

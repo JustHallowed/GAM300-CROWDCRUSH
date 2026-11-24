@@ -321,8 +321,19 @@ void UImGuiSystem::DrawReplayWindow() {
 
 	ImGui::BeginDisabled(ReplayName.IsEmpty());
 	if (ImGui::Button(bExists ? "Overwrite" : "Save")) {
-		bReplayFailed = !Replay->SaveToFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
-		bSavedReplaysDirty = true;
+		const auto Save = [this, ReplayName](FString&) {
+			if (UCrowdReplaySubsystem* ReplayNow = UCrowdReplaySubsystem::Get(GetWorld())) {
+				bReplayFailed = !ReplayNow->SaveToFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
+				bSavedReplaysDirty = true;
+			}
+			return true;
+		};
+		if (bExists) {
+			Confirm({ TEXT("Overwrite?"), FString::Printf(TEXT("The saved replay \"%s\" is replaced by this run."), *ReplayName), TEXT("Overwrite"), false, Save });
+		} else {
+			FString Unused;
+			Save(Unused);
+		}
 	}
 	ImGui::EndDisabled();
 	ImGui::SetItemTooltip("Saves everything recorded so far: the crowd, the layout's changes and the gate counts");
@@ -330,9 +341,24 @@ void UImGuiSystem::DrawReplayWindow() {
 	ImGui::SameLine();
 	ImGui::BeginDisabled(!bExists);
 	if (ImGui::Button("Load")) {
-		// The replay's layout replaces the placed objects: let go of the gizmo and selection first
-		ReleaseSelection();
-		bReplayFailed = !Replay->LoadFromFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
+		const auto Load = [this, ReplayName](FString&) {
+			if (UCrowdReplaySubsystem* ReplayNow = UCrowdReplaySubsystem::Get(GetWorld())) {
+				// The replay's layout replaces the placed objects: let go of the gizmo and selection first
+				ReleaseSelection();
+				bReplayFailed = !ReplayNow->LoadFromFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
+			}
+			return true;
+		};
+		// Nothing to lose before a second has been recorded
+		const double Recorded = Replay->GetEndTime() - Replay->GetStartTime();
+		if (Recorded >= 1.0) {
+			Confirm({ FString::Printf(TEXT("Load \"%s\"?"), *ReplayName),
+				FString::Printf(TEXT("The current run (%s recorded) and its layout are replaced by the replay.\nSave it first to keep it."), *FormatReplayTime(Recorded, false)),
+				TEXT("Load"), false, Load });
+		} else {
+			FString Unused;
+			Load(Unused);
+		}
 	}
 	ImGui::EndDisabled();
 	ImGui::SetItemTooltip("Replaces the current run with the replay, shown paused at its end.\nRun from Here carries on from any moment of it.");

@@ -254,6 +254,7 @@ void FLayoutReplayTrack::Seek(double Time) {
 	if (bChanged) {
 		if (ULayoutUndoRedoSystem* Undo = World->GetSubsystem<ULayoutUndoRedoSystem>()) {
 			Undo->ClearHistory();
+			Undo->MarkChanged();	// The layout is now as it was then, not as saved
 		}
 	}
 

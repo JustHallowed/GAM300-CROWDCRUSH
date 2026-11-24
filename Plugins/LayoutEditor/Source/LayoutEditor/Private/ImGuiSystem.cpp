@@ -15,6 +15,7 @@
 #include "CrowdZoneFlow.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplaySubsystem.h"
+#include "CrowdReportStyle.h"
 #include "CrowdReportSubsystem.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
@@ -64,17 +65,18 @@ namespace {
 	// Panel (window) names. Also the keys ImGui.ini saves their docked places under, so renaming one resets its place.
 	const char* const PlaceEditWindowName = "Place / Edit";
 	const char* const ObjectsWindowName = "Objects";
-	const char* const CrowdSettingsWindowName = "Crowd & Ambient Settings";
+	// Shown as Crowd Settings; the ID after ### is its old name, so its docked place is kept
+	const char* const CrowdSettingsWindowName = "Crowd Settings###Crowd & Ambient Settings";
 	const char* const SaveLoadWindowName = "Save / Load###LayoutsDialog";
 	const char* const PerformanceWindowName = "Performance";
 	const char* const SimulationWindowName = "Simulation";
-	const char* const ExitPopupName = "Exit?";
 	const char* const FilePopupName = "FileMenu";
 	const char* const EditPopupName = "EditMenu";
 	const char* const CreatePopupName = "CreateMenu";
 	const char* const ViewPopupName = "ViewMenu";
 	const char* const NewProjectPopupName = "New Project";
-	const char* const ConfirmOpenProjectPopupName = "Open Project?";
+	// The popup Confirm opens; its title is shown before the ###
+	const char* const ConfirmPopupId = "###ConfirmPopup";
 
 	// Renamed when the default layout changes, so layouts saved in ImGui.ini before are replaced by the new default
 	// (v2 was an unfinished mock-up layout, still in some ImGui.ini files; v4 made the Simulation bar taller for the replay timeline)
@@ -89,6 +91,9 @@ namespace {
 	constexpr float LogoSize = 46.f;
 	constexpr float BlockTileSize = 58.f;
 	constexpr double TopBarMessageSeconds = 4.0;
+
+	// How long "Recording cut at ..." stays in the Simulation bar
+	constexpr double RecordingCutMessageSeconds = 10.0;
 	const char* const BackToMenuLabel = "Back to Menu";
 	const char* const BackToMapLabel = "Back to Map";
 	const char* const ExitLabel = "Exit";
@@ -562,6 +567,7 @@ void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 	// A run following the recording is about to put recorded edits back, which may delete or make again objects
 	if (UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&InWorld)) {
 		Replay->OnGuidedLayoutChanging.AddUObject(this, &UImGuiSystem::ReleaseSelection);
+		Replay->OnRecordingCut.AddUObject(this, &UImGuiSystem::HandleRecordingCut);
 	}
 
 	if (!SelectionOutlineMaterial) {
@@ -588,6 +594,7 @@ void UImGuiSystem::Deinitialize() {
 		}
 		if (UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(World)) {
 			Replay->OnGuidedLayoutChanging.RemoveAll(this);
+			Replay->OnRecordingCut.RemoveAll(this);
 		}
 	}
 
@@ -674,7 +681,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawReplayWindow();
 	DrawReportWindow();
 	DrawPerformanceWindow();
-	DrawExitPopup();
+	DrawConfirmPopup();
 	DrawProjectPopups();
 	// After the panels: a click in the world first ends any typing in Place / Edit (applied to the object being edited),
 	// then changes the selection
@@ -719,15 +726,18 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 
 		const UProjectSystem* Projects = GetProjectSystem();
 		const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
-		if (TopBarButton("Save", ButtonY)) {
+		// "Save*" while there are unsaved changes; "###" keeps the button's ID when its label changes
+		const bool bUnsaved = HasUnsavedChanges();
+		if (TopBarButton(bUnsaved ? "Save*###Save" : "Save###Save", ButtonY)) {
 			SaveOrAskForName(Layout);
 		}
+		const char* const UnsavedNote = bUnsaved ? " (unsaved changes)" : "";
 		if (Projects && Projects->HasOpenProject()) {
-			ImGui::SetItemTooltip("Save project \"%s\"", TCHAR_TO_UTF8(*Projects->GetCurrentProjectName()));
+			ImGui::SetItemTooltip("Save project \"%s\"%s", TCHAR_TO_UTF8(*Projects->GetCurrentProjectName()), UnsavedNote);
 		} else if (LayoutName.IsEmpty()) {
-			ImGui::SetItemTooltip("Choose a name to save under");
+			ImGui::SetItemTooltip("Choose a name to save under%s", UnsavedNote);
 		} else {
-			ImGui::SetItemTooltip("Save as \"%s\"", TCHAR_TO_UTF8(*LayoutName));
+			ImGui::SetItemTooltip("Save as \"%s\"%s", TCHAR_TO_UTF8(*LayoutName), UnsavedNote);
 		}
 
 		if (TopBarButton("Load", ButtonY)) {
@@ -811,7 +821,7 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 		ImGui::SameLine();
 		ImGui::SetCursorPosY(ButtonY);
 		if (ImGuiTheme::TextButton(ExitLabel)) {
-			bOpenExitPopup = true;
+			RequestExit();
 		}
 	}
 	ImGui::End();
@@ -833,7 +843,7 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 		RecentProjects = Projects ? Projects->GetRecentProjects(RecentProjectsInMenu) : TArray<FProjectInfo>();
 	}
 
-	// New and Open switch level, so they ask first (DrawProjectPopups)
+	// New and Open switch level, so they ask first (DrawProjectPopups, ConfirmLeave)
 	if (ImGui::MenuItem(ICON_FA_FILE_CIRCLE_PLUS "  New Project...", nullptr, false, Projects != nullptr)) {
 		bOpenNewProjectPopup = true;
 	}
@@ -848,8 +858,10 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 			ImGui::PushID(Index);
 			// A project folder that was moved or deleted can't be opened from here (the start menu can find it again)
 			if (ImGui::MenuItem(TCHAR_TO_UTF8(*(EscapeLabel(Project.Name) + TEXT("###Project"))), nullptr, false, !Project.bMissing)) {
-				ProjectToOpen = Project;
-				bAskOpenProject = true;
+				ConfirmLeave(FString::Printf(TEXT("Open \"%s\"?"), *Project.Name), TEXT("Open"), [this, Project](FString& OutError) {
+					UProjectSystem* ProjectSystem = GetProjectSystem();
+					return ProjectSystem && ProjectSystem->OpenProject(Project, OutError);
+				});
 			}
 			if (Project.bMissing) {
 				ImGui::SetItemTooltip("Not found: %s", TCHAR_TO_UTF8(*Project.ProjectFile));
@@ -870,6 +882,9 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 		SaveLabel = FString::Printf(TEXT("Save project \"%s\""), *EscapeLabel(Projects->GetCurrentProjectName()));
 	} else {
 		SaveLabel = LayoutName.IsEmpty() ? FString(TEXT("Save...")) : FString::Printf(TEXT("Save \"%s\""), *EscapeLabel(LayoutName));
+	}
+	if (HasUnsavedChanges()) {
+		SaveLabel += TEXT("*");
 	}
 	if (ImGui::MenuItem(TCHAR_TO_UTF8(*(UTF8_TO_TCHAR(ICON_FA_FLOPPY_DISK "  ") + SaveLabel + TEXT("###Save"))))) {
 		SaveOrAskForName(Layout);
@@ -895,11 +910,13 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	}
 	// A station saved in the .exe keeps the user's copy: this goes back to the team's layout
 	if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to team layout")) {
-		// Reopens the level; unsaved changes are lost, like Back to Menu
-		if (!Projects->RevertToTeamLayout(SaveLoadMessage)) {
-			bSaveLoadFailed = true;
-			SaveLoadMessageTime = FPlatformTime::Seconds();
-		}
+		// Deletes the user's copy and reopens the level: always asks, saved or not
+		Confirm({ TEXT("Revert to team layout?"),
+			FString::Printf(TEXT("Your changes to \"%s\" are deleted, saved ones too,\nand the team's layout is opened again."), *Projects->GetCurrentProjectName()),
+			TEXT("Revert"), false, [this](FString& OutError) {
+				UProjectSystem* ProjectSystem = GetProjectSystem();
+				return ProjectSystem && ProjectSystem->RevertToTeamLayout(OutError);
+			} });
 	}
 
 	ImGui::Separator();
@@ -912,7 +929,7 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 		Browser->RequestReturnToMap();
 	}
 	if (ImGui::MenuItem(ICON_FA_POWER_OFF "  Exit")) {
-		bOpenExitPopup = true;
+		RequestExit();
 	}
 }
 
@@ -1082,11 +1099,51 @@ void UImGuiSystem::OpenSaveLoadWindow() {
 	ImGui::SetWindowFocus(SaveLoadWindowName);
 }
 
+void UImGuiSystem::HandleRecordingCut(double OldEnd, double NewEnd) {
+	RecordingCutMessage = FString::Printf(TEXT("Recording cut at %s: the %s after it were dropped (the layout changed)"),
+		*CrowdReportStyle::FormatTime(NewEnd), *CrowdReportStyle::FormatTime(OldEnd - NewEnd));
+	RecordingCutMessageTime = FPlatformTime::Seconds();
+}
+
 void UImGuiSystem::ReturnToMenu() {
-	// Unsaved changes are lost, like Exit
-	if (UProjectSystem* Projects = GetProjectSystem()) {
-		Projects->ReturnToMenu();
+	ConfirmLeave(TEXT("Back to menu?"), TEXT("Leave"), [this](FString&) {
+		if (UProjectSystem* Projects = GetProjectSystem()) {
+			Projects->ReturnToMenu();
+		}
+		return true;
+	});
+}
+
+void UImGuiSystem::RequestExit() {
+	ConfirmLeave(TEXT("Exit?"), TEXT("Exit"), [this](FString&) {
+		// Closes the program in the packaged .exe. In the editor it only stops Play.
+		UKismetSystemLibrary::QuitGame(GetWorld(), GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false);
+		return true;
+	});
+}
+
+bool UImGuiSystem::HasUnsavedChanges() const {
+	const ULayoutUndoRedoSystem* Undo = GetUndoRedoSystem();
+	return Undo && Undo->HasUnsavedChanges();
+}
+
+void UImGuiSystem::Confirm(FLayoutConfirmRequest&& Request) {
+	PendingConfirm = MoveTemp(Request);
+	ConfirmError.Reset();
+	bOpenConfirmPopup = true;
+}
+
+void UImGuiSystem::ConfirmLeave(const FString& Title, const FString& ConfirmLabel, TFunction<bool(FString& OutError)> Action) {
+	if (!HasUnsavedChanges()) {
+		FString Error;
+		if (!Action(Error) && !Error.IsEmpty()) {
+			SaveLoadMessage = Error;
+			bSaveLoadFailed = true;
+			SaveLoadMessageTime = FPlatformTime::Seconds();
+		}
+		return;
 	}
+	Confirm({ Title, TEXT("This layout has changes that aren't saved."), ConfirmLabel, true, MoveTemp(Action) });
 }
 
 void UImGuiSystem::SaveOrAskForName(ULayoutEditorSystem& Layout) {
@@ -2111,30 +2168,64 @@ void UImGuiSystem::DrawPerformanceWindow() {
 	ImGui::End();
 }
 
-void UImGuiSystem::DrawExitPopup() {
-	if (bOpenExitPopup) {
-		ImGui::OpenPopup(ExitPopupName);
-		bOpenExitPopup = false;
+void UImGuiSystem::DrawConfirmPopup() {
+	if (!PendingConfirm.IsSet()) {
+		return;
+	}
+	if (bOpenConfirmPopup) {
+		ImGui::OpenPopup(ConfirmPopupId);
+		bOpenConfirmPopup = false;
 	}
 
-	bool bExit = false;
+	bool bConfirmed = false;
+	bool bClosed = false;
+	const FString PopupName = PendingConfirm->Title + UTF8_TO_TCHAR(ConfirmPopupId);
 	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	if (ImGui::BeginPopupModal(ExitPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-		ImGui::Text("Unsaved changes will be lost.\nSave your layout first if needed.");
-		if (ImGui::Button("Exit")) {
-			bExit = true;
-			ImGui::CloseCurrentPopup();
+	if (ImGui::BeginPopupModal(TCHAR_TO_UTF8(*PopupName), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::TextUnformatted(TCHAR_TO_UTF8(*PendingConfirm->Text));
+		ImGui::Spacing();
+		if (PendingConfirm->bOfferSave) {
+			// Saves first and goes on only if that worked: a layout with no name yet opens Save / Load to ask for one
+			if (ImGuiTheme::AccentButton(TCHAR_TO_UTF8(*FString::Printf(TEXT("Save and %s"), *PendingConfirm->ConfirmLabel.ToLower())))) {
+				if (ULayoutEditorSystem* Layout = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
+					SaveOrAskForName(*Layout);
+				}
+				if (HasUnsavedChanges()) {
+					bClosed = true;	// Not saved: the top bar or Save / Load says why
+				} else {
+					bConfirmed = true;
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Don't save")) {
+				bConfirmed = true;
+			}
+		} else if (ImGuiTheme::AccentButton(TCHAR_TO_UTF8(*PendingConfirm->ConfirmLabel))) {
+			bConfirmed = true;
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Cancel")) {
+			bClosed = true;
+		}
+		if (!ConfirmError.IsEmpty()) {
+			ImGui::TextColored(ImGuiTheme::FailureColor, "%s", TCHAR_TO_UTF8(*ConfirmError));
+		}
+
+		// Stays open with the reason if it failed (e.g. a project whose .ccproj was changed or removed)
+		if (bConfirmed) {
+			ConfirmError.Reset();
+			bClosed = PendingConfirm->OnConfirm(ConfirmError) || ConfirmError.IsEmpty();
+		}
+		if (bClosed) {
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::EndPopup();
+	} else if (!bOpenConfirmPopup) {
+		bClosed = true;	// Not open any more (e.g. closed by another popup)
 	}
-
-	if (bExit) {
-		// Closes the program in the packaged .exe. In the editor it only stops Play.
-		UKismetSystemLibrary::QuitGame(GetWorld(), GetWorld()->GetFirstPlayerController(), EQuitPreference::Quit, false);
+	if (bClosed) {
+		PendingConfirm.Reset();
+		ConfirmError.Reset();
 	}
 }
 
@@ -2153,39 +2244,14 @@ void UImGuiSystem::DrawProjectPopups() {
 	}
 	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 	if (ImGui::BeginPopupModal(NewProjectPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-		ImGui::TextUnformatted("A new project on the empty level.\nUnsaved changes to this layout will be lost.");
+		ImGui::TextUnformatted(HasUnsavedChanges() ? "A new project on the empty level.\nUnsaved changes to this layout will be lost."
+			: "A new project on the empty level.");
 		ImGui::InputText("Name", NewProjectNameBuffer, UE_ARRAY_COUNT(NewProjectNameBuffer));
 		ImGui::TextDisabled("Folder: %s", TCHAR_TO_UTF8(*Projects->GetNewProjectLocation()));
 		if (ImGuiTheme::AccentButton("Create")) {
 			// Opens the new project's level, which ends this world
 			ProjectError.Reset();
 			if (Projects->CreateProject(UTF8_TO_TCHAR(NewProjectNameBuffer), ProjectError)) {
-				ImGui::CloseCurrentPopup();
-			}
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("Cancel")) {
-			ImGui::CloseCurrentPopup();
-		}
-		if (!ProjectError.IsEmpty()) {
-			ImGui::TextColored(ImGuiTheme::FailureColor, "%s", TCHAR_TO_UTF8(*ProjectError));
-		}
-		ImGui::EndPopup();
-	}
-
-	// File > Open Recent
-	if (bAskOpenProject) {
-		ImGui::OpenPopup(ConfirmOpenProjectPopupName);
-		ProjectError.Reset();
-		bAskOpenProject = false;
-	}
-	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	if (ImGui::BeginPopupModal(ConfirmOpenProjectPopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-		ImGui::Text("Open \"%s\"?\nUnsaved changes to this layout will be lost.", TCHAR_TO_UTF8(*ProjectToOpen.Name));
-		if (ImGuiTheme::AccentButton("Open")) {
-			// Stays open with the reason if the project can't be opened (e.g. its .ccproj was changed or removed)
-			ProjectError.Reset();
-			if (Projects->OpenProject(ProjectToOpen, ProjectError)) {
 				ImGui::CloseCurrentPopup();
 			}
 		}
@@ -2222,12 +2288,25 @@ void UImGuiSystem::DrawSimulationBar() {
 			const bool bPaused = Simulation->IsPaused();
 			const char* PlayLabel = bScrubbing ? ICON_FA_PLAY "  Run from Here###Run" : bPaused ? ICON_FA_PLAY "  Run Simulation###Run" : ICON_FA_PAUSE "  Pause Simulation###Run";
 			if (ImGuiTheme::AccentButton(PlayLabel)) {
-				if (bScrubbing) {
+				const auto RunFromHere = [this](FString&) {
 					// Following the recording, the layout is put as recorded as it goes, which may delete or make again objects
-					ReleaseSelection();
-					bReplayFailed = !Replay->PlayFromHead(ReplayMessage);
-				} else {
+					if (UCrowdReplaySubsystem* ReplayNow = UCrowdReplaySubsystem::Get(GetWorld())) {
+						ReleaseSelection();
+						bReplayFailed = !ReplayNow->PlayFromHead(ReplayMessage);
+					}
+					return true;
+				};
+				if (!bScrubbing) {
 					Simulation->SetPaused(!bPaused);
+				} else if (Replay->GetHeadTime() < Replay->GetEndTime() - 0.05 && !Replay->CanKeepFuture()) {
+					// Edited here: what was recorded after this moment can't be followed and is dropped
+					Confirm({ TEXT("Run from here?"),
+						FString::Printf(TEXT("The layout was changed at %s, so the %s recorded after it will be dropped."),
+							*CrowdReportStyle::FormatTime(Replay->GetHeadTime()), *CrowdReportStyle::FormatTime(Replay->GetEndTime() - Replay->GetHeadTime())),
+						TEXT("Run from here"), false, RunFromHere });
+				} else {
+					FString Unused;
+					RunFromHere(Unused);
 				}
 			}
 			if (bScrubbing) {
@@ -2236,13 +2315,31 @@ void UImGuiSystem::DrawSimulationBar() {
 			}
 			ImGui::SameLine();
 			if (ImGui::Button(ICON_FA_ROTATE_RIGHT "  Restart Simulation")) {
-				// Restart first goes back to the end, which may delete or make again objects shown in the past
-				if (bScrubbing) {
-					ReleaseSelection();
+				const auto Restart = [this](FString&) {
+					// Restart first goes back to the end, which may delete or make again objects shown in the past
+					UCrowdReplaySubsystem* ReplayNow = UCrowdReplaySubsystem::Get(GetWorld());
+					if (ReplayNow && ReplayNow->IsScrubbing()) {
+						ReleaseSelection();
+					}
+					if (UCrowdSimulationSubsystem* SimulationNow = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>()) {
+						LayoutSimulation::Restart(*SimulationNow);
+					}
+					ReplayMessage.Reset();
+					return true;
+				};
+				// Nothing to lose before a second has been recorded
+				const double Recorded = Replay ? Replay->GetEndTime() - Replay->GetStartTime() : 0.0;
+				if (Recorded >= 1.0) {
+					Confirm({ TEXT("Restart the simulation?"),
+						FString::Printf(TEXT("The recording (%s), the heatmaps and the gate counts are cleared.\nThe layout stays as it is."),
+							*CrowdReportStyle::FormatTime(Recorded)),
+						TEXT("Restart"), false, Restart });
+				} else {
+					FString Unused;
+					Restart(Unused);
 				}
-				LayoutSimulation::Restart(*Simulation);
-				ReplayMessage.Reset();
 			}
+			ImGui::SetItemTooltip("Removes every agent and starts the spawners again. Clears the recording, heatmaps and gate counts");
 
 			if (Replay) {
 				ImGui::SameLine();
@@ -2323,6 +2420,10 @@ void UImGuiSystem::DrawSimulationBar() {
 					ImGui::TextUnformatted(TCHAR_TO_UTF8(*ReplayMessage));
 					ImGui::PopStyleColor();
 				}
+				if (!RecordingCutMessage.IsEmpty() && FPlatformTime::Seconds() - RecordingCutMessageTime < RecordingCutMessageSeconds) {
+					ImGui::SameLine();
+					ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_SCISSORS "  %s", TCHAR_TO_UTF8(*RecordingCutMessage));
+				}
 
 				DrawReplayTimeline(*Replay);
 			}
@@ -2387,24 +2488,15 @@ void UImGuiSystem::DrawCrowdSettingsWindow() {
 	ImGui::Text("%d agents from %d spawner%s", AgentCount, SpawnerCount, SpawnerCount == 1 ? "" : "s");
 	ImGui::Separator();
 
-	// Edited on a copy and applied in one go, so the subsystem can keep the values valid (e.g. max wait >= min wait)
+	// Edited on a copy and applied in one go, so the subsystem can keep the values valid. Only Personal space is shown:
+	// FCrowdSettings' walking speed, waiting time and spreads are read only by the old processors, which are switched
+	// off (agents walk by ST_Crowd, with their personality's speed and each point's arrival area)
 	FCrowdSettings Settings = SettingsSubsystem->GetSettings();
 	bool bChanged = false;
 
-	bChanged |= ImGui::SliderFloat("Walking speed", &Settings.WalkingSpeed, 0.5f, 2.f, "%.2f m/s");
-	ImGui::SetItemTooltip("Average walking speed. Each agent keeps its own +/-10%% variation.\nCapped at 2 m/s (MaxSpeed in DA_CrowdAgent).");
-
-	bChanged |= ImGui::DragFloatRange2("Waiting time", &Settings.MinWaitTime, &Settings.MaxWaitTime, 0.1f, 0.f, 30.f, "%.1f s", "%.1f s", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SetItemTooltip("Shortest and longest time an agent waits at a waypoint. Applies from their next arrival.");
-
-	bChanged |= ImGui::SliderFloat("Arrival spread", &Settings.ArrivalSpread, 0.f, 5.f, "%.1f m");
-	ImGui::SetItemTooltip("Agents stop at their own random spot within this distance of the waypoint.\nApplies to paths started after the change.");
-
-	bChanged |= ImGui::SliderFloat("Lane spread", &Settings.LaneSpread, 0.f, 3.f, "%.1f m");
-	ImGui::SetItemTooltip("How far sideways from the shortest line each agent's own lane can be.\nApplies to paths started after the change.");
-
 	bChanged |= ImGui::SliderFloat("Personal space", &Settings.PersonalSpace, 0.15f, 0.6f, "%.2f m");
-	ImGui::SetItemTooltip("Body radius: no two agents come closer than twice this. 0.28 m is about shoulder width.");
+	ImGui::SetItemTooltip("Body radius of agents without a personality profile: no two of them come closer than twice this.\n"
+		"0.28 m is about shoulder width. Profiles set their own (a spawner's Personality).");
 
 	if (bChanged) SettingsSubsystem->SetSettings(Settings);
 
@@ -3044,9 +3136,19 @@ void UImGuiSystem::DrawThroughputSection(const ULayoutEditorSystem& Layout) {
 	}
 
 	if (ImGui::Button("Reset counts")) {
+		TArray<TWeakObjectPtr<AThroughputTrigger>> Gates;
 		for (const FGateRow& Row : Rows) {
-			Row.Gate->ResetCounts();
+			Gates.Add(Row.Gate);
 		}
+		Confirm({ TEXT("Reset gate counts?"), FString::Printf(TEXT("The counts of all %d gates go back to 0."), Gates.Num()), TEXT("Reset"), false,
+			[Gates](FString&) {
+				for (const TWeakObjectPtr<AThroughputTrigger>& Gate : Gates) {
+					if (Gate.IsValid()) {
+						Gate->ResetCounts();
+					}
+				}
+				return true;
+			} });
 	}
 	ImGui::TextDisabled("Only agents walking along the green arrow are counted.\nScale a gate with the gizmo to cover the whole opening.");
 }
@@ -3089,17 +3191,32 @@ void UImGuiSystem::DrawSaveLoadWindow(ULayoutEditorSystem& Layout) {
 
 	// The button says Overwrite when a file with this name already exists
 	if (ImGui::Button(bLayoutExists ? "Overwrite" : "Save")) {
-		SaveLayout(Layout);
+		if (bLayoutExists) {
+			Confirm({ TEXT("Overwrite?"), FString::Printf(TEXT("The saved layout \"%s\" is replaced by this one."), *LayoutName), TEXT("Overwrite"), false,
+				[this](FString&) {
+					if (ULayoutEditorSystem* LayoutNow = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
+						SaveLayout(*LayoutNow);
+					}
+					return true;
+				} });
+		} else {
+			SaveLayout(Layout);
+		}
 	}
 
 	ImGui::SameLine();
 	ImGui::BeginDisabled(!bLayoutExists);
 	if (ImGui::Button("Load")) {
-		// Loading destroys every placed object, so let go of the gizmo and selection first
-		HideGizmoIfOnPlacedObject(Layout);
-		SelectedActors.Reset();
-		bSaveLoadFailed = !FLayoutSaveLoad::Load(Layout, LayoutName, SaveLoadMessage);
-		SaveLoadMessageTime = FPlatformTime::Seconds();
+		ConfirmLeave(FString::Printf(TEXT("Load \"%s\"?"), *LayoutName), TEXT("Load"), [this, LayoutName](FString&) {
+			if (ULayoutEditorSystem* LayoutNow = GetWorld()->GetSubsystem<ULayoutEditorSystem>()) {
+				// Loading destroys every placed object, so let go of the gizmo and selection first
+				HideGizmoIfOnPlacedObject(*LayoutNow);
+				SelectedActors.Reset();
+				bSaveLoadFailed = !FLayoutSaveLoad::Load(*LayoutNow, LayoutName, SaveLoadMessage);
+				SaveLoadMessageTime = FPlatformTime::Seconds();
+			}
+			return true;
+		});
 	}
 	ImGui::EndDisabled();
 

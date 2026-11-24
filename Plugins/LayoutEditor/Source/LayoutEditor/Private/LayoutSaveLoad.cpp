@@ -461,6 +461,11 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		CleanReferenceDirectory(ReferenceDir, SaveFile.Floorplan.File);
 	}
 
+	// What is on screen is saved now (also when the layout agent saves): leaving doesn't need to ask
+	if (ULayoutUndoRedoSystem* Undo = UWorld::GetSubsystem<ULayoutUndoRedoSystem>(Layout.GetWorld())) {
+		Undo->MarkSaved();
+	}
+
 	const int32 CopiedCount = SaveFile.Models.Num() - ModelsNotCopied.Num();
 	OutMessage = FString::Printf(TEXT("Saved %d objects to %s"), SaveFile.Objects.Num(), *FPaths::GetCleanFilename(FilePath));
 	if (CopiedCount > 0) {
@@ -714,6 +719,10 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 	}
 	if (!bFloorplanLoaded) {
 		OutMessage += FString::Printf(TEXT(" (%s)"), *FloorplanError);
+	}
+	// The layout is as in the file: nothing to save yet
+	if (ULayoutUndoRedoSystem* Undo = UWorld::GetSubsystem<ULayoutUndoRedoSystem>(Layout.GetWorld())) {
+		Undo->MarkSaved();
 	}
 	return true;
 }

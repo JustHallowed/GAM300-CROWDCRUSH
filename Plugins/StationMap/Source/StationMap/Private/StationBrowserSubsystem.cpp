@@ -19,6 +19,7 @@
 DEFINE_LOG_CATEGORY_STATIC(LogStationBrowser, Log, All);
 
 FOpenStationHandler UStationBrowserSubsystem::OpenStationHandler;
+FHasUnsavedChangesHandler UStationBrowserSubsystem::HasUnsavedChangesHandler;
 FString UStationBrowserSubsystem::LastMapLevel;
 FString UStationBrowserSubsystem::StationLevel;
 bool UStationBrowserSubsystem::bStationOpening = false;
@@ -269,10 +270,17 @@ void UStationBrowserSubsystem::ReturnToMap()
 
 void UStationBrowserSubsystem::RequestReturnToMap()
 {
-	if (CanReturnToMap())
+	if (!CanReturnToMap())
 	{
-		bOpenReturnToMapPopup = true;
+		return;
 	}
+	// Nothing to lose: no need to ask
+	if (HasUnsavedChangesHandler.IsBound() && !HasUnsavedChangesHandler.Execute(this))
+	{
+		ReturnToMap();
+		return;
+	}
+	bOpenReturnToMapPopup = true;
 }
 
 void UStationBrowserSubsystem::Tick(float DeltaTime)
