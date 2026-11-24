@@ -378,8 +378,9 @@ namespace {
 		SectionHeading(2);
 		if (BeginKpiRow("##Kpis", 4)) {
 			KpiTile("Peak pedestrians", FString::FromInt(Report.PeakAgents), FString::Printf(TEXT("at %s"), *FormatTime(Report.PeakAgentsTime)));
-			const ImVec4 DensityColor = GetLOSColor(Report.PeakDensityLevel);
-			KpiTile("Peak density", FString::Printf(TEXT("%.2f p/m²"), Report.PeakDensity), FString::Printf(TEXT("LOS %c at %s"), Report.PeakDensityLevel, *FormatTime(Report.PeakDensityTime)), &DensityColor);
+			const ImVec4 DensityColor = GetLOSColor(Report.WorstCellLevel);
+			KpiTile("Density at worst spot", FString::Printf(TEXT("%.2f p/m²"), Report.WorstCellDensity), FString::Printf(TEXT("LOS %c (%s) at %s"), Report.WorstCellLevel,
+				*CrowdReportStyle::GetAreaTypeWord(Report.WorstCellAreaType), *FormatTime(Report.WorstCellTime)), &DensityColor);
 			const ImVec4 GradeColor = GetLOSColor(Report.OverallGrade);
 			KpiTile("Overall grade", FString::Printf(TEXT("LOS %c"), Report.OverallGrade),
 				FString::Printf(TEXT("%s, held at least %.0f s"), CrowdReportStyle::GetLOSRating(Report.OverallGrade), Report.Params.MinCongestionSeconds), &GradeColor);
@@ -510,10 +511,10 @@ namespace {
 			KpiTile("Peak pedestrian count", FString::FromInt(Report.PeakAgents), FString::Printf(TEXT("inside the measured areas at %s"), *FormatTime(Report.PeakAgentsTime)));
 			KpiTile("Peak surge", FString::Printf(TEXT("+%.0f%%"), Report.PeakSurgePercent),
 				FString::Printf(TEXT("%s - %s (within %.0f s)"), *FormatTime(Report.SurgeStart), *FormatTime(Report.SurgeEnd), Report.Params.SurgeWindowSeconds));
-			const ImVec4 DensityColor = GetLOSColor(Report.PeakDensityLevel);
-			KpiTile("Peak density", FString::Printf(TEXT("%.2f p/m²"), Report.PeakDensity),
-				FString::Printf(TEXT("LOS %c at %s, at (%.1f, %.1f) m"), Report.PeakDensityLevel, *FormatTime(Report.PeakDensityTime),
-					Report.PeakDensityLocation.X / 100.0, Report.PeakDensityLocation.Y / 100.0), &DensityColor);
+			const ImVec4 DensityColor = GetLOSColor(Report.WorstCellLevel);
+			KpiTile("Density at worst spot", FString::Printf(TEXT("%.2f p/m²"), Report.WorstCellDensity),
+				FString::Printf(TEXT("LOS %c (%s) at %s, at (%.1f, %.1f) m"), Report.WorstCellLevel, *CrowdReportStyle::GetAreaTypeWord(Report.WorstCellAreaType),
+					*FormatTime(Report.WorstCellTime), Report.WorstCellLocation.X / 100.0, Report.WorstCellLocation.Y / 100.0), &DensityColor);
 			EndKpiRow();
 		}
 	}
@@ -556,14 +557,12 @@ namespace {
 			ImPlot::SetupLegend(ImPlotLocation_NorthWest);
 			ImPlot::PlotLine("Peak density", Times.GetData(), Peaks.GetData(), Count);
 			ImPlot::PlotLine("Mean density", Times.GetData(), Means.GetData(), Count);
-			// Congestion starts at another density on stairs and in queues: the line is a walkway's, from the first heatmap's tables
-			if (!Report.Grids.IsEmpty()) {
-				const double Threshold = Report.Grids[0].Scales.Walkway.GetMinDensity(Report.Params.GetCongestionLetter());
-				ImPlotSpec ThresholdSpec;
-				ThresholdSpec.LineColor = ImGuiTheme::FailureColor;
-				ThresholdSpec.Flags = ImPlotInfLinesFlags_Horizontal;
-				ImPlot::PlotInfLines("Congestion (walkway)", &Threshold, 1, ThresholdSpec);
-			}
+			// Congestion starts at another density on stairs and in queues: the line is the chart's walkway reference
+			const double Threshold = Report.GetChartReferenceTable().GetMinDensity(Report.Params.GetEffectiveCongestionLetter());
+			ImPlotSpec ThresholdSpec;
+			ThresholdSpec.LineColor = ImGuiTheme::FailureColor;
+			ThresholdSpec.Flags = ImPlotInfLinesFlags_Horizontal;
+			ImPlot::PlotInfLines("Congestion (walkway)", &Threshold, 1, ThresholdSpec);
 			ImPlot::EndPlot();
 		}
 	}
@@ -581,7 +580,8 @@ namespace {
 			ImGui::SameLine();
 			ImGui::BeginGroup();
 			ImGui::Text("%s - %s  (%.0f s)", TCHAR_TO_UTF8(*FormatTime(Peak.Start)), TCHAR_TO_UTF8(*FormatTime(Peak.End)), Peak.GetDuration());
-			ImGui::TextColored(GetLOSColor(Peak.Level), "Peak %.2f p/m², LOS %c at %s", Peak.PeakDensity, char(Peak.Level), TCHAR_TO_UTF8(*FormatTime(Peak.PeakTime)));
+			ImGui::TextColored(GetLOSColor(Peak.PeakLevel), "Peak %.2f p/m², LOS %c (%s) at %s", Peak.PeakDensity, char(Peak.PeakLevel),
+				TCHAR_TO_UTF8(*CrowdReportStyle::GetAreaTypeWord(Peak.PeakAreaType)), TCHAR_TO_UTF8(*FormatTime(Peak.PeakTime)));
 			ImGui::Text("In %s", TCHAR_TO_UTF8(*Peak.HeatmapRegionName));
 			if (Peak.bSustained) {
 				ImGui::TextColored(ImGuiTheme::FailureColor, "Sustained (at least %.0f s)", Report.Params.SustainedSeconds);
@@ -590,8 +590,8 @@ namespace {
 			}
 			ImGui::EndGroup();
 		} else {
-			ImGui::TextDisabled("No congestion: the worst moment was %s at %.2f p/m² (LOS %c).", TCHAR_TO_UTF8(*FormatTime(Report.PeakDensityTime)),
-				Report.PeakDensity, char(Report.PeakDensityLevel));
+			ImGui::TextDisabled("No congestion: the worst moment was %s at %.2f p/m² (LOS %c, %s).", TCHAR_TO_UTF8(*FormatTime(Report.WorstCellTime)),
+				Report.WorstCellDensity, char(Report.WorstCellLevel), TCHAR_TO_UTF8(*CrowdReportStyle::GetAreaTypeWord(Report.WorstCellAreaType)));
 		}
 		View.Edit("##PeakObservations", View.Text.PeakObservations, "What happened during the peak period?");
 	}
@@ -629,7 +629,7 @@ namespace {
 	/** §12: the lowest density of each level per area type */
 	void DrawThresholds(const FReportView& View) {
 		SectionHeading(12);
-		ImGui::TextDisabled("Lowest density (people/m²) of each level. The station as a whole uses the circulation table. Edit in Project Settings > Game > Crowd Report.");
+		ImGui::TextDisabled("Lowest density (people/m²) of each level, for areas (Project Settings > Game > Crowd Report). The station as a whole is graded spot by spot with its heatmaps' own tables (Heatmap panel).");
 		if (!ImGui::BeginTable("##Thresholds", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
 			return;
 		}
@@ -665,7 +665,7 @@ namespace {
 		const FCrowdReport& Report = View.Report;
 		SectionHeading(15);
 		if (Report.ProblemAreas.IsEmpty()) {
-			ImGui::TextDisabled("None: no spot reached LOS %c (or only briefly).", char(Report.Params.GetCongestionLetter()));
+			ImGui::TextDisabled("None: no spot reached LOS %c (or only briefly).", char(Report.Params.GetEffectiveCongestionLetter()));
 			return;
 		}
 		if (!ImGui::BeginTable("##Problems", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
@@ -692,7 +692,7 @@ namespace {
 			ImGui::TableSetColumnIndex(3);
 			ImGui::Text("%.2f", Problem.PeakDensity);
 			ImGui::TableSetColumnIndex(4);
-			ImGui::TextColored(GetLOSColor(Problem.Level), "%c", char(Problem.Level));
+			ImGui::TextColored(GetLOSColor(Problem.PeakLevel), "%c", char(Problem.PeakLevel));
 			ImGui::TableSetColumnIndex(5);
 			ImGui::TextUnformatted(Problem.bSustained ? "Sustained" : "Temporary");
 			ImGui::TableSetColumnIndex(6);
@@ -729,7 +729,7 @@ namespace {
 			ImGui::BeginGroup();
 			ProblemPicture(View, Index, GalleryPictureSize);
 			ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + CellWidth);
-			ImGui::TextColored(GetLOSColor(Problem.Level), "%d.  LOS %c", Index + 1, char(Problem.Level));
+			ImGui::TextColored(GetLOSColor(Problem.PeakLevel), "%d.  LOS %c", Index + 1, char(Problem.PeakLevel));
 			ImGui::SameLine();
 			ImGui::TextDisabled("at %s", TCHAR_TO_UTF8(*FormatTime(Problem.PeakTime)));
 			ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Problem.Label));

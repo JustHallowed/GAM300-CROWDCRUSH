@@ -211,8 +211,8 @@ namespace {
 		return Line.bMean ? Line.Series->MeanDensity : Line.Series->PeakDensity;
 	}
 
-	/** Line chart of density over the simulation clock, the circulation levels shaded faintly behind it */
-	FString DensityLineChart(const TArray<FLineSeries>& Lines, double StartTime, double EndTime, const FCrowdLOSTable& Table) {
+	/** Line chart of density over the simulation clock, Table's levels shaded faintly behind it (FCrowdReport::GetChartReferenceTable) */
+	FString DensityLineChart(const TArray<FLineSeries>& Lines, double StartTime, double EndTime, const FFruinScale& Table) {
 		FChartFrame Frame;
 		float MaxValue = 0.f;
 		double End = EndTime;
@@ -223,7 +223,7 @@ namespace {
 			End = FMath::Max(End, Line.Series->GetBucketTime(Line.Series->Num()));
 		}
 		// Up to at least the start of D, so a quiet run still shows where trouble begins
-		const double YStep = SetValueAxis(Frame, FMath::Max<double>(MaxValue * 1.15, Table.MinD), 5);
+		const double YStep = SetValueAxis(Frame, FMath::Max<double>(MaxValue * 1.15, Table.D), 5);
 		const double XStep = SetTimeAxis(Frame, StartTime, End);
 
 		FString Svg = FString::Printf(TEXT("<svg class=\"chart\" viewBox=\"0 0 %.0f %.0f\" role=\"img\" aria-label=\"Pedestrian density over time\">\n"), Frame.Width, Frame.Height);
@@ -255,7 +255,7 @@ namespace {
 		for (const FLineSeries& Line : Lines) {
 			Svg.Appendf(TEXT("<span><i style=\"border-top:2px %s %s\"></i>%s</span>"), Line.bDashed ? TEXT("dashed") : TEXT("solid"), Line.Color, *Escape(Line.Name));
 		}
-		Svg += TEXT("<span class=\"muted\">Shading: circulation LOS bands</span></div>\n");
+		Svg += TEXT("<span class=\"muted\">Shading: walkway LOS bands, for reference</span></div>\n");
 		return Svg;
 	}
 
@@ -377,8 +377,9 @@ namespace {
 		FString Out = TEXT("<div class=\"kpis\">\n");
 		Out += KpiTile(TEXT("Peak pedestrians"), FString::FromInt(Report.PeakAgents), TEXT(" people"),
 			FString::Printf(TEXT("at %s"), *FormatTime(Report.PeakAgentsTime)));
-		Out += KpiTile(TEXT("Peak density"), FString::Printf(TEXT("%.2f"), Report.PeakDensity), TEXT(" p/m&sup2;"),
-			FString::Printf(TEXT("LOS %s at %s"), *Letter(Report.PeakDensityLevel), *FormatTime(Report.PeakDensityTime)), LevelColor(Report.PeakDensityLevel));
+		Out += KpiTile(TEXT("Density at worst spot"), FString::Printf(TEXT("%.2f"), Report.WorstCellDensity), TEXT(" p/m&sup2;"),
+			FString::Printf(TEXT("LOS %s (%s) at %s"), *Letter(Report.WorstCellLevel), *CrowdReportStyle::GetAreaTypeWord(Report.WorstCellAreaType),
+				*FormatTime(Report.WorstCellTime)), LevelColor(Report.WorstCellLevel));
 		Out += KpiTile(TEXT("Overall grade"), FString::Printf(TEXT("LOS %s"), *Letter(Report.OverallGrade)), TEXT(""),
 			FString::Printf(TEXT("held at least %.0f s"), Report.Params.MinCongestionSeconds), LevelColor(Report.OverallGrade));
 		Out += KpiTile(TEXT("Simulated time"), FormatTime(Report.GetElapsed()), TEXT(""),
@@ -394,9 +395,10 @@ namespace {
 			FString::Printf(TEXT("inside the measured areas at %s"), *FormatTime(Report.PeakAgentsTime)));
 		Out += KpiTile(TEXT("Peak surge"), FString::Printf(TEXT("+%.0f"), Report.PeakSurgePercent), TEXT("%"),
 			FString::Printf(TEXT("%s &ndash; %s (within %.0f s)"), *FormatTime(Report.SurgeStart), *FormatTime(Report.SurgeEnd), Report.Params.SurgeWindowSeconds));
-		Out += KpiTile(TEXT("Peak density"), FString::Printf(TEXT("%.2f"), Report.PeakDensity), TEXT(" p/m&sup2;"),
-			FString::Printf(TEXT("LOS %s at %s, at %s"), *Letter(Report.PeakDensityLevel), *FormatTime(Report.PeakDensityTime), *FormatLocation(Report.PeakDensityLocation)),
-			LevelColor(Report.PeakDensityLevel));
+		Out += KpiTile(TEXT("Density at worst spot"), FString::Printf(TEXT("%.2f"), Report.WorstCellDensity), TEXT(" p/m&sup2;"),
+			FString::Printf(TEXT("LOS %s (%s) at %s, at %s"), *Letter(Report.WorstCellLevel), *CrowdReportStyle::GetAreaTypeWord(Report.WorstCellAreaType),
+				*FormatTime(Report.WorstCellTime), *FormatLocation(Report.WorstCellLocation)),
+			LevelColor(Report.WorstCellLevel));
 		Out += TEXT("</div>\n");
 		return Out;
 	}
@@ -439,7 +441,7 @@ namespace {
 		Out += GradeBlock(Report);
 		WriteLegendRows(Out, false);
 		Out += TEXT("</div>\n");
-		Out.Appendf(TEXT("<p class=\"muted\">The worst level the station's peak density held for at least %.0f s (circulation table). Time at or above each level:</p>\n"),
+		Out.Appendf(TEXT("<p class=\"muted\">The worst level the station's worst spot held for at least %.0f s, each spot graded by its kind of area in its heatmap's tables. Time at or above each level:</p>\n"),
 			Report.Params.MinCongestionSeconds);
 		Out += TEXT("<table class=\"compact\"><tr>");
 		for (int32 Index = 0; Index < CrowdLOSLevelCount; ++Index) {
@@ -514,7 +516,7 @@ namespace {
 		}
 		Out += TEXT("</div>\n");
 		Out.Appendf(TEXT("<p>%d stretch%s at %s or worse (see the areas requiring improvement).</p>\n"), Report.ProblemAreas.Num(),
-			Report.ProblemAreas.Num() == 1 ? TEXT("") : TEXT("es"), *Badge(Report.Params.GetCongestionLetter()));
+			Report.ProblemAreas.Num() == 1 ? TEXT("") : TEXT("es"), *Badge(Report.Params.GetEffectiveCongestionLetter()));
 		EndSection(Out);
 	}
 
@@ -543,7 +545,7 @@ namespace {
 					Lines.Add({ &Report.Areas[Index].Series, false, Report.Areas[Index].Name + TEXT(" peak"), GetSeriesColor(Index + 1), false });
 				}
 			}
-			Out += DensityLineChart(Lines, Report.StartTime, Report.EndTime, Report.Params.GetTable(ECrowdAreaType::Circulation));
+			Out += DensityLineChart(Lines, Report.StartTime, Report.EndTime, Report.GetChartReferenceTable());
 		}
 		if (!Report.bAreasAvailable) {
 			Out += WipBlock();
@@ -560,13 +562,14 @@ namespace {
 			Out += TEXT("<table class=\"kv\">\n");
 			Out.Appendf(TEXT("<tr><th>Window</th><td>%s &ndash; %s (%s)</td></tr>\n"), *FormatTime(Peak.Start), *FormatTime(Peak.End), *FormatTime(Peak.GetDuration()));
 			Out.Appendf(TEXT("<tr><th>Kind</th><td>%s</td></tr>\n"), Peak.bSustained ? TEXT("Sustained") : TEXT("Temporary"));
-			Out.Appendf(TEXT("<tr><th>Peak density</th><td>%s %s at %s</td></tr>\n"), *Badge(Peak.Level), *FormatDensity(Peak.PeakDensity), *FormatTime(Peak.PeakTime));
+			Out.Appendf(TEXT("<tr><th>Peak density</th><td>%s %s (%s) at %s</td></tr>\n"), *Badge(Peak.PeakLevel), *FormatDensity(Peak.PeakDensity),
+				*CrowdReportStyle::GetAreaTypeWord(Peak.PeakAreaType), *FormatTime(Peak.PeakTime));
 			Out.Appendf(TEXT("<tr><th>Where</th><td>%s %s</td></tr>\n"), *Escape(Peak.HeatmapRegionName), *FormatLocation(Peak.PeakLocation));
 			Out += TEXT("</table>\n</div>\n");
 		} else {
 			Out.Appendf(TEXT("<p>No stretch reached the congestion level (%s). The worst moment was at %s: %s %s at %s.</p>\n"),
-				*Badge(Report.Params.GetCongestionLetter()), *FormatTime(Report.PeakDensityTime), *Badge(Report.PeakDensityLevel),
-				*FormatDensity(Report.PeakDensity), *FormatLocation(Report.PeakDensityLocation));
+				*Badge(Report.Params.GetEffectiveCongestionLetter()), *FormatTime(Report.WorstCellTime), *Badge(Report.WorstCellLevel),
+				*FormatDensity(Report.WorstCellDensity), *FormatLocation(Report.WorstCellLocation));
 		}
 		Out += TEXT("<h3>Peak period observations</h3>\n");
 		Out += UserParagraph(Text.PeakObservations, TEXT("No observations written yet."));
@@ -596,7 +599,7 @@ namespace {
 		}
 		Out += TEXT("</div>\n");
 		if (!Report.bAreasAvailable) {
-			Out += TEXT("<p class=\"muted\">The station as a whole is graded with the circulation table while area types are work in progress.</p>\n");
+			Out += TEXT("<p class=\"muted\">These tables grade areas once there are any; the station as a whole is graded spot by spot with its heatmaps' own tables (walkway, stairway, queuing; the layout editor's Heatmap panel).</p>\n");
 		}
 		EndSection(Out);
 	}
@@ -611,12 +614,12 @@ namespace {
 	void WriteImprovements(FString& Out, const FCrowdReport& Report) {
 		BeginSection(Out, 15);
 		if (Report.ProblemAreas.IsEmpty()) {
-			Out.Appendf(TEXT("<p class=\"muted\">No area reached the congestion level (%s).</p>\n"), *Badge(Report.Params.GetCongestionLetter()));
+			Out.Appendf(TEXT("<p class=\"muted\">No area reached the congestion level (%s).</p>\n"), *Badge(Report.Params.GetEffectiveCongestionLetter()));
 		} else {
 			Out += TEXT("<table class=\"list\"><tr><th>Zone</th><th>Issue</th><th>Severity</th></tr>\n");
 			for (const FCrowdReportProblemArea& Problem : Report.ProblemAreas) {
 				Out.Appendf(TEXT("<tr><td>%s <span class=\"muted\">%s</span></td><td>%s</td><td>%s</td></tr>\n"),
-					*Escape(Problem.HeatmapRegionName), *FormatLocation(Problem.PeakLocation), *Escape(Problem.Label), *Badge(Problem.Level));
+					*Escape(Problem.HeatmapRegionName), *FormatLocation(Problem.PeakLocation), *Escape(Problem.Label), *Badge(Problem.PeakLevel));
 			}
 			Out += TEXT("</table>\n");
 		}
@@ -631,7 +634,7 @@ namespace {
 			Out += TEXT("<div class=\"gallery\">\n");
 			for (const FCrowdReportProblemArea& Problem : Report.ProblemAreas) {
 				Out.Appendf(TEXT("<figure>%s<figcaption>%s <b>%s</b><br><span class=\"muted\">%s &ndash; %s &middot; %s</span></figcaption></figure>\n"),
-					*Image(Images, CrowdReportHtml::ProblemImageKey(Problem.Id), Problem.Label), *Badge(Problem.Level), *Escape(Problem.Label),
+					*Image(Images, CrowdReportHtml::ProblemImageKey(Problem.Id), Problem.Label), *Badge(Problem.PeakLevel), *Escape(Problem.Label),
 					*FormatTime(Problem.Start), *FormatTime(Problem.End), Problem.bSustained ? TEXT("sustained") : TEXT("temporary"));
 			}
 			Out += TEXT("</div>\n");

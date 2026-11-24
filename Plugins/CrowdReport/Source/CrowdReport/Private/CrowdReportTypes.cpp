@@ -63,13 +63,16 @@ FCrowdReportParams::FCrowdReportParams() {
 	GateFlowTable = FCrowdLOSTable::WalkwayFlow();
 }
 
-TCHAR FCrowdReportParams::GetCongestionLetter() const {
-	const TCHAR Letter = ::GetCongestionLetter(CongestionLevel);
-	return Letter ? Letter : TCHAR('E');
+ECongestionLevel FCrowdReportParams::GetEffectiveCongestionLevel() const {
+	return CongestionLevel == ECongestionLevel::Off ? ECongestionLevel::E : CongestionLevel;
 }
 
-float FCrowdReportParams::GetCongestionLevelValue() const {
-	return float(FruinLOS::GetLevelIndex(GetCongestionLetter()));
+TCHAR FCrowdReportParams::GetEffectiveCongestionLetter() const {
+	return GetCongestionLetter(GetEffectiveCongestionLevel());
+}
+
+float FCrowdReportParams::GetCongestionThresholdValue() const {
+	return GetCongestionThreshold(GetEffectiveCongestionLevel());
 }
 
 FCrowdReportParams FCrowdReportParams::FromSettings() {

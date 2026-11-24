@@ -7,8 +7,8 @@
 
 /**
  * Settings for the pedestrian flow analysis report (Project Settings -> Game -> Crowd Report). Baked into the packaged
- * .exe. The congestion level, minimum duration and merge gap come from Crowd Heatmap, as for the timeline markers (the
- * threshold is that level in the Circulation table). Defaults: FCrowdReportParams's (the constructor copies them).
+ * .exe. The congestion level, minimum duration and merge gap come from Crowd Heatmap, as for the timeline markers. The
+ * station as a whole is graded spot by spot with its heatmaps' own Fruin tables; the tables here grade areas. Defaults: FCrowdReportParams's (the constructor copies them).
  */
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Crowd Report"))
 class CROWDREPORT_API UCrowdReportSettings : public UDeveloperSettings {

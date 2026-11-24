@@ -8,6 +8,10 @@ namespace CrowdReportStyle {
 		return FruinLOS::GetColor(Level);
 	}
 
+	FString GetAreaTypeWord(EFruinAreaType Type) {
+		return FString(GetFruinAreaTypeName(Type)).ToLower();
+	}
+
 	const TCHAR* GetLOSRating(TCHAR Level) {
 		static const TCHAR* const Ratings[CrowdLOSLevelCount] = {
 			TEXT("Excellent"), TEXT("Good"), TEXT("Fair"), TEXT("Poor"), TEXT("Very poor"), TEXT("Failing")
@@ -84,7 +88,7 @@ namespace CrowdReportStyle {
 			Text += FString::Printf(TEXT(" Each recorded moment was measured over each level of each density heatmap (cells of %.1f m) as people per m²,")
 				TEXT(" each cell graded by its own kind of area's Fruin table (walkway, stairway or queuing) as the heatmap grades it;")
 				TEXT(" a stretch where the worst cell stayed at LOS %c or worse for at least %.0f s (gaps under %.0f s joined) is a problem area."),
-				Report.Grids[0].CellSize / 100.f, Report.Params.GetCongestionLetter(), Report.Params.MinCongestionSeconds, Report.Params.MergeGapSeconds);
+				Report.Grids[0].CellSize / 100.f, Report.Params.GetEffectiveCongestionLetter(), Report.Params.MinCongestionSeconds, Report.Params.MergeGapSeconds);
 		}
 		Text += TEXT(" Levels of service follow Fruin's tables (section 12); journeys and gate crossings are recounted from the recorded paths.");
 		return Text;

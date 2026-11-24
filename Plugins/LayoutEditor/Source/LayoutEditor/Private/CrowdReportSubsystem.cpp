@@ -54,7 +54,8 @@ namespace CrowdReportSources {
 
 	/**
 	 * Changes when a heatmap is added or removed, or its box (the regions' probes) is moved, turned or resized, or its cells
-	 * or set-up (levels, area boxes, Fruin tables: ADensityHeatmap::GetSetupRevision) change
+	 * or set-up (levels, area boxes, Fruin tables: ADensityHeatmap::GetSetupRevision) change, or a level is renamed (the
+	 * regions' names; a rename doesn't change the set-up revision)
 	 */
 	uint32 HashHeatmaps(const UWorld* World) {
 		TArray<double> Values;
@@ -68,6 +69,9 @@ namespace CrowdReportSources {
 			AppendTransform(Area->GetComponentTransform(), Values);
 			const FVector Extent = Area->GetUnscaledBoxExtent();
 			Values.Append({ Extent.X, Extent.Y, Extent.Z, double(It->CellSize), double(It->GetSetupRevision()) });
+			for (const FHeatmapLevel& Level : It->GetLevels()) {
+				Values.Add(double(GetTypeHash(Level.Name)));
+			}
 		}
 		return HashCombineFast(FCrc::MemCrc32(Values.GetData(), Values.Num() * sizeof(double)), uint32(Count));
 	}
@@ -243,6 +247,7 @@ TOptional<UCrowdReportSubsystem::FBuildSource> UCrowdReportSubsystem::GetBuildSo
 	Source.EndTime = Track.GetEndTime();
 	Source.HeatmapsHash = CrowdReportSources::HashHeatmaps(GetWorld());
 	Source.GatesHash = CrowdReportSources::HashGates(GetWorld());
+	Source.CongestionLevel = GetCongestionLevel();
 	return Source;
 }
 
@@ -317,8 +322,11 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 		const TArray<FHeatmapLevel>& Levels = Heatmap->GetLevels();
 		for (FDensityLevelProbe& LevelProbe : FDensityProbe::FromHeatmapLevels(*Heatmap)) {
 			FCrowdReportHeatmapRegion& HeatmapRegion = Input.HeatmapRegions.AddDefaulted_GetRef();
-			HeatmapRegion.Name = Levels.IsValidIndex(LevelProbe.Band.LevelIndex)
-				? FString::Printf(TEXT("%s · %s"), *HeatmapName, *Levels[LevelProbe.Band.LevelIndex].Name) : HeatmapName;
+			HeatmapRegion.Name = HeatmapName;
+			if (const int32 LevelIndex = LevelProbe.Band.LevelIndex; Levels.IsValidIndex(LevelIndex)) {
+				const FString& LevelName = Levels[LevelIndex].Name;
+				HeatmapRegion.Name += TEXT(" · ") + (LevelName.IsEmpty() ? FString::Printf(TEXT("Level %d"), LevelIndex + 1) : LevelName);
+			}
 			HeatmapRegion.Probe = MoveTemp(LevelProbe.Probe);
 			HeatmapRegion.Scales = Heatmap->Scales;
 		}
@@ -329,16 +337,20 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 
 	// Areas by type are work in progress elsewhere: none yet
 	Input.Params = FCrowdReportParams::FromSettings();
-	// The congestion level chosen on the timeline, so the problem areas are the timeline's red bands
-	if (const UCongestionMarkerSubsystem* Congestion = GetWorld()->GetSubsystem<UCongestionMarkerSubsystem>()) {
-		const ECongestionLevel Level = Congestion->GetCongestionLevel();
-		if (Level != ECongestionLevel::Off) {
-			Input.Params.CongestionLevel = Level;
-		}
-	}
+	Input.Params.CongestionLevel = GetCongestionLevel();
 	Input.StationName = GetStationName();
 	Input.SimulationDate = FDateTime::Now();
 	return Input;
+}
+
+ECongestionLevel UCrowdReportSubsystem::GetCongestionLevel() const {
+	// The timeline's, so the problem areas are its red bands; the project setting while the timeline's is Off
+	if (const UCongestionMarkerSubsystem* Congestion = GetWorld()->GetSubsystem<UCongestionMarkerSubsystem>()) {
+		if (Congestion->GetCongestionLevel() != ECongestionLevel::Off) {
+			return Congestion->GetCongestionLevel();
+		}
+	}
+	return UCrowdHeatmapSettings::Get()->CongestionLevel;
 }
 
 FString UCrowdReportSubsystem::GetStationName() const {

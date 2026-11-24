@@ -29,7 +29,11 @@ Nothing reads a live actor's numbers: no heatmap `GetPeakDensity`, no throughput
 Each station sample's `Peak` is the worst cell's level of service as a number (`FFruinScale::GetLevelValue` by its kind of
 area: D 3, E 4, F 5), with that cell's density and kind of area beside it. The grade, the time at each level and the
 problem areas compare that number with a level's index, so a stairway or queuing cell is graded by its own table. The
-peak-density KPI is therefore the worst cell's density, which on mixed floors isn't always the densest cell's.
+worst-spot KPI (`WorstCell*`, shown as "Density at worst spot" with its kind of area) is that cell's density, which on mixed
+floors isn't always the densest; the density chart's peak line (`StationSeries.PeakDensity`) is the densest cell's.
+Both charts (window and HTML) draw their level bands and congestion line from `FCrowdReport::GetChartReferenceTable`
+(the first heatmap's walkway table), only as a reference. Problem-area labels name the kind of area, as the markers do.
+The moment-over-several-probes rule is `FDensitySample::KeepWorse` (CrowdHeatmap), shared with the markers.
 
 The pictures:
 - **Problem areas and peak period:** replay preview thumbnails (`UReplaySnapshotSubsystem::FindOrRender`, the pictures
@@ -54,8 +58,8 @@ The export asks `UReplaySnapshotSubsystem::FindOrRender(Marker, &Pixels)` for th
 |---|---|---|
 | — | Header | `StationName`, `SimulationDate`, `FCrowdReport::Version` |
 | 1, 3, 10, 13, 14, 16, 17 | Written sections | `FCrowdReportUserText`: user-written, never generated |
-| 2, 7 | KPIs | `PeakAgents` (+time), `PeakSurgePercent` (largest rise within `SurgeWindowSeconds`, % of the count at its start), `PeakDensity` (+time, place, LOS), `GetElapsed()` |
-| 3, 17 | Overall grade | `OverallGrade`: the worst LOS level the station's peak density held for at least `MinCongestionSeconds` (circulation table); `SecondsAtOrAbove` per level |
+| 2, 7 | KPIs | `PeakAgents` (+time), `PeakSurgePercent` (largest rise within `SurgeWindowSeconds`, % of the count at its start), `WorstCellDensity` (+time, place, kind of area, LOS), `GetElapsed()` |
+| 3, 17 | Overall grade | `OverallGrade`: the worst LOS level the station's worst spot held for at least `MinCongestionSeconds` (each spot by its kind of area in its heatmap's tables); `SecondsAtOrAbove` per level |
 | 4, 5, 12 | Per area type | `Areas`, `bAreasAvailable`: **work in progress** (see below) |
 | 6 | Bottlenecks | `Grids` (cumulative max/mean per cell) and `ProblemAreas` |
 | 8 | Time | `StartTime`, `EndTime`, elapsed (the replay's simulation clock) |

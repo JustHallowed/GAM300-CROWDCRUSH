@@ -173,7 +173,7 @@ protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 private:
-	/** What a report is built from, to see when it changed: the recording, the heatmaps' boxes and the gates' planes */
+	/** What a report is built from, to see when it changed: the recording, the heatmaps' set-up, the gates' planes, the congestion level */
 	struct FBuildSource {
 		uint32 Revision = 0;
 		int32 BaseSample = 0;
@@ -183,12 +183,17 @@ private:
 		uint32 HeatmapsHash = 0;
 		/** The throughput gates' places and sizes: the report recounts them where they are now */
 		uint32 GatesHash = 0;
+		/** GetCongestionLevel: the problem areas' level */
+		ECongestionLevel CongestionLevel = ECongestionLevel::E;
 
 		bool operator==(const FBuildSource& Other) const = default;
 	};
 
 	/** The source as it is now; unset if there's no replay */
 	TOptional<FBuildSource> GetBuildSource() const;
+
+	/** The congestion level problem areas are found at: the timeline's (its red bands), the Crowd Heatmap setting while that's Off */
+	ECongestionLevel GetCongestionLevel() const;
 
 	/** A build waits for Source to hold still (see the class comment); a running one stops */
 	void RequestBuild(const FBuildSource& Source);

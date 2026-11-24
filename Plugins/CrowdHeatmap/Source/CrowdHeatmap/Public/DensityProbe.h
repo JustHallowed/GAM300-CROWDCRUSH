@@ -136,6 +136,22 @@ struct FDensityLevelProbe {
  * level of service as a number (FFruinScale::GetLevelValue by its kind of area); Density and AreaType are that cell's.
  */
 struct FDensitySample {
+	/**
+	 * Takes a probe's result (measured with Fruin tables) as this moment's peak when its worst cell is worse than the peak
+	 * so far: how a moment over several probes is measured, so everything that does it (congestion markers, the report)
+	 * agrees. True when taken.
+	 */
+	bool KeepWorse(const FDensityProbeResult& Result) {
+		if (Result.PeakLevelValue <= Peak) {
+			return false;
+		}
+		Peak = Result.PeakLevelValue;
+		Density = Result.PeakDensity;
+		AreaType = Result.PeakAreaType;
+		Location = Result.PeakLocation;
+		return true;
+	}
+
 	double Time = 0.0;
 	float Peak = 0.f;
 	float Density = 0.f;

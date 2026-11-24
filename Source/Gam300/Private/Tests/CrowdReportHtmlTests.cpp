@@ -17,7 +17,7 @@ namespace CrowdReportHtmlTests {
 		Problem.PeakDensity = Peak;
 		Problem.PeakTime = (Start + End) * 0.5;
 		Problem.PeakLocation = FVector(1250.0, -340.0, 0.0);
-		Problem.Level = Level;
+		Problem.PeakLevel = Level;
 		Problem.bSustained = bSustained;
 		Problem.HeatmapRegionName = TEXT("Concourse");
 		Problem.Label = FString::Printf(TEXT("LOS %s problem %d"), *FString::Chr(Level), Id);
@@ -39,9 +39,9 @@ namespace CrowdReportHtmlTests {
 		Report.PeakSurgePercent = 140.f;
 		Report.SurgeStart = 20.0;
 		Report.SurgeEnd = 80.0;
-		Report.PeakDensity = 2.34f;
-		Report.PeakDensityTime = 75.0;
-		Report.PeakDensityLevel = 'F';
+		Report.WorstCellDensity = 2.34f;
+		Report.WorstCellTime = 75.0;
+		Report.WorstCellLevel = 'F';
 		Report.OverallGrade = 'E';
 
 		Report.StationSeries.StartTime = Report.StartTime;
