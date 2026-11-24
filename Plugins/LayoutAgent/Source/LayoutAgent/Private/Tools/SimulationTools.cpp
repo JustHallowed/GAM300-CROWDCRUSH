@@ -154,15 +154,27 @@ namespace {
 		}
 		Json->SetArrayField(TEXT("gates"), GateValues);
 
-		// Congestion found in the recording (the timeline's red markers), on the replay's time axis
+		// Congestion found in the recording (the timeline's markers, one per stretch at each level shown, mildest level
+		// first), on the replay's time axis
 		if (UCongestionMarkerSubsystem* Congestion = World.GetSubsystem<UCongestionMarkerSubsystem>()) {
 			Congestion->Update();	// Up to the last recorded sample, which its tick may not have measured yet
-			Json->SetStringField(TEXT("congestion_level"), GetCongestionLevelName(Congestion->GetCongestionLevel()));
+			TArray<TSharedPtr<FJsonValue>> LevelValues;
+			for (const ECongestionLevel Level : UCongestionMarkerSubsystem::Levels) {
+				if (Congestion->IsLevelShown(Level)) {
+					LevelValues.Add(MakeShared<FJsonValueString>(GetCongestionLevelName(Level)));
+				}
+			}
+			Json->SetArrayField(TEXT("congestion_levels"), LevelValues);
 			TArray<TSharedPtr<FJsonValue>> CongestionValues;
 			const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&World);
 			if (const TArray<FReplayTimelineMarker>* Markers = Replay ? Replay->GetMarkers().Find(UCongestionMarkerSubsystem::MarkerSource) : nullptr) {
-				for (const FReplayTimelineMarker& Marker : *Markers) {
+				const TConstArrayView<ECongestionLevel> MarkerLevels = Congestion->GetMarkerLevels();
+				for (int32 Index = 0; Index < Markers->Num(); ++Index) {
+					const FReplayTimelineMarker& Marker = (*Markers)[Index];
 					TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+					if (MarkerLevels.Num() == Markers->Num()) {
+						Entry->SetStringField(TEXT("level"), GetCongestionLevelName(MarkerLevels[Index]));
+					}
 					Entry->SetField(TEXT("start"), Number(Marker.Start, 1));
 					Entry->SetField(TEXT("end"), Number(Marker.End, 1));
 					Entry->SetStringField(TEXT("label"), Marker.Label);

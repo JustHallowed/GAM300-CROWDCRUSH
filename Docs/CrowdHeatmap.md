@@ -149,7 +149,9 @@ UI, metrics and labels.
 
 `UCongestionMarkerSubsystem` (LayoutEditor, the glue) measures every recorded agent sample with the probes of every
 heatmap in the world (one per level, `FromHeatmapLevels`, each cell judged by its kind's table from the heatmap's
-`Scales`), keeps the worst cell's level value per sample, and gives the breaches to the replay as timeline markers
+`Scales`), keeps the worst cell's level value per sample, and gives the breaches at each level D, E, F (each scanned
+with that level's threshold, so an F stretch also lies inside an E and a D one) to the replay as timeline markers in the
+level's LOS colour (`FruinLOS::GetColor`), mildest level first so the timeline draws worse over milder
 (`UCrowdReplaySubsystem::SetMarkers("Congestion", …)`; CrowdReplay's markers are generic and know nothing of density).
 It measures new samples in chunks within a 4 ms budget per frame: 64 samples, fewer when the heatmaps have many cells
 (about 500,000 cells of every level of every heatmap per chunk), so fine cells don't stall a frame. Trims and cuts (the oldest part dropped at
@@ -157,8 +159,9 @@ the cap, Run from Here after an edit) keep what was measured: it drops only the 
 comparing sample indices and times with the agent track. Everything is measured again only when the recording is
 replaced (`GetRecordingRevision`: a new recording, a file loaded) or a heatmap's area, cell size or set-up
 (`GetSetupRevision`: levels, area boxes, tables) changes, and the old markers
-stay until that catches up. A level change only re-scans. It keeps measuring while the level is Off (no markers then), so turning it back on
-shows the markers at once. The level is picked next to the timeline (session only; its menu shows the density it starts at in each kind of
-area); a marker's label gives the peak's density, level and kind; clicking a red band shows the moment
+stay until that catches up. A filter change only re-scans. The **Congestion** filter next to the timeline ticks which
+levels get bands (`SetLevelTicked`; none ticked = all, **Clear filter** = `ClearLevelFilter`; session only; its menu shows
+the density each level starts at in each kind of area); a marker's label gives its level and the peak's density, level
+and kind; clicking a band shows the moment
 clicked, the ◀ ▶ buttons 3 s before a breach starts, and both move the camera above its worst spot. The layout agent's metrics
-list them as `congestion`. See [CrowdReplay.md](CrowdReplay.md#timeline-markers).
+list them as `congestion` (with each one's `level`) and the shown levels as `congestion_levels`. See [CrowdReplay.md](CrowdReplay.md#timeline-markers).

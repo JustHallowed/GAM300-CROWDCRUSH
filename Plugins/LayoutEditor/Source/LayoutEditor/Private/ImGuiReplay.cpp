@@ -10,6 +10,7 @@
 #include "CrowdReplaySubsystem.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "FruinScale.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "ImGuiTheme.h"
@@ -122,14 +123,14 @@ void UImGuiSystem::DrawReplayTimeline(UCrowdReplaySubsystem& Replay) {
 	const float HeadX = TimeToX(Replay.GetHeadTime());
 	DrawList->AddRectFilled(Min, ImVec2(HeadX, Max.y), ImGui::GetColorU32(ImGuiCol_SliderGrab, 0.35f), Rounding);
 
-	// Marker bands, a solid tick at each start; under the ticks and the head
+	// Marker bands in their own colour, opaque, so a band drawn later covers the one under it instead of blending with it
+	// (worse congestion over the milder around it); the hovered one outlined on top. Under the ticks and the head
 	for (const FMarkerBand& Band : Bands) {
 		const FLinearColor& Color = Band.Marker->Color;
-		const float Alpha = &Band == HoveredBand ? 0.55f : 0.35f;
-		DrawList->AddRectFilled(ImVec2(Band.X0, Min.y), ImVec2(Band.X1, Max.y), ImGui::GetColorU32(ImVec4(Color.R, Color.G, Color.B, Alpha)));
-		if (Band.Marker->Start >= Start) {
-			DrawList->AddLine(ImVec2(Band.X0, Min.y), ImVec2(Band.X0, Max.y), ImGui::GetColorU32(ImVec4(Color.R, Color.G, Color.B, 1.f)), 2.f);
-		}
+		DrawList->AddRectFilled(ImVec2(Band.X0, Min.y), ImVec2(Band.X1, Max.y), ImGui::GetColorU32(ImVec4(Color.R, Color.G, Color.B, 1.f)));
+	}
+	if (HoveredBand) {
+		DrawList->AddRect(ImVec2(HoveredBand->X0, Min.y), ImVec2(HoveredBand->X1, Max.y), ImGui::GetColorU32(ImGuiCol_Text), 0.f, 2.f);
 	}
 
 	// Ticks with labels, spaced at least MinTickSpacing apart
@@ -207,32 +208,51 @@ void UImGuiSystem::DrawCongestionControls(UCrowdReplaySubsystem& Replay) {
 		return;
 	}
 
-	// The level that counts as congestion: a Fruin level of service, with the density it starts at in each kind of area
-	// (the layout's tables, View > Heatmap)
-	static constexpr ECongestionLevel Levels[] = { ECongestionLevel::Off, ECongestionLevel::D, ECongestionLevel::E, ECongestionLevel::F };
+	// The filter: which congestion levels (Fruin levels of service) get bands, each with the density it starts at in each
+	// kind of area (the layout's tables, View > Heatmap). None ticked: all of them
 	const UHeatmapLayoutSubsystem* HeatmapLayout = GetWorld()->GetSubsystem<UHeatmapLayoutSubsystem>();
 	const FFruinScales Scales = HeatmapLayout ? HeatmapLayout->GetSettings().Scales : FFruinScales();
-	auto LevelLabel = [&Scales](ECongestionLevel Level) {
-		if (Level == ECongestionLevel::Off) {
-			return GetCongestionLevelName(Level);
-		}
-		const TCHAR Letter = GetCongestionLetter(Level);
-		return FString::Printf(TEXT("%c  (walkway %.2f+, stairway %.2f+, queuing %.2f+ people/m²)"), Letter,
-			Scales.Walkway.GetMinDensity(Letter), Scales.Stairway.GetMinDensity(Letter), Scales.Queuing.GetMinDensity(Letter));
-	};
-	const ECongestionLevel Current = Congestion->GetCongestionLevel();
-	const FString Preview = TEXT("Congestion: ") + GetCongestionLevelName(Current);
-	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.f);
-	if (ImGui::BeginCombo("##CongestionLevel", TCHAR_TO_UTF8(*Preview))) {
-		for (const ECongestionLevel Level : Levels) {
-			if (ImGui::Selectable(TCHAR_TO_UTF8(*LevelLabel(Level)), Level == Current)) {
-				Congestion->SetCongestionLevel(Level);
+	FString Preview = TEXT("Congestion: ");
+	if (Congestion->IsFilterCleared()) {
+		Preview += TEXT("All");
+	} else {
+		TArray<FString> Ticked;
+		for (const ECongestionLevel Level : UCongestionMarkerSubsystem::Levels) {
+			if (Congestion->IsLevelTicked(Level)) {
+				Ticked.Add(GetCongestionLevelName(Level));
 			}
 		}
+		Preview += FString::Join(Ticked, TEXT(", "));
+	}
+	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.f);
+	if (ImGui::BeginCombo("##CongestionLevels", TCHAR_TO_UTF8(*Preview))) {
+		for (const ECongestionLevel Level : UCongestionMarkerSubsystem::Levels) {
+			const TCHAR Letter = GetCongestionLetter(Level);
+			const FLinearColor Color(FruinLOS::GetColor(Letter));
+			ImGui::PushID(int32(Level));
+			ImGui::ColorButton("##Swatch", ImVec4(Color.R, Color.G, Color.B, 1.f), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder,
+				ImVec2(ImGui::GetFrameHeight(), ImGui::GetFrameHeight()));
+			ImGui::SameLine(0.f, ImGui::GetStyle().ItemInnerSpacing.x);
+			bool bTicked = Congestion->IsLevelTicked(Level);
+			if (ImGui::Checkbox(TCHAR_TO_UTF8(*GetCongestionLevelName(Level)), &bTicked)) {
+				Congestion->SetLevelTicked(Level, bTicked);
+			}
+			ImGui::SetItemTooltip("LOS %c from walkway %.2f, stairway %.2f, queuing %.2f people/m²", char(Letter),
+				Scales.Walkway.GetMinDensity(Letter), Scales.Stairway.GetMinDensity(Letter), Scales.Queuing.GetMinDensity(Letter));
+			ImGui::PopID();
+		}
+		ImGui::Separator();
+		ImGui::BeginDisabled(Congestion->IsFilterCleared());
+		if (ImGui::Button("Clear filter")) {
+			Congestion->ClearLevelFilter();
+		}
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("Shows every level (D, E and F) again");
 		ImGui::EndCombo();
 	}
-	ImGui::SetItemTooltip("Level of service that marks congestion on the timeline (Fruin, each spot by its kind of area's table):\n"
-		"red bands where the worst spot stays at or above it for a while. Click a band to see what led to it.");
+	ImGui::SetItemTooltip("Congestion on the timeline (Fruin levels of service, each spot by its kind of area's table):\n"
+		"a band in a level's colour where the worst spot stays at that level or worse for a while, worse levels drawn over milder ones.\n"
+		"Tick levels to show only those. Click a band to see what led to it.");
 
 	// Previous / next congestion marker from the head
 	const TArray<FReplayTimelineMarker>* Markers = Replay.GetMarkers().Find(UCongestionMarkerSubsystem::MarkerSource);

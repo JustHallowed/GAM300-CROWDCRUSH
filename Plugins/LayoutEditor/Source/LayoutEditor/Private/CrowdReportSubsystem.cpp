@@ -1,7 +1,6 @@
 #include "CrowdReportSubsystem.h"
 
 #include "Components/BoxComponent.h"
-#include "CongestionMarkerSubsystem.h"
 #include "CrowdHeatmapSettings.h"
 #include "CrowdEscalator.h"
 #include "CrowdReplaySubsystem.h"
@@ -449,12 +448,8 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 }
 
 ECongestionLevel UCrowdReportSubsystem::GetProblemAreaCongestionLevel() const {
-	// The timeline's, so the problem areas are its red bands; the project setting while the timeline's is Off
-	if (const UCongestionMarkerSubsystem* Congestion = GetWorld()->GetSubsystem<UCongestionMarkerSubsystem>()) {
-		if (Congestion->GetCongestionLevel() != ECongestionLevel::Off) {
-			return Congestion->GetCongestionLevel();
-		}
-	}
+	// The project setting, not the timeline's filter: the timeline marks every level, its bands at this one (and worse)
+	// are the problem areas
 	return UCrowdHeatmapSettings::Get()->CongestionLevel;
 }
 

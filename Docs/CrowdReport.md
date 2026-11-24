@@ -22,7 +22,7 @@ the level's height band, each cell's kind of area from the heatmap's area boxes)
 (one live, smoothed grid, or a running total), so the report re-measures every recorded moment with the same code.
 Nothing reads a live actor's numbers: no heatmap `GetPeakDensity`, no throughput counts. This means:
 - a live run and a loaded `.ccreplay` give the same report;
-- the problem areas are the timeline's red congestion markers (same probes, same tables, same `FDensityBreachScanner`,
+- the problem areas are the timeline's congestion bands at the report's congestion level (same probes, same tables, same `FDensityBreachScanner`,
   same Crowd Heatmap settings), and the grid pictures' colours are the heatmap's;
 - the report can be tested without a world.
 
@@ -114,7 +114,7 @@ Project Settings → Game → **Crowd Report** (`UCrowdReportSettings`, `Default
   (Fruin walkway flow, people per metre per minute: B 23, C 33, D 49, E 66, F 82).
 
 The minimum duration and merge gap are the Crowd Heatmap ones. The congestion **level** (`FCrowdReportParams::CongestionLevel`)
-is the timeline's (Crowd Heatmap setting when the timeline's is Off; Off itself counts as E), compared as a level value
+is the Crowd Heatmap setting (not the timeline's filter, which shows every level D–F; Off counts as E), compared as a level value
 like the markers' (`GetCongestionLevelValue`). The density charts' level bands and congestion line are the first heatmap's
 walkway table (`GetChartReferenceTable`), only as a reference.
 

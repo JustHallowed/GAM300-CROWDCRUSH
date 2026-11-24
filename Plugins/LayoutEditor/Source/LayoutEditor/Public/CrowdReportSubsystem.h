@@ -194,7 +194,7 @@ private:
 	/** The source as it is now; unset if there's no replay */
 	TOptional<FBuildSource> GetBuildSource() const;
 
-	/** The congestion level problem areas are found at: the timeline's (its red bands), the Crowd Heatmap setting while that's Off */
+	/** The congestion level problem areas are found at: the Crowd Heatmap setting (the timeline's bands at that level) */
 	ECongestionLevel GetProblemAreaCongestionLevel() const;
 
 	/** A build waits for Source to hold still (see the class comment); a running one stops */
