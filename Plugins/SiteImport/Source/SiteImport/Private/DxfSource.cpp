@@ -185,6 +185,7 @@ namespace {
 		TMap<FString, int32> LayerIndex;	// FString keys ignore case, as CAD layer and block names do
 		TMap<FString, FRawBlock> Blocks;
 		FRawBlock Model;
+		TArray<FDxfText> Texts;
 		int32 Units = 0;
 		int32 EntitiesSkipped = 0;
 		int64 RawLines = 0;
@@ -373,6 +374,26 @@ namespace {
 		// Attributes (ATTRIB ... SEQEND) after it are read as entities of their own and ignored
 	}
 
+	/** A TEXT or MTEXT in model space, kept for views' titles (up to MaxDxfTexts), decoded (SiteImport::DecodeDxfText) */
+	void ParseText(const TArray<FGroup>& Groups, bool bMText, FRawDrawing& Drawing) {
+		FDxfText Text;
+		FString Raw;
+		for (const FGroup& Group : Groups) {
+			switch (Group.Code) {
+			case 10: Text.Position.X = ToDouble(Group.Value); break;
+			case 20: Text.Position.Y = ToDouble(Group.Value); break;
+			case 40: Text.Height = ToDouble(Group.Value); break;
+			case 1: case 3: Raw += FString(Group.Value); break;	// MTEXT: 3 the first chunks, 1 the last
+			default: break;
+			}
+		}
+		Text.Text = SiteImport::DecodeDxfText(Raw, bMText);
+		if (!Text.Text.IsEmpty() && FMath::IsFinite(Text.Position.X) && FMath::IsFinite(Text.Position.Y) && Drawing.Texts.Num() < SiteImport::MaxDxfTexts) {
+			Text.Height = FMath::IsFinite(Text.Height) ? FMath::Max(Text.Height, 0.0) : 0.0;
+			Drawing.Texts.Add(MoveTemp(Text));
+		}
+	}
+
 	/** Reads one entity (its type just read) into Block, or skips it */
 	void ParseEntity(FStringView Type, FDxfReader& Reader, FRawDrawing& Drawing, FRawBlock& Block, TArray<FGroup>& Groups) {
 		ReadEntityGroups(Reader, Groups);
@@ -387,6 +408,12 @@ namespace {
 			ParseLwPolyline(Groups, Base, Drawing, Block);
 		} else if (Is(Type, TEXT("INSERT"))) {
 			ParseInsert(Groups, Base, Drawing, Block);
+		} else if (Is(Type, TEXT("TEXT")) || Is(Type, TEXT("MTEXT"))) {
+			// Not walls (counted as skipped, as before), but kept as titles when drawn in model space itself
+			if (&Block == &Drawing.Model) {
+				ParseText(Groups, Is(Type, TEXT("MTEXT")), Drawing);
+			}
+			++Drawing.EntitiesSkipped;
 		} else if (!Is(Type, TEXT("SEQEND")) && !Is(Type, TEXT("ATTRIB")) && !Is(Type, TEXT("VERTEX"))) {
 			++Drawing.EntitiesSkipped;
 		}
@@ -1305,10 +1332,15 @@ void FDxfSettings::Sanitize() {
 		Origin = FVector2D::ZeroVector;
 		bHasOrigin = false;
 	}
+	if (bUseDrawingOrigin) {
+		Origin = FVector2D::ZeroVector;
+		bHasOrigin = true;
+	}
 	// An unreadable or empty keep area is none (everywhere)
 	if (!SiteImport::IsUsableArea(KeepArea)) {
 		KeepArea = FBox2D(ForceInit);
 	}
+	SiteImport::SanitizeImportAreas(Areas, ImportArea, KeepArea);
 	MaxPairGap = FMath::Clamp(MaxPairGap, 0.0, 10.0);
 	SingleLineThickness = FMath::Clamp(SingleLineThickness, 0.01, 10.0);
 	MinSegmentLength = FMath::Clamp(MinSegmentLength, 0.0, 10.0);
@@ -1360,6 +1392,7 @@ namespace SiteImport {
 		Expander.DropEmptyBlocks();
 		OutDrawing.FileUnits = Raw.Units;
 		OutDrawing.EntitiesSkipped += Raw.EntitiesSkipped;
+		OutDrawing.Texts = MoveTemp(Raw.Texts);
 		return true;
 	}
 
@@ -1465,20 +1498,37 @@ namespace SiteImport {
 	}
 
 	bool ChangesDrawingPicture(const FDxfSettings& Old, const FDxfSettings& New) {
-		// FBox2D's == ignores bIsValid
-		auto SameArea = [](const FBox2D& A, const FBox2D& B) {
-			return A.bIsValid == B.bIsValid && (!A.bIsValid || (A.Min == B.Min && A.Max == B.Max));
-		};
+		// Marking the first area (or removing the last) crops the picture to the import area (or shows it all again)
 		return Old.WallLayers != New.WallLayers || Old.ExcludedBlocks != New.ExcludedBlocks || Old.Units != New.Units
-			|| Old.Origin != New.Origin || Old.bHasOrigin != New.bHasOrigin || !SameArea(Old.KeepArea, New.KeepArea);
+			|| Old.Origin != New.Origin || Old.bHasOrigin != New.bHasOrigin || Old.bUseDrawingOrigin != New.bUseDrawingOrigin
+			|| !IsSameBox(Old.KeepArea, New.KeepArea)
+			|| Old.Areas.IsEmpty() != New.Areas.IsEmpty();
 	}
 
 	FVector2D GetDxfOrigin(const FDxfDrawing& Drawing, const FDxfSettings& Settings) {
+		if (Settings.bUseDrawingOrigin) {
+			return FVector2D::ZeroVector;
+		}
 		if (Settings.bHasOrigin) {
 			return Settings.Origin;
 		}
+		return GetDxfWallLayersCentre(Drawing, Settings);
+	}
+
+	FVector2D GetDxfWallLayersCentre(const FDxfDrawing& Drawing, const FDxfSettings& Settings) {
 		const FBox2D Bounds = GetDxfPlanBounds(Drawing, Settings, false);
 		return Bounds.bIsValid ? Bounds.GetCenter() : FVector2D::ZeroVector;
+	}
+
+	double GetDxfReachMetres(const FDxfDrawing& Drawing, const FDxfSettings& Settings) {
+		const FBox2D Bounds = GetDxfPlanBounds(Drawing, Settings);
+		if (!Bounds.bIsValid) {
+			return 0.0;
+		}
+		const FVector2D Origin = GetDxfOrigin(Drawing, Settings);
+		const FVector2D Far(FMath::Max(FMath::Abs(Bounds.Min.X - Origin.X), FMath::Abs(Bounds.Max.X - Origin.X)),
+			FMath::Max(FMath::Abs(Bounds.Min.Y - Origin.Y), FMath::Abs(Bounds.Max.Y - Origin.Y)));
+		return Far.Size() * GetMetresPerUnit(GetEffectiveUnits(Drawing, Settings));
 	}
 
 	FVector2D GetDxfPlanSizeMetres(const FDxfDrawing& Drawing, const FDxfSettings& Settings) {
@@ -1526,8 +1576,11 @@ namespace SiteImport {
 
 	FGrayImage RasterizeDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSize, double& OutMetresPerPixel) {
 		OutMetresPerPixel = 0.0;
-		// Not cut to the keep area: what's left out stays visible (grey), so the area can be drawn again
-		const FBox2D Bounds = GetDxfPlanBounds(Drawing, Settings, false);
+		// Not cut to the keep area: what's left out stays visible (grey), so the area can be drawn again. With areas
+		// marked, they're chosen on the whole drawing in the panel, and the floor shows only the import area: the other
+		// plans and sections beside it would only be in the way
+		const bool bCropToImportArea = !Settings.Areas.IsEmpty() && Settings.KeepArea.bIsValid;
+		const FBox2D Bounds = bCropToImportArea ? Settings.KeepArea : GetDxfPlanBounds(Drawing, Settings, false);
 		if (!Bounds.bIsValid) {
 			return FGrayImage();
 		}
@@ -1552,11 +1605,15 @@ namespace SiteImport {
 		auto ToPixel = [&](const FVector2D& P) {
 			return FVector2D(Image.Width * 0.5 + (P.X - Origin.X) * PixelsPerUnit, Image.Height * 0.5 - (P.Y - Origin.Y) * PixelsPerUnit);
 		};
-		// Every line grey, then what becomes walls (the wall lines' parts inside the keep area) black over it
+		// Every line grey (with areas, only inside the import area: with the drawing's own (0, 0) the frame round it can
+		// take in other views), then what becomes walls (the wall lines' parts inside the keep area) black over it
 		const FWallFilter Filter(Drawing, Settings);
 		constexpr uint8 OtherLayerGrey = 170;
 		for (const FDxfSegment& Segment : Drawing.Segments) {
-			DrawLine(Image, ToPixel(Segment.A), ToPixel(Segment.B), OtherLayerGrey, false);
+			FVector2D A = Segment.A, B = Segment.B;
+			if (!bCropToImportArea || ClipToBox(A, B, Settings.KeepArea)) {
+				DrawLine(Image, ToPixel(A), ToPixel(B), OtherLayerGrey, false);
+			}
 		}
 		for (const FDxfSegment& Segment : Drawing.Segments) {
 			FVector2D A, B;
@@ -1565,6 +1622,164 @@ namespace SiteImport {
 			}
 		}
 		OutMetresPerPixel = MetresPerPixel;
+		return Image;
+	}
+
+	FString DecodeDxfText(FStringView Raw, bool bMText) {
+		FString Out;
+		Out.Reserve(Raw.Len());
+		auto IsHex = [](TCHAR Char) { return FChar::IsHexDigit(Char); };
+		for (int32 Index = 0; Index < Raw.Len(); ++Index) {
+			const TCHAR Char = Raw[Index];
+			const int32 Left = Raw.Len() - Index - 1;
+			// %% codes, in TEXT and MTEXT
+			if (Char == TEXT('%') && Left >= 2 && Raw[Index + 1] == TEXT('%')) {
+				const TCHAR Code = FChar::ToLower(Raw[Index + 2]);
+				if (Code == TEXT('c') || Code == TEXT('d') || Code == TEXT('p')) {
+					Out.AppendChar(Code == TEXT('c') ? TEXT('\u2300') : Code == TEXT('d') ? TEXT('\u00B0') : TEXT('\u00B1'));
+					Index += 2;
+					continue;
+				}
+				if (Code == TEXT('u') || Code == TEXT('o') || Code == TEXT('k')) {
+					Index += 2;	// underline, overline, strike on or off
+					continue;
+				}
+				if (Code == TEXT('%')) {
+					Out.AppendChar(TEXT('%'));
+					Index += 2;
+					continue;
+				}
+				if (Left >= 4 && FChar::IsDigit(Raw[Index + 2]) && FChar::IsDigit(Raw[Index + 3]) && FChar::IsDigit(Raw[Index + 4])) {
+					const int32 Value = (Raw[Index + 2] - TEXT('0')) * 100 + (Raw[Index + 3] - TEXT('0')) * 10 + (Raw[Index + 4] - TEXT('0'));
+					if (Value > 0) {
+						Out.AppendChar(TCHAR(Value));
+					}
+					Index += 4;
+					continue;
+				}
+			}
+			// \U+XXXX: a Unicode character, in TEXT too (files before AutoCAD 2007 write non-ASCII characters so)
+			if (Char == TEXT('\\') && Left >= 6 && (Raw[Index + 1] == TEXT('U') || Raw[Index + 1] == TEXT('u')) && Raw[Index + 2] == TEXT('+')
+				&& IsHex(Raw[Index + 3]) && IsHex(Raw[Index + 4]) && IsHex(Raw[Index + 5]) && IsHex(Raw[Index + 6])) {
+				Out.AppendChar(TCHAR(FParse::HexNumber(*FString(Raw.Mid(Index + 3, 4)))));
+				Index += 6;
+				continue;
+			}
+			if (!bMText) {
+				Out.AppendChar(Char);
+				continue;
+			}
+			// MTEXT formatting
+			if (Char == TEXT('{') || Char == TEXT('}')) {
+				continue;
+			}
+			if (Char != TEXT('\\') || Left < 1) {
+				Out.AppendChar(Char);
+				continue;
+			}
+			const TCHAR Code = Raw[++Index];
+			switch (Code) {
+			case TEXT('P'): case TEXT('X'): case TEXT('~'): Out.AppendChar(TEXT(' ')); break;
+			case TEXT('\\'): case TEXT('{'): case TEXT('}'): Out.AppendChar(Code); break;
+			case TEXT('f'): case TEXT('F'): case TEXT('H'): case TEXT('W'): case TEXT('C'): case TEXT('c'): case TEXT('T'):
+			case TEXT('Q'): case TEXT('A'): case TEXT('S'): case TEXT('p'):
+				while (Index + 1 < Raw.Len() && Raw[Index + 1] != TEXT(';')) {
+					++Index;
+				}
+				++Index;	// the ;
+				break;
+			default: break;	// \L \l \O \o \K \k: underline, overline, strike on and off
+			}
+		}
+		while (Out.ReplaceInline(TEXT("  "), TEXT(" ")) > 0) {
+		}
+		Out.TrimStartAndEndInline();
+		return Out;
+	}
+
+	bool ShouldReadAsMetres(const FVector2D& PlanSizeMetres, int32 EffectiveUnits, double MinSizeMetres, double MaxSizeMetres) {
+		const double Size = PlanSizeMetres.GetMax();
+		if (EffectiveUnits == DxfUnitsMetres || Size <= 0.0 || Size >= MinSizeMetres) {
+			return false;
+		}
+		const double InMetres = Size / GetMetresPerUnit(EffectiveUnits);
+		return InMetres >= MinSizeMetres && InMetres <= MaxSizeMetres;
+	}
+
+	bool IsDrawingOriginInsideWallLayers(const FDxfDrawing& Drawing, const FDxfSettings& Settings) {
+		const FBox2D Bounds = GetDxfPlanBounds(Drawing, Settings, false);
+		if (!Bounds.bIsValid) {
+			return false;
+		}
+		// A tenth of the plan's size in from every edge: a plan drawn from its corner at (0, 0) doesn't count
+		constexpr double InsetShare = 0.1;
+		const FBox2D Inner = Bounds.ExpandBy(-Bounds.GetSize().GetMin() * InsetShare);
+		return Inner.bIsValid && Inner.Max.X > Inner.Min.X && Inner.Max.Y > Inner.Min.Y && Inner.IsInsideOrOn(FVector2D::ZeroVector);
+	}
+
+	FBox2D GetDxfOverviewBounds(const FDxfDrawing& Drawing) {
+		FBox2D All(ForceInit);
+		for (const FDxfSegment& Segment : Drawing.Segments) {
+			All += Segment.A;
+			All += Segment.B;
+		}
+		// Too few lines to tell strays from the drawing: all of them
+		constexpr int32 MinLinesToTrim = 200;
+		if (Drawing.Segments.Num() < MinLinesToTrim || !All.bIsValid) {
+			return All;
+		}
+		// The middle 99.6 % of the lines' midpoints on each axis (at least one cut off each side), grown by a tenth of
+		// its size; the lines wholly inside that: a few stray lines far away are left out, the drawing's own edges (and
+		// everything near them) are kept
+		TArray<double> Xs, Ys;
+		Xs.Reserve(Drawing.Segments.Num());
+		Ys.Reserve(Drawing.Segments.Num());
+		for (const FDxfSegment& Segment : Drawing.Segments) {
+			Xs.Add((Segment.A.X + Segment.B.X) * 0.5);
+			Ys.Add((Segment.A.Y + Segment.B.Y) * 0.5);
+		}
+		Xs.Sort();
+		Ys.Sort();
+		const int32 Trim = FMath::Max(1, Drawing.Segments.Num() / 500);
+		const FBox2D Core(FVector2D(Xs[Trim], Ys[Trim]), FVector2D(Xs[Xs.Num() - 1 - Trim], Ys[Ys.Num() - 1 - Trim]));
+		const FBox2D Near = Core.ExpandBy(FMath::Max(Core.GetSize().GetMax() * 0.1, UE_KINDA_SMALL_NUMBER));
+		FBox2D Kept(ForceInit);
+		for (const FDxfSegment& Segment : Drawing.Segments) {
+			if (Near.IsInside(Segment.A) && Near.IsInside(Segment.B)) {
+				Kept += Segment.A;
+				Kept += Segment.B;
+			}
+		}
+		return Kept.bIsValid ? Kept : All;
+	}
+
+	FGrayImage RasterizeDxfOverview(const FDxfDrawing& Drawing, int32 MaxSize, FBox2D& OutBox) {
+		OutBox = FBox2D(ForceInit);
+		const FBox2D Bounds = GetDxfOverviewBounds(Drawing);
+		if (!Bounds.bIsValid) {
+			return FGrayImage();
+		}
+		MaxSize = FMath::Max(MaxSize, 16);
+		// A small margin so lines on the edge show, and never a box of no width or height
+		const double Margin = FMath::Max(Bounds.GetSize().GetMax() * 0.02, 1e-6);
+		const FBox2D Framed = Bounds.ExpandBy(Margin);
+		const FVector2D FramedSize = Framed.GetSize();
+		const double UnitsPerPixel = FramedSize.GetMax() / MaxSize;
+
+		FGrayImage Image;
+		Image.Width = FMath::Clamp(FMath::CeilToInt(FramedSize.X / UnitsPerPixel - 1e-6), 1, MaxSize);
+		Image.Height = FMath::Clamp(FMath::CeilToInt(FramedSize.Y / UnitsPerPixel - 1e-6), 1, MaxSize);
+		Image.Pixels.Init(255, Image.Width * Image.Height);
+		auto ToPixel = [&](const FVector2D& P) {
+			return FVector2D((P.X - Framed.Min.X) / UnitsPerPixel, (Framed.Max.Y - P.Y) / UnitsPerPixel);
+		};
+		constexpr uint8 LineGrey = 40;
+		for (const FDxfSegment& Segment : Drawing.Segments) {
+			DrawLine(Image, ToPixel(Segment.A), ToPixel(Segment.B), LineGrey, false);
+		}
+		// Exactly what the pixels cover, so the panel maps clicks back without drift
+		OutBox = FBox2D(FVector2D(Framed.Min.X, Framed.Max.Y - Image.Height * UnitsPerPixel),
+			FVector2D(Framed.Min.X + Image.Width * UnitsPerPixel, Framed.Max.Y));
 		return Image;
 	}
 }

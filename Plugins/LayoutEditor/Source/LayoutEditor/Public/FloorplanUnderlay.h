@@ -33,6 +33,12 @@ public:
 	void SetOpacity(float Opacity);
 	float GetOpacity() const { return CurrentOpacity; }
 
+	/**
+	 * A transient texture of Image (grey in RGB, opaque, sRGB, bilinear), shrunk to at most MaxSize on its longer side by
+	 * averaging; null if the image is empty. Also the Import Floorplan panel's picture to choose areas on.
+	 */
+	static UTexture2D* CreatePictureTexture(const FGrayImage& Image, int32 MaxSize);
+
 	/** The picture as a texture (for the tests), or null before SetPicture. */
 	UTexture2D* GetTexture() const { return Texture; }
 

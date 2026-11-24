@@ -6,6 +6,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "ConfigStore.h"
 #include "Avoidance/MassAvoidanceFragments.h"
+#include "Templates/PimplPtr.h"
 #include "ImGuiSystem.generated.h"
 
 class ABaseWaypoint;
@@ -27,6 +28,7 @@ class UMaterialInterface;
 class UModelImportSubsystem;
 class UProjectSystem;
 class USiteImportSubsystem;
+struct FAreaPickerState;
 
 //Set up and handle things to be drawn on screen, and handle what happens next when click.
 //Each of the looks like colours, fonts, icons, button styles are in ImguiTheme.h
@@ -252,9 +254,24 @@ private:
 	 *  saved with the layout). In ImGuiHeatmap.cpp */
 	void DrawHeatmapWindow();
 
-	/** The Import Floorplan panel's settings for a DXF drawing (units, wall layers, ...) and for a picture (scale, threshold, ...) */
-	void DrawDrawingSettings(USiteImportSubsystem& Importer);
-	void DrawPictureSettings(USiteImportSubsystem& Importer);
+	/**
+	 * The Import Floorplan panel's steps (ImGuiSiteImport.cpp): 1 choosing the areas on the whole floorplan (the picture in
+	 * the panel: DrawAreaPicker), 2 a drawing's units and wall layers or a picture's scale, 3 the filters, 4 the preview
+	 * and Generate
+	 */
+	void DrawAreaStep(USiteImportSubsystem& Importer);
+	void DrawAreaPicker(USiteImportSubsystem& Importer);
+
+	/**
+	 * Read as metres, beside what's before it, for a drawing that's too small in its file's units (steps 1 and 2). True
+	 * when pressed: the units changed, so a copy of the settings taken before is out of date
+	 */
+	bool DrawReadAsMetres(USiteImportSubsystem& Importer);
+	void DrawDrawingLayers(USiteImportSubsystem& Importer);
+	void DrawDrawingFilters(USiteImportSubsystem& Importer);
+	void DrawPictureScale(USiteImportSubsystem& Importer);
+	void DrawPictureFilters(USiteImportSubsystem& Importer);
+	void DrawGenerateStep(USiteImportSubsystem& Importer);
 
 	/** The Import Floorplan panel's result line (green, or red when bFailed) */
 	void SetSiteImportMessage(const FString& Message, bool bFailed);
@@ -271,7 +288,7 @@ private:
 	/** The point on the floorplan picture's plane under the mouse. False if the mouse ray doesn't go down to it */
 	bool GetFloorPointUnderMouse(FVector& OutPoint) const;
 
-	/** Draws over the 3D view: the line being measured, the keep area (or the one being drawn) */
+	/** Draws over the 3D view: the line being measured, the keep area (or the one being drawn), the previewed walls */
 	void DrawFloorplanOverlay() const;
 
 	/** Where a point in the world appears in ImGui's coordinates. False if it isn't in front of the camera */
@@ -500,6 +517,15 @@ private:
 	/** Import Floorplan panel: the result of the last open, Generate or Clear (the settings are USiteImportSubsystem's) */
 	FString SiteImportMessage;
 	bool bSiteImportFailed = false;
+
+	/**
+	 * Import Floorplan panel, choosing areas: the picture's zoom and pan, a box being drawn or a corner being dragged,
+	 * the suggestions shown (ImGuiSiteImport.cpp)
+	 */
+	TPimplPtr<FAreaPickerState> AreaPicker;
+
+	/** Import Floorplan panel: the previewed walls are drawn in the picture and on the floor */
+	bool bShowWallPreview = true;
 
 	/** Measuring the scale on the picture: waiting for clicks, the points clicked so far (2 when done), and the result */
 	bool bMeasuringScale = false;

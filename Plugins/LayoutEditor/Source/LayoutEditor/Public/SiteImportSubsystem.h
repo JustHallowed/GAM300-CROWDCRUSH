@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "DxfSource.h"
+#include "DxfViews.h"
 #include "FloorplanImage.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "SiteImportSubsystem.generated.h"
@@ -9,6 +10,21 @@
 class AFloorplanUnderlay;
 class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
+class UTexture2D;
+
+/** Walls built from a floorplan, ready to place (Generate) or to show (the preview), and what the message says about them. */
+struct FSiteImportWalls {
+	TArray<FWallBox> Walls;
+	FVector2D PlanSize = FVector2D::ZeroVector;
+	FString Summary;
+
+	/** What to change for fewer walls, and what to check when the plan is too large: the source's own settings */
+	const TCHAR* FewerWallsHint = TEXT("");
+	const TCHAR* ScaleSetting = TEXT("");
+
+	/** How far the walls reach from the world centre, in metres (drawings: SiteImport::GetDxfReachMetres; 0 for pictures) */
+	double ReachMetres = 0.0;
+};
 
 /**
  * Builds a station's walls from a floorplan, a picture or a DXF drawing (SiteImport plugin does the conversion), and
@@ -50,6 +66,9 @@ public:
 
 	bool HasFloorplan() const { return !Floorplan.IsEmpty(); }
 
+	/** Goes up whenever the floorplan is replaced or removed (opened, loaded with a layout, cleared): the panel resets its own state then. */
+	int32 GetFloorplanRevision() const { return FloorplanRevision; }
+
 	/** The floorplan is a DXF drawing (GetDrawing), not a picture. */
 	bool IsDrawing() const { return bIsDrawing; }
 
@@ -74,13 +93,26 @@ public:
 	void SetDrawingSettings(const FDxfSettings& NewSettings);
 
 	/**
-	 * Puts the centre of the wall layers' lines at the world origin (FDxfSettings::Origin). A drawing's origin is fixed
-	 * when it's opened, so changing the wall layers doesn't move it; this moves it, and walls generated again with it.
+	 * Puts the centre of the wall layers' lines (with areas, only the import area's wall lines; choosing an area centres
+	 * on its box instead) at the world origin (FDxfSettings::Origin), and stops using the drawing's own (0, 0). A drawing's origin is fixed when it's opened, so
+	 * changing the wall layers doesn't move it; this moves it, and walls generated again with it.
 	 */
 	void CentreDrawingOnWallLayers();
 
+	/**
+	 * The drawing's own (0, 0) as the world origin (FDxfSettings::bUseDrawingOrigin), kept while areas are chosen; off
+	 * goes back to the middle of the wall layers (CentreDrawingOnWallLayers). Walls move when generated again.
+	 */
+	void SetUseDrawingOrigin(bool bUse);
+
 	/** Size of the drawing's wall layers in metres (SiteImport::GetDxfPlanSizeMetres, kept up to date): X along the world X axis, Y along Y. */
 	FVector2D GetDrawingPlanSizeMetres() const { return DrawingPlanSize; }
+
+	/** How far the drawing's walls reach from the world centre, metres (SiteImport::GetDxfReachMetres, kept up to date). */
+	double GetDrawingReachMetres() const { return DrawingReach; }
+
+	/** SiteImport::IsDrawingOriginInsideWallLayers, kept up to date (the panel asks every frame). */
+	bool IsDrawingOriginInsideWallLayers() const { return bDrawingOriginInsideWallLayers; }
 
 	// --- Keep area: only walls inside it are made (a title block, tables, a legend beside the plan cut away)
 	/**
@@ -103,6 +135,87 @@ public:
 
 	/** Two clicks closer than this (cm) aren't an area. */
 	static constexpr double MinKeepAreaCm = 10.0;
+
+	// --- Areas: the parts of the floorplan the user marked, top views (plans) and side views (sections). With areas,
+	// walls come only from the import area (it is the keep area: SiteImport::SanitizeImportAreas), and a drawing on the
+	// floor shows only it. An import area that doesn't contain the drawing's origin moves the origin to the middle of its
+	// box (walls move when generated again); one still round it keeps it, and ticking layers never moves it. Chosen in
+	// the panel on the whole floorplan (GetOverviewTexture)
+	/** The floorplan's areas, in its own coordinates (a picture's fractions, a drawing's units). */
+	const TArray<FImportArea>& GetAreas() const;
+
+	/** Index into GetAreas of the top view walls come from; INDEX_NONE if there's none. */
+	int32 GetImportArea() const;
+
+	/**
+	 * Adds the area with these opposite corners (source coordinates), named "Plan 2", "Section 1", ... if Name is empty.
+	 * The first top view becomes the import area. Returns its index, or INDEX_NONE, changing nothing, without a floorplan,
+	 * for a box that isn't an area (or is wholly off a picture), or past SiteImport::MaxImportAreas.
+	 */
+	int32 AddArea(const FVector2D& CornerA, const FVector2D& CornerB, EImportAreaKind Kind, const FString& Name = FString());
+
+	/** Replaces an area (box, name, kind). False, changing nothing, if there's no such area or its box isn't an area. */
+	bool SetArea(int32 Index, const FImportArea& Area);
+
+	/** Removes an area; removing the last one makes the whole floorplan count again. */
+	void RemoveArea(int32 Index);
+
+	/** Walls come from this area (nothing changes if it isn't a top view). */
+	void SetImportArea(int32 Index);
+
+	/** Removes every area: walls come from the whole floorplan again, all of it is shown on the floor, and a drawing is
+	 * centred on its wall layers again. Removing the last area one by one does the same. */
+	void ClearAreas();
+
+	/**
+	 * Views the drawing seems to hold (SiteImport::FindDxfViews), for the panel to offer as areas; none for a picture. In
+	 * metres when ShouldSuggestMetres (its units would make every line one view).
+	 */
+	TArray<FDxfViewGuess> SuggestAreas() const;
+
+	/**
+	 * True for a drawing smaller than MinDrawingSizeMetres in its units that would be MinDrawingSizeMetres to
+	 * MaxPlanSizeMetres in metres: probably drawn in metres with a header saying mm. The panel offers Read as metres.
+	 */
+	bool ShouldSuggestMetres() const;
+
+	// --- The whole floorplan as a picture in the panel, to choose areas on
+	/** Null without a floorplan. A drawing: every layer (SiteImport::RasterizeDxfOverview); a picture: itself. */
+	UTexture2D* GetOverviewTexture() const { return OverviewTexture; }
+
+	/** A point in the floorplan's own coordinates as a fraction of the overview picture (0 - 1, X right, Y down), and back. */
+	FVector2D SourceToOverview(const FVector2D& Source) const;
+	FVector2D OverviewToSource(const FVector2D& Fraction) const;
+
+	/** Longest side of the overview picture. */
+	static constexpr int32 OverviewSize = 2048;
+
+	// --- Preview: the walls Generate would place, built with the same code but placing nothing
+	/**
+	 * Builds the preview again when the floorplan or its settings changed at least PreviewDelaySeconds ago (now, if
+	 * bNow). The panel calls it every frame while it's open; Generate places the previewed walls when it's up to date.
+	 */
+	void UpdatePreview(bool bNow = false);
+
+	/**
+	 * The floorplan or what its walls depend on changed since the preview was built (renaming an area or changing a
+	 * side view doesn't count).
+	 */
+	bool IsPreviewPending() const { return bPreviewDirty; }
+
+	/** Whether Generate would place walls, how many, and what it would say (why not, when it wouldn't). */
+	bool IsPreviewOk() const { return bPreviewOk; }
+	int32 GetPreviewWallCount() const { return Preview.Walls.Num(); }
+	const FString& GetPreviewMessage() const { return PreviewMessage; }
+
+	/** The previewed walls' outlines: four corners each, on the floor (world, cm, at the picture's height). */
+	const TArray<FVector>& GetPreviewCorners() const { return PreviewCorners; }
+
+	/** The same corners as fractions of the overview picture (SourceToOverview), to draw them in the panel. */
+	const TArray<FVector2D>& GetPreviewOverviewCorners() const { return PreviewOverviewCorners; }
+
+	/** How long after the last change the preview waits: dragging a setting doesn't rebuild it every frame. */
+	static constexpr double PreviewDelaySeconds = 0.3;
 
 	/**
 	 * A layout's saved picture or drawing that couldn't be read (damaged, too large): nothing is shown, but the file is
@@ -227,6 +340,25 @@ private:
 	bool SetKeepArea(const FBox2D& Area);
 
 	/**
+	 * Changes the areas of the floorplan there is, on a copy of its settings handed back sanitised. The one place for
+	 * what follows: no areas left clears the keep area (and centres a drawing on its wall layers again); a drawing's
+	 * import area away from its origin moves the origin to the middle of its box
+	 */
+	void EditAreas(TFunctionRef<void(TArray<FImportArea>& Areas, int32& ImportArea)> Edit);
+
+	/** Whether Edit, applied to a sanitised copy of the settings, keeps every area it leaves (none dropped as not an area) */
+	bool KeepsEveryArea(TFunctionRef<void(TArray<FImportArea>& Areas, int32& ImportArea)> Edit) const;
+
+	/** Builds the walls of the floorplan there is (as Generate would). False, with OutMessage, if they can't or shouldn't be placed */
+	bool BuildWalls(FString& OutMessage, FSiteImportWalls& Out) const;
+
+	/** The floorplan or its settings changed: the preview is out of date */
+	void MarkPreviewDirty();
+
+	/** Makes the overview picture of the floorplan there is (none without one) */
+	void RebuildOverview();
+
+	/**
 	 * Replaces the generated walls with Walls in one undo step (checks done: there are some, no more than MaxWalls).
 	 * OutRemoved: generated walls taken away. Returns how many were placed.
 	 */
@@ -247,6 +379,27 @@ private:
 
 	/** GetDrawingPlanSizeMetres: measured over every line when the drawing or its wall layers or units change, not every frame */
 	FVector2D DrawingPlanSize = FVector2D::ZeroVector;
+
+	/** GetDrawingReachMetres and IsDrawingOriginInsideWallLayers, measured with DrawingPlanSize */
+	double DrawingReach = 0.0;
+	bool bDrawingOriginInsideWallLayers = false;
+
+	/** The overview picture (GetOverviewTexture) and what it covers: a drawing's units; a picture's (0, 0) - (1, 1) */
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> OverviewTexture;
+	FBox2D OverviewBox = FBox2D(ForceInit);
+
+	/** The preview (UpdatePreview): the walls, whether they'd be placed, Generate's message, their outlines */
+	FSiteImportWalls Preview;
+	bool bPreviewOk = false;
+	bool bPreviewDirty = false;
+	double LastChangeSeconds = 0.0;
+	FString PreviewMessage;
+	TArray<FVector> PreviewCorners;
+	TArray<FVector2D> PreviewOverviewCorners;
+
+	/** GetFloorplanRevision */
+	int32 FloorplanRevision = 0;
 
 	bool bShowPicture = true;
 	float PictureOpacity = DefaultPictureOpacity;

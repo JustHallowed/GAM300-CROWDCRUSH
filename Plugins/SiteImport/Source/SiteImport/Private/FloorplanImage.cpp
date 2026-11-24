@@ -79,6 +79,7 @@ void FFloorplanSettings::Sanitize() {
 	if (!SiteImport::IsUsableArea(KeepArea)) {
 		KeepArea = FBox2D(ForceInit);
 	}
+	SiteImport::SanitizeImportAreas(Areas, ImportArea, KeepArea, FBox2D(FVector2D(0.0, 0.0), FVector2D(1.0, 1.0)));
 }
 
 namespace SiteImport {

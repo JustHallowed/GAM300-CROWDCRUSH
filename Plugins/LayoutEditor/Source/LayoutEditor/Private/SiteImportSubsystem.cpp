@@ -1,5 +1,6 @@
 #include "SiteImportSubsystem.h"
 
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "FileDialogs.h"
 #include "FloorplanUnderlay.h"
@@ -10,19 +11,38 @@
 DEFINE_LOG_CATEGORY_STATIC(LogSiteImport, Log, All);
 
 namespace {
-	/** Walls built from a floorplan, ready to place, and what Generate's message says about them */
-	struct FBuiltWalls {
-		TArray<FWallBox> Walls;
-		FVector2D PlanSize = FVector2D::ZeroVector;
-		FString Summary;
+	/**
+	 * What a settings struct's walls depend on, for telling a change that the preview must follow from one it needn't (an
+	 * area renamed, a side view added or moved): the settings with the areas reduced to the import area's box (no name),
+	 * and whether there are areas without a top view (Generate refuses then)
+	 */
+	template <typename SettingsType>
+	SettingsType GetBuildKey(const SettingsType& Settings) {
+		constexpr int32 AreasButNoTop = INDEX_NONE - 1;
+		SettingsType Key = Settings;
+		Key.Areas.Reset();
+		if (Settings.Areas.IsValidIndex(Settings.ImportArea)) {
+			FImportArea Imported;
+			Imported.Box = Settings.Areas[Settings.ImportArea].Box;
+			Key.Areas.Add(Imported);
+			Key.ImportArea = 0;
+		} else {
+			Key.ImportArea = Settings.Areas.IsEmpty() ? INDEX_NONE : AreasButNoTop;
+		}
+		return Key;
+	}
 
-		/** What to change for fewer walls, and what to check when the plan is too large: the source's own settings */
-		const TCHAR* FewerWallsHint = TEXT("");
-		const TCHAR* ScaleSetting = TEXT("");
-	};
+	/** The refusal when areas are marked but none is a top view, or empty */
+	FString NoTopAreaMessage(const TArray<FImportArea>& Areas, int32 ImportArea) {
+		return SiteImport::HasAreasButNoTop(Areas, ImportArea) ? FString(TEXT("Mark the plan to make walls from as a Top view (Choose areas)")) : FString();
+	}
 
 	/** Walls from a picture (SiteImport::BuildWallsFromImage). False, with OutMessage, if they can't or shouldn't be placed */
-	bool BuildPictureWalls(const FGrayImage& Picture, const FFloorplanSettings& Settings, const FVector2D& PlanSize, FString& OutMessage, FBuiltWalls& Out) {
+	bool BuildPictureWalls(const FGrayImage& Picture, const FFloorplanSettings& Settings, const FVector2D& PlanSize, FString& OutMessage, FSiteImportWalls& Out) {
+		OutMessage = NoTopAreaMessage(Settings.Areas, Settings.ImportArea);
+		if (!OutMessage.IsEmpty()) {
+			return false;
+		}
 		if (PlanSize.GetMax() > USiteImportSubsystem::MaxPlanSizeMetres) {
 			OutMessage = FString::Printf(TEXT("At %.4f m per pixel the plan is %.0f x %.0f m (at most %.0f m): check the scale"),
 				Settings.MetresPerPixel, PlanSize.Y, PlanSize.X, USiteImportSubsystem::MaxPlanSizeMetres);
@@ -38,8 +58,8 @@ namespace {
 			return false;
 		}
 		if (Result.Walls.IsEmpty()) {
-			OutMessage = Settings.KeepArea.bIsValid ? TEXT("No walls inside the keep area: draw it again, or use Whole plan")
-				: TEXT("No walls found: try another threshold, or Light walls on dark");
+			OutMessage = Settings.KeepArea.bIsValid ? FString::Printf(TEXT("No walls inside the %s: draw it again, or press Whole floorplan"), SiteImport::GetKeepAreaName(Settings.Areas))
+				: FString(TEXT("No walls found: try another threshold, or Light walls on dark"));
 			return false;
 		}
 		Out.Walls = MoveTemp(Result.Walls);
@@ -48,17 +68,21 @@ namespace {
 			Out.PlanSize.Y, Out.PlanSize.X, Result.Threshold, Result.MarksRemoved, Result.GapWidthFilled,
 			Result.ThinLineWidth > 0.0 ? *FString::Printf(TEXT(", lines under %.2f m ignored"), Result.ThinLineWidth)
 				: (Settings.MinLineThickness > 0.0 ? TEXT(", Ignore lines thinner than is too fine for this picture's pixels: no lines ignored") : TEXT("")),
-			Settings.KeepArea.bIsValid ? TEXT(", inside the keep area") : TEXT(""));
+			Settings.KeepArea.bIsValid ? *FString::Printf(TEXT(", inside the %s"), SiteImport::GetKeepAreaName(Settings.Areas)) : TEXT(""));
 		Out.FewerWallsHint = TEXT("a coarser grid cell or larger Ignore marks gives fewer");
 		Out.ScaleSetting = TEXT("scale");
 		return true;
 	}
 
 	/** Walls from a DXF drawing (SiteImport::BuildWallsFromDxf). False, with OutMessage, if they can't or shouldn't be placed */
-	bool BuildDrawingWalls(const FDxfDrawing& Drawing, const FDxfSettings& Settings, FString& OutMessage, FBuiltWalls& Out) {
+	bool BuildDrawingWalls(const FDxfDrawing& Drawing, const FDxfSettings& Settings, FString& OutMessage, FSiteImportWalls& Out) {
+		OutMessage = NoTopAreaMessage(Settings.Areas, Settings.ImportArea);
+		if (!OutMessage.IsEmpty()) {
+			return false;
+		}
 		// Before the size checks: no wall line in the keep area has no size, and isn't a units problem
 		if (Settings.KeepArea.bIsValid && !SiteImport::GetDxfPlanBounds(Drawing, Settings).bIsValid) {
-			OutMessage = TEXT("No wall lines inside the keep area: draw it again, or use Whole plan");
+			OutMessage = FString::Printf(TEXT("No wall lines inside the %s: draw it again, tick its wall layers, or press Whole floorplan"), SiteImport::GetKeepAreaName(Settings.Areas));
 			return false;
 		}
 		const FVector2D PlanSize = SiteImport::GetDxfPlanSizeMetres(Drawing, Settings);
@@ -68,6 +92,16 @@ namespace {
 				PlanSize.Y, PlanSize.X, *Units, USiteImportSubsystem::MaxPlanSizeMetres);
 			return false;
 		}
+		// The drawing's own (0, 0) can be far from its plan (a national grid's): the walls would be placed kilometres out,
+		// and the runtime navmesh would stretch to them
+		const double Reach = SiteImport::GetDxfReachMetres(Drawing, Settings);
+		if (Reach > USiteImportSubsystem::MaxPlanSizeMetres) {
+			OutMessage = FString::Printf(TEXT("The walls would be %.1f km from the world centre (at most %.0f m): %s"), Reach / 1000.0,
+				USiteImportSubsystem::MaxPlanSizeMetres, Settings.bUseDrawingOrigin ? TEXT("untick Use the drawing's own (0, 0)")
+				: TEXT("press Centre on the wall layers"));
+			return false;
+		}
+		Out.ReachMetres = Reach;
 		if (PlanSize.GetMax() < USiteImportSubsystem::MinDrawingSizeMetres) {
 			OutMessage = FString::Printf(TEXT("The wall layers cover only %.2f x %.2f m (units: %s): check the units (a drawing in metres read as mm is 1000 times too small)"),
 				PlanSize.Y, PlanSize.X, *Units);
@@ -85,8 +119,8 @@ namespace {
 			return false;
 		}
 		if (Result.Walls.IsEmpty()) {
-			OutMessage = Settings.KeepArea.bIsValid ? TEXT("No walls inside the keep area: draw it again, or use Whole plan")
-				: TEXT("No walls found: tick the layers the walls are drawn on");
+			OutMessage = Settings.KeepArea.bIsValid ? FString::Printf(TEXT("No walls inside the %s: draw it again, or press Whole floorplan"), SiteImport::GetKeepAreaName(Settings.Areas))
+				: FString(TEXT("No walls found: tick the layers the walls are drawn on"));
 			return false;
 		}
 		Out.Walls = MoveTemp(Result.Walls);
@@ -94,21 +128,24 @@ namespace {
 		Out.Summary = FString::Printf(TEXT("on a %.0f x %.0f m plan (%d from pairs of lines, %d from single lines%s%s)"),
 			PlanSize.Y, PlanSize.X, Result.PairedWalls, Result.SingleLineWalls,
 			Settings.ExcludedBlocks.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(", %d blocks left out"), Settings.ExcludedBlocks.Num()),
-			Settings.KeepArea.bIsValid ? TEXT(", inside the keep area") : TEXT(""));
+			Settings.KeepArea.bIsValid ? *FString::Printf(TEXT(", inside the %s"), SiteImport::GetKeepAreaName(Settings.Areas)) : TEXT(""));
 		Out.FewerWallsHint = TEXT("untick layers that aren't walls");
 		Out.ScaleSetting = TEXT("units");
 		return true;
 	}
 
 	/** The end of Generate's message: what was replaced, and warnings */
-	void AppendPlacementNotes(FString& Message, const FBuiltWalls& Built, int32 Placed, int32 Removed) {
+	void AppendPlacementNotes(FString& Message, const FSiteImportWalls& Built, int32 Placed, int32 Removed) {
 		if (Removed > 0) {
 			Message += FString::Printf(TEXT(", replacing %d"), Removed);
 		}
 		if (Placed > USiteImportSubsystem::WarnWalls) {
 			Message += FString::Printf(TEXT(". That's a lot of walls: %s"), Built.FewerWallsHint);
 		}
-		if (Built.PlanSize.GetMax() > USiteImportSubsystem::FloorSizeMetres) {
+		if (Built.ReachMetres > USiteImportSubsystem::FloorSizeMetres * 0.5) {
+			Message += FString::Printf(TEXT(". Walls reach %.0f m from the world centre, past the %.0f m floor: check the world centre"), Built.ReachMetres,
+				USiteImportSubsystem::FloorSizeMetres);
+		} else if (Built.PlanSize.GetMax() > USiteImportSubsystem::FloorSizeMetres) {
 			Message += FString::Printf(TEXT(". The plan is larger than the %.0f m floor: check the %s"), USiteImportSubsystem::FloorSizeMetres, Built.ScaleSetting);
 		}
 		if (Placed < Built.Walls.Num()) {
@@ -154,10 +191,12 @@ bool USiteImportSubsystem::LoadFloorplan(const FString& Path, FString& OutError)
 		return false;
 	}
 	SetFloorplan(MoveTemp(Image), FPaths::GetCleanFilename(Path), FullPath);
-	// The keep area was in the last picture's fractions: a new picture is all kept. (Not in SetFloorplan, which loading a
+	// The keep area and areas were in the last picture's fractions: a new picture is all kept. (Not in SetFloorplan, which loading a
 	// layout calls after applying its saved settings.) The other settings carry over, like the scale
 	FFloorplanSettings Kept = Settings;
 	Kept.KeepArea = FBox2D(ForceInit);
+	Kept.Areas.Reset();
+	Kept.ImportArea = INDEX_NONE;
 	SetSettings(Kept);
 	UE_LOG(LogSiteImport, Log, TEXT("Floorplan %s: %d x %d px, automatic threshold %d"), *Path, Floorplan.Width, Floorplan.Height, AutomaticThreshold);
 	return true;
@@ -171,6 +210,9 @@ void USiteImportSubsystem::SetFloorplan(FGrayImage&& Image, const FString& Displ
 	SourceFile = InSourceFile;
 	AutomaticThreshold = SiteImport::FindThreshold(Floorplan);
 	RebuildUnderlay();
+	RebuildOverview();
+	MarkPreviewDirty();
+	++FloorplanRevision;
 }
 
 void USiteImportSubsystem::SetDrawing(FDxfDrawing&& InDrawing, const FString& DisplayName, const FString& InSourceFile, const FDxfSettings* InSettings) {
@@ -188,7 +230,10 @@ void USiteImportSubsystem::SetDrawing(FDxfDrawing&& InDrawing, const FString& Di
 		DrawingSettings.Units = -1;
 		DrawingSettings.WallLayers.Reset();
 		DrawingSettings.bHasOrigin = false;
+		DrawingSettings.bUseDrawingOrigin = false;
 		DrawingSettings.KeepArea = FBox2D(ForceInit);
+		DrawingSettings.Areas.Reset();
+		DrawingSettings.ImportArea = INDEX_NONE;
 	}
 	// New or dropped: its likely door and furniture blocks left out, its likely wall layers, and its origin fixed on them,
 	// so ticking layers later doesn't move the plan
@@ -199,29 +244,51 @@ void USiteImportSubsystem::SetDrawing(FDxfDrawing&& InDrawing, const FString& Di
 		DrawingSettings.WallLayers = SiteImport::GuessWallLayers(Drawing);
 	}
 	if (!DrawingSettings.bHasOrigin) {
-		DrawingSettings.Origin = SiteImport::GetDxfOrigin(Drawing, DrawingSettings);
+		DrawingSettings.Origin = SiteImport::GetDxfWallLayersCentre(Drawing, DrawingSettings);
 		DrawingSettings.bHasOrigin = true;
 	}
 	DrawingSettings.Sanitize();
 	RasterizeDrawing();
+	RebuildOverview();
+	MarkPreviewDirty();
+	++FloorplanRevision;
 }
 
 void USiteImportSubsystem::SetDrawingSettings(const FDxfSettings& NewSettings) {
 	FDxfSettings Sanitized = NewSettings;
 	Sanitized.Sanitize();
 	const bool bRedraw = SiteImport::ChangesDrawingPicture(DrawingSettings, Sanitized);
+	const bool bChanged = !(GetBuildKey(Sanitized) == GetBuildKey(DrawingSettings));
 	DrawingSettings = MoveTemp(Sanitized);
 	if (bIsDrawing && bRedraw) {
 		RasterizeDrawing();
+	}
+	if (bChanged) {
+		MarkPreviewDirty();
 	}
 }
 
 void USiteImportSubsystem::CentreDrawingOnWallLayers() {
 	FDxfSettings Centred = DrawingSettings;
-	Centred.bHasOrigin = false;
-	Centred.Origin = SiteImport::GetDxfOrigin(Drawing, Centred);
+	Centred.bUseDrawingOrigin = false;
+	// With areas, the import area's wall lines (the button asks for the walls' middle; choosing an area uses its box's,
+	// which ticking layers doesn't move): the other plans and sections beside it would pull the middle off it
+	const FBox2D ImportBounds = SiteImport::GetDxfPlanBounds(Drawing, Centred);
+	Centred.Origin = !Centred.Areas.IsEmpty() && ImportBounds.bIsValid ? ImportBounds.GetCenter() : SiteImport::GetDxfWallLayersCentre(Drawing, Centred);
 	Centred.bHasOrigin = true;
 	SetDrawingSettings(Centred);
+}
+
+void USiteImportSubsystem::SetUseDrawingOrigin(bool bUse) {
+	if (!bUse) {
+		if (DrawingSettings.bUseDrawingOrigin) {
+			CentreDrawingOnWallLayers();
+		}
+		return;
+	}
+	FDxfSettings OwnOrigin = DrawingSettings;
+	OwnOrigin.bUseDrawingOrigin = true;	// Sanitize sets the origin to (0, 0)
+	SetDrawingSettings(OwnOrigin);
 }
 
 bool USiteImportSubsystem::SetKeepAreaFromWorld(const FVector& CornerA, const FVector& CornerB) {
@@ -247,26 +314,274 @@ const FBox2D& USiteImportSubsystem::GetKeepArea() const {
 }
 
 bool USiteImportSubsystem::SetKeepArea(const FBox2D& Area) {
-	// Checked on a copy, so an area that isn't one (a line, wholly off the floorplan) leaves the one there was
+	// With areas marked, the keep area is the import area: drawing it on the floor moves that one (or adds a top view),
+	// and clearing it (the panel's Whole floorplan) removes them all
+	if (!Area.bIsValid && !GetAreas().IsEmpty()) {
+		ClearAreas();
+		return true;
+	}
+	// Checked on a copy without areas (which would set the keep area themselves), so an area that isn't one (a line,
+	// wholly off the floorplan) leaves the one there was
+	FBox2D Checked;
 	if (bIsDrawing) {
 		FDxfSettings NewSettings = DrawingSettings;
+		NewSettings.Areas.Reset();
 		NewSettings.KeepArea = Area;
 		NewSettings.Sanitize();
 		const bool bOnDrawing = NewSettings.KeepArea.bIsValid && NewSettings.KeepArea.Intersect(SiteImport::GetDxfPlanBounds(Drawing, DrawingSettings, false));
 		if (Area.bIsValid && !bOnDrawing) {
 			return false;
 		}
-		SetDrawingSettings(NewSettings);
+		Checked = NewSettings.KeepArea;
+		if (GetAreas().IsEmpty()) {
+			SetDrawingSettings(NewSettings);
+			return true;
+		}
 	} else {
 		FFloorplanSettings NewSettings = Settings;
+		NewSettings.Areas.Reset();
 		NewSettings.KeepArea = Area;
 		NewSettings.Sanitize();
 		if (Area.bIsValid && !NewSettings.KeepArea.bIsValid) {
 			return false;
 		}
-		SetSettings(NewSettings);
+		Checked = NewSettings.KeepArea;
+		if (GetAreas().IsEmpty()) {
+			SetSettings(NewSettings);
+			return true;
+		}
 	}
+	if (GetAreas().IsValidIndex(GetImportArea())) {
+		FImportArea Moved = GetAreas()[GetImportArea()];
+		Moved.Box = Checked;
+		return SetArea(GetImportArea(), Moved);
+	}
+	return AddArea(Checked.Min, Checked.Max, EImportAreaKind::Top) != INDEX_NONE;
+}
+
+const TArray<FImportArea>& USiteImportSubsystem::GetAreas() const {
+	return bIsDrawing ? DrawingSettings.Areas : Settings.Areas;
+}
+
+int32 USiteImportSubsystem::GetImportArea() const {
+	return bIsDrawing ? DrawingSettings.ImportArea : Settings.ImportArea;
+}
+
+void USiteImportSubsystem::EditAreas(TFunctionRef<void(TArray<FImportArea>& Areas, int32& ImportArea)> Edit) {
+	// Without areas, sanitising leaves the keep area alone (an older keep area): when the last area goes, the import
+	// area's box mustn't stay behind as one
+	auto ApplyEdit = [&Edit](auto& NewSettings, bool bHadAreas) {
+		Edit(NewSettings.Areas, NewSettings.ImportArea);
+		if (bHadAreas && NewSettings.Areas.IsEmpty()) {
+			NewSettings.KeepArea = FBox2D(ForceInit);
+		}
+	};
+	if (!bIsDrawing) {
+		FFloorplanSettings NewSettings = Settings;
+		ApplyEdit(NewSettings, !Settings.Areas.IsEmpty());
+		SetSettings(NewSettings);	// a picture keeps its centre, as with a keep area
+		return;
+	}
+	FDxfSettings NewSettings = DrawingSettings;
+	ApplyEdit(NewSettings, !DrawingSettings.Areas.IsEmpty());
+	FDxfSettings Sanitized = NewSettings;
+	Sanitized.Sanitize();
+	const FVector2D Origin = SiteImport::GetDxfOrigin(Drawing, DrawingSettings);
+	if (DrawingSettings.bUseDrawingOrigin) {
+		// The drawing's own (0, 0) was chosen: areas never move it
+	} else if (Sanitized.Areas.IsEmpty() && !DrawingSettings.Areas.IsEmpty()) {
+		// Back to the whole drawing: centred on its wall layers again, as when it was opened
+		NewSettings.Origin = SiteImport::GetDxfWallLayersCentre(Drawing, Sanitized);
+		NewSettings.bHasOrigin = true;
+	} else if (!Sanitized.Areas.IsEmpty() && Sanitized.KeepArea.bIsValid && !Sanitized.KeepArea.IsInsideOrOn(Origin)) {
+		// An import area away from the origin goes in the middle of the floor, which shows only it, centred on the
+		// origin. Its box's middle, not its wall lines', so ticking layers doesn't move it; an import area moved or
+		// resized but still round the origin keeps it, so the walls don't shift against what was placed by hand
+		NewSettings.Origin = Sanitized.KeepArea.GetCenter();
+		NewSettings.bHasOrigin = true;
+	}
+	SetDrawingSettings(NewSettings);
+}
+
+bool USiteImportSubsystem::KeepsEveryArea(TFunctionRef<void(TArray<FImportArea>& Areas, int32& ImportArea)> Edit) const {
+	auto Check = [&Edit](auto Copy) {
+		const int32 Expected = Copy.Areas.Num();
+		Edit(Copy.Areas, Copy.ImportArea);
+		const int32 Edited = Copy.Areas.Num();
+		Copy.Sanitize();
+		return Edited >= Expected && Copy.Areas.Num() == Edited;
+	};
+	return bIsDrawing ? Check(DrawingSettings) : Check(Settings);
+}
+
+int32 USiteImportSubsystem::AddArea(const FVector2D& CornerA, const FVector2D& CornerB, EImportAreaKind Kind, const FString& Name) {
+	const int32 Before = GetAreas().Num();
+	if (!HasFloorplan() || Before >= SiteImport::MaxImportAreas) {
+		return INDEX_NONE;
+	}
+	FImportArea Area;
+	Area.Box += CornerA;
+	Area.Box += CornerB;
+	Area.Kind = Kind;
+	Area.Name = Name;
+	if (Area.Name.IsEmpty()) {
+		// The first number no area has yet: "Plan 2" after Plan 1 was removed and Plan 2 kept is "Plan 1"
+		const TCHAR* Word = Kind == EImportAreaKind::Side ? TEXT("Section") : TEXT("Plan");
+		for (int32 Number = 1; Area.Name.IsEmpty(); ++Number) {
+			const FString Candidate = FString::Printf(TEXT("%s %d"), Word, Number);
+			if (!GetAreas().ContainsByPredicate([&Candidate](const FImportArea& Other) { return Other.Name.Equals(Candidate, ESearchCase::IgnoreCase); })) {
+				Area.Name = Candidate;
+			}
+		}
+	}
+	auto Add = [&Area](TArray<FImportArea>& Areas, int32& ImportArea) {
+		const int32 Index = Areas.Add(Area);
+		if (!Areas.IsValidIndex(ImportArea) && Area.Kind == EImportAreaKind::Top) {
+			ImportArea = Index;
+		}
+	};
+	// Sanitising would drop a box that isn't an area (or is wholly off a picture): then nothing is added
+	if (!KeepsEveryArea(Add)) {
+		return INDEX_NONE;
+	}
+	EditAreas(Add);
+	return Before;
+}
+
+bool USiteImportSubsystem::SetArea(int32 Index, const FImportArea& Area) {
+	if (!GetAreas().IsValidIndex(Index) || !SiteImport::IsUsableArea(Area.Box)) {
+		return false;
+	}
+	auto Replace = [Index, &Area](TArray<FImportArea>& Areas, int32&) { Areas[Index] = Area; };
+	// Checked on a copy: a box wholly off a picture would be dropped
+	if (!KeepsEveryArea(Replace)) {
+		return false;
+	}
+	EditAreas(Replace);
 	return true;
+}
+
+void USiteImportSubsystem::RemoveArea(int32 Index) {
+	if (!GetAreas().IsValidIndex(Index)) {
+		return;
+	}
+	EditAreas([Index](TArray<FImportArea>& Areas, int32& ImportArea) {
+		Areas.RemoveAt(Index);
+		ImportArea = ImportArea == Index ? INDEX_NONE : (ImportArea > Index ? ImportArea - 1 : ImportArea);
+	});
+}
+
+void USiteImportSubsystem::SetImportArea(int32 Index) {
+	if (GetAreas().IsValidIndex(Index) && GetAreas()[Index].Kind == EImportAreaKind::Top) {
+		EditAreas([Index](TArray<FImportArea>&, int32& ImportArea) { ImportArea = Index; });
+	}
+}
+
+void USiteImportSubsystem::ClearAreas() {
+	EditAreas([](TArray<FImportArea>& Areas, int32& ImportArea) {
+		Areas.Reset();
+		ImportArea = INDEX_NONE;
+	});
+}
+
+TArray<FDxfViewGuess> USiteImportSubsystem::SuggestAreas() const {
+	if (!bIsDrawing || Drawing.IsEmpty()) {
+		return TArray<FDxfViewGuess>();
+	}
+	// A drawing in metres read as mm would make the 3 m gap between views 3 km, and every line one view
+	const int32 Units = ShouldSuggestMetres() ? SiteImport::DxfUnitsMetres : SiteImport::GetEffectiveUnits(Drawing, DrawingSettings);
+	return SiteImport::FindDxfViews(Drawing, SiteImport::GetMetresPerUnit(Units));
+}
+
+bool USiteImportSubsystem::ShouldSuggestMetres() const {
+	return bIsDrawing && !Drawing.IsEmpty() && SiteImport::ShouldReadAsMetres(DrawingPlanSize, SiteImport::GetEffectiveUnits(Drawing, DrawingSettings),
+		MinDrawingSizeMetres, MaxPlanSizeMetres);
+}
+
+void USiteImportSubsystem::RebuildOverview() {
+	OverviewTexture = nullptr;
+	OverviewBox = FBox2D(ForceInit);
+	if (bIsDrawing) {
+		const FGrayImage Image = SiteImport::RasterizeDxfOverview(Drawing, OverviewSize, OverviewBox);
+		OverviewTexture = AFloorplanUnderlay::CreatePictureTexture(Image, OverviewSize);
+	} else if (!Floorplan.IsEmpty()) {
+		OverviewBox = FBox2D(FVector2D(0.0, 0.0), FVector2D(1.0, 1.0));
+		OverviewTexture = AFloorplanUnderlay::CreatePictureTexture(Floorplan, OverviewSize);
+	}
+	if (!OverviewTexture) {
+		OverviewBox = FBox2D(ForceInit);
+	}
+}
+
+FVector2D USiteImportSubsystem::SourceToOverview(const FVector2D& Source) const {
+	if (!OverviewBox.bIsValid) {
+		return FVector2D::ZeroVector;
+	}
+	if (!bIsDrawing) {
+		return Source;	// a picture's fractions already
+	}
+	// The picture's top is the drawing's +Y
+	const FVector2D Size = OverviewBox.GetSize();
+	return FVector2D((Source.X - OverviewBox.Min.X) / Size.X, (OverviewBox.Max.Y - Source.Y) / Size.Y);
+}
+
+FVector2D USiteImportSubsystem::OverviewToSource(const FVector2D& Fraction) const {
+	if (!OverviewBox.bIsValid) {
+		return FVector2D::ZeroVector;
+	}
+	if (!bIsDrawing) {
+		return Fraction;
+	}
+	const FVector2D Size = OverviewBox.GetSize();
+	return FVector2D(OverviewBox.Min.X + Fraction.X * Size.X, OverviewBox.Max.Y - Fraction.Y * Size.Y);
+}
+
+void USiteImportSubsystem::MarkPreviewDirty() {
+	bPreviewDirty = true;
+	LastChangeSeconds = FPlatformTime::Seconds();
+}
+
+void USiteImportSubsystem::UpdatePreview(bool bNow) {
+	if (!bPreviewDirty || (!bNow && FPlatformTime::Seconds() - LastChangeSeconds < PreviewDelaySeconds)) {
+		return;
+	}
+	bPreviewDirty = false;
+	Preview = FSiteImportWalls();
+	PreviewCorners.Reset();
+	PreviewOverviewCorners.Reset();
+	PreviewMessage.Reset();
+	bPreviewOk = false;
+	if (!HasFloorplan()) {
+		return;
+	}
+	const double StartTime = FPlatformTime::Seconds();
+	bPreviewOk = BuildWalls(PreviewMessage, Preview);
+	if (!bPreviewOk) {
+		Preview = FSiteImportWalls();
+		return;
+	}
+	PreviewMessage = FString::Printf(TEXT("%d walls %s"), Preview.Walls.Num(), *Preview.Summary);
+	PreviewCorners.Reserve(Preview.Walls.Num() * 4);
+	for (const FWallBox& Wall : Preview.Walls) {
+		// The box's footprint, turned by its yaw about its centre, in cm
+		const FVector Centre(Wall.BottomCentre.X * 100.0, Wall.BottomCentre.Y * 100.0, AFloorplanUnderlay::HeightAboveGround);
+		const FVector Along = FRotator(0.0, Wall.Yaw, 0.0).RotateVector(FVector(Wall.Size.X * 50.0, 0.0, 0.0));
+		const FVector Across = FRotator(0.0, Wall.Yaw, 0.0).RotateVector(FVector(0.0, Wall.Size.Y * 50.0, 0.0));
+		PreviewCorners.Add(Centre - Along - Across);
+		PreviewCorners.Add(Centre + Along - Across);
+		PreviewCorners.Add(Centre + Along + Across);
+		PreviewCorners.Add(Centre - Along + Across);
+	}
+	PreviewOverviewCorners.Reserve(PreviewCorners.Num());
+	for (const FVector& Corner : PreviewCorners) {
+		PreviewOverviewCorners.Add(SourceToOverview(WorldToSource(Corner)));
+	}
+	UE_LOG(LogSiteImport, Verbose, TEXT("Preview: %s (%.0f ms)"), *PreviewMessage, (FPlatformTime::Seconds() - StartTime) * 1000.0);
+}
+
+bool USiteImportSubsystem::BuildWalls(FString& OutMessage, FSiteImportWalls& Out) const {
+	return bIsDrawing ? BuildDrawingWalls(Drawing, DrawingSettings, OutMessage, Out)
+		: BuildPictureWalls(Floorplan, Settings, GetPlanSizeMetres(), OutMessage, Out);
 }
 
 bool USiteImportSubsystem::GetKeepAreaWorldCorners(TArray<FVector>& OutCorners) const {
@@ -309,6 +624,8 @@ FVector USiteImportSubsystem::SourceToWorld(const FVector2D& Source) const {
 void USiteImportSubsystem::RasterizeDrawing() {
 	Floorplan = SiteImport::RasterizeDxf(Drawing, DrawingSettings, AFloorplanUnderlay::MaxTextureSize, DrawingMetresPerPixel);
 	DrawingPlanSize = SiteImport::GetDxfPlanSizeMetres(Drawing, DrawingSettings);
+	DrawingReach = SiteImport::GetDxfReachMetres(Drawing, DrawingSettings);
+	bDrawingOriginInsideWallLayers = SiteImport::IsDrawingOriginInsideWallLayers(Drawing, DrawingSettings);
 	RebuildUnderlay();
 }
 
@@ -322,6 +639,9 @@ void USiteImportSubsystem::ClearFloorplan() {
 	SourceFile.Reset();
 	AutomaticThreshold = 0;
 	RebuildUnderlay();
+	RebuildOverview();
+	MarkPreviewDirty();
+	++FloorplanRevision;
 }
 
 void USiteImportSubsystem::KeepUnreadableFloorplan(const FString& Path) {
@@ -333,9 +653,14 @@ void USiteImportSubsystem::KeepUnreadableFloorplan(const FString& Path) {
 }
 
 void USiteImportSubsystem::SetSettings(const FFloorplanSettings& NewSettings) {
-	Settings = NewSettings;
-	Settings.Sanitize();
+	FFloorplanSettings Sanitized = NewSettings;
+	Sanitized.Sanitize();
+	const bool bChanged = !(GetBuildKey(Sanitized) == GetBuildKey(Settings));
+	Settings = MoveTemp(Sanitized);
 	UpdateUnderlay();
+	if (bChanged) {
+		MarkPreviewDirty();
+	}
 }
 
 double USiteImportSubsystem::DetectWallAngle() const {
@@ -437,12 +762,13 @@ bool USiteImportSubsystem::Generate(FString& OutMessage) {
 		return false;
 	}
 
-	// Checked before anything is built or removed: a wrong scale or wrong units shouldn't cost the walls already there
+	// Checked before anything is built or removed: a wrong scale or wrong units shouldn't cost the walls already there.
+	// The preview is the same build: placed as it is when it's up to date
 	const double StartTime = FPlatformTime::Seconds();
-	FBuiltWalls Built;
-	const bool bBuilt = bIsDrawing ? BuildDrawingWalls(Drawing, DrawingSettings, OutMessage, Built)
-		: BuildPictureWalls(Floorplan, Settings, GetPlanSizeMetres(), OutMessage, Built);
-	if (!bBuilt) {
+	FSiteImportWalls Built;
+	if (!bPreviewDirty && bPreviewOk) {
+		Built = Preview;
+	} else if (!BuildWalls(OutMessage, Built)) {
 		return false;
 	}
 

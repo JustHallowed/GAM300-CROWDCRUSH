@@ -61,6 +61,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "DxfViews.h"
 #include "FloorplanImage.h"
 #include "FloorplanUnderlay.h"
 #include "EngineUtils.h"
@@ -7246,6 +7247,374 @@ bool FCrowdCrushSiteImportKeepArea::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("...keeping the one there was"), Importer->HasKeepArea());
 	Importer->ClearKeepArea();
 	TestTrue(TEXT("Whole drawing again"), !Importer->HasKeepArea() && Importer->Generate(Message));
+	return true;
+}
+
+namespace CrowdCrushTests {
+	/**
+	 * A view for the area tests (mm): a room Length x Width with its lower-left corner at (X, Y), drawn as both faces of
+	 * its walls on A-WALL, and NumInner short lines inside it on A-STAIR (so it has enough lines to count as a view)
+	 */
+	FString DxfViewAt(double X, double Y, double Length, double Width, int32 NumInner = 16) {
+		FString Text;
+		for (const double Inset : { 0.0, 200.0 }) {
+			const double X0 = X + Inset, Y0 = Y + Inset, X1 = X + Length - Inset, Y1 = Y + Width - Inset;
+			Text += DxfLine(TEXT("A-WALL"), X0, Y0, X1, Y0) + DxfLine(TEXT("A-WALL"), X1, Y0, X1, Y1)
+				+ DxfLine(TEXT("A-WALL"), X1, Y1, X0, Y1) + DxfLine(TEXT("A-WALL"), X0, Y1, X0, Y0);
+		}
+		for (int32 Index = 0; Index < NumInner; ++Index) {
+			const double LineX = X + 1000.0 + Index * (Length - 2000.0) / FMath::Max(NumInner - 1, 1);
+			Text += DxfLine(TEXT("A-STAIR"), LineX, Y + 1000.0, LineX, Y + 2000.0);
+		}
+		return Text;
+	}
+
+	FString DxfText(double X, double Y, const TCHAR* Text, double Height = 500.0) {
+		return FString::Printf(TEXT("0\nTEXT\n8\nA-TEXT\n10\n%.3f\n20\n%.3f\n40\n%.3f\n1\n%s\n"), X, Y, Height, Text);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfViews, "CrowdCrush.SiteImport.Dxf.Views", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfViews::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FString Error;
+
+	// --- Texts kept from model space, MTEXT formatting removed (and still counted as skipped)
+	{
+		FDxfDrawing Drawing;
+		const FString MText = TEXT("0\nMTEXT\n8\nA-TEXT\n10\n5\n20\n6\n40\n2.5\n3\n{\\fArial|b1;LEVEL 1\n1\n\\PPLAN}\n");
+		if (!TestTrue(TEXT("Parses with texts"), SiteImport::ParseDxf(DxfDocument(DxfLine(TEXT("A-WALL"), 0, 0, 1000, 0)
+			+ DxfText(1, 2, TEXT("SECTION A-A'")) + MText), Drawing, Error))) return false;
+		TestEqual(TEXT("Two texts"), Drawing.Texts.Num(), 2);
+		if (Drawing.Texts.Num() == 2) {
+			TestEqual(TEXT("TEXT as it is"), Drawing.Texts[0].Text, FString(TEXT("SECTION A-A'")));
+			TestTrue(TEXT("...at its point"), Drawing.Texts[0].Position.Equals(FVector2D(1, 2)));
+			TestEqual(TEXT("MTEXT without its codes, chunks joined"), Drawing.Texts[1].Text, FString(TEXT("LEVEL 1 PLAN")));
+			TestEqual(TEXT("...with its height"), Drawing.Texts[1].Height, 2.5, 1e-9);
+		}
+		TestEqual(TEXT("Still skipped for walls"), Drawing.EntitiesSkipped, 2);
+	}
+	TestEqual(TEXT("Underline codes dropped"), SiteImport::DecodeDxfText(TEXT("%%uSECTION B-B%%U"), false), FString(TEXT("SECTION B-B")));
+	TestEqual(TEXT("%%d and %%nnn"), SiteImport::DecodeDxfText(TEXT("90%%d %%065"), false), FString(TEXT("90\u00B0 A")));
+	TestEqual(TEXT("TEXT keeps backslashes and braces"), SiteImport::DecodeDxfText(TEXT("C:\\x {y}"), false), FString(TEXT("C:\\x {y}")));
+	TestEqual(TEXT("TEXT Unicode escapes too"), SiteImport::DecodeDxfText(TEXT("90\\U+00B0"), false), FString(TEXT("90\u00B0")));
+	TestEqual(TEXT("MTEXT Unicode escapes"), SiteImport::DecodeDxfText(TEXT("{\\fArial|b1;A\\U+00B0B}"), true), FString(TEXT("A\u00B0B")));
+
+	// --- Area kinds from titles
+	EImportAreaKind Kind = EImportAreaKind::Top;
+	TestTrue(TEXT("A section is a side view"), SiteImport::GuessAreaKind(TEXT("Section A - A'"), Kind) && Kind == EImportAreaKind::Side);
+	TestTrue(TEXT("ELEVATION too"), SiteImport::GuessAreaKind(TEXT("NORTH ELEVATION"), Kind) && Kind == EImportAreaKind::Side);
+	TestTrue(TEXT("A plan is a top view"), SiteImport::GuessAreaKind(TEXT("Concourse level plan"), Kind) && Kind == EImportAreaKind::Top);
+	TestTrue(TEXT("ELEV alone isn't an elevation (a lift)"), SiteImport::GuessAreaKind(TEXT("ELEV 2"), Kind) && Kind == EImportAreaKind::Top);
+	TestFalse(TEXT("A legend isn't a view"), SiteImport::GuessAreaKind(TEXT("LEGEND"), Kind));
+	TestTrue(TEXT("40 m read as mm: read as metres"), SiteImport::ShouldReadAsMetres(FVector2D(0.04, 0.02), 4, 2.0, 2000.0));
+	TestFalse(TEXT("Already metres"), SiteImport::ShouldReadAsMetres(FVector2D(0.04, 0.02), SiteImport::DxfUnitsMetres, 2.0, 2000.0));
+	TestFalse(TEXT("Large enough as it is"), SiteImport::ShouldReadAsMetres(FVector2D(40, 20), 4, 2.0, 2000.0));
+	TestFalse(TEXT("Too large even in metres"), SiteImport::ShouldReadAsMetres(FVector2D(1.9, 1), 1, 2.0, 50.0));
+
+	// --- Sanitising areas: the import area must be a top view; the keep area follows it
+	{
+		TArray<FImportArea> Areas;
+		Areas.Add({ TEXT("Section"), FBox2D(FVector2D(0, 0), FVector2D(1, 1)), EImportAreaKind::Side });
+		Areas.Add({ TEXT("Line"), FBox2D(FVector2D(0, 0), FVector2D(1, 0)), EImportAreaKind::Top });
+		Areas.Add({ TEXT("Plan"), FBox2D(FVector2D(2, 2), FVector2D(3, 3)), EImportAreaKind::Top });
+		int32 Import = 0;
+		FBox2D KeepArea(ForceInit);
+		SiteImport::SanitizeImportAreas(Areas, Import, KeepArea);
+		TestEqual(TEXT("A box that isn't an area is dropped"), Areas.Num(), 2);
+		TestEqual(TEXT("A side view can't be imported: the top view is"), Import, 1);
+		TestTrue(TEXT("The keep area is the import area"), KeepArea.bIsValid && KeepArea.Min.Equals(FVector2D(2, 2)) && KeepArea.Max.Equals(FVector2D(3, 3)));
+		Areas.RemoveAt(1);
+		SiteImport::SanitizeImportAreas(Areas, Import, KeepArea);
+		TestTrue(TEXT("Only a side view: nothing imported, no keep area"), Import == INDEX_NONE && !KeepArea.bIsValid);
+		TestTrue(TEXT("...and that's a problem to report"), SiteImport::HasAreasButNoTop(Areas, Import));
+		TArray<FImportArea> None;
+		KeepArea = FBox2D(FVector2D(5, 5), FVector2D(6, 6));
+		SiteImport::SanitizeImportAreas(None, Import, KeepArea);
+		TestTrue(TEXT("No areas: an older keep area stays"), KeepArea.bIsValid && KeepArea.Min.Equals(FVector2D(5, 5)));
+	}
+
+	// --- A drawing with a plan and a section side by side (mm), their titles under them, and a legend
+	const FString Views = DxfViewAt(0, 0, 10000, 6000) + DxfText(1000, -1000, TEXT("LEVEL 1 PLAN"))
+		+ DxfViewAt(30000, 0, 10000, 6000) + DxfText(31000, -1000, TEXT("%%uSECTION A-A'"))
+		+ DxfViewAt(60000, 0, 6000, 6000) + DxfText(61000, -1000, TEXT("LEGEND"));
+	{
+		FDxfDrawing Drawing;
+		if (!TestTrue(TEXT("Views drawing parses"), SiteImport::ParseDxf(DxfDocument(Views), Drawing, Error))) return false;
+		const TArray<FDxfViewGuess> Guesses = SiteImport::FindDxfViews(Drawing, 0.001);
+		TestEqual(TEXT("Two views suggested (the legend isn't one)"), Guesses.Num(), 2);
+		const FDxfViewGuess* Plan = Guesses.FindByPredicate([](const FDxfViewGuess& Guess) { return Guess.Title == TEXT("LEVEL 1 PLAN"); });
+		const FDxfViewGuess* Section = Guesses.FindByPredicate([](const FDxfViewGuess& Guess) { return Guess.Title == TEXT("SECTION A-A'"); });
+		TestTrue(TEXT("The plan, a top view, round its lines"), Plan && Plan->Kind == EImportAreaKind::Top
+			&& Plan->Box.Min.Equals(FVector2D(0, 0), 1e-6) && Plan->Box.Max.Equals(FVector2D(10000, 6000), 1e-6));
+		TestTrue(TEXT("The section (its title underlined), a side view"), Section && Section->Kind == EImportAreaKind::Side && Section->Box.Min.X >= 30000.0 - 1e-6);
+		const FBox2D Overview = SiteImport::GetDxfOverviewBounds(Drawing);
+		TestTrue(TEXT("The overview covers every view"), Overview.Min.Equals(FVector2D(0, 0), 1e-6) && Overview.Max.Equals(FVector2D(66000, 6000), 1e-6));
+	}
+	{
+		// Enough lines to trim: one stray line far away is left out of the overview, the drawing's own edges aren't
+		FString Many;
+		for (int32 Index = 0; Index < 300; ++Index) {
+			Many += DxfLine(TEXT("A-WALL"), Index * 100.0, 0, Index * 100.0, 5000);
+		}
+		FDxfDrawing Drawing;
+		if (!TestTrue(TEXT("Many lines parse"), SiteImport::ParseDxf(DxfDocument(Many + DxfLine(TEXT("A-WALL"), 9000000, 0, 9001000, 0)), Drawing, Error))) return false;
+		const FBox2D Overview = SiteImport::GetDxfOverviewBounds(Drawing);
+		TestTrue(TEXT("The stray line left out"), Overview.Max.X < 100000.0);
+		TestTrue(TEXT("The edges kept"), Overview.Min.Equals(FVector2D(0, 0), 1e-6) && FMath::IsNearlyEqual(Overview.Max.X, 29900.0, 1e-6));
+	}
+
+	// --- In the importer: walls only from the import area, a side view never
+	FTempLayoutFiles Files;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushViews_") + FGuid::NewGuid().ToString());
+	const FString DrawingFile = Directory / TEXT("Views.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(Views), *DrawingFile);
+	FString Message;
+	const int32 RevisionBefore = Importer->GetFloorplanRevision();
+	if (!TestTrue(TEXT("Drawing opens"), Importer->LoadFloorplan(DrawingFile, Message))) return false;
+	TestTrue(TEXT("Another floorplan: a new revision"), Importer->GetFloorplanRevision() != RevisionBefore);
+	TestTrue(TEXT("A new drawing has no areas"), Importer->GetAreas().IsEmpty() && Importer->GetImportArea() == INDEX_NONE);
+	TestNotNull(TEXT("The whole drawing as a picture to choose on"), Importer->GetOverviewTexture());
+	const FVector2D Point(12345, 2345);
+	TestTrue(TEXT("Source and overview fractions round trip"), Importer->OverviewToSource(Importer->SourceToOverview(Point)).Equals(Point, 1e-6));
+	TestTrue(TEXT("The overview's top is the drawing's +Y"), Importer->SourceToOverview(FVector2D(0, 6000)).Y < Importer->SourceToOverview(FVector2D(0, 0)).Y);
+	const double WholeSize = Importer->GetPlanSizeMetres().GetMax();
+	if (!TestTrue(TEXT("Whole drawing generates"), Importer->Generate(Message))) return false;
+	const int32 WholeWalls = Importer->GetGeneratedCount();
+	TestEqual(TEXT("Every view's walls without areas"), WholeWalls, 12);
+
+	const int32 Section = Importer->AddArea(FVector2D(29000, -500), FVector2D(41000, 6500), EImportAreaKind::Side);
+	TestEqual(TEXT("A side view added first"), Section, 0);
+	TestEqual(TEXT("...isn't imported"), Importer->GetImportArea(), INDEX_NONE);
+	TestFalse(TEXT("Only a side view: Generate refuses"), Importer->Generate(Message));
+	TestTrue(TEXT("...saying to mark a top view"), Message.Contains(TEXT("Top view")));
+	TestEqual(TEXT("...keeping the walls there were"), Importer->GetGeneratedCount(), WholeWalls);
+	const int32 Plan = Importer->AddArea(FVector2D(10500, 6500), FVector2D(-500, -500), EImportAreaKind::Top);
+	TestEqual(TEXT("The plan added (corners in any order)"), Plan, 1);
+	TestEqual(TEXT("The first top view is imported"), Importer->GetImportArea(), Plan);
+	TestEqual(TEXT("Named by kind"), Importer->GetAreas()[Plan].Name, FString(TEXT("Plan 1")));
+	TestTrue(TEXT("The keep area is the plan"), Importer->HasKeepArea() && Importer->GetDrawingSettings().KeepArea.Min.Equals(FVector2D(-500, -500), 1e-6));
+	TestTrue(TEXT("Centred on the plan's box"), Importer->GetDrawingSettings().Origin.Equals(FVector2D(5000, 3000), 1e-6));
+	TestTrue(TEXT("The floor shows only the plan"), Importer->GetPlanSizeMetres().GetMax() < 15.0 && WholeSize > 60.0);
+	Importer->SetImportArea(Section);
+	TestEqual(TEXT("A side view can't be the import area"), Importer->GetImportArea(), Plan);
+	TestEqual(TEXT("No box, no area"), Importer->AddArea(FVector2D(5, 5), FVector2D(5, 9), EImportAreaKind::Top), INDEX_NONE);
+	FDxfSettings Ticked = Importer->GetDrawingSettings();
+	Ticked.WallLayers.Add(TEXT("A-STAIR"));
+	Importer->SetDrawingSettings(Ticked);
+	TestTrue(TEXT("Ticking layers doesn't move it"), Importer->GetDrawingSettings().Origin.Equals(FVector2D(5000, 3000), 1e-6));
+	Ticked.WallLayers.Remove(TEXT("A-STAIR"));
+	Importer->SetDrawingSettings(Ticked);
+	if (!TestTrue(TEXT("The plan generates"), Importer->Generate(Message))) return false;
+	TestEqual(TEXT("Four walls, the plan's only"), Importer->GetGeneratedCount(), 4);
+	TestTrue(TEXT("The message names the import area"), Message.Contains(TEXT("import area")));
+	bool bNearOrigin = true;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		bNearOrigin &= FVector::Dist2D(Wall->GetActorLocation(), FVector::ZeroVector) < 700.0;
+	}
+	TestTrue(TEXT("The plan in the middle of the floor"), bNearOrigin);
+
+	// The floor's own two clicks move the import area (the keep area with areas is it)
+	TestTrue(TEXT("Drawn on the floor"), Importer->SetKeepAreaFromWorld(FVector(-200, -400, 0), FVector(200, 400, 0)));
+	TestEqual(TEXT("...still two areas"), Importer->GetAreas().Num(), 2);
+	TestTrue(TEXT("...the import area moved"), Importer->GetAreas()[Plan].Box.Min.Equals(FVector2D(1000, 1000), 1e-6));
+
+	// Saved with the layout and loaded back
+	const FString Name = Files.Reserve(TEXT("AreasTest"));
+	if (!TestTrue(TEXT("Saved"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	Importer->ClearAreas();
+	TestTrue(TEXT("Cleared: the whole drawing"), Importer->GetAreas().IsEmpty() && !Importer->HasKeepArea());
+	if (!TestTrue(TEXT("Loaded"), FLayoutSaveLoad::Load(*Layout, Name, Message))) return false;
+	const TArray<FImportArea>& Loaded = Importer->GetAreas();
+	TestTrue(TEXT("Areas back, kinds and names"), Loaded.Num() == 2 && Loaded[0].Kind == EImportAreaKind::Side && Loaded[1].Name == TEXT("Plan 1"));
+	TestEqual(TEXT("Import area back"), Importer->GetImportArea(), 1);
+	Importer->RemoveArea(Plan);
+	TestEqual(TEXT("Removing the plan leaves the side view"), Importer->GetAreas().Num(), 1);
+	Importer->RemoveArea(0);
+	TestFalse(TEXT("Removing the last: the whole drawing again"), Importer->HasKeepArea());
+	TestTrue(TEXT("...centred on its wall layers again"), Importer->GetDrawingSettings().Origin.Equals(FVector2D(33000, 3000), 1e-6));
+
+	// Names: the first number not taken
+	Importer->AddArea(FVector2D(0, 0), FVector2D(10000, 6000), EImportAreaKind::Top);
+	Importer->AddArea(FVector2D(30000, 0), FVector2D(40000, 6000), EImportAreaKind::Top);
+	Importer->RemoveArea(0);
+	const int32 Third = Importer->AddArea(FVector2D(60000, 0), FVector2D(66000, 6000), EImportAreaKind::Top);
+	TestTrue(TEXT("Plan 1 again, not a second Plan 2"), Importer->GetAreas().IsValidIndex(Third) && Importer->GetAreas()[Third].Name == TEXT("Plan 1"));
+	Importer->ClearAreas();
+
+	// A picture's areas: in its fractions, cut to it; none wholly off it; the picture isn't cropped or moved
+	Importer->SetFloorplan(RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	const FVector2D PictureSize = Importer->GetPlanSizeMetres();
+	const int32 Cut = Importer->AddArea(FVector2D(-0.5, -0.5), FVector2D(0.5, 0.5), EImportAreaKind::Top);
+	TestTrue(TEXT("Cut to the picture"), Cut == 0 && Importer->GetAreas()[0].Box.Min.Equals(FVector2D(0, 0)) && Importer->GetAreas()[0].Box.Max.Equals(FVector2D(0.5, 0.5)));
+	TestTrue(TEXT("...and it's the keep area"), Importer->GetSettings().KeepArea.Max.Equals(FVector2D(0.5, 0.5)));
+	TestEqual(TEXT("Wholly off the picture: refused"), Importer->AddArea(FVector2D(2, 2), FVector2D(3, 3), EImportAreaKind::Side), INDEX_NONE);
+	FImportArea Off = Importer->GetAreas()[0];
+	Off.Box = FBox2D(FVector2D(2, 2), FVector2D(3, 3));
+	TestFalse(TEXT("Moving it wholly off: refused"), Importer->SetArea(0, Off));
+	TestTrue(TEXT("...leaving it as it was"), Importer->GetAreas().Num() == 1 && Importer->GetAreas()[0].Box.Max.Equals(FVector2D(0.5, 0.5)));
+	TestTrue(TEXT("A picture isn't cropped to its import area"), Importer->GetPlanSizeMetres().Equals(PictureSize));
+	Importer->ClearKeepArea();
+	TestTrue(TEXT("Whole floorplan: no areas, no keep area"), Importer->GetAreas().IsEmpty() && !Importer->HasKeepArea());
+
+	// A drawing in metres whose header says mm: offered to read as metres
+	FDxfDrawing InMetres;
+	SiteImport::ParseDxf(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 40, 20, 0.2)), InMetres, Error);
+	Importer->SetDrawing(MoveTemp(InMetres), TEXT("Metres.dxf"), FString());
+	TestTrue(TEXT("Read as metres offered"), Importer->ShouldSuggestMetres());
+	FDxfSettings Metres = Importer->GetDrawingSettings();
+	Metres.Units = 6;
+	Importer->SetDrawingSettings(Metres);
+	TestFalse(TEXT("...not once it is"), Importer->ShouldSuggestMetres());
+	IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportPreview, "CrowdCrush.SiteImport.Preview", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportPreview::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+
+	FDxfDrawing Drawing;
+	FString Error, Message;
+	SiteImport::ParseDxf(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200)), Drawing, Error);
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Room.dxf"), FString());
+	TestTrue(TEXT("A new drawing's preview is due"), Importer->IsPreviewPending());
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("Built"), !Importer->IsPreviewPending() && Importer->IsPreviewOk());
+	TestEqual(TEXT("Four walls previewed"), Importer->GetPreviewWallCount(), 4);
+	TestEqual(TEXT("Their outlines"), Importer->GetPreviewCorners().Num(), 16);
+	TestEqual(TEXT("...also in the picker"), Importer->GetPreviewOverviewCorners().Num(), 16);
+	TestTrue(TEXT("Says what it would place"), Importer->GetPreviewMessage().StartsWith(TEXT("4 walls")));
+	TestEqual(TEXT("The preview places nothing"), Layout->GetPlacedObjectCount(), 0);
+
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestEqual(TEXT("Places what was previewed"), Importer->GetGeneratedCount(), Importer->GetPreviewWallCount());
+
+	// A change makes it due again, built only after the delay (or now)
+	FDxfSettings Settings = Importer->GetDrawingSettings();
+	Settings.SingleLineThickness = 0.3;
+	Importer->SetDrawingSettings(Settings);
+	TestTrue(TEXT("A setting changed: due"), Importer->IsPreviewPending());
+	Importer->UpdatePreview();
+	TestTrue(TEXT("...not built straight away"), Importer->IsPreviewPending());
+	Importer->UpdatePreview(true);
+	TestFalse(TEXT("...built when asked"), Importer->IsPreviewPending());
+	Importer->SetDrawingSettings(Importer->GetDrawingSettings());
+	TestFalse(TEXT("The same settings again: not due"), Importer->IsPreviewPending());
+	const int32 PlanArea = Importer->AddArea(FVector2D(-500, -500), FVector2D(10500, 6500), EImportAreaKind::Top);
+	TestTrue(TEXT("An import area: due"), PlanArea == 0 && Importer->IsPreviewPending());
+	Importer->UpdatePreview(true);
+	FImportArea Renamed = Importer->GetAreas()[PlanArea];
+	Renamed.Name = TEXT("Concourse");
+	Importer->SetArea(PlanArea, Renamed);
+	TestFalse(TEXT("Renaming it: not due"), Importer->IsPreviewPending());
+	Importer->AddArea(FVector2D(20000, 0), FVector2D(30000, 6000), EImportAreaKind::Side);
+	TestFalse(TEXT("Adding a side view: not due"), Importer->IsPreviewPending());
+	Importer->ClearAreas();
+	TestTrue(TEXT("No areas again: due"), Importer->IsPreviewPending());
+	Importer->UpdatePreview(true);
+
+	// Unticking the wall layers: the preview says why nothing would come, and Generate keeps the walls there are
+	Settings = Importer->GetDrawingSettings();
+	Settings.WallLayers = { TEXT("A-NONE") };
+	Importer->SetDrawingSettings(Settings);
+	Importer->UpdatePreview(true);
+	TestFalse(TEXT("Nothing to place"), Importer->IsPreviewOk());
+	TestFalse(TEXT("...with the reason"), Importer->GetPreviewMessage().IsEmpty());
+	TestEqual(TEXT("...and no outlines"), Importer->GetPreviewCorners().Num(), 0);
+	TestFalse(TEXT("Generate refuses too"), Importer->Generate(Message));
+	TestEqual(TEXT("The walls there were stay"), Importer->GetGeneratedCount(), 4);
+
+	Importer->ClearFloorplan();
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("No floorplan: no preview"), !Importer->IsPreviewOk() && Importer->GetPreviewWallCount() == 0 && Importer->GetPreviewMessage().IsEmpty());
+	TestNull(TEXT("...and no overview"), Importer->GetOverviewTexture());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDrawingOrigin, "CrowdCrush.SiteImport.Dxf.DrawingOrigin", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDrawingOrigin::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Site import exists"), Importer)) return false;
+
+	// Two floors drawn side by side (mm), as a drawing exported from a layout: the lower one round the drawing's (0, 0),
+	// the upper one 40 m to its right
+	FDxfDrawing Drawing;
+	FString Error, Message;
+	SiteImport::ParseDxf(DxfDocument(DxfViewAt(-5000, -3000, 10000, 6000) + DxfViewAt(35000, -3000, 10000, 6000)), Drawing, Error);
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Floors.dxf"), FString());
+	TestTrue(TEXT("Opened: centred on the wall layers"), SiteImport::GetDxfOrigin(Importer->GetDrawing(), Importer->GetDrawingSettings()).Equals(FVector2D(20000, 0), 1e-6));
+	TestTrue(TEXT("Its (0, 0) is inside the plan: worth suggesting"), SiteImport::IsDrawingOriginInsideWallLayers(Importer->GetDrawing(), Importer->GetDrawingSettings()));
+
+	Importer->SetUseDrawingOrigin(true);
+	TestTrue(TEXT("The drawing's own (0, 0)"), Importer->GetDrawingSettings().bUseDrawingOrigin
+		&& SiteImport::GetDxfOrigin(Importer->GetDrawing(), Importer->GetDrawingSettings()).IsZero());
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	int32 Lower = 0, Upper = 0;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		const FVector Location = Wall->GetActorLocation();
+		Lower += FMath::Abs(Location.Y) < 600.0 ? 1 : 0;	// the drawing's right is world +Y
+		Upper += Location.Y > 3400.0 && Location.Y < 4600.0 ? 1 : 0;
+	}
+	TestTrue(TEXT("The lower floor round the world centre, the upper one 40 m along +Y"), Lower == 4 && Upper == 4);
+
+	// Choosing the upper floor as the import area doesn't move the centre (it would without the option)
+	Importer->AddArea(FVector2D(34000, -4000), FVector2D(46000, 4000), EImportAreaKind::Top);
+	TestTrue(TEXT("Areas keep the drawing's (0, 0)"), SiteImport::GetDxfOrigin(Importer->GetDrawing(), Importer->GetDrawingSettings()).IsZero());
+	if (!TestTrue(TEXT("The upper floor generates"), Importer->Generate(Message))) return false;
+	bool bWhereItWas = Importer->GetGeneratedCount() == 4;
+	for (AActor* Wall : Importer->GetGeneratedActors()) {
+		bWhereItWas &= Wall->GetActorLocation().Y > 3400.0 && Wall->GetActorLocation().Y < 4600.0;
+	}
+	TestTrue(TEXT("...at its place relative to the lower one"), bWhereItWas);
+
+	// Centring again: the import area's wall lines, not every floor's; the option off
+	Importer->CentreDrawingOnWallLayers();
+	TestFalse(TEXT("Centring turns the option off"), Importer->GetDrawingSettings().bUseDrawingOrigin);
+	TestTrue(TEXT("...centred on the import area's walls"), Importer->GetDrawingSettings().Origin.Equals(FVector2D(40000, 0), 1e-6));
+	Importer->SetUseDrawingOrigin(true);
+	Importer->SetUseDrawingOrigin(false);
+	TestTrue(TEXT("Turning it off centres on the walls"), !Importer->GetDrawingSettings().bUseDrawingOrigin
+		&& Importer->GetDrawingSettings().Origin.Equals(FVector2D(40000, 0), 1e-6));
+
+	// Sanitising: with the option the origin is (0, 0), whatever was saved
+	FDxfSettings Odd;
+	Odd.bUseDrawingOrigin = true;
+	Odd.Origin = FVector2D(123, 456);
+	Odd.Sanitize();
+	TestTrue(TEXT("Sanitised to (0, 0)"), Odd.Origin.IsZero() && Odd.bHasOrigin);
+
+	// A plan kilometres from the drawing's (0, 0), as on a national grid: refused with the option, not placed out there
+	FDxfDrawing Far;
+	SiteImport::ParseDxf(DxfDocument(DxfViewAt(5000000, 4000000, 10000, 6000)), Far, Error);
+	Importer->SetDrawing(MoveTemp(Far), TEXT("Far.dxf"), FString());
+	TestTrue(TEXT("The far plan reads (more than 2 km out)"), SiteImport::GetDxfPlanBounds(Importer->GetDrawing(), Importer->GetDrawingSettings()).Min.X > 2000000.0);
+	TestTrue(TEXT("Centred on it, it generates"), Importer->Generate(Message));
+	const int32 Placed = Importer->GetGeneratedCount();
+	Importer->SetUseDrawingOrigin(true);
+	TestTrue(TEXT("...its reach from (0, 0) known"), Importer->GetDrawingReachMetres() > 2000.0);
+	TestFalse(TEXT("With the drawing's (0, 0): refused"), Importer->Generate(Message));
+	TestTrue(TEXT("...naming the option"), Message.Contains(TEXT("Use the drawing's own (0, 0)")));
+	TestEqual(TEXT("...keeping the walls there were"), Importer->GetGeneratedCount(), Placed);
+	Importer->UpdatePreview(true);
+	TestFalse(TEXT("...and the preview says so"), Importer->IsPreviewOk());
+
+	// A plan drawn from its corner at (0, 0): not suggested
+	FDxfDrawing Corner;
+	SiteImport::ParseDxf(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200)), Corner, Error);
+	Importer->SetDrawing(MoveTemp(Corner), TEXT("Corner.dxf"), FString());
+	TestFalse(TEXT("A new drawing starts without the option"), Importer->GetDrawingSettings().bUseDrawingOrigin);
+	TestFalse(TEXT("A corner at (0, 0) isn't a meant origin"), SiteImport::IsDrawingOriginInsideWallLayers(Importer->GetDrawing(), Importer->GetDrawingSettings()));
 	return true;
 }
 

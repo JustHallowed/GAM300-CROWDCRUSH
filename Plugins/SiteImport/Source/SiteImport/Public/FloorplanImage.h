@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "ImportArea.h"
 #include "OccupancyGrid.h"
 #include "FloorplanImage.generated.h"
 
@@ -76,8 +77,20 @@ struct SITEIMPORT_API FFloorplanSettings {
 	FBox2D KeepArea = FBox2D(ForceInit);
 
 	/**
+	 * Areas the user marked on the picture (fractions, like KeepArea): top views and side views. With areas, KeepArea is
+	 * the import area's box (SiteImport::SanitizeImportAreas), so walls only come from it
+	 */
+	UPROPERTY()
+	TArray<FImportArea> Areas;
+
+	/** Index into Areas of the top view walls are made from; INDEX_NONE if there's none */
+	UPROPERTY()
+	int32 ImportArea = INDEX_NONE;
+
+	/**
 	 * Clamps every field into a range the conversion can't overflow on or misread: scale 0.1 mm - 100 m per pixel, threshold
-	 * -1 (automatic) - 255, lengths 0 - 100 m (walls at least 5 cm tall), angle ±45 degrees, keep area within the picture.
+	 * -1 (automatic) - 255, lengths 0 - 100 m (walls at least 5 cm tall), angle ±45 degrees, keep area and areas within
+	 * the picture, the keep area following the import area.
 	 */
 	void Sanitize();
 

@@ -13,6 +13,13 @@ Built in phases, each pushed on its own:
 | 3 | DXF (CAD) floorplans: exact wall lines from the layers the user picks. DWG: the user converts it to DXF (free ODA File Converter, or Save As DXF in AutoCAD) | **Done** (2026-11-20) |
 | 3b | Filters so only walls come in: a keep area drawn on the plan (both), *Ignore lines thinner than* (pictures), leaving out blocks such as doors (DXF) | **Done** (2026-11-20) |
 | 4 | Hands-on test of every source (picture, DXF) in the packaged `.exe` | Planned |
+| 6a | **Choose areas** when a floorplan is opened: the whole drawing as a picture in the panel, boxes dragged round the plan to import (Top view) and sections (Side view); a **preview** of the walls before Generate; the panel in four steps | **Done** (2026-11-24), not yet tried in PIE |
+| 6b | Floor heights from floor lines picked in side views (for the levels phase 5a) | Planned |
+| 6c | Stairs, escalators and lifts recognised (CAD layer/block names, then drawn symbols: treads, a box with an X, then a sample the user marks) and placed as markers | Planned |
+
+Why 6a–6c: real station drawings put several plans and sections side by side in one file, often with no stair or
+lift layer or block names (block names are lost when a drawing is converted; 3D exports put everything on one layer),
+and the importer made walls of all of it.
 
 Phone LiDAR scans and survey point clouds (the old Phases 4–5) were dropped on 2026-11-20: not needed for the MVP, and a
 phone scan (about 5 m range) can't capture a whole station. PDF floorplans: export the page as PNG. Built-in PDF and
@@ -37,10 +44,14 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
   - `OccupancyGrid.h`: `FOccupancyGrid` (top-down solid/free cells, image order: X right, Y down), plus `SiteImport::RemoveSmallMarks`,
     `CloseGaps`, `Grow`, `TrimEdgeLayers`, `Downsample` and `ExtractRects` (solid cells → rectangles that don't overlap).
     Pictures go through this grid; DXF drawings don't (their lines become walls directly).
-  - `DxfSource.h`: `LoadDxf`/`ParseDxf` → `FDxfDrawing` (`FDxfLayer`s, lines with block transforms applied, units), `FDxfSettings`
+  - `ImportArea.h`: `FImportArea` (name, box in the floorplan's own coordinates, `EImportAreaKind` Top / Side; a `USTRUCT`),
+    `SanitizeImportAreas` (the one rule tying areas to the keep area), `HasAreasButNoTop`.
+  - `DxfViews.h`: `FindDxfViews` (the drawing's separate views with their titles, as suggestions), `GuessAreaKind`.
+  - `DxfSource.h`: `LoadDxf`/`ParseDxf` → `FDxfDrawing` (`FDxfLayer`s, lines with block transforms applied, model-space texts, units), `FDxfSettings`
     (wall layers, units, origin, pair gap, single-line thickness, ...; a `USTRUCT` saved with the layout), `GuessWallLayers`,
     `BuildWallsFromDxf` → `FWallBox`es, `RasterizeDxf` (the drawing as a picture for the floor), `GetDxfPlanBounds`/`GetDxfOrigin`/
-    `GetDxfPlanSizeMetres`, `GetSupportedUnits`/`GetMetresPerUnit`/`GetUnitsName`.
+    `GetDxfPlanSizeMetres`, `GetSupportedUnits`/`GetMetresPerUnit`/`GetUnitsName`, `GetDxfOverviewBounds`/`RasterizeDxfOverview`
+    (the whole drawing, every layer, to choose areas on).
   - `FloorplanImage.h`: `CheckFloorplanFile` (which files can be read, and what to tell the user about the rest: every later reader is decided here),
     `FGrayImage`, `LoadGrayImage`/`DecodeGrayImage` (ImageWrapper; transparent pixels count as white paper; at most 100 megapixels, checked from the header before decoding),
     `FindThreshold` (Otsu), `FindWallAngle`, `BuildWallsFromImage` → `FWallBox`es (in metres, with a yaw; the subsystem converts to cm),
@@ -51,8 +62,10 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
   places one `Wall` (`ULayoutEditorSystem::GetWallType`) per box with `ULayoutEditorSystem::SpawnObject` (`PlaceWalls`, shared). `ClearGenerated` deletes the
   generated walls. See Undo below.
 - **`AFloorplanUnderlay`** (LayoutEditor): the picture on the floor (see below).
-- **Panel**: File → **Import floorplan...** (`UImGuiSystem::DrawSiteImportWindow`, with `DrawPictureSettings` or `DrawDrawingSettings`, and the measuring,
-  in `ImGuiSiteImport.cpp`).
+- **Panel**: File → **Import floorplan...** (`UImGuiSystem::DrawSiteImportWindow` in `ImGuiSiteImport.cpp`), in four steps, each
+  header with a ✓ / ⚠ / ⌛ state: **1 Choose areas** (`DrawAreaStep`, `DrawAreaPicker`), **2 Units and wall layers** (`DrawDrawingLayers`)
+  or **2 Scale** (`DrawPictureScale`, with the measuring), **3 Filters** (`DrawDrawingFilters` / `DrawPictureFilters`, closed at first),
+  **4 Preview and generate** (`DrawGenerateStep`).
 
 ## How a picture becomes walls (`BuildWallsFromImage`)
 
@@ -140,8 +153,22 @@ block, so the doors nested in it can't be left out on their own.
 **Placement:** like a picture: the drawing's up (+Y) towards world +X, its right (+X) towards +Y. The drawing point at the world
 origin (`FDxfSettings::Origin`) is fixed when the drawing is opened: the centre of the box round the **wall layers'** lines
 (`GetDxfPlanBounds`), so stray lines on other layers far away don't move the plan. Ticking layers later doesn't move it either, so
-walls generated again stay under the objects placed by hand; **Centre on the wall layers** in the panel moves it on purpose. Saved
-with the layout. Walls are rotated Wall objects at the drawing's exact positions and angles, no grid.
+walls generated again stay under the objects placed by hand; **Centre on the wall layers** in the panel moves it on purpose (with
+areas, to the middle of the import area's wall lines; choosing an area centres on its box instead). Saved with the layout.
+Walls are rotated Wall objects at the drawing's exact positions and angles, no grid.
+
+**Use the drawing's own (0, 0)** (step 2, *World centre*; `FDxfSettings::bUseDrawingOrigin`, `SetUseDrawingOrigin`): the
+drawing's (0, 0) is the world origin, and choosing areas never moves it. For a drawing whose (0, 0) means something: one
+exported from a layout (the sample `PunggolCoast.dxf`, made from `StationLayouts/PunggolCoast.json`, has the layout's
+origin at its (0, 0)), or a CAD plan with its (0, 0) on the station; its walls then land where that layout's objects are.
+Off by default; when the drawing's (0, 0) is well inside its wall layers' box (`IsDrawingOriginInsideWallLayers`: more than a
+tenth of the plan's smaller side in from every edge, so a plan drawn from its corner at (0, 0) doesn't count) the panel says
+it may be meant (`IsDrawingOriginInsideWallLayers`, kept by the subsystem; the box, so a (0, 0) between two views
+counts too). Not for a (0, 0) kilometres away (a national grid's): Generate refuses walls further than 2 km from the world
+centre (`GetDxfReachMetres`, checked for every drawing) and warns past the floor's edge, and the panel shows the reach next
+to the box while it's ticked. Turning it off (or *Centre on the wall layers*) centres on the wall layers again. The area picker
+marks the world centre with a green cross; step 2 gives it in drawing units. Saved with the layout (an older build drops
+the flag and keeps the origin, (0, 0), as a fixed one).
 
 **Walls** (in metres, after the units), each stage a function in `DxfSource.cpp`:
 1. `GatherWallLines`: the wall lines about the origin, cut to the keep area (`ClipToBox`; lines wholly outside it left out).
@@ -186,11 +213,12 @@ What isn't a wall (title block, tables, legend, doors, furniture, dimension line
 | Small things | *Ignore marks smaller than* (text, numbers, symbols) | *Ignore lines shorter than* |
 | Thin things | *Ignore lines thinner than* (door swings, table rules, dimension lines, frames; off by default) | |
 | By kind | | Wall layers ticked; blocks such as doors and furniture left out (not windows: their sills close the wall) |
-| By place | **Keep area** | **Keep area** |
+| By place | **Areas** (Choose areas: the import area) or the **keep area** | **Areas** (Choose areas: the import area; side views never) or the **keep area** |
 
-**Keep area:** *Keep area → Draw* in the panel, then two clicks on the floorplan (on its plane, `GetFloorPointUnderMouse`) set the
-opposite corners of a rectangle; only walls inside it are made, so a title block, tables or a legend beside the plan are cut away.
-*Whole plan* clears it. It's outlined on the floor while the panel is open (`DrawFloorplanOverlay`) and needs the floorplan shown.
+**Keep area:** *Or on the floor: Draw the area* in step 1, then two clicks on the floorplan (on its plane, `GetFloorPointUnderMouse`)
+set the opposite corners of a rectangle; only walls inside it are made, so a title block, tables or a legend beside the plan are
+cut away. With areas marked (below) the two clicks move the import area instead (or add a top view). *Whole floorplan* (step 1's
+toolbar) clears it, and the areas. It's outlined on the floor while the panel is open (`DrawFloorplanOverlay`) and needs the floorplan shown.
 Stored in the floorplan's own coordinates (`USiteImportSubsystem::SetKeepAreaFromWorld`, `WorldToSource`/`SourceToWorld`):
 `FFloorplanSettings::KeepArea` in fractions of the picture (X right, Y down), so it stays on the same part of the picture when the
 scale changes; `FDxfSettings::KeepArea` in drawing units, cutting lines that cross it. The walls keep their places (the plan is
@@ -200,6 +228,81 @@ starts without one. Two clicks closer than 10 cm or in a line, or an area wholly
 there was stays). With no wall inside it, Generate says so ("No walls inside the keep area"), and so does the drawing's size line
 in the panel. *Detect* (the wall angle) only looks inside it, so a title block's straight text doesn't pull a turned plan's angle
 to 0.
+
+## Areas: top views and side views (Phase 6a)
+
+A station drawing usually holds several views side by side in model space: plans of each level and sections. Only one
+plan should become walls; sections never should. The user marks them straight after opening the file.
+
+**Choose areas** (step 1, open after a file is opened): the whole floorplan as a picture inside the panel
+(`USiteImportSubsystem::GetOverviewTexture`: for a drawing `RasterizeDxfOverview`, every layer, dark lines on white, at
+most 2048 px, covering `GetDxfOverviewBounds`, which leaves out a few stray lines far from the rest (the middle 99.6 % of
+the lines' midpoints, grown by a tenth); for a picture, the picture). Mouse wheel zooms on the cursor, right or middle
+drag pans, *Fit* shows it all.
+- Drag a box: an area of the kind chosen above the picture, **Top view** or **Side view**, named "Plan 1",
+  "Section 1", ... (renamed in the list). Drag a corner to resize; click to select; ✕ in the list to remove.
+- The first top view is the **import area** (the radio button in the list picks another top view): walls come only from
+  it. A side view is never imported. Areas but no top view: Generate refuses, saying to mark one.
+- *Suggest areas* (drawings): `FindDxfViews` groups the lines (every layer) that are closer than 3 m to each other on a grid
+  of half that (at most 1024 cells a side), merges overlapping groups, drops groups with under 2 % of the largest's lines
+  or under 20, and gives each a title: from the texts under it (within a quarter of its height or 5 m below it, whichever is
+  more, and a tenth of its width to either side; texts inside another view belong to that one) and the texts inside it
+  with a view word, preferring a view word, then a text under the view, then the taller. The title's whole words give the kind: SECTION,
+  ELEVATION, SIDE, CROSS, SEC → side; LEGEND, KEY, NOTE(S), TITLE → not suggested; else top. ELEV alone (a lift) isn't
+  an elevation. Shown as orange boxes: a click (or *Add*, *Add all*) adds one. On the sample metro drawing it finds its
+  three sections with their titles; its two plans touch and come out as one box (drag them by hand). Suggest uses metres
+  when *Read as metres* is offered (in its file's units the 3 m gap would swallow the whole drawing).
+- Accepting a suggestion past the 64-area limit leaves it on the list. New areas take the first free number ("Plan 1" again
+  after Plan 1 was removed).
+- *Or on the floor: Draw the area*: the old two clicks on the floor; with areas they move the import area (or add a top
+  view). *Whole floorplan* (or removing the last area) goes back to the whole floorplan.
+- A corner grabbed keeps its offset from the mouse, and a press that doesn't move (4 px) only selects: clicking a corner
+  doesn't resize the area. The picker owns the mouse wheel while hovered (it zooms; the panel doesn't scroll).
+- **Continue** closes the step and opens the next ones. The panel's picker state (zoom, suggestions, step 1 open) starts
+  afresh whenever the floorplan is replaced, also by loading a layout (`USiteImportSubsystem::GetFloorplanRevision`).
+
+**How areas work** (`ImportArea.h`): `FDxfSettings` and `FFloorplanSettings` both have `Areas` (`FImportArea`: name, box in
+the floorplan's own coordinates (drawing units, picture fractions), kind) and `ImportArea`. `SanitizeImportAreas` (called by
+both `Sanitize()`s) drops boxes that aren't areas (clips a picture's to it), at most 64, makes `ImportArea` a top view (the
+first one if it wasn't) and sets **`KeepArea` to the import area's box**. So every existing keep-area rule (walls only
+inside it, the plan's size, the messages, saving) applies to the import area unchanged. Without areas `KeepArea` is left as
+it is: a keep area from before 6a still works.
+- A drawing with areas shows **only the import area on the floor** (`RasterizeDxf`). The rules of changing areas are all in
+  `USiteImportSubsystem::EditAreas`: an import area that doesn't contain the drawing's origin moves the origin to the middle
+  of its **box** (walls move when generated again); one still round the origin (resized a little, say) keeps it, so the walls
+  don't shift against what was placed by hand; ticking layers never moves it (the box, not its wall lines). Removing the
+  last area clears the keep area and centres the drawing on its wall layers again, as when it was opened. A picture keeps
+  its centre (as with a keep area). `SetArea` and `AddArea` check on a sanitised copy first (`KeepsEveryArea`), so a box
+  wholly off a picture changes nothing.
+- Saved with the layout in the settings, with no version bump: an older build drops the areas when it re-saves (its
+  keep area, the import area's box, stays).
+- Model-space `TEXT`/`MTEXT` are now kept (`FDxfDrawing::Texts`, at most 20000) for the titles, decoded by `DecodeDxfText`:
+  `%%u` `%%o` `%%k` (underline etc.: titles are often underlined) dropped, `%%c` `%%d` `%%p`, `%%nnn` and `\U+XXXX` (also in
+  TEXT: files before AutoCAD 2007 write non-ASCII so) as characters, and for MTEXT only its formatting codes and braces. They're still counted as skipped for walls.
+- **Read as metres**: a drawing under 2 m in its units that would be 2 m – 2 km in metres (`SiteImport::ShouldReadAsMetres`,
+  `ShouldSuggestMetres`: drawn in metres, header saying mm, like the sample metro drawing) gets a button in step 1's toolbar
+  and next to its size in step 2.
+- A drawing with nearly every line on one or two layers (an export from a 3D program, like the sample railway drawing:
+  181k lines on `Edges`) gets a warning that layers can't tell walls apart.
+
+## Preview, then Generate (Phase 6a)
+
+Step 4 shows what Generate would do before anything is placed: the walls in red, in the area picker and as outlines on
+the floor (*Show the preview*), and the count and summary, or the refusal (too many, too dense, too small, no top view).
+- `USiteImportSubsystem::UpdatePreview` (called every frame while the panel is open and step 1 has been continued from, so a
+  large drawing's every wall isn't built while its areas are being chosen) builds the walls with the same code as Generate
+  (`BuildWalls`: `BuildDrawingWalls` / `BuildPictureWalls`) once the floorplan or its settings stop changing for
+  `PreviewDelaySeconds` (0.3 s), so dragging a setting doesn't rebuild every frame. `SetSettings` / `SetDrawingSettings`
+  only mark it out of date when what the walls depend on changed (`GetBuildKey`: renaming an area or changing a side view
+  doesn't count).
+- **Generate** places the previewed walls when the preview is up to date (otherwise it builds them as before): what's shown
+  is what's placed. Still one undo step, still replacing the generated walls, still refusing before anything is removed.
+- The outlines on the floor are projected with the view's matrices worked out once a frame (`FFloorProjector` in
+  `ImGuiSiteImport.cpp`: each corner once, walls wholly off screen skipped; at 10000 walls 40000 projections, not 80000
+  `ProjectToImGui` calls each building the view). Like everything ImGui draws over the 3D view they trail a frame while
+  the camera moves (a known problem in CLAUDE.md).
+- Building is synchronous, as Generate was: a huge picture or drawing makes the panel stutter for a moment after a change (the
+  time is logged at Verbose).
 
 ## The picture on the floor (`AFloorplanUnderlay`)
 
@@ -257,7 +360,9 @@ something whose length you know (a platform, a gantry line) on the picture, type
   Fix them with the gizmo or delete them; or draw a keep area, set *Ignore lines thinner than*, raise *Ignore marks* / lower
   *Close gaps* and generate again. Furniture and hatching as thick as the walls can't be told from walls on a picture.
 - One wall angle per plan: a plan with walls in two directions that aren't at right angles gets straight walls in one and staircases in the other.
-- One storey per picture. For a second floor, move the walls up afterwards (multi-storey import isn't planned).
+- One storey per picture. For a second floor, move the walls up afterwards (multi-storey import is planned: 5a).
+- One top view is imported at a time (the levels phase 5a will make each top view a level). Suggested areas are only
+  suggestions: plans drawn touching each other come out as one. Paper-space layouts (viewports) are still skipped.
 - Generating is synchronous: a very large picture freezes the app for a moment (the log has the time).
 - DXF: walls drawn as `ARC`s or `SPLINE`s aren't made (only polyline bulges are curves); the layers' on/off and frozen state is
   ignored (tick the layers instead); a wall drawn with its centre line on the wall layer too gets a half-thick wall plus a
@@ -285,6 +390,19 @@ something whose length you know (a platform, a gantry line) on the picture, type
   turned 30° (four walls, corners filled), a T-junction, layer filter, MaxWalls, a fixed origin, a fine-chord curve stays curved,
   lines 1° apart paired only where close, a small round column and a wall in 2.5 cm pieces kept
 - `Dxf.Raster`: size, scale, wall and other layers, MaxSize
+- `Dxf.Views`: TEXT and MTEXT kept (codes stripped; underline, %% and \U+ codes), Read as metres, kinds from titles (an
+  underlined section title), the overview leaving out a stray line, sanitising areas (import area a top view, keep area
+  following it, an older keep area kept without areas), suggested views with their titles (a legend left out), overview
+  bounds; in the importer: walls only from the import area, a side view alone refused, the floor cropped and centred on
+  the plan's box (ticking layers doesn't move it), the floor's two clicks moving the import area, saved and loaded,
+  removing areas (centred on the wall layers again), first free names, a picture's areas (cut to it, refused wholly off it,
+  not cropped), Whole floorplan, Read as metres
+- `Dxf.DrawingOrigin`: two floors side by side, the drawing's (0, 0) suggested, used (walls round the world centre and 40 m
+  along +Y), kept when an area is chosen, centring on the import area's walls turning it off, sanitised to (0, 0), a corner
+  at (0, 0) not suggested
+- `Preview`: built without placing anything, outlines, Generate places what was previewed, rebuilt after a change only after
+  the delay (or when asked), the same settings again not a change, renaming an area or adding a side view not a change, a
+  refused preview keeps the walls there are
 - `Dxf.GenerateAndSave`: a drawing 1000 times too small refused, a `.dxf` file opened, wall layer ticked, turned Walls placed,
   one-step replace, ticking a far layer doesn't move the walls, refused without wall layers, saved and loaded with the layout, an
   unreadable `.dxf` kept, a moved-away `.dxf` fails the save

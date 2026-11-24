@@ -39,6 +39,18 @@ struct SITEIMPORT_API FDxfBlock {
 	int32 NumSegments = 0;
 };
 
+/** A TEXT or MTEXT in model space (not inside blocks): a view's title ("SECTION A-A'"), a label. Never made into walls. */
+struct SITEIMPORT_API FDxfText {
+	/** Insertion point, drawing units */
+	FVector2D Position = FVector2D::ZeroVector;
+
+	/** Text height, drawing units (0 if not given) */
+	double Height = 0.0;
+
+	/** The text, MTEXT formatting codes removed */
+	FString Text;
+};
+
 /** What a DXF file holds that walls can be made from: its lines by layer and block, and its units. */
 struct SITEIMPORT_API FDxfDrawing {
 	/** Layers that have at least one line, in the order first met */
@@ -48,6 +60,9 @@ struct SITEIMPORT_API FDxfDrawing {
 	TArray<FDxfBlock> Blocks;
 
 	TArray<FDxfSegment> Segments;
+
+	/** Texts in model space, at most SiteImport::MaxDxfTexts (titles for SiteImport::FindDxfViews) */
+	TArray<FDxfText> Texts;
 
 	/** The header's $INSUNITS (0 unitless, 4 mm, 5 cm, 6 m, 1 inch, 2 foot, ...); 0 if it has none */
 	int32 FileUnits = 0;
@@ -78,6 +93,18 @@ struct SITEIMPORT_API FDxfSettings {
 	UPROPERTY()
 	FBox2D KeepArea = FBox2D(ForceInit);
 
+	/**
+	 * Areas the user marked on the drawing (drawing units): its plans (top views) and sections (side views), often side by
+	 * side. With areas, KeepArea is the import area's box (SiteImport::SanitizeImportAreas), so walls only come from it,
+	 * and the drawing on the floor shows only it
+	 */
+	UPROPERTY()
+	TArray<FImportArea> Areas;
+
+	/** Index into Areas of the top view walls are made from; INDEX_NONE if there's none */
+	UPROPERTY()
+	int32 ImportArea = INDEX_NONE;
+
 	/** The drawing's units as an $INSUNITS code (SiteImport::GetSupportedUnits). Negative: the file's own (none given: mm) */
 	UPROPERTY()
 	int32 Units = -1;
@@ -91,6 +118,14 @@ struct SITEIMPORT_API FDxfSettings {
 
 	UPROPERTY()
 	bool bHasOrigin = false;
+
+	/**
+	 * The drawing's own (0, 0) is the world origin, and stays so (choosing areas doesn't move it). For a drawing whose
+	 * (0, 0) means something nearby: exported from a layout, or a CAD plan with its (0, 0) on the station (not a national
+	 * grid's, kilometres away: walls further than MaxPlanSizeMetres from the origin are refused). Origin is then (0, 0)
+	 */
+	UPROPERTY()
+	bool bUseDrawingOrigin = false;
 
 	/** Two parallel lines closer than this are one wall drawn as its two faces, as thick as they're apart */
 	UPROPERTY()
@@ -110,7 +145,8 @@ struct SITEIMPORT_API FDxfSettings {
 
 	/**
 	 * Clamps every field: units a supported code or -1, gaps and thickness 0 - 10 m, height 0.05 - 100 m; an origin that
-	 * isn't a number is none, and so is a keep area that isn't an area (SiteImport::IsUsableArea).
+	 * isn't a number is none, and so is a keep area that isn't an area (SiteImport::IsUsableArea); the keep area follows
+	 * the import area (SiteImport::SanitizeImportAreas).
 	 */
 	void Sanitize();
 
@@ -141,6 +177,12 @@ namespace SiteImport {
 
 	/** Most lines a drawing may have (after blocks are expanded): more is refused rather than filling memory. */
 	constexpr int32 MaxDxfSegments = 2000000;
+
+	/** The $INSUNITS code of metres. */
+	constexpr int32 DxfUnitsMetres = 6;
+
+	/** Most texts kept (FDxfDrawing::Texts); more are counted as skipped only. */
+	constexpr int32 MaxDxfTexts = 20000;
 
 	/** Most pairs of nearby lines BuildWallsFromDxf compares: more (wrong units, dense hatching on a wall layer) is refused, not a freeze. */
 	constexpr int64 MaxDxfLinePairs = 5000000;
@@ -199,8 +241,20 @@ namespace SiteImport {
 	/** Whether going from Old to New settings changes the drawing's picture on the floor (RasterizeDxf), its size or place. */
 	SITEIMPORT_API bool ChangesDrawingPicture(const FDxfSettings& Old, const FDxfSettings& New);
 
-	/** The drawing point placed at the world origin: Settings.Origin, or GetDxfPlanBounds' centre (without the keep area) if it has none. */
+	/**
+	 * The drawing point placed at the world origin: (0, 0) with bUseDrawingOrigin, else Settings.Origin, or
+	 * GetDxfWallLayersCentre if it has none.
+	 */
 	SITEIMPORT_API FVector2D GetDxfOrigin(const FDxfDrawing& Drawing, const FDxfSettings& Settings);
+
+	/** The middle of the box round the wall lines (GetDxfPlanBounds without the keep area), whatever the origin settings say. */
+	SITEIMPORT_API FVector2D GetDxfWallLayersCentre(const FDxfDrawing& Drawing, const FDxfSettings& Settings);
+
+	/**
+	 * How far, in metres, the wall lines that become walls (GetDxfPlanBounds with the keep area) reach from the origin
+	 * (GetDxfOrigin): the distance to their box's farthest corner. 0 without wall lines.
+	 */
+	SITEIMPORT_API double GetDxfReachMetres(const FDxfDrawing& Drawing, const FDxfSettings& Settings);
 
 	/** GetDxfPlanBounds (with the keep area) in metres: X along the world X axis (the drawing's up), Y along Y (its right). */
 	SITEIMPORT_API FVector2D GetDxfPlanSizeMetres(const FDxfDrawing& Drawing, const FDxfSettings& Settings);
@@ -221,9 +275,45 @@ namespace SiteImport {
 
 	/**
 	 * The drawing as a picture to show on the floor: the wall lines' box (without the keep area, so the rest can still be
-	 * seen) with a 5 % margin, made symmetric about GetDxfOrigin so the picture's centre is the world origin like the
-	 * walls'; at most MaxSize pixels on its longer side and at least 1 cm per pixel. What becomes walls (wall lines'
+	 * seen; with areas marked (FDxfSettings::Areas), the import area's box only) with a 5 % margin, made symmetric about
+	 * GetDxfOrigin so the picture's centre is the world origin like the walls'; at most MaxSize pixels on its longer side
+	 * and at least 1 cm per pixel. What becomes walls (wall lines'
 	 * parts inside the keep area) black, everything else light grey. OutMetresPerPixel is its scale. Empty if the drawing is.
 	 */
 	SITEIMPORT_API FGrayImage RasterizeDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSize, double& OutMetresPerPixel);
+
+	/**
+	 * Box round the whole drawing, every layer (drawing units), for choosing areas: lines far from all the rest (a stray
+	 * block hundreds of metres away) left out, so the drawing isn't lost in a corner. Every line kept when there are few.
+	 */
+	SITEIMPORT_API FBox2D GetDxfOverviewBounds(const FDxfDrawing& Drawing);
+
+	/**
+	 * The whole drawing as a picture to choose areas on (every layer, dark lines on white), covering GetDxfOverviewBounds
+	 * plus a small margin, its right the drawing's +X and its top +Y; at most MaxSize pixels on its longer side. OutBox:
+	 * the drawing units the picture covers exactly (its top-left pixel at (Min.X, Max.Y)). Empty if the drawing is.
+	 */
+	SITEIMPORT_API FGrayImage RasterizeDxfOverview(const FDxfDrawing& Drawing, int32 MaxSize, FBox2D& OutBox);
+
+	/**
+	 * A TEXT's or MTEXT's value as plain text. Both: %%c %%d %%p become the diameter, degree and plus-minus signs, %%nnn
+	 * the character with that code, %%u %%o %%k (underline, overline, strike) are dropped, %%% is %, \U+XXXX the
+	 * character. MTEXT only (bMText): \P \X \~ become spaces, \\ \{ \} the character, codes with a value (\fArial|b0; \H2.5x;
+	 * ...) dropped up to their ;, one-letter switches (\L \O \K ...) and braces dropped. Runs of spaces become one, the ends
+	 * trimmed.
+	 */
+	SITEIMPORT_API FString DecodeDxfText(FStringView Raw, bool bMText);
+
+	/**
+	 * True when a drawing's plan of PlanSizeMetres in its units (EffectiveUnits) is under MinSizeMetres but would be
+	 * MinSizeMetres - MaxSizeMetres in metres: drawn in metres with a header saying another unit (often mm).
+	 */
+	SITEIMPORT_API bool ShouldReadAsMetres(const FVector2D& PlanSizeMetres, int32 EffectiveUnits, double MinSizeMetres, double MaxSizeMetres);
+
+	/**
+	 * Whether the drawing's (0, 0) lies well inside its wall layers' box (not on or near its edge, where a plan drawn from
+	 * a corner at (0, 0) has it): then it may have been put there on purpose, and bUseDrawingOrigin is worth suggesting.
+	 * The box, not the walls: a (0, 0) in the gap between two views counts too.
+	 */
+	SITEIMPORT_API bool IsDrawingOriginInsideWallLayers(const FDxfDrawing& Drawing, const FDxfSettings& Settings);
 }
