@@ -70,6 +70,10 @@ namespace CrowdReportStyle {
 		return TEXT("Problem areas");
 	}
 
+	const TCHAR* GetNoAreasNote() {
+		return TEXT("No areas in this layout: place Density Area objects (walkway, queuing, stairway) or escalators to grade them here");
+	}
+
 	FString GetMethodologyText(const FCrowdReport& Report) {
 		// The rate measured from the recording itself, not assumed
 		FString Rate;

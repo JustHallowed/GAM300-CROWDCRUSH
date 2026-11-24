@@ -12,7 +12,10 @@
 
 class FReplayAgentTrack;
 
-/** What kind of space an area is; each has its own Fruin table. Areas aren't placeable yet (work in progress elsewhere). */
+/**
+ * What kind of space an area is; each has its own Fruin table. Areas are the layout's Density Area objects (by their kind,
+ * GetCrowdAreaType) and escalators; nothing makes a lift yet.
+ */
 UENUM()
 enum class ECrowdAreaType : uint8 {
 	Circulation,
@@ -27,6 +30,9 @@ constexpr int32 CrowdAreaTypeCount = int32(ECrowdAreaType::Count);
 
 /** "Circulation area", "Waiting area", "Staircase", "Escalator", "Lift" */
 CROWDREPORT_API FString GetCrowdAreaTypeName(ECrowdAreaType Type);
+
+/** The area type of a Density Area of a heatmap kind of area: walkway → circulation, queuing → waiting, stairway → staircase */
+CROWDREPORT_API ECrowdAreaType GetCrowdAreaType(EFruinAreaType Type);
 
 /** Number of LOS levels, A to F */
 constexpr int32 CrowdLOSLevelCount = 6;
@@ -138,7 +144,7 @@ struct FCrowdReportHeatmapRegion {
 	FFruinScales Scales;	// The heatmap's tables
 };
 
-/** An area of a known type (none yet: area objects are work in progress). A box like a heatmap's area. */
+/** An area of a known type (a Density Area object, an escalator's walkway). A box like a heatmap's area: everyone inside it counts. */
 struct FCrowdReportArea {
 	FString Name;
 	ECrowdAreaType Type = ECrowdAreaType::Circulation;
@@ -161,7 +167,7 @@ struct FCrowdReportInput {
 	const FReplayAgentTrack* Track = nullptr;
 	/** The station as a whole: one region per level of each heatmap, each cell graded by its kind of area in the region's Scales */
 	TArray<FCrowdReportHeatmapRegion> HeatmapRegions;
-	/** Areas by type; empty while area types are work in progress */
+	/** Areas by type, each graded by its type's table in Params; empty if the layout has none */
 	TArray<FCrowdReportArea> Areas;
 	/** Throughput gates, recounted from the recorded positions (their geometry as it is when the report is built) */
 	TArray<FCrowdReportGate> Gates;
@@ -185,7 +191,7 @@ struct FCrowdReportSeries {
 	double GetBucketTime(int32 Index) const { return StartTime + Index * BucketSeconds; }
 };
 
-/** One area's results (empty list while areas are work in progress) */
+/** One area's results */
 struct FCrowdReportAreaResult {
 	FString Name;
 	ECrowdAreaType Type = ECrowdAreaType::Circulation;
@@ -348,7 +354,7 @@ struct CROWDREPORT_API FCrowdReport {
 	// §9 Density over time, the station as a whole
 	FCrowdReportSeries StationSeries;
 
-	// §4 / §5 / §9 / §12 Per area: empty and bAreasAvailable false while area types are work in progress
+	// §4 / §5 / §9 / §12 Per area, in the input's order: empty and bAreasAvailable false if there were no areas
 	bool bAreasAvailable = false;
 	TArray<FCrowdReportAreaResult> Areas;
 

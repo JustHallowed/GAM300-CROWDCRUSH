@@ -11,8 +11,6 @@
 namespace {
 	using CrowdReportStyle::FormatTime;
 
-	const TCHAR* WipNote = TEXT("Work in progress: area types are not available yet");
-
 	/** Escapes the five characters that matter in text and attribute values */
 	FString Escape(const FString& Text) {
 		FString Out;
@@ -81,8 +79,8 @@ namespace {
 		return FString::Printf(TEXT("<div class=\"shot img-missing\" data-missing=\"%s\">Picture not available</div>"), *Escape(Key));
 	}
 
-	FString WipBlock() {
-		return FString::Printf(TEXT("<div class=\"wip\">%s</div>\n"), WipNote);
+	FString NoAreasBlock() {
+		return FString::Printf(TEXT("<div class=\"no-areas\">%s</div>\n"), *Escape(CrowdReportStyle::GetNoAreasNote()));
 	}
 
 	/** A numbered section, titled by CrowdReportStyle::GetSectionTitle */
@@ -459,7 +457,7 @@ namespace {
 	void WriteAreaTypes(FString& Out, const FCrowdReport& Report) {
 		BeginSection(Out, 4);
 		if (!Report.bAreasAvailable) {
-			Out += WipBlock();
+			Out += NoAreasBlock();
 			EndSection(Out);
 			return;
 		}
@@ -488,10 +486,8 @@ namespace {
 
 	void WriteComparison(FString& Out, const FCrowdReport& Report) {
 		BeginSection(Out, 5);
-		if (!Report.bAreasAvailable) {
-			Out += WipBlock();
-		} else if (Report.Areas.IsEmpty()) {
-			Out += TEXT("<p class=\"muted\">No areas measured.</p>\n");
+		if (!Report.bAreasAvailable || Report.Areas.IsEmpty()) {
+			Out += NoAreasBlock();
 		} else {
 			Out += AreaBarChart(Report.Areas);
 		}
@@ -548,7 +544,7 @@ namespace {
 			Out += DensityLineChart(Lines, Report.StartTime, Report.EndTime, Report.GetChartReferenceTable());
 		}
 		if (!Report.bAreasAvailable) {
-			Out += WipBlock();
+			Out += NoAreasBlock();
 		}
 		EndSection(Out);
 	}
@@ -598,9 +594,7 @@ namespace {
 			Out += TEXT("</table>\n");
 		}
 		Out += TEXT("</div>\n");
-		if (!Report.bAreasAvailable) {
-			Out += TEXT("<p class=\"muted\">These tables grade areas once there are any; the station as a whole is graded spot by spot with its heatmaps' own tables (walkway, stairway, queuing; the layout editor's Heatmap panel).</p>\n");
-		}
+		Out += TEXT("<p class=\"muted\">These tables grade the areas (Density Area objects and escalators); the station as a whole is graded spot by spot with its heatmaps' own tables (walkway, stairway, queuing; the layout editor's Heatmap panel).</p>\n");
 		EndSection(Out);
 	}
 
@@ -745,7 +739,7 @@ section { margin:0 0 22px; page-break-inside:avoid; break-inside:avoid; }
 .meta-label { display:block; font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
 .muted { color:var(--muted); }
 .warning { background:#fff4e5; border:1px solid #f0c27a; padding:8px 12px; border-radius:6px; margin-bottom:16px; }
-.wip { background:var(--soft); border:1px dashed var(--muted); color:var(--muted); padding:12px; border-radius:6px; text-align:center; font-style:italic; margin:8px 0; }
+.no-areas { background:var(--soft); border:1px dashed var(--muted); color:var(--muted); padding:12px; border-radius:6px; text-align:center; font-style:italic; margin:8px 0; }
 .user-text { white-space:pre-wrap; margin:8px 0; }
 .user-text.empty { color:var(--muted); font-style:italic; }
 .generated { margin:8px 0; }

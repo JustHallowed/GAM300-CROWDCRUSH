@@ -407,6 +407,15 @@ bool FCrowdCrushReportBuckets::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportAreaTypeOfKind, "CrowdCrush.Report.Builder.AreaTypeOfDensityArea", CC_TEST_FLAGS)
+bool FCrowdCrushReportAreaTypeOfKind::RunTest(const FString& Parameters) {
+	// A Density Area's kind of area gives the report's area type, so it's graded by the matching table
+	TestEqual(TEXT("Walkway: circulation"), GetCrowdAreaType(EFruinAreaType::Walkway), ECrowdAreaType::Circulation);
+	TestEqual(TEXT("Queuing: waiting"), GetCrowdAreaType(EFruinAreaType::Queuing), ECrowdAreaType::Waiting);
+	TestEqual(TEXT("Stairway: staircase"), GetCrowdAreaType(EFruinAreaType::Stairway), ECrowdAreaType::Staircase);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportAreaTables, "CrowdCrush.Report.Builder.AreaTypeTables", CC_TEST_FLAGS)
 bool FCrowdCrushReportAreaTables::RunTest(const FString& Parameters) {
 	using namespace ReportTestUtil;

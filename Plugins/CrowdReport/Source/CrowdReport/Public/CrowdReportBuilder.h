@@ -5,7 +5,7 @@
 
 /**
  * Builds an FCrowdReport from a replay recording: one pass over its samples (FReplayAgentTrack::ForEachSamplePositions),
- * each sample measured with every heatmap region's probe (and every area's, when there are areas), then the problem areas from
+ * each sample measured with every heatmap region's probe (and every area's), then the problem areas from
  * FDensityBreachScanner over the per-sample peaks, then one walk over every recorded agent for journeys and gate
  * crossings. No world: the input's probes are already configured.
  *

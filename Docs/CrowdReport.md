@@ -8,7 +8,7 @@ PDF from the browser).
 - [Where the numbers come from](#where-the-numbers-come-from)
 - [Code](#code)
 - [What each section shows](#what-each-section-shows)
-- [Area types (work in progress)](#area-types-work-in-progress)
+- [Areas by type](#areas-by-type)
 - [Settings](#settings)
 - [Tests](#tests)
 
@@ -60,7 +60,7 @@ The export asks `UReplaySnapshotSubsystem::FindOrRender(Marker, &Pixels)` for th
 | 1, 3, 10, 13, 14, 16, 17 | Written sections | `FCrowdReportUserText`: user-written, never generated |
 | 2, 7 | KPIs | `PeakAgents` (+time), `PeakSurgePercent` (largest rise within `SurgeWindowSeconds`, % of the count at its start), `WorstCellDensity` (+time, place, kind of area, LOS), `GetElapsed()` |
 | 3, 17 | Overall grade | `OverallGrade`: the worst LOS level the station's worst spot held for at least `MinCongestionSeconds` (each spot by its kind of area in its heatmap's tables); `SecondsAtOrAbove` per level |
-| 4, 5, 12 | Per area type | `Areas`, `bAreasAvailable`: **work in progress** (see below) |
+| 4, 5, 9, 12 | Per area type | `Areas` (each Density Area and escalator, see below), `bAreasAvailable` false when the layout has none |
 | 6 | Bottlenecks | `Grids` (cumulative max/mean per cell) and `ProblemAreas` |
 | 8 | Time | `StartTime`, `EndTime`, elapsed (the replay's simulation clock) |
 | 9 | Density over time | `StationSeries` per `BucketSeconds`: peak, mean of occupied cells, agent counts (`AgentCounts`) |
@@ -78,14 +78,22 @@ and CrowdReport doesn't depend on CrowdAnalytics. At 10 Hz the count can differ 
 two. **Gates are counted where they are when the report is built**: one moved during the run isn't followed back
 through the layout replay history.
 
-## Area types (work in progress)
+## Areas by type
 
-The report knows five area types (circulation, waiting, staircase, escalator, lift), each with its own Fruin table, and
-measures `FCrowdReportInput::Areas` when it's given any. **Nothing supplies areas yet**: placeable area objects and
-staircase/lift geometry are someone else's work. Until then `bAreasAvailable` is false and the per-area sections say
-"Work in progress". The station as a whole is graded by the heatmaps' own kinds of area and tables (above), not these
-tables; the heatmaps' area boxes (escalators, Density Area objects) are what could fill `Areas` later. To plug areas in, fill
-`Areas` in `UCrowdReportSubsystem`'s `MakeInput` (a box and a type each).
+The report knows five area types (circulation, waiting, staircase, escalator, lift), each with its own Fruin table in
+Crowd Report settings, and measures every `FCrowdReportInput::Areas` box with its own probe (everyone inside the box,
+its height included; densest cell, mean of occupied cells, time at each level, a series for the density chart).
+`UCrowdReportSubsystem::MakeInput` fills `Areas` from the boxes the heatmaps take their kinds of area from
+(`CrowdReportSources::MakeAreas`, like `UHeatmapLayoutSubsystem::CollectAreaBoxes`), where they are when the report is built:
+- each **Density Area** (`ADensityArea`) by its kind (`GetCrowdAreaType`): walkway → circulation, queuing → waiting,
+  stairway → staircase;
+- each **escalator**'s walkway box (`ACrowdEscalator::GetBox`: run × width × rise in front of its foot) → escalator.
+
+Taken as level (yaw only), as the heatmaps take them; named as the layout editor shows them (`Density Area_2`), in layout
+order. Moving, resizing, retyping or adding one makes the report stale (`FBuildSource::AreasHash`). Nothing makes a
+**lift** yet. With none of them `bAreasAvailable` is false and the per-area sections say how to add some
+(`CrowdReportStyle::GetNoAreasNote`). The station as a whole is still graded by the heatmaps' own kinds of area and tables
+(above), not these tables, so an escalator is a stairway cell in the grade and problem areas, and an escalator area here.
 
 ## Settings
 
@@ -99,7 +107,7 @@ Project Settings → Game → **Crowd Report** (`UCrowdReportSettings`, `Default
 The minimum duration and merge gap are the Crowd Heatmap ones. The congestion **level** (`FCrowdReportParams::CongestionLevel`)
 is the timeline's (Crowd Heatmap setting when the timeline's is Off; Off itself counts as E), compared as a level value
 like the markers' (`GetCongestionLevelValue`). The report's own Circulation table no longer grades the station: it is the
-reference drawn behind the density chart and listed in the Fruin tables section (and will grade areas once there are any).
+reference drawn behind the density chart and listed in the Fruin tables section, and grades circulation areas.
 
 Colours, ratings, descriptions, section titles and time formatting are in `CrowdReportStyle` (one source for the window
 and the HTML; colours = `FruinLOS::GetColor`, the heatmap's). Times are on the replay's clock, as on the timeline.
@@ -113,4 +121,4 @@ close. `StationLayouts/*.ccreport` is git-ignored.
 ## Tests
 
 `CrowdCrush.Report.*`: the builder on hand-built recordings (KPIs, grade, surge, sustained/temporary, buckets, problem
-areas, grids, chunked build = one-shot build, journeys and routes, gate crossings, re-crossing, busiest minute and flow LOS), the LOS tables (walkway = `FruinLOS`), problem areas = the congestion scanner's bands, grading by each cell's kind of area (a stairway cell by the stairway table, in the grade, problem areas and grid picture), the HTML (every section, WIP note, images, escaping), and the subsystem (grid picture, written-text round trip).
+areas, grids, chunked build = one-shot build, journeys and routes, gate crossings, re-crossing, busiest minute and flow LOS), the LOS tables (walkway = `FruinLOS`), problem areas = the congestion scanner's bands, grading by each cell's kind of area (a stairway cell by the stairway table, in the grade, problem areas and grid picture), a Density Area's kind → area type, the HTML (every section, the no-areas note, images, escaping), and the subsystem (grid picture, written-text round trip).

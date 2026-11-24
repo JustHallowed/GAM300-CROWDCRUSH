@@ -69,10 +69,9 @@ namespace {
 		ImGuiTheme::Heading(Label);
 	}
 
-	/** A note in place of a section that needs area types */
-	void WorkInProgress(const char* What) {
-		ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_PERSON_DIGGING "  Work in progress");
-		ImGui::TextDisabled("%s needs area types (circulation, waiting, staircase, escalator, lift), which aren't available yet.", What);
+	/** A note in place of a section that needs areas, when the layout has none */
+	void NoAreas() {
+		ImGui::TextDisabled(ICON_FA_CIRCLE_INFO "  %s.", TCHAR_TO_UTF8(CrowdReportStyle::GetNoAreasNote()));
 	}
 
 	/** Text in the bold font at Size */
@@ -417,12 +416,12 @@ namespace {
 		View.Edit("##Assessment", View.Text.Assessment, "Explain the grade: what it means for this station.");
 	}
 
-	/** §4 and §5: density per area, as a table and a chart (work in progress until areas exist) */
+	/** §4 and §5: density per area (the layout's Density Areas and escalators), as a table and a chart */
 	void DrawAreas(const FReportView& View) {
 		const FCrowdReport& Report = View.Report;
 		SectionHeading(4);
 		if (!Report.bAreasAvailable) {
-			WorkInProgress("Density per area type");
+			NoAreas();
 		} else if (ImGui::BeginTable("##Areas", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
 			ImGui::TableSetupColumn("Area");
 			ImGui::TableSetupColumn("Type");
@@ -451,7 +450,7 @@ namespace {
 
 		SectionHeading(5);
 		if (!Report.bAreasAvailable || Report.Areas.IsEmpty()) {
-			WorkInProgress("The density chart per area");
+			NoAreas();
 			return;
 		}
 		TArray<float> Peaks;

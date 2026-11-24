@@ -14,9 +14,9 @@ class UTexture2D;
  *
  * - BuildReport asks for a report of the replay recording (UCrowdReplaySubsystem::GetAgentTrack), measured with one
  *   FDensityProbe per level of each ADensityHeatmap, set up and judged as the heatmap does (FDensityProbe::FromHeatmapLevels,
- *   its Scales; nothing the heatmaps measured is read)
+ *   its Scales; nothing the heatmaps measured is read), and one per Density Area and escalator, graded by its area type
  *   and spread over ticks within TickBudgetSeconds. The builder needs the recording unchanged, so a build only begins
- *   once its source (FBuildSource: the recording, the heatmaps' boxes, the gates) has held still: from one tick to the
+ *   once its source (FBuildSource: the recording, the heatmaps' boxes, the gates, the areas) has held still: from one tick to the
  *   next while the game is paused, or for SettleSeconds otherwise. While the simulation runs it waits (IsWaitingToBuild:
  *   the window says to pause). If the source changes during a build, the build stops and, while the window is open,
  *   waits to begin again; closing the window (CloseReport) cancels it. Nothing builds on its own while the window is
@@ -173,7 +173,7 @@ protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 private:
-	/** What a report is built from, to see when it changed: the recording, the heatmaps' set-up, the gates' planes, the congestion level */
+	/** What a report is built from, to see when it changed: the recording, the heatmaps' set-up, the gates' planes, the areas, the congestion level */
 	struct FBuildSource {
 		uint32 Revision = 0;
 		int32 BaseSample = 0;
@@ -183,6 +183,8 @@ private:
 		uint32 HeatmapsHash = 0;
 		/** The throughput gates' places and sizes: the report recounts them where they are now */
 		uint32 GatesHash = 0;
+		/** The Density Areas' and escalators' boxes, types and names: the report measures them where they are now */
+		uint32 AreasHash = 0;
 		/** GetProblemAreaCongestionLevel */
 		ECongestionLevel CongestionLevel = ECongestionLevel::E;
 

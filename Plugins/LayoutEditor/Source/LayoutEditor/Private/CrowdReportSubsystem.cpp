@@ -3,9 +3,11 @@
 #include "Components/BoxComponent.h"
 #include "CongestionMarkerSubsystem.h"
 #include "CrowdHeatmapSettings.h"
+#include "CrowdEscalator.h"
 #include "CrowdReplaySubsystem.h"
 #include "CrowdReportHtml.h"
 #include "CrowdReportPictures.h"
+#include "DensityArea.h"
 #include "DensityHeatmap.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Texture2D.h"
@@ -76,6 +78,87 @@ namespace CrowdReportSources {
 		return HashCombineFast(FCrc::MemCrc32(Values.GetData(), Values.Num() * sizeof(double)), uint32(Count));
 	}
 
+	/** The name the layout editor shows an actor under (e.g. Throughput Gate_2), else its label in the editor; empty if neither */
+	FString GetObjectName(const ULayoutEditorSystem* Layout, const AActor* Actor) {
+		FString Name;
+		if (Layout) {
+			const int32 ObjectIndex = Layout->FindObject(Actor);
+			if (Layout->GetObjects().IsValidIndex(ObjectIndex)) {
+				Name = Layout->GetObjectName(Layout->GetObjects()[ObjectIndex]);
+			}
+		}
+#if WITH_EDITOR
+		if (Name.IsEmpty()) {
+			Name = Actor->GetActorLabel();
+		}
+#endif
+		return Name;
+	}
+
+	/**
+	 * The areas the report grades, the boxes the heatmaps take their kinds of area from (UHeatmapLayoutSubsystem::
+	 * CollectAreaBoxes): every Density Area as its kind's area type (GetCrowdAreaType) and every escalator's walkway as an
+	 * escalator. Layout objects in layout order, then any not in the layout. Taken as level, as the heatmaps take them.
+	 */
+	TArray<FCrowdReportArea> MakeAreas(const UWorld* World) {
+		TArray<FCrowdReportArea> Areas;
+		if (!World) {
+			return Areas;
+		}
+		const ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+		TArray<const AActor*> Actors;
+		if (Layout) {
+			for (const FLayoutObject& Object : Layout->GetObjects()) {
+				if (IsValid(Object.Actor) && (Object.Actor->IsA<ADensityArea>() || Object.Actor->IsA<ACrowdEscalator>())) {
+					Actors.Add(Object.Actor);
+				}
+			}
+		}
+		for (TActorIterator<ADensityArea> It(World); It; ++It) {
+			Actors.AddUnique(*It);
+		}
+		for (TActorIterator<ACrowdEscalator> It(World); It; ++It) {
+			Actors.AddUnique(*It);
+		}
+
+		TStaticArray<int32, CrowdAreaTypeCount> CountOfType(InPlace, 0);
+		for (const AActor* Actor : Actors) {
+			FDensityAreaBox Box;
+			ECrowdAreaType Type;
+			if (const ADensityArea* DensityArea = Cast<ADensityArea>(Actor)) {
+				Box = DensityArea->GetAreaBox();
+				Type = GetCrowdAreaType(Box.Type);
+			} else if (const UBoxComponent* Walkway = CastChecked<ACrowdEscalator>(Actor)->GetBox()) {
+				Box.Transform = Walkway->GetComponentTransform();
+				Box.Extent = Walkway->GetUnscaledBoxExtent();
+				Type = ECrowdAreaType::Escalator;
+			} else {
+				continue;
+			}
+			FCrowdReportArea& Area = Areas.AddDefaulted_GetRef();
+			Area.Type = Type;
+			Area.Box = Box.GetYawOnlyTransform();
+			Area.Extent = Box.Extent;
+			Area.Name = GetObjectName(Layout, Actor);
+			const int32 Number = ++CountOfType[int32(Type)];
+			if (Area.Name.IsEmpty()) {
+				Area.Name = FString::Printf(TEXT("%s %d"), *GetCrowdAreaTypeName(Type), Number);
+			}
+		}
+		return Areas;
+	}
+
+	/** Changes when an area is added, removed, moved, turned, resized, renamed or changes type */
+	uint32 HashAreas(const UWorld* World) {
+		const TArray<FCrowdReportArea> Areas = MakeAreas(World);
+		TArray<double> Values;
+		for (const FCrowdReportArea& Area : Areas) {
+			AppendTransform(Area.Box, Values);
+			Values.Append({ Area.Extent.X, Area.Extent.Y, Area.Extent.Z, double(Area.Type), double(FCrc::StrCrc32(*Area.Name)) });
+		}
+		return HashCombineFast(FCrc::MemCrc32(Values.GetData(), Values.Num() * sizeof(double)), uint32(Areas.Num()));
+	}
+
 	/** The counting plane of every throughput gate in World that has begun play: geometry only, its own counts are never read */
 	TArray<FCrowdReportGate> MakeGates(const UWorld* World) {
 		TArray<FCrowdReportGate> Gates;
@@ -92,18 +175,7 @@ namespace CrowdReportSources {
 				continue;
 			}
 			FCrowdReportGate& Gate = Gates.AddDefaulted_GetRef();
-			// The name the layout editor shows it under (e.g. Throughput Gate_2), else its label in the editor
-			if (Layout) {
-				const int32 ObjectIndex = Layout->FindObject(Trigger);
-				if (Layout->GetObjects().IsValidIndex(ObjectIndex)) {
-					Gate.Name = Layout->GetObjectName(Layout->GetObjects()[ObjectIndex]);
-				}
-			}
-#if WITH_EDITOR
-			if (Gate.Name.IsEmpty()) {
-				Gate.Name = Trigger->GetActorLabel();
-			}
-#endif
+			Gate.Name = GetObjectName(Layout, Trigger);
 			if (Gate.Name.IsEmpty()) {
 				Gate.Name = FString::Printf(TEXT("Gate %d"), Index + 1);
 			}
@@ -247,6 +319,7 @@ TOptional<UCrowdReportSubsystem::FBuildSource> UCrowdReportSubsystem::GetBuildSo
 	Source.EndTime = Track.GetEndTime();
 	Source.HeatmapsHash = CrowdReportSources::HashHeatmaps(GetWorld());
 	Source.GatesHash = CrowdReportSources::HashGates(GetWorld());
+	Source.AreasHash = CrowdReportSources::HashAreas(GetWorld());
 	Source.CongestionLevel = GetProblemAreaCongestionLevel();
 	return Source;
 }
@@ -335,7 +408,8 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 	// Throughput gates where they are now, recounted from the recorded positions
 	Input.Gates = CrowdReportSources::MakeGates(GetWorld());
 
-	// Areas by type are work in progress elsewhere: none yet
+	// Density Areas and escalators where they are now, each graded by its area type's table
+	Input.Areas = CrowdReportSources::MakeAreas(GetWorld());
 	Input.Params = FCrowdReportParams::FromSettings();
 	Input.Params.CongestionLevel = GetProblemAreaCongestionLevel();
 	Input.StationName = GetStationName();

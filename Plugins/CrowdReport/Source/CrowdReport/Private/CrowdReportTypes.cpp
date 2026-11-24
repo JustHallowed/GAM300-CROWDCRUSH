@@ -13,6 +13,14 @@ FString GetCrowdAreaTypeName(ECrowdAreaType Type) {
 	}
 }
 
+ECrowdAreaType GetCrowdAreaType(EFruinAreaType Type) {
+	switch (Type) {
+	case EFruinAreaType::Queuing:  return ECrowdAreaType::Waiting;
+	case EFruinAreaType::Stairway: return ECrowdAreaType::Staircase;
+	default:                       return ECrowdAreaType::Circulation;
+	}
+}
+
 TCHAR FCrowdLOSTable::GetLevel(float Density) const {
 	if (Density >= MinF) return 'F';
 	if (Density >= MinE) return 'E';

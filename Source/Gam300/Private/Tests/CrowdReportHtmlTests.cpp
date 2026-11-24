@@ -82,8 +82,6 @@ namespace CrowdReportHtmlTests {
 		return Area;
 	}
 
-	const TCHAR* WipText = TEXT("Work in progress: area types are not available yet");
-
 	int32 CountOf(const FString& Html, const TCHAR* Text) {
 		int32 Count = 0;
 		for (int32 From = Html.Find(Text, ESearchCase::CaseSensitive); From != INDEX_NONE; From = Html.Find(Text, ESearchCase::CaseSensitive, ESearchDir::FromStart, From + 1)) {
@@ -187,18 +185,19 @@ bool FCrowdCrushReportHtmlSections::RunTest(const FString& Parameters) {
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportHtmlWip, "CrowdCrush.Report.Html.WorkInProgressWithoutAreas", CC_TEST_FLAGS)
-bool FCrowdCrushReportHtmlWip::RunTest(const FString& Parameters) {
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportHtmlNoAreas, "CrowdCrush.Report.Html.NoteWithoutAreas", CC_TEST_FLAGS)
+bool FCrowdCrushReportHtmlNoAreas::RunTest(const FString& Parameters) {
+	const TCHAR* NoAreasNote = CrowdReportStyle::GetNoAreasNote();
 	FCrowdReport Report = CrowdReportHtmlTests::MakeReport();
 	Report.bAreasAvailable = false;
 	const FString Without = CrowdReportHtml::Write(Report, {}, {});
-	TestTrue(TEXT("WIP note without areas"), Without.Contains(CrowdReportHtmlTests::WipText));
+	TestTrue(TEXT("Note without areas"), Without.Contains(NoAreasNote));
 
 	Report.bAreasAvailable = true;
 	Report.Areas.Add(CrowdReportHtmlTests::MakeArea(TEXT("Platform queue"), ECrowdAreaType::Waiting, 1.9f, 'D'));
 	Report.Areas.Add(CrowdReportHtmlTests::MakeArea(TEXT("Stair A"), ECrowdAreaType::Staircase, 0.8f, 'C'));
 	const FString With = CrowdReportHtml::Write(Report, {}, {});
-	TestFalse(TEXT("No WIP note with areas"), With.Contains(CrowdReportHtmlTests::WipText));
+	TestFalse(TEXT("No note with areas"), With.Contains(NoAreasNote));
 	TestTrue(TEXT("Areas listed"), With.Contains(TEXT("Platform queue")) && With.Contains(TEXT("Stair A")));
 	TestTrue(TEXT("Area type names"), With.Contains(TEXT("Waiting area")) && With.Contains(TEXT("Staircase")));
 	// The bar chart joins the line chart: two charts with areas
