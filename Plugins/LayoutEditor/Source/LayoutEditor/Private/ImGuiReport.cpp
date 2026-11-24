@@ -345,7 +345,7 @@ namespace {
 		} else if (bStale) {
 			ImGui::SameLine();
 			ImGui::AlignTextToFramePadding();
-			ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION "  The recording, heatmaps or throughput gates changed since: Rebuild");
+			ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION "  The recording, heatmaps, throughput gates or congestion level changed since: Rebuild");
 		}
 		if (!Message.IsEmpty()) {
 			ImGui::PushStyleColor(ImGuiCol_Text, bFailed ? ImGuiTheme::FailureColor : ImGuiTheme::SuccessColor);

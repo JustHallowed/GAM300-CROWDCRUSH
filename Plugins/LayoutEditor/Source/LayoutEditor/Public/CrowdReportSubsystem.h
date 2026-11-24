@@ -183,7 +183,7 @@ private:
 		uint32 HeatmapsHash = 0;
 		/** The throughput gates' places and sizes: the report recounts them where they are now */
 		uint32 GatesHash = 0;
-		/** GetCongestionLevel: the problem areas' level */
+		/** GetProblemAreaCongestionLevel */
 		ECongestionLevel CongestionLevel = ECongestionLevel::E;
 
 		bool operator==(const FBuildSource& Other) const = default;
@@ -193,7 +193,7 @@ private:
 	TOptional<FBuildSource> GetBuildSource() const;
 
 	/** The congestion level problem areas are found at: the timeline's (its red bands), the Crowd Heatmap setting while that's Off */
-	ECongestionLevel GetCongestionLevel() const;
+	ECongestionLevel GetProblemAreaCongestionLevel() const;
 
 	/** A build waits for Source to hold still (see the class comment); a running one stops */
 	void RequestBuild(const FBuildSource& Source);

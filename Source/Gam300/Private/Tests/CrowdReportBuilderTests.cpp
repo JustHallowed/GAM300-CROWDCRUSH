@@ -248,9 +248,9 @@ bool FCrowdCrushReportPeakDensity::RunTest(const FString& Parameters) {
 	Record(Track, Clustered.Num(), 1.0, [&Clustered](int32 Sample) { return Crowd(4, Clustered[Sample]); });
 
 	const FCrowdReport Report = FCrowdReportBuilder::Build(MakeInput(Track));
-	TestEqual(TEXT("Peak density"), Report.WorstCellDensity, 3.f, 0.001f);
-	TestEqual(TEXT("Peak density time"), Report.WorstCellTime, 2.0);
-	TestTrue(TEXT("Peak density on the hot cell"), Report.WorstCellLocation.Equals(HotCell, 1.0));
+	TestEqual(TEXT("Worst spot's density"), Report.WorstCellDensity, 3.f, 0.001f);
+	TestEqual(TEXT("Worst spot's time"), Report.WorstCellTime, 2.0);
+	TestTrue(TEXT("Worst spot on the hot cell"), Report.WorstCellLocation.Equals(HotCell, 1.0));
 	TestEqual(TEXT("3 people/m² is LOS F (walkway)"), Report.WorstCellLevel, TCHAR('F'));
 
 	// One person on a cell: 1 people/m², D in the walkway table
@@ -278,7 +278,7 @@ bool FCrowdCrushReportGrade::RunTest(const FString& Parameters) {
 	FCrowdReportInput Input = MakeInput(Track);
 	Input.Params.MinCongestionSeconds = 2.f;
 	const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
-	TestEqual(TEXT("Peak density is F"), Report.WorstCellLevel, TCHAR('F'));
+	TestEqual(TEXT("Worst spot is F"), Report.WorstCellLevel, TCHAR('F'));
 	TestEqual(TEXT("The short F spike doesn't make the grade F: E held for 4 s does"), Report.OverallGrade, TCHAR('E'));
 
 	TestEqual(TEXT("Time at or above A: all of it"), Report.SecondsAtOrAbove[0], 9.9, 0.001);
@@ -516,7 +516,7 @@ bool FCrowdCrushReportGrid::RunTest(const FString& Parameters) {
 	}
 	TestTrue(TEXT("Each cell's max is its highest density of any sample"), bSameMax);
 	TestTrue(TEXT("Each cell's mean is over every sample"), bSameMean);
-	TestEqual(TEXT("The grid's highest cell is the peak density"), GridPeak, Report.WorstCellDensity);
+	TestEqual(TEXT("The grid's highest cell is the series' peak"), GridPeak, FMath::Max(Report.StationSeries.PeakDensity));
 	return true;
 }
 
@@ -998,6 +998,27 @@ bool FCrowdCrushReportAreaTypes::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Stairway: no time at D"), Stairway.SecondsAtOrAbove[GetCrowdLOSIndex('D')], 0.0);
 	TestTrue(TEXT("Stairway: no problem area"), Stairway.ProblemAreas.IsEmpty());
 
+	// A queuing cell denser than a walkway cell can still be the better one: the KPI is the worst spot, the series the densest
+	{
+		FReplayAgentTrack Mixed;
+		Record(Mixed, 10, 1.0, [](int32) {
+			TArray<FVector> Positions = Crowd(0, 2);	// Walkway at 2 p/m²: E
+			const FVector QueueCell(-550, -550, 0);
+			Positions.Append({ QueueCell, QueueCell, QueueCell });	// Queuing at 3 p/m²: D
+			return Positions;
+		});
+		FCrowdReportInput Input = MakeInput(Mixed);
+		FDensityAreaBox Queue;
+		Queue.Transform = FTransform(FVector(-550, -550, 0));
+		Queue.Extent = FVector(40.0, 40.0, 500.0);
+		Queue.Type = EFruinAreaType::Queuing;
+		Input.HeatmapRegions[0].Probe.SetAreaTypes({ Queue });
+		const FCrowdReport Report = FCrowdReportBuilder::Build(Input);
+		TestEqual(TEXT("Mixed: the worst spot is the walkway"), Report.WorstCellDensity, 2.f, 1e-3f);
+		TestEqual(TEXT("Mixed: at E"), Report.WorstCellLevel, TCHAR('E'));
+		TestEqual(TEXT("Mixed: the series' peak is the densest cell"), FMath::Max(Report.StationSeries.PeakDensity), 3.f, 1e-3f);
+	}
+
 	// The grid keeps the cells' kinds of area, so its picture colours the stairway by its own table
 	if (!TestEqual(TEXT("One grid"), Stairway.Grids.Num(), 1)) return false;
 	const FCrowdReportDensityGrid& Grid = Stairway.Grids[0];
@@ -1044,7 +1065,9 @@ bool FCrowdCrushReportLevelBands::RunTest(const FString& Parameters) {
 
 	TestEqual(TEXT("The agent on the boundary counts once"), Report.StationSeries.AgentCounts[0], 1);
 	TestEqual(TEXT("Then four"), Report.PeakAgents, 4);
-	TestEqual(TEXT("A grid per level"), Report.Grids.Num(), 2);
+	if (TestEqual(TEXT("A grid per level"), Report.Grids.Num(), 2)) {
+		TestEqual(TEXT("Nobody measured on the lower level: the boundary is the upper one's"), FMath::Max(Report.Grids[0].MaxDensity), 0.f);
+	}
 	if (TestEqual(TEXT("One problem area"), Report.ProblemAreas.Num(), 1)) {
 		TestEqual(TEXT("On the upper level"), Report.ProblemAreas[0].HeatmapRegionName, FString(TEXT("Concourse · Level 2")));
 		TestEqual(TEXT("Its peak"), Report.ProblemAreas[0].PeakDensity, 3.f, 1e-3f);

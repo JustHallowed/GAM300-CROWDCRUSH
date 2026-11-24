@@ -70,7 +70,7 @@ namespace CrowdReportSources {
 			const FVector Extent = Area->GetUnscaledBoxExtent();
 			Values.Append({ Extent.X, Extent.Y, Extent.Z, double(It->CellSize), double(It->GetSetupRevision()) });
 			for (const FHeatmapLevel& Level : It->GetLevels()) {
-				Values.Add(double(GetTypeHash(Level.Name)));
+				Values.Add(double(FCrc::StrCrc32(*Level.Name)));	// Case counts: it's shown
 			}
 		}
 		return HashCombineFast(FCrc::MemCrc32(Values.GetData(), Values.Num() * sizeof(double)), uint32(Count));
@@ -247,7 +247,7 @@ TOptional<UCrowdReportSubsystem::FBuildSource> UCrowdReportSubsystem::GetBuildSo
 	Source.EndTime = Track.GetEndTime();
 	Source.HeatmapsHash = CrowdReportSources::HashHeatmaps(GetWorld());
 	Source.GatesHash = CrowdReportSources::HashGates(GetWorld());
-	Source.CongestionLevel = GetCongestionLevel();
+	Source.CongestionLevel = GetProblemAreaCongestionLevel();
 	return Source;
 }
 
@@ -337,13 +337,13 @@ FCrowdReportInput UCrowdReportSubsystem::MakeInput() const {
 
 	// Areas by type are work in progress elsewhere: none yet
 	Input.Params = FCrowdReportParams::FromSettings();
-	Input.Params.CongestionLevel = GetCongestionLevel();
+	Input.Params.CongestionLevel = GetProblemAreaCongestionLevel();
 	Input.StationName = GetStationName();
 	Input.SimulationDate = FDateTime::Now();
 	return Input;
 }
 
-ECongestionLevel UCrowdReportSubsystem::GetCongestionLevel() const {
+ECongestionLevel UCrowdReportSubsystem::GetProblemAreaCongestionLevel() const {
 	// The timeline's, so the problem areas are its red bands; the project setting while the timeline's is Off
 	if (const UCongestionMarkerSubsystem* Congestion = GetWorld()->GetSubsystem<UCongestionMarkerSubsystem>()) {
 		if (Congestion->GetCongestionLevel() != ECongestionLevel::Off) {
