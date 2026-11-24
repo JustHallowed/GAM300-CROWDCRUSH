@@ -78,6 +78,7 @@
 #include "LayoutEditorSystem.h"
 #include "LayoutObjectState.h"
 #include "LayoutSaveLoad.h"
+#include "LayoutThumbnails.h"
 #include "LayoutWaypointNames.h"
 #include "LayoutUndoRedoSystem.h"
 #include "Mass/EntityFragments.h"
@@ -507,6 +508,45 @@ bool FCrowdCrushLayoutLaneZones::RunTest(const FString& Parameters) {
 	Placed->AddActorLocalRotation(FRotator(0., 180., 0.));
 	Placed->GetCorridor(Line, Width);
 	TestTrue(TEXT("Flipped on its ramp: its line reversed"), Line[0].Equals(Before[1], 1.) && Line[1].Equals(Before[0], 1.));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutGhostParts, "CrowdCrush.Layout.GhostParts", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutGhostParts::RunTest(const FString& Parameters) {
+	// The placement ghost's parts of an actor type (taken in the thumbnails' preview world) cover what a click there places
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	FLayoutThumbnails Preview;
+	const FVector Location(500, 200, 0);
+	for (const TCHAR* TypeName : { TEXT("Escalator (2 lanes)"), TEXT("Gantry"), TEXT("Lane Zone") }) {
+		const int32 TypeIndex = Layout->FindObjectType(TypeName);
+		const TArray<FLayoutObjectPart> Parts = Preview.GetParts(Layout->GetObjectTypes()[TypeIndex], Layout->GetSpawnTransform(TypeIndex, Location, 0.f, FVector::OneVector));
+		if (!TestFalse(FString::Printf(TEXT("%s shows parts"), TypeName), Parts.IsEmpty())) continue;
+		FBox PartsBox(ForceInit);
+		const FBox UnitCube(FVector(-FLayoutObjectPart::CubeSize / 2.0), FVector(FLayoutObjectPart::CubeSize / 2.0));
+		for (const FLayoutObjectPart& Part : Parts) {
+			PartsBox += (Part.Mesh ? Part.Mesh->GetBounds().GetBox() : UnitCube).TransformBy(Part.Transform);
+		}
+
+		// The same kinds of parts of the object placed there, in the game world
+		const AActor* Placed = Layout->SpawnObject(TypeIndex, Location, 0.f);
+		if (!TestNotNull(FString::Printf(TEXT("%s placed"), TypeName), Placed)) continue;
+		FBox PlacedBox(ForceInit);
+		Placed->ForEachComponent<UPrimitiveComponent>(false, [&PlacedBox](const UPrimitiveComponent* Primitive) {
+			const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Primitive);
+			if (FLayoutThumbnails::IsShownInGame(*Primitive) && (Primitive->IsA<UBoxComponent>() || (MeshComponent && MeshComponent->GetStaticMesh()))) {
+				PlacedBox += Primitive->Bounds.GetBox();
+			}
+		});
+		TestTrue(FString::Printf(TEXT("%s's ghost is where and as big as it (ghost %s, placed %s)"), TypeName, *PartsBox.ToString(), *PlacedBox.ToString()),
+			PlacedBox.IsValid && PartsBox.Min.Equals(PlacedBox.Min, 5.0) && PartsBox.Max.Equals(PlacedBox.Max, 5.0));
+	}
+
+	// A class that shows nothing has no parts (the ghost falls back to a cube)
+	FLayoutObjectType Bare;
+	Bare.ActorClass = AActor::StaticClass();
+	TestTrue(TEXT("Nothing shown, no parts"), Preview.GetParts(Bare, FTransform::Identity).IsEmpty());
 	return true;
 }
 

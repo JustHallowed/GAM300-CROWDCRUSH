@@ -5,7 +5,10 @@
 
 #include "CoreMinimal.h"
 
+class AActor;
 class AStaticMeshActor;
+class USceneComponent;
+class UStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UStaticMesh;
@@ -26,4 +29,10 @@ namespace SeeThroughMesh {
 	 * on streaming), so it never becomes a layout object. Null if it couldn't be spawned.
 	 */
 	AStaticMeshActor* SpawnActor(UWorld& World, UStaticMesh& Mesh, UMaterialInterface& PassThrough, const FLinearColor& Tint, bool bHiddenInGame = false);
+
+	/**
+	 * Adds a component to Owner under Parent showing Mesh at RelativeTransform, set up as SpawnActor's (movable, no collision,
+	 * navmesh or shadow), with Material (e.g. the root's tinted one) on every slot.
+	 */
+	UStaticMeshComponent* AddComponent(AActor& Owner, USceneComponent& Parent, UStaticMesh& Mesh, UMaterialInterface& Material, const FTransform& RelativeTransform);
 }

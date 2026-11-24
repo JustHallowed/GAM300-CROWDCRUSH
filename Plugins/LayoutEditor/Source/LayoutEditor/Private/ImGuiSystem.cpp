@@ -46,6 +46,7 @@
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
 #include "ProjectSystem.h"
+#include "ShortcutKeyFilter.h"
 #include "SpawnerWaypoint.h"
 #include "StationBrowserSubsystem.h"
 #include "ThirdParty/IconsFontAwesome6.h"
@@ -569,6 +570,7 @@ void UImGuiSystem::OnWorldBeginPlay(UWorld& InWorld) {
 		FCStringAnsi::Strncpy(LayoutNameBuffer, TCHAR_TO_UTF8(*Projects->GetCurrentProjectName()), UE_ARRAY_COUNT(LayoutNameBuffer));
 	}
 	Thumbnails = MakeUnique<FLayoutThumbnails>();
+	ShortcutKeyFilter = FShortcutKeyFilter::Register(InWorld);
 
 	if (UModelImportSubsystem* ModelImport = InWorld.GetSubsystem<UModelImportSubsystem>()) {
 		ModelImport->OnModelImported.AddUObject(this, &UImGuiSystem::HandleModelImported);
@@ -614,6 +616,7 @@ void UImGuiSystem::Deinitialize() {
 	SetGameViewRect(FVector2f::ZeroVector, FVector2f::UnitVector);
 	// Destroys the preview world along with the game world
 	Thumbnails.Reset();
+	FShortcutKeyFilter::Unregister(ShortcutKeyFilter);
 	if (AStaticMeshActor* Ghost = PlacementGhost.Get()) {
 		Ghost->Destroy();
 	}
@@ -1345,6 +1348,7 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	}
 
 	// Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes. Not while typing (a text box has its own undo) or in the middle of a drag.
+	// A new Ctrl shortcut's letter also goes in FShortcutKeyFilter's list (ShortcutKeyFilter.cpp), or it moves the camera too
 	if (bShortcuts && IO.KeyCtrl && !IsUserEditing()) {
 		const bool bUndo = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !IO.KeyShift;
 		const bool bRedo = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && IO.KeyShift);
@@ -3200,6 +3204,10 @@ void UImGuiSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 	// The next imported model can reuse this slot, so the shortcut must not point at it
 	if (LastPlacedTypeIndex == TypeIndex) {
 		LastPlacedTypeIndex = INDEX_NONE;
+	}
+	// Nor the ghost: it would keep showing (and holding) the removed model's mesh
+	if (PlacementGhostTypeIndex == TypeIndex) {
+		PlacementGhostTypeIndex = INDEX_NONE;
 	}
 	if (Thumbnails) {
 		Thumbnails->Remove(TypeIndex);

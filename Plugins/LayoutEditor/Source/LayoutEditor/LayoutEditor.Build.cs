@@ -35,7 +35,7 @@ public class LayoutEditor : ModuleRules
 		// names the way glTFRuntime does. The Windows Open dialog (GetOpenFileNameW) needs comdlg32.lib, which UBT links
 		// for every Windows target.
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"Json", "JsonUtilities", "AssetRegistry", "NavigationSystem", "Slate", "glTFRuntime", "HTTP"
+			"Json", "JsonUtilities", "AssetRegistry", "NavigationSystem", "Slate", "InputCore", "glTFRuntime", "HTTP"
 		});
 
 		// The team's named layouts (FLayoutSaveLoad::GetTeamLayoutDirectory) are plain files read at runtime: staged with

@@ -8,6 +8,14 @@
 #include "Materials/MaterialInstanceDynamic.h"
 
 namespace SeeThroughMesh {
+	/** Movable, invisible to traces and the navmesh, casting no shadow */
+	static void SetUpComponent(UStaticMeshComponent& Component) {
+		Component.SetMobility(EComponentMobility::Movable);
+		Component.SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component.SetCanEverAffectNavigation(false);
+		Component.SetCastShadow(false);
+	}
+
 	const FName TextureParameter(TEXT("SlateUI"));
 	const FName TintParameter(TEXT("TintColorAndOpacity"));
 	const FName OpacityFromTextureParameter(TEXT("OpacityFromTexture"));
@@ -37,10 +45,7 @@ namespace SeeThroughMesh {
 			return nullptr;
 		}
 		UStaticMeshComponent* MeshComponent = Actor->GetStaticMeshComponent();
-		MeshComponent->SetMobility(EComponentMobility::Movable);
-		MeshComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		MeshComponent->SetCanEverAffectNavigation(false);
-		MeshComponent->SetCastShadow(false);
+		SetUpComponent(*MeshComponent);
 		MeshComponent->SetStaticMesh(&Mesh);
 		MeshComponent->SetMaterial(0, MakeTintedMaterial(PassThrough, Actor, Tint));
 
@@ -50,5 +55,19 @@ namespace SeeThroughMesh {
 		}
 		Actor->FinishSpawning(FTransform::Identity);
 		return Actor;
+	}
+
+	UStaticMeshComponent* AddComponent(AActor& Owner, USceneComponent& Parent, UStaticMesh& Mesh, UMaterialInterface& Material, const FTransform& RelativeTransform) {
+		UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(&Owner, NAME_None, RF_Transient);
+		SetUpComponent(*Component);
+		Component->SetStaticMesh(&Mesh);
+		Component->SetupAttachment(&Parent);
+		Component->SetRelativeTransform(RelativeTransform);
+		Component->RegisterComponent();
+		Owner.AddInstanceComponent(Component);
+		for (int32 Slot = 0; Slot < Component->GetNumMaterials(); ++Slot) {
+			Component->SetMaterial(Slot, &Material);
+		}
+		return Component;
 	}
 }

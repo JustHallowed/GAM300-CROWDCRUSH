@@ -18,6 +18,7 @@ class ADensityArea;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
 struct FCameraFramingResult;
+class FShortcutKeyFilter;
 struct FReplayTimelineMarker;
 class UCrowdSimulationSubsystem;
 class ULayoutClipboard;
@@ -276,6 +277,9 @@ private:
 
 	/** The see-through placement ghost, made the first time it's needed (not at BeginPlay, when the layout editor adopts the level's mesh actors). */
 	AStaticMeshActor* GetOrMakePlacementGhost();
+
+	/** Sets the ghost up for the placing type: its mesh, its parts (actor types) or a cube; every material see-through. */
+	void SetUpPlacementGhost(const ULayoutEditorSystem& Layout, AStaticMeshActor& Ghost);
 
 	/** A click on an object in a list: selects only it, or with Ctrl adds or removes it. */
 	void SelectFromList(AActor* Actor);
@@ -540,8 +544,13 @@ private:
 	 */
 	TWeakObjectPtr<AStaticMeshActor> PlacementGhost;
 
-	/** Type the ghost is set up for, and for an actor class its default components' box in actor space (the ghost cube's size). */
+	/**
+	 * Type the ghost is set up for. For an actor class, the ghost's parts (FLayoutThumbnails::GetParts, one see-through
+	 * component each) were taken from one placed by a click at the origin; with none, its default components' box
+	 * (PlacementGhostTypeBox) is shown as a cube.
+	 */
 	int32 PlacementGhostTypeIndex = INDEX_NONE;
+	TArray<TWeakObjectPtr<UStaticMeshComponent>> PlacementGhostParts;
 	FBox PlacementGhostTypeBox = FBox(ForceInit);
 
 	/** Cube and see-through material of the ghost, loaded in the constructor so they're cooked into the .exe */
@@ -556,8 +565,11 @@ private:
 	/** Size in metres (X = length, Y = width, Z = height) given to new blocks. Reset to the type's own size when a block type is picked. */
 	FVector PlacementSize = FVector::OneVector;
 
-	/** Preview pictures on the block palette's tiles. Created at BeginPlay, so only in worlds that show the panel. */
+	/** Preview pictures on the block palette's tiles, and the placement ghost's parts. Created at BeginPlay, so only in worlds that show the panel. */
 	TUniquePtr<FLayoutThumbnails> Thumbnails;
+
+	/** Keeps Ctrl shortcuts' letters (Ctrl+D, Ctrl+A) from moving the camera too. Registered at BeginPlay, removed in Deinitialize. */
+	TSharedPtr<FShortcutKeyFilter> ShortcutKeyFilter;
 
 	/** Selected objects in the order they were selected (Ctrl+click selects several). The last one has the gizmo. */
 	TArray<TWeakObjectPtr<AActor>> SelectedActors;
