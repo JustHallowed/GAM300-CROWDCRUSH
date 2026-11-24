@@ -6,6 +6,7 @@
 
 #include "CameraFraming.h"
 #include "CongestionMarkerSubsystem.h"
+#include "HeatmapLayoutSubsystem.h"
 #include "CrowdReplaySubsystem.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
@@ -206,14 +207,18 @@ void UImGuiSystem::DrawCongestionControls(UCrowdReplaySubsystem& Replay) {
 		return;
 	}
 
-	// The level that counts as congestion: a Fruin level of service, with the density it starts at
+	// The level that counts as congestion: a Fruin level of service, with the density it starts at in each kind of area
+	// (the layout's tables, View > Heatmap)
 	static constexpr ECongestionLevel Levels[] = { ECongestionLevel::Off, ECongestionLevel::D, ECongestionLevel::E, ECongestionLevel::F };
-	auto LevelLabel = [](ECongestionLevel Level) {
+	const UHeatmapLayoutSubsystem* HeatmapLayout = GetWorld()->GetSubsystem<UHeatmapLayoutSubsystem>();
+	const FFruinScales Scales = HeatmapLayout ? HeatmapLayout->GetSettings().Scales : FFruinScales();
+	auto LevelLabel = [&Scales](ECongestionLevel Level) {
 		if (Level == ECongestionLevel::Off) {
 			return GetCongestionLevelName(Level);
 		}
 		const TCHAR Letter = GetCongestionLetter(Level);
-		return FString::Printf(TEXT("%c  (%.2f+ people/m²)"), Letter, FruinLOS::GetMinDensity(Letter));
+		return FString::Printf(TEXT("%c  (walkway %.2f+, stairway %.2f+, queuing %.2f+ people/m²)"), Letter,
+			Scales.Walkway.GetMinDensity(Letter), Scales.Stairway.GetMinDensity(Letter), Scales.Queuing.GetMinDensity(Letter));
 	};
 	const ECongestionLevel Current = Congestion->GetCongestionLevel();
 	const FString Preview = TEXT("Congestion: ") + GetCongestionLevelName(Current);
@@ -226,8 +231,8 @@ void UImGuiSystem::DrawCongestionControls(UCrowdReplaySubsystem& Replay) {
 		}
 		ImGui::EndCombo();
 	}
-	ImGui::SetItemTooltip("Density that marks congestion on the timeline (Fruin level of service, people per m\xC2\xB2):\n"
-		"red bands where the densest spot stays at or above it for a while. Click a band to see what led to it.");
+	ImGui::SetItemTooltip("Level of service that marks congestion on the timeline (Fruin, each spot by its kind of area's table):\n"
+		"red bands where the worst spot stays at or above it for a while. Click a band to see what led to it.");
 
 	// Previous / next congestion marker from the head
 	const TArray<FReplayTimelineMarker>* Markers = Replay.GetMarkers().Find(UCongestionMarkerSubsystem::MarkerSource);

@@ -73,6 +73,18 @@ namespace SiteImport {
 	SITEIMPORT_API void Grow(FOccupancyGrid& Grid, int32 Radius);
 
 	/**
+	 * Morphological opening (shrink then grow) with a square of Radius cells: removes lines and marks thinner than
+	 * 2 * Radius + 1 cells (a line at an angle needs (|cos| + |sin|) times that, up to 1.41x at 45 degrees), also ones
+	 * touching a wall (door swings, table rules, dimension lines), and keeps anything at
+	 * least that thick as it was. A line along the grid's edge needs only Radius + 1 cells to stay (shrinking counts the
+	 * outside as solid). Returns the cells cleared.
+	 */
+	SITEIMPORT_API int64 RemoveThin(FOccupancyGrid& Grid, int32 Radius);
+
+	/** Clears every solid cell outside Rect (a title block, tables beside the plan). Returns the cells cleared. */
+	SITEIMPORT_API int64 KeepOnly(FOccupancyGrid& Grid, const FGridRect& Rect);
+
+	/**
 	 * Clears partial one-cell layers on wall edges: a run of solid cells along a row (or column) that lies on a wall, every
 	 * cell beside it on one side solid and nothing on the other, where that wall reaches past at least one end of the run.
 	 * A wall seen on a turned grid has an edge that falls part-way into a row of cells, so that row is solid in some places

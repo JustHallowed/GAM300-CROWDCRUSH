@@ -24,6 +24,7 @@ void FDensityProbe::Configure(const FTransform& InAreaTransform, const FVector& 
 	const int32 NumCells = GridX * GridY;
 	Counts.Init(0.f, NumCells);
 	Densities.Init(0.f, NumCells);
+	AreaTypes.Reset();
 }
 
 FDensityProbe FDensityProbe::FromHeatmap(const ADensityHeatmap& Heatmap)
@@ -31,6 +32,34 @@ FDensityProbe FDensityProbe::FromHeatmap(const ADensityHeatmap& Heatmap)
 	FDensityProbe Probe;
 	Probe.Configure(Heatmap.Area->GetComponentTransform(), Heatmap.Area->GetUnscaledBoxExtent(), Heatmap.CellSize);
 	return Probe;
+}
+
+TArray<FDensityLevelProbe> FDensityProbe::FromHeatmapLevels(const ADensityHeatmap& Heatmap)
+{
+	// The area's height range (a heatmap's box is only turned about the vertical)
+	const FTransform AreaTransform = Heatmap.Area->GetComponentTransform();
+	const FVector Extent = Heatmap.Area->GetUnscaledBoxExtent();
+	const double ScaleZ = FMath::Max(FMath::Abs(AreaTransform.GetScale3D().Z), UE_SMALL_NUMBER);
+	const double CentreZ = AreaTransform.GetLocation().Z;
+	const double HalfHeight = Extent.Z * ScaleZ;
+
+	TArray<FDensityLevelProbe> LevelProbes;
+	const TArray<HeatmapLevels::FBand> Bands = HeatmapLevels::GetBands(Heatmap.GetLevels(), CentreZ - HalfHeight, CentreZ + HalfHeight);
+	for (int32 Index = 0; Index < Bands.Num(); ++Index)
+	{
+		const HeatmapLevels::FBand& Band = Bands[Index];
+		// The area's box cut down to the band: same turn, scale and footprint, its centre and height the band's
+		FTransform BandTransform = AreaTransform;
+		BandTransform.SetLocation(FVector(AreaTransform.GetLocation().X, AreaTransform.GetLocation().Y, 0.5 * (Band.Bottom + Band.Top)));
+		const FVector BandExtent(Extent.X, Extent.Y, 0.5 * (Band.Top - Band.Bottom) / ScaleZ);
+
+		FDensityLevelProbe& LevelProbe = LevelProbes.AddDefaulted_GetRef();
+		LevelProbe.Band = Band;
+		LevelProbe.Probe.Configure(BandTransform, BandExtent, Heatmap.CellSize);
+		LevelProbe.Probe.SetIncludesTop(Index == Bands.Num() - 1);	// The top of a lower band is the next one's bottom
+		LevelProbe.Probe.SetAreaTypes(Heatmap.GetAreaBoxes());
+	}
+	return LevelProbes;
 }
 
 bool FDensityProbe::LocalToGrid(const FVector& WorldLocation, float& OutX, float& OutY) const
@@ -41,7 +70,8 @@ bool FDensityProbe::LocalToGrid(const FVector& WorldLocation, float& OutX, float
 	}
 
 	const FVector Local = AreaTransform.InverseTransformPosition(WorldLocation);
-	if (FMath::Abs(Local.X) > Extent.X || FMath::Abs(Local.Y) > Extent.Y || FMath::Abs(Local.Z) > Extent.Z)
+	const bool bAboveTop = bIncludesTop ? Local.Z > Extent.Z : Local.Z >= Extent.Z;
+	if (FMath::Abs(Local.X) > Extent.X || FMath::Abs(Local.Y) > Extent.Y || Local.Z < -Extent.Z || bAboveTop)
 	{
 		return false;
 	}
@@ -50,6 +80,77 @@ bool FDensityProbe::LocalToGrid(const FVector& WorldLocation, float& OutX, float
 	OutX = (Local.X + Extent.X) / (2.f * Extent.X) * GridX - 0.5f;
 	OutY = (Local.Y + Extent.Y) / (2.f * Extent.Y) * GridY - 0.5f;
 	return true;
+}
+
+void FDensityProbe::WorldToGridUnclamped(const FVector& WorldLocation, float& OutX, float& OutY) const
+{
+	const FVector Local = AreaTransform.InverseTransformPosition(WorldLocation);
+	OutX = (Local.X + Extent.X) / (2.f * FMath::Max(Extent.X, UE_SMALL_NUMBER)) * GridX - 0.5f;
+	OutY = (Local.Y + Extent.Y) / (2.f * FMath::Max(Extent.Y, UE_SMALL_NUMBER)) * GridY - 0.5f;
+}
+
+FVector FDensityProbe::GetCellCentre(int32 CellX, int32 CellY) const
+{
+	const FVector LocalCentre(
+		((CellX + 0.5f) / GridX * 2.f - 1.f) * Extent.X,
+		((CellY + 0.5f) / GridY * 2.f - 1.f) * Extent.Y,
+		-Extent.Z);
+	return AreaTransform.TransformPosition(LocalCentre);
+}
+
+void FDensityProbe::SetAreaTypes(TConstArrayView<FDensityAreaBox> Boxes)
+{
+	AreaTypes.Reset();
+	if (!IsConfigured())
+	{
+		return;
+	}
+	AreaTypes.Init(uint8(EFruinAreaType::Walkway), Counts.Num());
+
+	const double BandBottom = AreaTransform.TransformPosition(FVector(0.0, 0.0, -Extent.Z)).Z;
+	const double BandTop = AreaTransform.TransformPosition(FVector(0.0, 0.0, Extent.Z)).Z;
+	for (const FDensityAreaBox& Box : Boxes)
+	{
+		double BoxBottom, BoxTop;
+		Box.GetHeightRange(BoxBottom, BoxTop);
+		if (BoxTop <= BandBottom || BoxBottom >= BandTop)
+		{
+			continue;	// Doesn't reach into this level
+		}
+
+		// Only the cells under the box's bounds across the floor are tested: its corners mapped to the grid
+		const FBox Bounds = Box.GetBounds();
+		float MinX = TNumericLimits<float>::Max(), MinY = TNumericLimits<float>::Max();
+		float MaxX = TNumericLimits<float>::Lowest(), MaxY = TNumericLimits<float>::Lowest();
+		for (const FVector& Corner : { FVector(Bounds.Min.X, Bounds.Min.Y, 0.0), FVector(Bounds.Max.X, Bounds.Min.Y, 0.0),
+			FVector(Bounds.Min.X, Bounds.Max.Y, 0.0), FVector(Bounds.Max.X, Bounds.Max.Y, 0.0) })
+		{
+			float GX, GY;
+			WorldToGridUnclamped(FVector(Corner.X, Corner.Y, AreaTransform.GetLocation().Z), GX, GY);
+			MinX = FMath::Min(MinX, GX);
+			MinY = FMath::Min(MinY, GY);
+			MaxX = FMath::Max(MaxX, GX);
+			MaxY = FMath::Max(MaxY, GY);
+		}
+		const int32 FirstX = FMath::Clamp(FMath::FloorToInt(MinX), 0, GridX - 1);
+		const int32 LastX = FMath::Clamp(FMath::CeilToInt(MaxX), 0, GridX - 1);
+		const int32 FirstY = FMath::Clamp(FMath::FloorToInt(MinY), 0, GridY - 1);
+		const int32 LastY = FMath::Clamp(FMath::CeilToInt(MaxY), 0, GridY - 1);
+		if (MaxX < -0.5f || MaxY < -0.5f || MinX > GridX - 0.5f || MinY > GridY - 0.5f)
+		{
+			continue;	// Outside the grid
+		}
+		for (int32 Y = FirstY; Y <= LastY; ++Y)
+		{
+			for (int32 X = FirstX; X <= LastX; ++X)
+			{
+				if (Box.ContainsAcross(GetCellCentre(X, Y)))
+				{
+					AreaTypes[Y * GridX + X] = uint8(Box.Type);
+				}
+			}
+		}
+	}
 }
 
 void FDensityProbe::ResetCounts()
@@ -90,7 +191,7 @@ void FDensityProbe::AddPosition(const FVector& WorldLocation)
 	});
 }
 
-FDensityProbeResult FDensityProbe::Measure(TConstArrayView<FVector> Positions)
+FDensityProbeResult FDensityProbe::Measure(TConstArrayView<FVector> Positions, const FFruinScales* Scales)
 {
 	FDensityProbeResult Result;
 	if (!IsConfigured())
@@ -104,13 +205,17 @@ FDensityProbeResult FDensityProbe::Measure(TConstArrayView<FVector> Positions)
 		AddPosition(Position);
 	}
 
+	// The peak: the densest cell, or with tables the one at the worst level of service by its own kind of area
+	const FFruinScale WalkwayStandard = FFruinScale::Standard(EFruinAreaType::Walkway);
 	int32 PeakCell = INDEX_NONE;
+	float PeakScore = 0.f;
 	for (int32 i = 0; i < Counts.Num(); ++i)
 	{
 		Densities[i] = Counts[i] / CellAreaM2;
-		if (Densities[i] > Result.PeakDensity)
+		const float Score = Scales ? Scales->Get(GetAreaType(i)).GetLevelValue(Densities[i]) : Densities[i];
+		if (Score > PeakScore)
 		{
-			Result.PeakDensity = Densities[i];
+			PeakScore = Score;
 			PeakCell = i;
 		}
 	}
@@ -118,16 +223,12 @@ FDensityProbeResult FDensityProbe::Measure(TConstArrayView<FVector> Positions)
 	{
 		return Result;
 	}
+	Result.PeakDensity = Densities[PeakCell];
+	Result.PeakAreaType = GetAreaType(PeakCell);
+	Result.PeakLevelValue = Scales ? PeakScore : WalkwayStandard.GetLevelValue(Result.PeakDensity);
 
-	// The peak cell's centre in the box's local space; its height the box's bottom unless someone weighs into the cell
-	const int32 CellX = PeakCell % GridX;
-	const int32 CellY = PeakCell / GridX;
-	const FVector LocalCentre(
-		((CellX + 0.5f) / GridX * 2.f - 1.f) * Extent.X,
-		((CellY + 0.5f) / GridY * 2.f - 1.f) * Extent.Y,
-		0.f);
-	Result.PeakLocation = AreaTransform.TransformPosition(LocalCentre);
-	Result.PeakLocation.Z = AreaTransform.TransformPosition(FVector(LocalCentre.X, LocalCentre.Y, -Extent.Z)).Z;
+	// The peak cell's centre, at the box's bottom unless someone weighs into the cell
+	Result.PeakLocation = GetCellCentre(PeakCell % GridX, PeakCell / GridX);
 
 	// The box is usually much taller than a floor: put the location at the height of the people in the cell instead,
 	// each weighted by what it put into the cell (its splat footprint), so the height matches what was counted
@@ -170,63 +271,16 @@ int32 FDensityProbe::GetCellIndex(const FVector& WorldLocation) const
 	return Y * GridX + X;
 }
 
-namespace FruinLOS
+namespace
 {
-	namespace
+	/** A breach's peak becomes this sample */
+	void TakePeak(FDensityBreach& Breach, const FDensitySample& Sample)
 	{
-		struct FLevelMin
-		{
-			TCHAR Level;
-			float MinDensity;
-		};
-
-		// Fruin walkway LOS: the lowest density of each level in people/m^2, in rising order
-		constexpr FLevelMin Levels[] = {
-			{ TEXT('A'), 0.f },
-			{ TEXT('B'), 0.31f },
-			{ TEXT('C'), 0.43f },
-			{ TEXT('D'), 0.72f },
-			{ TEXT('E'), 1.08f },
-			{ TEXT('F'), 2.17f },
-		};
-	}
-
-	TCHAR GetLevel(float Density)
-	{
-		for (int32 i = int32(UE_ARRAY_COUNT(Levels)) - 1; i > 0; --i)
-		{
-			if (Density >= Levels[i].MinDensity)
-			{
-				return Levels[i].Level;
-			}
-		}
-		return Levels[0].Level;
-	}
-
-	float GetMinDensity(TCHAR Level)
-	{
-		for (const FLevelMin& Entry : Levels)
-		{
-			if (Entry.Level == Level)
-			{
-				return Entry.MinDensity;
-			}
-		}
-		return 0.f; // anything else
-	}
-
-	FColor GetColor(TCHAR Level)
-	{
-		switch (Level)
-		{
-		case TEXT('A'): return FColor(  0, 170,  60);
-		case TEXT('B'): return FColor(120, 200,  40);
-		case TEXT('C'): return FColor(240, 220,   0);
-		case TEXT('D'): return FColor(255, 140,   0);
-		case TEXT('E'): return FColor(230,  30,  20);
-		case TEXT('F'): return FColor(150,   0, 120);
-		default:        return FColor(128, 128, 128); // anything else
-		}
+		Breach.Peak = Sample.Peak;
+		Breach.PeakDensity = Sample.Density;
+		Breach.PeakAreaType = Sample.AreaType;
+		Breach.PeakLocation = Sample.Location;
+		Breach.PeakTime = Sample.Time;
 	}
 }
 
@@ -244,16 +298,12 @@ TArray<FDensityBreach> FDensityBreachScanner::Scan(TConstArrayView<FDensitySampl
 			{
 				FDensityBreach& Run = Runs.AddDefaulted_GetRef();
 				Run.Start = Sample.Time;
-				Run.PeakDensity = Sample.Peak;
-				Run.PeakLocation = Sample.Location;
-				Run.PeakTime = Sample.Time;
+				TakePeak(Run, Sample);
 				bInRun = true;
 			}
-			else if (Sample.Peak > Runs.Last().PeakDensity)
+			else if (Sample.Peak > Runs.Last().Peak)
 			{
-				Runs.Last().PeakDensity = Sample.Peak;
-				Runs.Last().PeakLocation = Sample.Location;
-				Runs.Last().PeakTime = Sample.Time;
+				TakePeak(Runs.Last(), Sample);
 			}
 			Runs.Last().End = Sample.Time;
 		}
@@ -272,11 +322,13 @@ TArray<FDensityBreach> FDensityBreachScanner::Scan(TConstArrayView<FDensitySampl
 		{
 			FDensityBreach& Joined = Breaches.Last();
 			Joined.End = Run.End;
-			if (Run.PeakDensity > Joined.PeakDensity)
+			if (Run.Peak > Joined.Peak)
 			{
-				Joined.PeakDensity = Run.PeakDensity;
-				Joined.PeakLocation = Run.PeakLocation;
-				Joined.PeakTime = Run.PeakTime;
+				const double JoinedStart = Joined.Start;
+				const double JoinedEnd = Joined.End;
+				Joined = Run;
+				Joined.Start = JoinedStart;
+				Joined.End = JoinedEnd;
 			}
 		}
 		else

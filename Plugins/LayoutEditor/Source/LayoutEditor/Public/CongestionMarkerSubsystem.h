@@ -12,14 +12,16 @@ class UCrowdReplaySubsystem;
 
 /**
  * Congestion markers on the replay timeline: the glue between the density probe (CrowdHeatmap) and the timeline markers
- * (CrowdReplay). Every recorded agent sample is measured once with one FDensityProbe per ADensityHeatmap in the world
- * (the highest peak of them is kept), and the stretches where that peak stays at or above the congestion level for at
- * least UCrowdHeatmapSettings::MinCongestionSeconds become red markers (source MarkerSource), focused on the peak.
+ * (CrowdReplay). Every recorded agent sample is measured once with the probes of every ADensityHeatmap in the world (one
+ * per level, FDensityProbe::FromHeatmapLevels), each cell judged by its kind of area's Fruin table (the heatmap's Scales):
+ * the worst cell's level of service (FFruinScale::GetLevelValue) is kept, and the stretches where it stays at or above
+ * the congestion level for at least UCrowdHeatmapSettings::MinCongestionSeconds become red markers (source
+ * MarkerSource), focused on that cell.
  *
  * Measured samples are kept as long as the recording keeps them: a trim of the oldest (the cap) drops the ones before the
  * track's base sample, a cut (Run from Here after an edit, the end of a guided run) the ones after it. Everything is
- * measured again only when the recording is replaced (GetRecordingRevision: reset, file loaded) or a heatmap's area or
- * cell size changes; the markers shown stay until that has caught up. A level change only scans again. Samples are
+ * measured again only when the recording is replaced (GetRecordingRevision: reset, file loaded) or a heatmap's area,
+ * cell size or set-up (levels, area boxes, Fruin tables: ADensityHeatmap::GetSetupRevision) changes; the markers shown stay until that has caught up. A level change only scans again. Samples are
  * measured even while the level is Off, so switching back is instant. Without a heatmap nothing is measured (layout
  * levels get one from URuntimeHeatmapSubsystem).
  */
@@ -44,13 +46,14 @@ public:
 
 	/**
 	 * One tick's work: measures the samples recorded since the last call and updates the markers if they changed.
-	 * MaxSeconds > 0 stops measuring once that long has passed (checked every MeasureChunkSamples samples; the rest waits
+	 * MaxSeconds > 0 stops measuring once that long has passed (checked between chunks of at most MeasureChunkSamples
+	 * samples, fewer when the heatmaps have many cells; the rest waits
 	 * for the next call), so a long loaded recording doesn't stall a frame; 0 measures everything. Tick calls it; public
 	 * for tests and tools.
 	 */
 	void Update(double MaxSeconds = 0.0);
 
-	/** The peak density at each measured sample, in time order. For tests and tools. */
+	/** The worst cell at each measured sample (its level value as Peak, its density), in time order. For tests and tools. */
 	TConstArrayView<FDensitySample> GetSamples() const { return Samples; }
 
 	/** How many times everything was measured again from the start (recording replaced, heatmaps changed). For tests. */
@@ -64,7 +67,7 @@ public:
 	static const FReplayTimelineMarker* FindAdjacentMarker(TConstArrayView<FReplayTimelineMarker> Markers, double HeadTime,
 		double LeadSeconds, double StartTime, bool bForward);
 
-	/** Samples measured between two budget checks in Update */
+	/** Samples measured between two budget checks in Update, at most (fewer for heatmaps with many cells) */
 	static constexpr int32 MeasureChunkSamples = 64;
 
 protected:
@@ -85,9 +88,17 @@ private:
 
 	ECongestionLevel CongestionLevel = ECongestionLevel::E;
 
-	/** The heatmaps measured, and a probe over each one's area (Probes[i] for Heatmaps[i]) */
-	TArray<TWeakObjectPtr<const ADensityHeatmap>> Heatmaps;
-	TArray<FDensityProbe> Probes;
+	/** A heatmap measured: what its probes were made from, the probes (one per level) and its Fruin tables */
+	struct FMeasuredHeatmap {
+		TWeakObjectPtr<const ADensityHeatmap> Heatmap;
+		FTransform AreaTransform;
+		FVector Extent = FVector::ZeroVector;
+		float CellSize = 0.f;
+		uint32 SetupRevision = 0;
+		TArray<FDensityLevelProbe> Probes;
+		FFruinScales Scales;
+	};
+	TArray<FMeasuredHeatmap> Heatmaps;
 
 	/** Samples[i] is the recorded sample FirstSample + i; NextSample is the first not measured yet */
 	TArray<FDensitySample> Samples;

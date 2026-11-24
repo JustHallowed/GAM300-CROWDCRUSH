@@ -49,7 +49,9 @@ class LAYOUTEDITOR_API FLayoutReplayTrack : public IReplayTrack {
 public:
 	/** Format of Serialize; a file with a newer one is refused. Bump it when the saved fields change (FLayoutObjectState's too). */
 	// 2: objects' lane zone settings (FLayoutObjectState: flow, lanes, belt, hold, Max inside, escalator way)
-	static constexpr int32 Version = 2;
+	// 3: waypoints' arrival area and arrival tolerance
+	// 4: Density Areas' kind of area
+	static constexpr int32 Version = 4;
 
 	explicit FLayoutReplayTrack(UWorld& InWorld);
 

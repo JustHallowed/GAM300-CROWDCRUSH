@@ -228,6 +228,7 @@ void FCrowdReportBuilder::FState::MeasureDensitySample(FCrowdReport& Report, int
 		const FDensityProbeResult Result = Probe.Measure(Positions);
 		if (Result.PeakDensity > Station.Peak) {
 			Station.Peak = Result.PeakDensity;
+			Station.Density = Result.PeakDensity;
 			Station.Location = Result.PeakLocation;
 			PeakRegionIndex = Index;
 		}
@@ -252,6 +253,7 @@ void FCrowdReportBuilder::FState::MeasureDensitySample(FCrowdReport& Report, int
 		FDensitySample& Measured = Area.Samples.AddDefaulted_GetRef();
 		Measured.Time = Time;
 		Measured.Peak = Result.PeakDensity;
+		Measured.Density = Result.PeakDensity;
 		Measured.Location = Result.PeakLocation;
 
 		FOccupiedCells AreaOccupied;

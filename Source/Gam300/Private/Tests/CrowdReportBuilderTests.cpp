@@ -911,6 +911,7 @@ bool FCrowdCrushReportMatchesMarkers::RunTest(const FString& Parameters) {
 		FDensitySample& Peak = Peaks.AddDefaulted_GetRef();
 		Peak.Time = Track.GetSampleTime(Track.GetBaseSample() + Index);
 		Peak.Peak = Result.PeakDensity;
+		Peak.Density = Result.PeakDensity;
 		Peak.Location = Result.PeakLocation;
 	}
 	const TArray<FDensityBreach> Breaches = FDensityBreachScanner::Scan(Peaks, Input.Params.CongestionThreshold, Input.Params.MinCongestionSeconds, Input.Params.MergeGapSeconds);

@@ -19,7 +19,7 @@ Plugins/
   CrowdAnalytics/  throughput gate
   CrowdAudio/      crowd ambience, footsteps, space reverb
   StationMap/      OSM street map, station markers, station browser
-  SiteImport/      floorplans (later LiDAR scans) to walls: occupancy grid, wall boxes; no UI
+  SiteImport/      floorplans to walls: occupancy grid, wall boxes; no UI
   CrowdReplay/     recording, replay timeline (scrub, run on from the past), replay files
   CrowdReport/     pedestrian flow analysis report from a recording (probes only), HTML export; no UI (Docs/CrowdReport.md)
   LayoutEditor/    layout editor, save/load, projects + start menu, model import, ImGui panels,

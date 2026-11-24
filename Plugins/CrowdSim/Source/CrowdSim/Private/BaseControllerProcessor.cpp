@@ -4,6 +4,7 @@
 
 #include "ControllerStorageFragment.h"
 #include "ControllerIndexFragment.h"
+#include "CrowdRoutePreference.h"
 #include "CrowdZoneSubsystem.h"
 #include "WaypointHandlerSubsystem.h"
 #include "MassCommonFragments.h"
@@ -53,7 +54,8 @@ void UBaseControllerProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& NavSys, const FVector& Start, const FVector& End,
 	float AgentRadius, float AgentHeight, float DesiredSpeed,
 	FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget,
-	const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones) {
+	const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones,
+	const FCrowdRoutePreference* RoutePreference) {
 
 	// Mirrors FMassNavMeshPathFollowTask::RequestPath, without needing a StateTree
 	const FNavAgentProperties AgentProps(AgentRadius, AgentHeight);
@@ -64,7 +66,13 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	FNavLocation StartOnNav;
 	const FVector PathStart{ NavSys.ProjectPointToNavigation(Start, StartOnNav, ControllerPath::AgentProjectExtent, NavData) ? StartOnNav.Location : Start };
 
-	const FPathFindingQuery Query(&NavSys, *NavData, PathStart, End);
+	// Smart pathing: the path that costs this agent least (its time, effort, queues and crowds, by its personality) rather than
+	// the shortest, if it has a preference. Not one queuing at or let into a gate: it stays in its queue, which planning again
+	// mustn't send to another gantry every time the costs shift (ChooseOtherGate moves it when that's worth it to it)
+	UCrowdZoneSubsystem* Zones{ World.GetSubsystem<UCrowdZoneSubsystem>() };
+	FSharedConstNavQueryFilter AgentFilter;
+	if (RoutePreference && bThroughZones && Zones && !Zones->IsAtGate(Entity)) AgentFilter = Zones->MakeAgentQueryFilter(*NavData, *RoutePreference, Entity);
+	const FPathFindingQuery Query(&NavSys, *NavData, PathStart, End, AgentFilter);
 	const FPathFindingResult Result{ NavData->FindPath(AgentProps, Query) };
 	if (!Result.IsSuccessful()) return false;
 
@@ -79,7 +87,6 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	CorridorParams.SetFromWidth(ControllerPath::CorridorWidth);
 	CorridorParams.PathOffsetFromBoundaries = ControllerPath::OffsetFromBoundaries;
 	// Through corridor zones along their lanes (hybrid navigation); without zones, the navmesh path as it is
-	UCrowdZoneSubsystem* Zones{ World.GetSubsystem<UCrowdZoneSubsystem>() };
 	const FCrowdRouteAgent RouteAgent{ AgentProps, DesiredSpeed, LanePreference, Entity };
 	FNavPathSharedPtr RoundPath;
 	const ECrowdRouteResult Route{ bThroughZones && Zones && Zones->GetNumZones() > 0

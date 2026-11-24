@@ -1,0 +1,74 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+/**
+ * One zone as an agent's path search sees it (FCrowdAgentCostFilter): what its cost depends on, copied from the zone subsystem
+ * so the search, which asks about every polygon it looks at, reads plain numbers: no claims or gates to look up. The same for
+ * every agent; each agent's own weights are applied to it (FCrowdRoutePreference).
+ */
+struct FCrowdZoneCost {
+	int32 ZoneId{ INDEX_NONE };
+	// Its built centre line (cm) and width (wall to wall): what makes a polygon part of it (CrowdLaneRouting::IsInZone)
+	TArray<FVector> CentreLine;
+	float Width{};
+	// The box a polygon's centre must be in to be in the zone: the line's box grown by half its width and the floor tolerance
+	// (a cheap test before the exact one)
+	FBox Bounds{ ForceInit };
+	// The line's length (cm): the lane agents queue to fill
+	float LengthCm{};
+	// How fast its belt carries along its lanes (cm/s); 0 without one
+	float BeltCmPerSecond{};
+
+	// Going through it one way: 0 along its centre line, 1 against it
+	struct FWay {
+		// Not closed to that way for now. If it is closed: bClosedForNow says it will open (an alternating zone facing the other
+		// way, holding or switching: FCrowdRouteChoiceTuning::SwitchWaitSeconds), otherwise it stays closed (a one-way zone the
+		// other way, nothing gets through: ClosedWaySeconds). Either way a path through it pays that much waiting
+		bool bOpen{ true };
+		bool bClosedForNow{ false };
+		// Whether it has lanes to walk on that way (a one-lane escalator has only standing ones)
+		bool bHasWalkingLanes{ true };
+		// Agents heading into the lane it would take, per lane: the emptiest walking lane's and the emptiest standing lane's
+		// (their routes' claims)
+		float WalkLoad{};
+		float StandLoad{};
+		// A zone with a Max inside (a gantry): how long (s) the queue at its gate takes to get through, those queued and those on
+		// their way (FCrowdZoneGate::EstimateWait); 0 without a Max inside. And the same with one agent fewer ahead: an agent that
+		// already heads into the zone (planning again) is not its own queue
+		float GateWaitSeconds{};
+		float GateWaitIfOneFewer{};
+		// How fast the belt carries along that way (cm/s; against it where no lane goes that way)
+		float BeltCmPerSecond{};
+	};
+	FWay Ways[2];
+};
+
+/**
+ * Which zone each navmesh polygon is in (a polygon is in a zone if its centre is, as FCrowdZoneQueryFilter finds it), found as
+ * the searches reach polygons and kept: it depends only on the navmesh and the zones' shapes, so it outlives the snapshots (the
+ * zone subsystem starts it again when either changes). Under its own lock: searches look polygons up as they go.
+ */
+struct FCrowdPolygonZones {
+	mutable FCriticalSection Lock;
+	// Polygon (navmesh node reference) -> zone ID, or INDEX_NONE for none
+	mutable TMap<uint64, int32> ZoneIdOf;
+};
+
+/**
+ * The zones' costs at one time, shared by every path search made while it's current (UCrowdZoneSubsystem::GetZoneCostSnapshot:
+ * made again every FCrowdRouteChoiceTuning::ZoneCostRefreshSeconds, whenever agents claim or release lanes (the queues just
+ * changed), and when the zones or the navmesh change).
+ */
+struct FCrowdZoneCostSnapshot {
+	double Time{};
+	// A point further above or below a zone's line than this is on another floor (FCrowdLaneLayoutTuning::FloorTolerance)
+	double FloorTolerance{};
+	TArray<FCrowdZoneCost> Zones;
+	// A zone's index in Zones by its ID
+	TMap<int32, int32> IndexOfZone;
+	// The fastest belt of any zone (cm/s): the search's heuristic can't assume faster than walking along it
+	float MaxBeltCmPerSecond{};
+	// Where polygons' zones are kept (shared with the snapshots before and after)
+	TSharedPtr<FCrowdPolygonZones> Polygons;
+};

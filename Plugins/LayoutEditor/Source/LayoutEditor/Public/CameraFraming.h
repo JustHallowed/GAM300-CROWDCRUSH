@@ -7,7 +7,7 @@ class UWorld;
 
 /** What FrameCameraOn should show, and the view it prefers when that view is clear */
 struct FCameraFramingRequest {
-	/** The point to show, e.g. a congestion's densest spot (at people's feet) */
+	/** The point to show, e.g. a congestion's worst spot (at people's feet) */
 	FVector Focus = FVector::ZeroVector;
 
 	/** The camera aims this far above Focus (people's bodies), cm */

@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "SpawnerWaypoint.h"
 #include "CrowdZoneTypes.h"
+#include "FruinScale.h"
 
 class ACrowdLaneZone;
 
@@ -14,6 +15,9 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	FTransform Transform;
 	FString WaypointName;	//Waypoints and spawners: the name steps find them by
 	TArray<FString> WaypointSets;	//Waypoints and spawners: the sets SET steps pick from
+	//Waypoints and spawners: length and width (m) of the area arriving agents each pick a spot in, and how close (m) to it has arrived
+	FVector2D ArrivalArea = FVector2D(ABaseWaypoint::DefaultArrivalAreaSize);
+	float ArrivalTolerance = ABaseWaypoint::DefaultArrivalTolerance;
 	FVector2D PlaneSize = FVector2D::ZeroVector;	//Throughput gates
 
 	// Spawners
@@ -33,6 +37,8 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	int32 MaxAgentsInside = 0;	//0: no limit
 	bool bEscalatorDown = false;	//Escalators: runs down
 
+	EFruinAreaType DensityAreaType = EFruinAreaType::Queuing;	//Density Areas (ADensityArea): the kind of area it marks
+
 	// Read the object into this photo. Returns true if anything changed
 	bool Refresh(const AActor& Actor);
 
@@ -44,6 +50,9 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	void ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const;
 
+	// Gives a waypoint or spawner this photo's arrival area and arrival tolerance
+	void ApplyArrivalSettings(ABaseWaypoint& Waypoint) const;
+
 	// Gives a lane zone this photo's settings. Only what differs is set, so an unchanged zone doesn't restart its settle time
 	// (and its lane rebuild)
 	void ApplyLaneZoneSettings(ACrowdLaneZone& Zone) const;
@@ -52,6 +61,7 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	bool operator==(const FLayoutObjectState& Other) const;
 
 	// Writes or reads every field (replay files). Steps by path (FControllerEntryPaths); a damaged count sets Ar's error.
-	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on); writing, always the current one
+	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on, arrival from 3, Density Area kind from
+	// 4); writing, always the current one
 	void Serialize(FArchive& Ar, int32 FileVersion);
 };

@@ -75,7 +75,7 @@ void UWaypointHandlerSubsystem::Tick(float DeltaTime) {
 		TArray<FMassEntityHandle> toWake;
 		for (TPair<AActor*, TArray<FMassEntityHandle>>& waypointAgents : agentStore) {
 			if (const ABaseWaypoint* waypoint{ Cast<ABaseWaypoint>(waypointAgents.Key) }) {
-				RefreshAgentsOf(*waypoint, waypointAgents.Value, entityManager, toWake);
+				RefreshAgentsOf(*waypoint, waypoint->GetSettledPose(), waypointAgents.Value, entityManager, toWake);
 			}
 		}
 		// Spread over NavChangeInterval: each walking agent finds a new path (on the game thread) when its signal arrives,
@@ -89,15 +89,23 @@ void UWaypointHandlerSubsystem::OnNavigationGenerationFinished(ANavigationData*)
 	++navGeneration;
 }
 
-void UWaypointHandlerSubsystem::RefreshAgentsOf(const ABaseWaypoint& waypoint, TArray<FMassEntityHandle>& agents,
-	FMassEntityManager& entityManager, TArray<FMassEntityHandle>& outAlive) const {
-	const FVector destination{ GetWalkDestination(waypoint) };
-
+void UWaypointHandlerSubsystem::RefreshAgentsOf(const ABaseWaypoint& waypoint, const FTransform& fromPose,
+	TArray<FMassEntityHandle>& agents, FMassEntityManager& entityManager, TArray<FMassEntityHandle>& outAlive) const {
 	// Agents destroyed without releasing the waypoint (e.g. their spawner was deleted) leave their handle behind: drop those
 	agents.RemoveAll([&](FMassEntityHandle handle) {
 		FMassEntityView entityView{ FMassEntityView::TryMakeView(entityManager, handle) };
 		FCrowdAgentFragment* crowdFragment{ entityView.IsValid() ? entityView.GetFragmentDataPtr<FCrowdAgentFragment>() : nullptr };
 		if (!crowdFragment) return true;
+
+		// Each agent keeps its own spot in the area (no random draw: the replay's seeded streams stay as they were). A spot with
+		// no navmesh near it now (a wall or box placed on it) gives way to the waypoint's centre if that has navmesh, or the agent
+		// could never get there
+		FVector destination;
+		FVector centre;
+		if (!TryProjectDestination(waypoint.FollowSpot(crowdFragment->Destination, fromPose), destination)
+			&& TryProjectDestination(waypoint.GetSettledLocation(), centre)) {
+			destination = centre;
+		}
 
 		// FWalkToDestinationTask sees a changed Destination when the signal ticks its StateTree, and asks for a path there
 		// A crowd arrival was for the old spot
@@ -122,19 +130,23 @@ void UWaypointHandlerSubsystem::SignalAgents(const TArray<FMassEntityHandle>& ag
 	}
 }
 
-FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypoint) const {
-	return GetWalkDestination(waypoint, FRandomStream(FMath::Rand32()));
+FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypoint, const FRandomStream& random) const {
+	return ProjectDestination(waypoint.GetRandomDespawnLocation(random));
 }
 
-FVector UWaypointHandlerSubsystem::GetWalkDestination(const ABaseWaypoint& waypoint, const FRandomStream& random) const {
-	const FVector location{ waypoint.GetRandomDespawnLocation(random) };
+FVector UWaypointHandlerSubsystem::ProjectDestination(const FVector& location) const {
+	FVector onNavmesh;
+	TryProjectDestination(location, onNavmesh);
+	return onNavmesh;
+}
+
+bool UWaypointHandlerSubsystem::TryProjectDestination(const FVector& location, FVector& outLocation) const {
 	const UNavigationSystemV1* navSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()) };
 
 	FNavLocation onNavmesh;
-	if (navSys && navSys->ProjectPointToNavigation(location, onNavmesh, WaypointHandler::WalkDestinationExtent)) {
-		return onNavmesh.Location;
-	}
-	return location;
+	const bool bOnNavmesh{ navSys && navSys->ProjectPointToNavigation(location, onNavmesh, WaypointHandler::WalkDestinationExtent) };
+	outLocation = bOnNavmesh ? onNavmesh.Location : location;
+	return bOnNavmesh;
 }
 
 FString UWaypointHandlerSubsystem::RegisterWaypoint(const UClass* waypointClass, AActor* waypoint, const FString& name) {
@@ -187,17 +199,18 @@ void UWaypointHandlerSubsystem::DeregisterWaypoint(const UClass* waypointClass, 
 	agentStore.Remove(waypoint);
 }
 
-void UWaypointHandlerSubsystem::MovedWaypoint(ABaseWaypoint* waypoint) {
-	movedWaypoints.AddUnique(waypoint);
+void UWaypointHandlerSubsystem::MovedWaypoint(ABaseWaypoint* waypoint, const FTransform& fromPose) {
+	// Moved again before its agents were updated: their spots are still in the first pose
+	movedWaypoints.FindOrAdd(waypoint, fromPose);
 }
 
 void UWaypointHandlerSubsystem::UpdateAgentsOfMovedWaypoints(FMassEntityManager& entityManager) {
 	TArray<FMassEntityHandle> toWake;
 
-	for (const TWeakObjectPtr<ABaseWaypoint>& moved : movedWaypoints) {
-		ABaseWaypoint* waypoint{ moved.Get() };
+	for (const TPair<TWeakObjectPtr<ABaseWaypoint>, FTransform>& moved : movedWaypoints) {
+		ABaseWaypoint* waypoint{ moved.Key.Get() };
 		if (TArray<FMassEntityHandle>* agentArray{ waypoint ? agentStore.Find(waypoint) : nullptr }) {
-			RefreshAgentsOf(*waypoint, *agentArray, entityManager, toWake);
+			RefreshAgentsOf(*waypoint, moved.Value, *agentArray, entityManager, toWake);
 		}
 	}
 	movedWaypoints.Reset();

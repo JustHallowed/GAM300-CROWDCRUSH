@@ -1,4 +1,5 @@
 #include "AgentTools.h"
+#include "DensityArea.h"
 
 #include "BaseWaypoint.h"
 #include "ControllerEndFragment.h"
@@ -98,6 +99,9 @@ FString AgentTools::GetKind(const ULayoutEditorSystem& Layout, int32 TypeIndex) 
 	if (Layout.IsGateType(TypeIndex)) {
 		return TEXT("gate");
 	}
+	if (TypeIndex == Layout.GetDensityAreaType()) {
+		return TEXT("density_area");
+	}
 	if (!Layout.IsPlaceableType(TypeIndex)) {
 		return TEXT("level");
 	}
@@ -128,6 +132,13 @@ TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& La
 	if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Actor)) {
 		Json->SetStringField(TEXT("name"), Waypoint->GetWaypointName());
 		Json->SetArrayField(TEXT("sets"), ToJson(Waypoint->WaypointSets));
+		Json->SetArrayField(TEXT("arrival_area"), ToJson(FVector2D(Waypoint->despawnLength, Waypoint->despawnWidth)));
+		Json->SetField(TEXT("arrival_tolerance"), Number(Waypoint->arrivalTolerance, 2));
+	}
+	if (const ADensityArea* DensityArea = Cast<ADensityArea>(Actor)) {
+		// Its scale is its size in metres
+		Json->SetArrayField(TEXT("size"), ToJson(DensityArea->GetActorScale3D().GetAbs()));
+		Json->SetStringField(TEXT("area_type"), FString(GetFruinAreaTypeName(DensityArea->AreaType)).ToLower());
 	}
 	if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor)) {
 		// Width and height before the actor's scale, as update_objects sets it (gates placed by tools keep scale 1)

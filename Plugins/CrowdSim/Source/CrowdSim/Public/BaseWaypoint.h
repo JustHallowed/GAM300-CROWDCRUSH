@@ -51,22 +51,30 @@ public:
 	UClass* GetRegisteredClass() const;
 
 	//Where agents walk to: the position it last stood still at for SettleTime, so a drag only counts once it's let go.
-	//When it settles somewhere new, Tick calls UWaypointHandlerSubsystem::MovedWaypoint so agents heading here follow
+	//When it settles somewhere new (moved or turned), Tick calls UWaypointHandlerSubsystem::MovedWaypoint so agents heading here follow
 	const FVector& GetSettledLocation() const { return settledLocation; }
 
-	// Get a random location within it's despawn radius, drawn from Random (an agent's FCrowdAgentFragment::Random)
+	//Its settled location and yaw (no pitch, roll or scale): the frame its arrival area is in
+	FTransform GetSettledPose() const { return FTransform(FRotator(0., settledYaw, 0.), settledLocation); }
+
+	// A random spot in its arrival area, drawn from Random (an agent's FCrowdAgentFragment::Random). The area is centred on
+	// its settled location and turned with its settled yaw: length along its forward (X), width across. Not scaled
 	FVector GetRandomDespawnLocation(const FRandomStream& Random) const {
-		const float halfWid = despawnWidth * 50.f;
-		const float halfLen = despawnLength * 50.f;
-		const float x = Random.FRandRange(-halfLen, halfLen);
-		const float y = Random.FRandRange(-halfWid, halfWid);
-		return settledLocation + FVector{ x, y, 0 };
+		const double halfLength{ despawnLength * 50. };
+		const double halfWidth{ despawnWidth * 50. };
+		const double x{ Random.FRandRange(-halfLength, halfLength) };	// Two statements: argument order is unspecified
+		const double y{ Random.FRandRange(-halfWidth, halfWidth) };
+		return GetSettledPose().TransformPosition(FVector(x, y, 0.));
 	}
 
-	// Same, unseeded (the disabled UControllerFloorProcessor, a moved waypoint's shared new destination)
+	// Same, unseeded (the disabled UControllerFloorProcessor)
 	FVector GetRandomDespawnLocation() const {
 		return GetRandomDespawnLocation(FRandomStream(FMath::Rand32()));
 	}
+
+	// Where an agent's spot (its Destination) goes when the waypoint has moved or turned from fromPose:
+	// the same place in the area, pulled into the area as it is now (which may have changed). No random draw, so each agent keeps its own spot
+	FVector FollowSpot(const FVector& spot, const FTransform& fromPose) const;
 
 	inline bool IsWithin(const FVector& Location, const FVector& Destination, float multiplier = 1.f) const { 
 		return FVector::Dist2D(Location, Destination) <= (arrivalTolerance * 100.f * multiplier)
@@ -80,17 +88,38 @@ public:
 			&& FMath::Abs(Location.Z - Destination.Z) <= sameFloorHeight * 100.f;
 	}
 
+	// Sets the arrival area (length along its forward, width across) and the arrival tolerance, clamped to the limits below
+	void SetArrivalArea(float length, float width) {
+		despawnLength = FMath::Clamp(length, 0.f, MaxArrivalAreaSize);
+		despawnWidth = FMath::Clamp(width, 0.f, MaxArrivalAreaSize);
+	}
+	void SetArrivalTolerance(float tolerance) {
+		arrivalTolerance = FMath::Clamp(tolerance, MinArrivalTolerance, MaxArrivalTolerance);
+	}
+
 	//Seconds it must stand still after a move before agents are sent to the new position
 	static constexpr float SettleTime{ 0.2f };
+	//Degrees of yaw that count as turned
+	static constexpr double YawTolerance{ 1e-3 };
 
-	// The despawn area in which agents will use as their target. Unit in meters
-	UPROPERTY(EditAnywhere, Category = "Waypoint")
-	float despawnWidth{ 1.f };
-	UPROPERTY(EditAnywhere, Category = "Waypoint")
-	float despawnLength{ 1.f };
+	// Arrival area and tolerance (m): defaults (also FLayoutObjectState's) and limits (layout editor, layout files, layout agent)
+	static constexpr float DefaultArrivalAreaSize{ 1.f };	// Length and width
+	static constexpr float DefaultArrivalTolerance{ 0.2f };
+	static constexpr float MaxArrivalAreaSize{ 50.f };
+	static constexpr float MinArrivalTolerance{ 0.1f };
+	static constexpr float MaxArrivalTolerance{ 5.f };
 
-	UPROPERTY(EditAnywhere, Category = "Waypoint")
-	float arrivalTolerance{ 0.2f };	// in meters
+	// The arrival area (the layout editor's name; despawn* is the original): each agent walking here picks its own random
+	// spot in it (and despawns there after its last step), so a group spreads out instead of piling onto one point. In m.
+	// The meta limits are the constants above (UHT can't read them)
+	UPROPERTY(EditAnywhere, Category = "Waypoint", meta = (ClampMin = "0", ClampMax = "50"))
+	float despawnLength{ DefaultArrivalAreaSize };
+	UPROPERTY(EditAnywhere, Category = "Waypoint", meta = (ClampMin = "0", ClampMax = "50"))
+	float despawnWidth{ DefaultArrivalAreaSize };
+
+	// How close (m) an agent must get to its own spot in the area to have arrived
+	UPROPERTY(EditAnywhere, Category = "Waypoint", meta = (ClampMin = "0.1", ClampMax = "5"))
+	float arrivalTolerance{ DefaultArrivalTolerance };
 
 	UPROPERTY(EditAnywhere, Category = "Waypoint")
 	float sameFloorHeight{ 1.f };	// in meters
@@ -126,9 +155,11 @@ private:
 	//Kept apart from WaypointName so EndPlay deregisters the name it registered, even if WaypointName was edited since
 	FString registeredName;
 
-	//Tick's move tracking: where it settled, where it was last frame, and how long it has stood there
+	//Tick's move tracking: where it settled (and its yaw), where it was last frame, and how long it has stood there
 	FVector settledLocation{};
+	double settledYaw{};
 	FVector lastLocation{};
+	double lastYaw{};
 	float stillTime{};
 
 };

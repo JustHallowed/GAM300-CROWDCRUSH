@@ -86,6 +86,8 @@ void UCrowdZoneSubsystem::Deinitialize() {
 	Zones.Reset();
 	NewZones.Reset();
 	ChangedZones.Reset();
+	CostSnapshot.Reset();
+	PolygonZones.Reset();
 	ReplanAgents.Reset();
 	StuckMemory.Reset();
 	Waiters.Reset();
@@ -180,6 +182,14 @@ void UCrowdZoneSubsystem::ApplyChanges() {
 	// Walking agents' routes were made with the old lanes: they plan again (spread out, like after a navmesh rebuild)
 	if (!bRoutesChanged) return;
 	bRoutesChanged = false;
+	// ... and what the path searches know of the zones (an alternating zone turning isn't a change: it leaves the zones where they
+	// are, and its way is looked at again with the rest)
+	{
+		FScopeLock Lock(&CostSnapshotLock);
+		bCostSnapshotStale = true;
+		// The zones' shapes changed: which polygons are in them is found again
+		PolygonZones.Reset();
+	}
 	if (UWaypointHandlerSubsystem* Waypoints{ GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>() }) Waypoints->NotifyRoutesChanged();
 }
 
@@ -215,6 +225,12 @@ TArray<int32> UCrowdZoneSubsystem::GetAvoidedZones(FMassEntityHandle Agent) cons
 
 void UCrowdZoneSubsystem::ClaimLanes(FMassEntityHandle Agent, TConstArrayView<FCrowdLaneClaim> Claims) {
 	LaneClaims.Claim(Agent, Claims, GetWorld()->GetTimeSeconds());
+	// The queues changed: the next path search looks at the zones afresh, so agents planning together see each other's claims
+	// (not all go to the gantry that looked empty)
+	if (!Claims.IsEmpty()) {
+		FScopeLock Lock(&CostSnapshotLock);
+		bCostSnapshotStale = true;
+	}
 	// A new route that no longer goes into a zone it waited at: out of that queue (held there, it would never get away)
 	TArray<int32, TInlineAllocator<4>> Through;
 	for (const FCrowdLaneClaim& Claim : Claims) Through.AddUnique(Claim.Lane.ZoneId);
@@ -222,6 +238,10 @@ void UCrowdZoneSubsystem::ClaimLanes(FMassEntityHandle Agent, TConstArrayView<FC
 }
 
 void UCrowdZoneSubsystem::ReleaseLanes(FMassEntityHandle Agent) {
+	if (!LaneClaims.LanesOf(Agent).IsEmpty()) {
+		FScopeLock Lock(&CostSnapshotLock);
+		bCostSnapshotStale = true;
+	}
 	LaneClaims.Release(Agent);
 	ReplanAgents.Remove(Agent);
 	LeaveGates(Agent, {});
@@ -549,6 +569,28 @@ bool UCrowdZoneSubsystem::IsQueuedAtGate(FMassEntityHandle Agent, const FVector&
 	return Zone->Gate.IsQueued(Agent) || Zone->Gate.IsFull(Zone->BuiltSettings.MaxAgentsInside);
 }
 
+int32 UCrowdZoneSubsystem::GateAhead(const FCrowdZone& Zone, int32 ZoneId, FMassEntityHandle Agent, double Now) const {
+	// Before it there: its queue, and those on their way to it (their routes' claims on it, beyond the agents in it), so the
+	// queue's agents don't all go to the one gantry that looked empty
+	const int32 Heading{ FMath::Max(LaneClaims.ZoneLoad(ZoneId, Now, Agent) - Zone.Gate.GetLoad(), 0) };
+	return FMath::Max(Zone.Gate.CountAhead(Agent), Heading);
+}
+
+double UCrowdZoneSubsystem::GateWaitSeconds(const FCrowdZone& Zone, int32 Ahead, double Pace) const {
+	// A turn not measured yet taking as long as the asker's own walk through the zone
+	return Zone.Gate.EstimateWait(Ahead, Zone.BuiltSettings.MaxAgentsInside, CrowdLaneRouting::Length(Zone.BuiltCentreLine) / Pace);
+}
+
+bool UCrowdZoneSubsystem::IsAtGate(FMassEntityHandle Agent) const {
+	if (NumGatedZones == 0) return false;
+	FScopeLock Lock(&FlowLock);
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.BuiltSettings.MaxAgentsInside > 0 && (Zone.Gate.IsQueued(Agent) || Zone.Gate.IsAdmitted(Agent))) return true;
+	}
+	return false;
+}
+
 bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed) {
 	if (NumGatedZones < 2) return false;
 	FScopeLock Lock(&FlowLock);
@@ -572,8 +614,7 @@ bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector
 	// How long it takes to get through a zone from Mouth: the walk there, and the wait for the Ahead before it (a turn not
 	// measured yet taking as long as its own walk through the zone)
 	const auto TimeThrough = [&](const FCrowdZone& Zone, const FVector& Mouth, int32 Ahead) {
-		const double WalkThrough{ CrowdLaneRouting::Length(Zone.BuiltCentreLine) / Pace };
-		return Zone.Gate.EstimateWait(Ahead, Zone.BuiltSettings.MaxAgentsInside, WalkThrough) + FVector::Dist2D(Location, Mouth) / Pace;
+		return GateWaitSeconds(Zone, Ahead, Pace) + FVector::Dist2D(Location, Mouth) / Pace;
 	};
 	const double StayCost{ TimeThrough(*Here, Offset.Mouth, Here->Gate.CountAhead(Agent)) };
 
@@ -595,8 +636,7 @@ bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector
 		if (CheckAccess(Pair.Key, Way, Agent, false, Now, /*bRecord*/ false) != ECrowdZoneAccess::Allowed) continue;
 		// Before it there: its queue, and those on their way to it (their routes' claims on it, beyond the agents in it), so
 		// the queue's agents don't all go to the one gantry that looked empty
-		const int32 Heading{ LaneClaims.ZoneLoad(Pair.Key, Now, Agent) - Zone.Gate.GetLoad() };
-		const double Cost{ TimeThrough(Zone, Mouth, FMath::Max(Zone.Gate.CountAhead(Agent), Heading)) };
+		const double Cost{ TimeThrough(Zone, Mouth, GateAhead(Zone, Pair.Key, Agent, Now)) };
 		Others.Emplace(Pair.Key, Cost);
 		if (Cost < BestCost) {
 			BestCost = Cost;

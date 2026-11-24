@@ -1,5 +1,6 @@
 #include "FloorplanImage.h"
 
+#include "DxfSource.h"
 #include "HAL/FileManager.h"
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
@@ -70,9 +71,33 @@ void FFloorplanSettings::Sanitize() {
 	CellSize = FMath::Clamp(CellSize, 0.0, 100.0);
 	WallAngle = FMath::Clamp(WallAngle, -45.0, 45.0);
 	WallHeight = FMath::Clamp(WallHeight, 0.05, 100.0);
+	MinLineThickness = FMath::Clamp(MinLineThickness, 0.0, 10.0);
+	// Fractions of the picture: clipped to it; an empty, inverted or unreadable one is no keep area (the whole picture)
+	if (SiteImport::IsUsableArea(KeepArea)) {
+		KeepArea = KeepArea.Overlap(FBox2D(FVector2D(0.0, 0.0), FVector2D(1.0, 1.0)));
+	}
+	if (!SiteImport::IsUsableArea(KeepArea)) {
+		KeepArea = FBox2D(ForceInit);
+	}
 }
 
 namespace SiteImport {
+	bool IsUsableArea(const FBox2D& Box) {
+		return Box.bIsValid && FMath::IsFinite(Box.Min.X) && FMath::IsFinite(Box.Min.Y) && FMath::IsFinite(Box.Max.X) && FMath::IsFinite(Box.Max.Y)
+			&& Box.Max.X > Box.Min.X && Box.Max.Y > Box.Min.Y;
+	}
+
+	FGridRect GetKeepAreaPixels(const FGrayImage& Image, const FBox2D& KeepArea) {
+		if (!KeepArea.bIsValid) {
+			return FGridRect{ 0, 0, Image.Width, Image.Height };
+		}
+		const int32 X0 = FMath::Clamp(FMath::FloorToInt(KeepArea.Min.X * Image.Width), 0, Image.Width);
+		const int32 Y0 = FMath::Clamp(FMath::FloorToInt(KeepArea.Min.Y * Image.Height), 0, Image.Height);
+		const int32 X1 = FMath::Clamp(FMath::CeilToInt(KeepArea.Max.X * Image.Width), X0, Image.Width);
+		const int32 Y1 = FMath::Clamp(FMath::CeilToInt(KeepArea.Max.Y * Image.Height), Y0, Image.Height);
+		return FGridRect{ X0, Y0, X1 - X0, Y1 - Y0 };
+	}
+
 	double ClampMetresPerPixel(double MetresPerPixel) {
 		return FMath::Clamp(MetresPerPixel, 1e-4, 100.0);
 	}
@@ -88,16 +113,16 @@ namespace SiteImport {
 	}
 
 	bool CheckFloorplanFile(const FString& Path, FString& OutError) {
-		if (IsFloorplanImageFile(Path)) {
+		if (IsFloorplanImageFile(Path) || IsDxfFile(Path)) {
 			return true;
 		}
 		const FString Extension = FPaths::GetExtension(Path).ToLower();
 		if (Extension == TEXT("pdf")) {
 			OutError = TEXT("PDFs can't be read directly: export the page as a PNG (e.g. from a PDF viewer) and open that");
-		} else if (Extension == TEXT("dwg") || Extension == TEXT("dxf")) {
-			OutError = TEXT("CAD drawings can't be read yet: export the plan as a PNG and open that");
+		} else if (Extension == TEXT("dwg")) {
+			OutError = TEXT("DWG can't be read directly: convert it to DXF (the free ODA File Converter, or Save As DXF in AutoCAD) and open that");
 		} else {
-			OutError = FString::Printf(TEXT("%s isn't a floorplan picture: open a PNG, JPG or BMP"), *FPaths::GetCleanFilename(Path));
+			OutError = FString::Printf(TEXT("%s isn't a floorplan: open a PNG, JPG or BMP picture, or a DXF drawing"), *FPaths::GetCleanFilename(Path));
 		}
 		return false;
 	}
@@ -105,6 +130,10 @@ namespace SiteImport {
 	bool LoadGrayImage(const FString& Path, FGrayImage& OutImage, FString& OutError) {
 		OutImage = FGrayImage();
 		if (!CheckFloorplanFile(Path, OutError)) {
+			return false;
+		}
+		if (!IsFloorplanImageFile(Path)) {
+			OutError = FString::Printf(TEXT("%s isn't a picture"), *FPaths::GetCleanFilename(Path));
 			return false;
 		}
 		TArray64<uint8> Bytes;
@@ -224,8 +253,31 @@ namespace SiteImport {
 		Result.Threshold = Settings.Threshold < 0 ? FindThreshold(Image) : Settings.Threshold;
 		FOccupancyGrid Pixels = ThresholdImage(Image, uint8(Result.Threshold), Settings.bInvert);
 
+		// Only the keep area (the title block, tables, a legend beside the plan cut away); the plan stays centred as before
+		if (Settings.KeepArea.bIsValid) {
+			KeepOnly(Pixels, GetKeepAreaPixels(Image, Settings.KeepArea));
+		}
+
 		// Text and symbols go at full resolution, before coarsening merges them with nearby walls
 		Result.MarksRemoved = RemoveSmallMarks(Pixels, CountUp(Settings.MinMarkSize, MetresPerPixel));
+
+		// Lines thinner than the walls (door swings, table rules, dimension lines), also where they touch a wall. Opening
+		// keeps what's at least 2 * Radius + 1 pixels thick, along the picture's axes: a line at an angle a fits that square
+		// only if it's (|cos a| + |sin a|) times thicker (1.41 at 45 degrees). On a turned plan its walls run at WallAngle,
+		// so the square is made smaller by that much and they're judged by their real thickness
+		double SquarePerThickness = 1.0;
+		if (bTurned) {
+			double TurnSin, TurnCos;
+			FMath::SinCos(&TurnSin, &TurnCos, FMath::DegreesToRadians(Settings.WallAngle));
+			SquarePerThickness = FMath::Abs(TurnCos) + FMath::Abs(TurnSin);
+		}
+		const double ThinPixels = Settings.MinLineThickness / MetresPerPixel / SquarePerThickness;
+		// Rounded down: the square is never thicker than the setting, so a line at least that thick always stays
+		const int32 ThinRadius = ThinPixels > 1.0 ? FMath::Clamp(FMath::FloorToInt((ThinPixels - 1.0) * 0.5 + RoundingSlack), 0, 10000) : 0;
+		if (ThinRadius > 0) {
+			RemoveThin(Pixels, ThinRadius);
+			Result.ThinLineWidth = (2 * ThinRadius + 1) * MetresPerPixel * SquarePerThickness;
+		}
 
 		// A cell is a whole number of pixels, at least CellSize. Walls at an angle are seen on a grid turned by it, where a
 		// cell needs more than half of it solid: grown by half a cell first, a line thinner than half a cell still makes one
@@ -270,13 +322,18 @@ namespace SiteImport {
 		return Result;
 	}
 
-	double FindWallAngle(const FGrayImage& Image, uint8 Threshold, bool bInvert) {
+	double FindWallAngle(const FGrayImage& Image, uint8 Threshold, bool bInvert, const FBox2D& KeepArea) {
 		if (Image.IsEmpty()) {
 			return 0.0;
 		}
+		// Only the keep area: a title block's text and tables are drawn straight and would pull a turned plan's angle to 0
+		FOccupancyGrid Pixels = ThresholdImage(Image, Threshold, bInvert);
+		if (KeepArea.bIsValid) {
+			KeepOnly(Pixels, GetKeepAreaPixels(Image, KeepArea));
+		}
 		// A coarse grid is plenty for a direction, and keeps the search quick on a large scan
 		const int32 Factor = FMath::Max(1, FMath::DivideAndRoundUp(FMath::Max(Image.Width, Image.Height), 512));
-		const FOccupancyGrid Grid = Downsample(ThresholdImage(Image, Threshold, bInvert), Factor);
+		const FOccupancyGrid Grid = Downsample(Pixels, Factor);
 
 		// Solid cells on world axes (X up the picture, Y to its right), centred
 		TArray<FVector2D> Points;

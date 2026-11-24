@@ -21,6 +21,21 @@ namespace
 
 	// Below this density a cell is drawn fully transparent
 	constexpr float EmptyDensity = 0.02f;
+
+	// Decals project along their local X: pointing it down lines decal Z up with world X
+	const FRotator DecalRotation(-90.f, 0.f, 0.f);
+
+	UTexture2D* MakeLayerTexture(int32 GridX, int32 GridY)
+	{
+		// Texture column = grid X, row = grid Y
+		UTexture2D* Texture = UTexture2D::CreateTransient(GridX, GridY, PF_B8G8R8A8);
+		Texture->Filter = TF_Bilinear;
+		Texture->AddressX = TA_Clamp;
+		Texture->AddressY = TA_Clamp;
+		Texture->SRGB = true;
+		Texture->UpdateResource();
+		return Texture;
+	}
 }
 
 // Sets default values
@@ -40,10 +55,10 @@ ADensityHeatmap::ADensityHeatmap()
 	Area->ShapeColor = FColor::Orange;
 	RootComponent = Area;
 
-	// Decals project along their local X, so point X down. Decal Z then lines up with world X.
+	// The lowest level's decal (the others are made in RebuildLayers). Decal Z lines up with world X (DecalRotation).
 	Decal = CreateDefaultSubobject<UDecalComponent>(TEXT("Decal"));
 	Decal->SetupAttachment(Area);
-	Decal->SetRelativeRotation(FRotator(-90.f, 0.f, 0.f));
+	Decal->SetRelativeRotation(DecalRotation);
 	Decal->SetVisibleFlag(false);
 
 	AgentClass = ACharacter::StaticClass();
@@ -62,8 +77,6 @@ void ADensityHeatmap::BeginPlay()
 {
 	Super::BeginPlay();
 
-	InitGrid();
-
 	if (!HeatmapMaterial)
 	{
 		HeatmapMaterial = LoadObject<UMaterialInterface>(nullptr, DefaultMaterialPath);
@@ -71,15 +84,10 @@ void ADensityHeatmap::BeginPlay()
 	if (!HeatmapMaterial)
 	{
 		UE_LOG(LogTemp, Error, TEXT("DensityHeatmap: no HeatmapMaterial set and %s not found"), DefaultMaterialPath);
-		return;
 	}
 
-	HeatmapMID = UMaterialInstanceDynamic::Create(HeatmapMaterial, this);
-	HeatmapMID->SetTextureParameterValue(TextureParamName, HeatmapTexture);
-	Decal->SetDecalMaterial(HeatmapMID);
-	Decal->SetVisibility(true);
-
-	UploadTexture();
+	Scales.MakeValid();
+	RebuildLayers(/*bClear*/ true);
 }
 
 // Called every frame
@@ -95,61 +103,162 @@ void ADensityHeatmap::Tick(float DeltaTime)
 	}
 }
 
-void ADensityHeatmap::InitGrid()
+void ADensityHeatmap::RebuildLayers(bool bClear)
 {
-	Probe = FDensityProbe::FromHeatmap(*this);
-	const int32 GridX = Probe.GetGridX();
-	const int32 GridY = Probe.GetGridY();
+	TArray<FDensityLevelProbe> LevelProbes = FDensityProbe::FromHeatmapLevels(*this);
 
-	const int32 NumCells = GridX * GridY;
-	LiveDensity.Init(0.f, NumCells);
-	DensityTimeSum.Init(0.0, NumCells);
-	SampledTime = 0.0;
-	PeakDensity = 0.f;
+	// Fewer levels: the extra ones' decals go (the first level's is the Decal component, kept)
+	while (LevelLayers.Num() > LevelProbes.Num())
+	{
+		if (UDecalComponent* ExtraDecal = LevelLayers.Last().Decal; ExtraDecal && ExtraDecal != Decal)
+		{
+			ExtraDecal->DestroyComponent();
+		}
+		LevelLayers.Pop();
+	}
+	LevelLayers.SetNum(LevelProbes.Num());
 
-	// Texture column = grid X, row = grid Y
-	HeatmapTexture = UTexture2D::CreateTransient(GridX, GridY, PF_B8G8R8A8);
-	HeatmapTexture->Filter = TF_Bilinear;
-	HeatmapTexture->AddressX = TA_Clamp;
-	HeatmapTexture->AddressY = TA_Clamp;
-	HeatmapTexture->SRGB = true;
-	HeatmapTexture->UpdateResource();
+	for (int32 Index = 0; Index < LevelLayers.Num(); ++Index)
+	{
+		FDensityHeatmapLayer& Layer = LevelLayers[Index];
+		const bool bSameCells = Layer.Probe.GetGridX() == LevelProbes[Index].Probe.GetGridX()
+			&& Layer.Probe.GetGridY() == LevelProbes[Index].Probe.GetGridY();
+		Layer.Probe = MoveTemp(LevelProbes[Index].Probe);
+		Layer.Band = LevelProbes[Index].Band;
+
+		const int32 NumCells = Layer.Probe.GetGridX() * Layer.Probe.GetGridY();
+		if (bClear || !bSameCells || Layer.LiveDensity.Num() != NumCells)
+		{
+			Layer.LiveDensity.Init(0.f, NumCells);
+			Layer.DensityTimeSum.Init(0.0, NumCells);
+		}
+		if (!bSameCells || !Layer.Texture)
+		{
+			Layer.Texture = MakeLayerTexture(Layer.Probe.GetGridX(), Layer.Probe.GetGridY());
+		}
+		SetUpLayerDecal(Layer, Index);
+	}
+	if (bClear)
+	{
+		SampledTime = 0.0;
+	}
+
+	BuiltAreaTransform = Area->GetComponentTransform();
+	BuiltExtent = Area->GetUnscaledBoxExtent();
+	BuiltCellSize = FMath::Max(CellSize, 1.f);
+	++SetupRevision;
+
+	UpdateDecalVisibility();
+	RefreshDisplay();
 }
 
-void ADensityHeatmap::SyncGridWithArea()
+void ADensityHeatmap::SetUpLayerDecal(FDensityHeatmapLayer& Layer, int32 LayerIndex)
+{
+	if (!Layer.Decal)
+	{
+		if (LayerIndex == 0)
+		{
+			Layer.Decal = Decal;
+		}
+		else
+		{
+			Layer.Decal = NewObject<UDecalComponent>(this, NAME_None, RF_Transient);
+			Layer.Decal->SetupAttachment(Area);
+			Layer.Decal->SetRelativeRotation(DecalRotation);
+			Layer.Decal->RegisterComponent();
+		}
+	}
+
+	// Over the level's band only, in the area's unscaled space (the decal is attached to it): it colours the level's floor,
+	// and the half of an escalator in its band, not the floors above or below
+	const FVector Extent = Area->GetUnscaledBoxExtent();
+	const double ScaleZ = FMath::Max(FMath::Abs(Area->GetComponentScale().Z), UE_SMALL_NUMBER);
+	const double AreaZ = Area->GetComponentLocation().Z;
+	const double LocalCentreZ = (0.5 * (Layer.Band.Bottom + Layer.Band.Top) - AreaZ) / ScaleZ;
+	const double LocalHalfHeight = FMath::Max(0.5 * (Layer.Band.Top - Layer.Band.Bottom) / ScaleZ, 1.0);
+	Layer.Decal->SetRelativeLocation(FVector(0.0, 0.0, LocalCentreZ));
+	Layer.Decal->DecalSize = FVector(LocalHalfHeight, Extent.Y, Extent.X);
+	Layer.Decal->MarkRenderStateDirty();
+
+	if (HeatmapMaterial)
+	{
+		if (!Layer.MID)
+		{
+			Layer.MID = UMaterialInstanceDynamic::Create(HeatmapMaterial, this);
+			Layer.Decal->SetDecalMaterial(Layer.MID);
+		}
+		Layer.MID->SetTextureParameterValue(TextureParamName, Layer.Texture);
+	}
+}
+
+void ADensityHeatmap::UpdateDecalVisibility()
+{
+	for (const FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		if (!Layer.Decal)
+		{
+			continue;
+		}
+		const bool bLevelShown = !Levels.IsValidIndex(Layer.Band.LevelIndex) || Levels[Layer.Band.LevelIndex].bVisible;
+		Layer.Decal->SetVisibility(bHeatmapVisible && bLevelShown && Layer.MID != nullptr);
+	}
+}
+
+void ADensityHeatmap::SyncLayersWithArea()
 {
 	constexpr float Tolerance = 0.01f;
-	const FVector UnscaledExtent = Area->GetUnscaledBoxExtent();
-	if (Probe.GetAreaTransform().Equals(Area->GetComponentTransform(), Tolerance)
-		&& Probe.GetExtent().Equals(UnscaledExtent, Tolerance)
-		&& FMath::IsNearlyEqual(Probe.GetCellSize(), FMath::Max(CellSize, 1.f), Tolerance))
+	if (BuiltAreaTransform.Equals(Area->GetComponentTransform(), Tolerance)
+		&& BuiltExtent.Equals(Area->GetUnscaledBoxExtent(), Tolerance)
+		&& FMath::IsNearlyEqual(BuiltCellSize, FMath::Max(CellSize, 1.f), Tolerance))
 	{
 		return;
 	}
+	// Levels whose cells only moved or turned keep their densities; resized ones start empty
+	RebuildLayers(/*bClear*/ false);
+}
 
-	// Same cells (only moved or turned): the probe alone; otherwise the grid and its texture are made again
-	const int32 OldGridX = Probe.GetGridX();
-	const int32 OldGridY = Probe.GetGridY();
-	Probe = FDensityProbe::FromHeatmap(*this);
-	if (Probe.GetGridX() != OldGridX || Probe.GetGridY() != OldGridY)
+void ADensityHeatmap::ResetCounts()
+{
+	for (FDensityHeatmapLayer& Layer : LevelLayers)
 	{
-		InitGrid();
-		if (HeatmapMID)
+		Layer.Probe.ResetCounts();
+	}
+}
+
+void ADensityHeatmap::AddPosition(const FVector& WorldLocation)
+{
+	// Each level's probe takes only the positions in its band
+	for (FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		Layer.Probe.AddPosition(WorldLocation);
+	}
+}
+
+void ADensityHeatmap::AccumulateCounts(float Alpha, double Dt)
+{
+	SampledTime += Dt;
+	for (FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		const TConstArrayView<float> Counts = Layer.Probe.GetCounts();
+		const float CellAreaM2 = Layer.Probe.GetCellAreaM2();
+		for (int32 i = 0; i < Counts.Num(); ++i)
 		{
-			HeatmapMID->SetTextureParameterValue(TextureParamName, HeatmapTexture);
+			const float Density = Counts[i] / CellAreaM2;
+			Layer.LiveDensity[i] += (Density - Layer.LiveDensity[i]) * Alpha;
+			Layer.DensityTimeSum[i] += Density * Dt;
 		}
 	}
 }
 
 void ADensityHeatmap::Sample(float DeltaTime)
 {
-	if (!Probe.IsConfigured())
+	if (LevelLayers.IsEmpty())
 	{
 		return;
 	}
 
-	SyncGridWithArea();
-	Probe.ResetCounts();
+	SyncLayersWithArea();
+	ResetCounts();
 
 	// Actor agents
 	UClass* CountedClass = AgentClass ? AgentClass.Get() : APawn::StaticClass();
@@ -158,7 +267,7 @@ void ADensityHeatmap::Sample(float DeltaTime)
 		const APawn* Agent = *It;
 		if (!Agent->IsPlayerControlled())
 		{
-			Probe.AddPosition(Agent->GetActorLocation());
+			AddPosition(Agent->GetActorLocation());
 		}
 	}
 
@@ -181,98 +290,97 @@ void ADensityHeatmap::Sample(float DeltaTime)
 			const TConstArrayView<FTransformFragment> Transforms = ChunkContext.GetFragmentView<FTransformFragment>();
 			for (int32 i = 0; i < ChunkContext.GetNumEntities(); ++i)
 			{
-				Probe.AddPosition(Transforms[i].GetTransform().GetLocation());
+				AddPosition(Transforms[i].GetTransform().GetLocation());
 			}
 		});
 	}
 
 	const float Alpha = SmoothingTime > 0.f ? 1.f - FMath::Exp(-DeltaTime / SmoothingTime) : 1.f;
-	SampledTime += DeltaTime;
-
-	const TConstArrayView<float> Counts = Probe.GetCounts();
-	const float CellAreaM2 = Probe.GetCellAreaM2();
-	for (int32 i = 0; i < Counts.Num(); ++i)
-	{
-		const float Density = Counts[i] / CellAreaM2;
-		LiveDensity[i] += (Density - LiveDensity[i]) * Alpha;
-		DensityTimeSum[i] += Density * DeltaTime;
-	}
-
+	AccumulateCounts(Alpha, DeltaTime);
 	RefreshDisplay();
 }
 
 void ADensityHeatmap::AddRecordedSample(TConstArrayView<FVector> Positions, double Dt)
 {
-	if (!Probe.IsConfigured())
+	if (LevelLayers.IsEmpty())
 	{
 		return;
 	}
 
-	SyncGridWithArea();
-	Probe.ResetCounts();
+	SyncLayersWithArea();
+	ResetCounts();
 	for (const FVector& Location : Positions)
 	{
-		Probe.AddPosition(Location);
+		AddPosition(Location);
 	}
-
-	SampledTime += Dt;
-	const TConstArrayView<float> Counts = Probe.GetCounts();
-	const float CellAreaM2 = Probe.GetCellAreaM2();
-	for (int32 i = 0; i < Counts.Num(); ++i)
-	{
-		const float Density = Counts[i] / CellAreaM2;
-		LiveDensity[i] = Density;
-		DensityTimeSum[i] += Density * Dt;
-	}
+	AccumulateCounts(/*Alpha: unsmoothed*/ 1.f, Dt);
 }
 
 void ADensityHeatmap::RefreshDisplay()
 {
 	PeakDensity = 0.f;
-	for (int32 i = 0; i < LiveDensity.Num(); ++i)
+	for (FDensityHeatmapLayer& Layer : LevelLayers)
 	{
-		PeakDensity = FMath::Max(PeakDensity, GetShownDensity(i));
-	}
-	UploadTexture();
-}
-
-void ADensityHeatmap::UploadTexture()
-{
-	if (!HeatmapTexture || !Probe.IsConfigured())
-	{
-		return;
-	}
-
-	const int32 GridX = Probe.GetGridX();
-	const int32 GridY = Probe.GetGridY();
-	const int32 NumCells = GridX * GridY;
-	FColor* Pixels = new FColor[NumCells];
-	for (int32 i = 0; i < NumCells; ++i)
-	{
-		Pixels[i] = DensityToColor(GetShownDensity(i));
-	}
-
-	// Both buffers are freed on the render thread once the upload is done
-	FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, GridX, GridY);
-	HeatmapTexture->UpdateTextureRegions(0, 1, Region, GridX * sizeof(FColor), sizeof(FColor),
-		reinterpret_cast<uint8*>(Pixels),
-		[](uint8* SrcData, const FUpdateTextureRegion2D* Regions)
+		Layer.PeakDensity = Layer.WorstLosValue = Layer.WorstDensity = 0.f;
+		Layer.WorstAreaType = EFruinAreaType::Walkway;
+		for (int32 i = 0; i < Layer.LiveDensity.Num(); ++i)
 		{
-			delete[] reinterpret_cast<FColor*>(SrcData);
-			delete Regions;
-		});
+			const float Density = GetShownDensity(Layer, i);
+			Layer.PeakDensity = FMath::Max(Layer.PeakDensity, Density);
+			const EFruinAreaType AreaType = Layer.Probe.GetAreaType(i);
+			const float LosValue = Scales.Get(AreaType).GetLevelValue(Density);
+			if (LosValue > Layer.WorstLosValue)
+			{
+				Layer.WorstLosValue = LosValue;
+				Layer.WorstDensity = Density;
+				Layer.WorstAreaType = AreaType;
+			}
+		}
+		PeakDensity = FMath::Max(PeakDensity, Layer.PeakDensity);
+	}
+	UploadTextures();
 }
 
-float ADensityHeatmap::GetShownDensity(int32 Cell) const
+void ADensityHeatmap::UploadTextures()
+{
+	for (const FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		if (!Layer.Texture || !Layer.Probe.IsConfigured())
+		{
+			continue;
+		}
+
+		const int32 GridX = Layer.Probe.GetGridX();
+		const int32 GridY = Layer.Probe.GetGridY();
+		const int32 NumCells = GridX * GridY;
+		FColor* Pixels = new FColor[NumCells];
+		for (int32 i = 0; i < NumCells; ++i)
+		{
+			Pixels[i] = DensityToColor(GetShownDensity(Layer, i), Layer.Probe.GetAreaType(i));
+		}
+
+		// Both buffers are freed on the render thread once the upload is done
+		FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, GridX, GridY);
+		Layer.Texture->UpdateTextureRegions(0, 1, Region, GridX * sizeof(FColor), sizeof(FColor),
+			reinterpret_cast<uint8*>(Pixels),
+			[](uint8* SrcData, const FUpdateTextureRegion2D* Regions)
+			{
+				delete[] reinterpret_cast<FColor*>(SrcData);
+				delete Regions;
+			});
+	}
+}
+
+float ADensityHeatmap::GetShownDensity(const FDensityHeatmapLayer& Layer, int32 Cell) const
 {
 	if (Mode == EHeatmapMode::Live)
 	{
-		return LiveDensity[Cell];
+		return Layer.LiveDensity[Cell];
 	}
-	return SampledTime > 0.0 ? float(DensityTimeSum[Cell] / SampledTime) : 0.f;
+	return SampledTime > 0.0 ? float(Layer.DensityTimeSum[Cell] / SampledTime) : 0.f;
 }
 
-FColor ADensityHeatmap::DensityToColor(float Value) const
+FColor ADensityHeatmap::DensityToColor(float Value, EFruinAreaType AreaType) const
 {
 	if (Value < EmptyDensity)
 	{
@@ -281,19 +389,7 @@ FColor ADensityHeatmap::DensityToColor(float Value) const
 
 	if (ColorScale == EHeatmapColorScale::FruinLOS)
 	{
-		// The shared Fruin colours (FruinLOS::GetColor), denser levels drawn more opaque
-		const TCHAR Level = GetFruinLevel(Value);
-		FColor Color = FruinLOS::GetColor(Level);
-		switch (Level)
-		{
-		case TEXT('A'): Color.A = 110; break;
-		case TEXT('B'): Color.A = 140; break;
-		case TEXT('C'): Color.A = 170; break;
-		case TEXT('D'): Color.A = 190; break;
-		case TEXT('E'): Color.A = 210; break;
-		default:        Color.A = 230; break; // F
-		}
-		return Color;
+		return FruinLOS::GetLosColor(FruinLOS::GetLevelIndex(Scales.Get(AreaType).GetLevel(Value)));
 	}
 
 	static const FLinearColor Stops[] = {
@@ -311,20 +407,169 @@ FColor ADensityHeatmap::DensityToColor(float Value) const
 
 void ADensityHeatmap::SetHeatmapVisible(bool bVisible)
 {
-	Decal->SetVisibility(bVisible && HeatmapMID != nullptr);
+	bHeatmapVisible = bVisible;
+	UpdateDecalVisibility();
+}
+
+FDensityHeatmapSettings ADensityHeatmap::GetSettings() const
+{
+	FDensityHeatmapSettings Settings;
+	Settings.Scales = Scales;
+	Settings.Levels = Levels;
+	Settings.ColorScale = ColorScale;
+	Settings.MaxDensity = MaxDensity;
+	Settings.Mode = Mode;
+	Settings.SmoothingTime = SmoothingTime;
+	Settings.CellSize = CellSize;
+	return Settings;
+}
+
+void ADensityHeatmap::ApplySettings(const FDensityHeatmapSettings& InSettings)
+{
+	FDensityHeatmapSettings Settings = InSettings;
+	Settings.MakeValid();
+
+	const bool bScalesChanged = !(Scales == Settings.Scales);
+	const bool bCellsChanged = CellSize != Settings.CellSize;
+	// Only the heights make new grids: a level renamed or hidden keeps its densities
+	const bool bBandsChanged = !HeatmapLevels::HaveSameHeights(Levels, Settings.Levels);
+
+	Scales = Settings.Scales;
+	ColorScale = Settings.ColorScale;
+	MaxDensity = Settings.MaxDensity;
+	Mode = Settings.Mode;
+	SmoothingTime = Settings.SmoothingTime;
+	CellSize = Settings.CellSize;
+
+	Levels = Settings.Levels;
+
+	// New tables change what's measured; new heights and cells do too, counted by the rebuild below (or BeginPlay's). A
+	// name or visibility doesn't, so the congestion markers aren't measured again for it
+	if (bScalesChanged)
+	{
+		++SetupRevision;
+	}
+	if (!HasActorBegunPlay())
+	{
+		return;	// BeginPlay builds the grids with them
+	}
+	if (bBandsChanged || bCellsChanged)
+	{
+		RebuildLayers(/*bClear*/ true);
+	}
+	else
+	{
+		UpdateDecalVisibility();
+		RefreshDisplay();
+	}
+}
+
+void ADensityHeatmap::SetLevels(const TArray<FHeatmapLevel>& NewLevels)
+{
+	FDensityHeatmapSettings Settings = GetSettings();
+	Settings.Levels = NewLevels;
+	ApplySettings(Settings);
+}
+
+void ADensityHeatmap::SetAreaBoxes(TArray<FDensityAreaBox> Boxes)
+{
+	if (Boxes == AreaBoxes)
+	{
+		return;
+	}
+	AreaBoxes = MoveTemp(Boxes);
+	++SetupRevision;
+	for (FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		Layer.Probe.SetAreaTypes(AreaBoxes);
+	}
+	if (HasActorBegunPlay())
+	{
+		RefreshDisplay();
+	}
+}
+
+TArray<HeatmapLevels::FBand> ADensityHeatmap::GetLevelBands() const
+{
+	TArray<HeatmapLevels::FBand> Bands;
+	for (const FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		Bands.Add(Layer.Band);
+	}
+	return Bands;
+}
+
+TArray<FHeatmapLevelPeak> ADensityHeatmap::GetLevelPeaks() const
+{
+	TArray<FHeatmapLevelPeak> Peaks;
+	for (const FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		FHeatmapLevelPeak& Peak = Peaks.AddDefaulted_GetRef();
+		Peak.LevelIndex = Layer.Band.LevelIndex;
+		Peak.PeakDensity = Layer.PeakDensity;
+		Peak.WorstLosValue = Layer.WorstLosValue;
+		Peak.WorstDensity = Layer.WorstDensity;
+		Peak.WorstAreaType = Layer.WorstAreaType;
+		Peak.WorstLos = Scales.Get(Layer.WorstAreaType).GetLevel(Layer.WorstDensity);
+	}
+	return Peaks;
+}
+
+TCHAR ADensityHeatmap::GetWorstLos() const
+{
+	const FDensityHeatmapLayer* Worst = nullptr;
+	for (const FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		if (!Worst || Layer.WorstLosValue > Worst->WorstLosValue)
+		{
+			Worst = &Layer;
+		}
+	}
+	return Worst ? Scales.Get(Worst->WorstAreaType).GetLevel(Worst->WorstDensity) : TEXT('A');
+}
+
+const FDensityHeatmapLayer* ADensityHeatmap::FindLayerAt(const FVector& WorldLocation, int32& OutCell) const
+{
+	for (const FDensityHeatmapLayer& Layer : LevelLayers)
+	{
+		const int32 Cell = Layer.Probe.GetCellIndex(WorldLocation);
+		if (Layer.LiveDensity.IsValidIndex(Cell))
+		{
+			OutCell = Cell;
+			return &Layer;
+		}
+	}
+	OutCell = INDEX_NONE;
+	return nullptr;
 }
 
 float ADensityHeatmap::GetDensityAt(const FVector& WorldLocation) const
 {
-	const int32 Cell = Probe.GetCellIndex(WorldLocation);
-	return LiveDensity.IsValidIndex(Cell) ? GetShownDensity(Cell) : 0.f;
+	int32 Cell;
+	const FDensityHeatmapLayer* Layer = FindLayerAt(WorldLocation, Cell);
+	return Layer ? GetShownDensity(*Layer, Cell) : 0.f;
+}
+
+EFruinAreaType ADensityHeatmap::GetAreaTypeAt(const FVector& WorldLocation) const
+{
+	int32 Cell;
+	const FDensityHeatmapLayer* Layer = FindLayerAt(WorldLocation, Cell);
+	return Layer ? Layer->Probe.GetAreaType(Cell) : EFruinAreaType::Walkway;
+}
+
+TCHAR ADensityHeatmap::GetLevelOfServiceAt(const FVector& WorldLocation) const
+{
+	return Scales.Get(GetAreaTypeAt(WorldLocation)).GetLevel(GetDensityAt(WorldLocation));
 }
 
 void ADensityHeatmap::ResetCumulative()
 {
-	for (double& Sum : DensityTimeSum)
+	for (FDensityHeatmapLayer& Layer : LevelLayers)
 	{
-		Sum = 0.0;
+		for (double& Sum : Layer.DensityTimeSum)
+		{
+			Sum = 0.0;
+		}
 	}
 	SampledTime = 0.0;
 }
@@ -335,22 +580,20 @@ void ADensityHeatmap::SetArea(const FVector& Center, const FVector& HalfSize) {
 	Decal->DecalSize = FVector(HalfSize.Z, HalfSize.Y, HalfSize.X);
 	Decal->MarkRenderStateDirty();
 
-	// The grid and its texture are sized to the area, so make them again
+	// The grids and their textures are sized to the area, so make them again
 	if (HasActorBegunPlay()) {
-		InitGrid();
-		if (HeatmapMID) 
-			HeatmapMID->SetTextureParameterValue(TextureParamName, HeatmapTexture);
-		UploadTexture();
+		RebuildLayers(/*bClear*/ true);
 	}
 }
 
 void ADensityHeatmap::ResetDensity() {
 	ResetCumulative();
-	for (float& Density : LiveDensity) {
-		Density = 0.f;
+	for (FDensityHeatmapLayer& Layer : LevelLayers) {
+		for (float& Density : Layer.LiveDensity) {
+			Density = 0.f;
+		}
 	}
-	PeakDensity = 0.f;
-	//UploadTexture is called so the heatmap texture is is updated immeidiately to reflect the reset densities
-	//if not called the upload texture will take like a split second to update the heatmap texture on its own
-	UploadTexture();
+	//RefreshDisplay so the heatmap textures are updated immediately to reflect the reset densities (and the peaks are 0);
+	//otherwise they would only update at the next sample
+	RefreshDisplay();
 }

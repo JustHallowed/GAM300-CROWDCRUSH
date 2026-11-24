@@ -58,7 +58,12 @@ bool FCrowdCrushHeatmapProbeBreaches::RunTest(const FString& Parameters) {
 	auto MakeSamples = [](TConstArrayView<float> Peaks) {
 		TArray<FDensitySample> Samples;
 		for (int32 i = 0; i < Peaks.Num(); ++i) {
-			Samples.Add({ i * 0.5, Peaks[i], FVector(i * 100.0, 0, 0) });
+			FDensitySample& Sample = Samples.AddDefaulted_GetRef();
+			Sample.Time = i * 0.5;
+			Sample.Peak = Peaks[i];
+			Sample.Density = Peaks[i] * 2.f;	// Carried along with the peak (the worst cell's density)
+			Sample.AreaType = i % 2 ? EFruinAreaType::Queuing : EFruinAreaType::Walkway;
+			Sample.Location = FVector(i * 100.0, 0, 0);
 		}
 		return Samples;
 	};
@@ -75,7 +80,9 @@ bool FCrowdCrushHeatmapProbeBreaches::RunTest(const FString& Parameters) {
 		if (TestEqual(TEXT("Short run dropped"), Breaches.Num(), 1)) {
 			TestEqual(TEXT("Starts at its first sample above"), Breaches[0].Start, 3.0);
 			TestEqual(TEXT("Ends at the first sample below"), Breaches[0].End, 4.5);
-			TestEqual(TEXT("Peak density"), Breaches[0].PeakDensity, 1.8f);
+			TestEqual(TEXT("Peak"), Breaches[0].Peak, 1.8f);
+			TestEqual(TEXT("The peak sample's density with it"), Breaches[0].PeakDensity, 3.6f);
+			TestTrue(TEXT("and its kind of area (sample 7)"), Breaches[0].PeakAreaType == EFruinAreaType::Queuing);
 			TestEqual(TEXT("Peak time"), Breaches[0].PeakTime, 3.5);
 			TestEqual(TEXT("Peak location"), Breaches[0].PeakLocation, FVector(700, 0, 0));
 		}
@@ -89,7 +96,8 @@ bool FCrowdCrushHeatmapProbeBreaches::RunTest(const FString& Parameters) {
 		if (TestEqual(TEXT("Runs with a short gap joined"), Joined.Num(), 1)) {
 			TestEqual(TEXT("Joined start"), Joined[0].Start, 1.0);
 			TestEqual(TEXT("Joined end"), Joined[0].End, 2.5);
-			TestEqual(TEXT("Joined peak is the higher run's"), Joined[0].PeakDensity, 2.5f);
+			TestEqual(TEXT("Joined peak is the higher run's"), Joined[0].Peak, 2.5f);
+			TestEqual(TEXT("Joined keeps the higher run's density"), Joined[0].PeakDensity, 5.f);
 			TestEqual(TEXT("Joined peak time"), Joined[0].PeakTime, 2.0);
 		}
 		TestEqual(TEXT("Without merging both are too short"), FDensityBreachScanner::Scan(Samples, Threshold, 1.f, 0.f).Num(), 0);
@@ -102,7 +110,7 @@ bool FCrowdCrushHeatmapProbeBreaches::RunTest(const FString& Parameters) {
 		if (TestEqual(TEXT("Open run counts"), Open.Num(), 1)) {
 			TestEqual(TEXT("Open run start"), Open[0].Start, 0.5);
 			TestEqual(TEXT("Open run ends at the last sample"), Open[0].End, 2.0);
-			TestEqual(TEXT("Open run peak"), Open[0].PeakDensity, 1.4f);
+			TestEqual(TEXT("Open run peak"), Open[0].Peak, 1.4f);
 		}
 	}
 	return true;
@@ -115,7 +123,6 @@ bool FCrowdCrushHeatmapProbeFruin::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Empty is A"), L(FruinLOS::GetLevel(0.f)), L('A'));
 	TestEqual(TEXT("Just under B"), L(FruinLOS::GetLevel(0.30f)), L('A'));
 	TestEqual(TEXT("Jammed is F"), L(FruinLOS::GetLevel(5.f)), L('F'));
-	TestEqual(TEXT("Heatmap forwards to it"), L(ADensityHeatmap::GetFruinLevel(1.5f)), L(FruinLOS::GetLevel(1.5f)));
 
 	// Each level's minimum density is in that level, and just under it is the level below
 	const TCHAR Levels[] = { TEXT('A'), TEXT('B'), TEXT('C'), TEXT('D'), TEXT('E'), TEXT('F') };
@@ -129,9 +136,10 @@ bool FCrowdCrushHeatmapProbeFruin::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("E starts at 1.08"), FruinLOS::GetMinDensity(TEXT('E')), 1.08f);
 	TestEqual(TEXT("Unknown level"), FruinLOS::GetMinDensity(TEXT('X')), 0.f);
 
-	// Congestion settings' thresholds
-	TestEqual(TEXT("Congestion D"), GetCongestionThreshold(ECongestionLevel::D), 0.72f);
-	TestEqual(TEXT("Congestion F"), GetCongestionThreshold(ECongestionLevel::F), 2.17f);
+	// Congestion settings' thresholds: levels as FFruinScale::GetLevelValue counts them
+	TestEqual(TEXT("Congestion D"), GetCongestionThreshold(ECongestionLevel::D), 3.f);
+	TestEqual(TEXT("Congestion E"), GetCongestionThreshold(ECongestionLevel::E), 4.f);
+	TestEqual(TEXT("Congestion F"), GetCongestionThreshold(ECongestionLevel::F), 5.f);
 	TestEqual(TEXT("Congestion off is never reached"), GetCongestionThreshold(ECongestionLevel::Off), TNumericLimits<float>::Max());
 	TestEqual(TEXT("Congestion letter"), L(GetCongestionLetter(ECongestionLevel::E)), L('E'));
 	TestEqual(TEXT("Congestion name Off"), GetCongestionLevelName(ECongestionLevel::Off), FString(TEXT("Off")));

@@ -1,5 +1,5 @@
 #include "CrowdHeatmapSettings.h"
-#include "DensityProbe.h"
+#include "FruinScale.h"
 
 TCHAR GetCongestionLetter(ECongestionLevel Level) {
 	switch (Level) {
@@ -12,7 +12,7 @@ TCHAR GetCongestionLetter(ECongestionLevel Level) {
 
 float GetCongestionThreshold(ECongestionLevel Level) {
 	const TCHAR Letter = GetCongestionLetter(Level);
-	return Letter ? FruinLOS::GetMinDensity(Letter) : TNumericLimits<float>::Max();
+	return Letter ? float(FruinLOS::GetLevelIndex(Letter)) : TNumericLimits<float>::Max();
 }
 
 FString GetCongestionLevelName(ECongestionLevel Level) {

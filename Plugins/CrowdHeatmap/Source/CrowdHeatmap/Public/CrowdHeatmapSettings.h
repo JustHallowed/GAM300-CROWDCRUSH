@@ -13,7 +13,10 @@ enum class ECongestionLevel : uint8 {
 	F
 };
 
-/** Lowest density (people/m²) of the level; Off: TNumericLimits<float>::Max(), so nothing reaches it */
+/**
+ * The level as FFruinScale::GetLevelValue counts (D 3, E 4, F 5): a cell is congested when its density's level value by
+ * its own kind of area's table reaches it. Off: TNumericLimits<float>::Max(), so nothing reaches it
+ */
 CROWDHEATMAP_API float GetCongestionThreshold(ECongestionLevel Level);
 
 /** 'D', 'E' or 'F'; 0 for Off */
@@ -35,7 +38,8 @@ public:
 
 	static const UCrowdHeatmapSettings* Get() { return GetDefault<UCrowdHeatmapSettings>(); }
 
-	// A crowd is congested where the peak density reaches this Fruin walkway level (D 0.72, E 1.08, F 2.17 people/m²)
+	// A crowd is congested where a cell reaches this Fruin level by its kind of area's table (walkway E: 1.08 people/m²,
+	// stairway E: 1.54, queuing E: 3.59 with the standard tables)
 	UPROPERTY(Config, EditAnywhere, Category = "Congestion")
 	ECongestionLevel CongestionLevel = ECongestionLevel::E;
 

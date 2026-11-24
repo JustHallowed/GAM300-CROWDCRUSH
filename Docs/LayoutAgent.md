@@ -28,10 +28,10 @@ also by their `name` (what spawner steps target).
 
 | Tool | What it does |
 |---|---|
-| `get_layout` | Every object: id, type, kind (block/waypoint/spawner/gate/level), location, yaw, size, name and sets, gate plane size, spawner settings and steps; the layout bounds |
+| `get_layout` | Every object: id, type, kind (block/waypoint/spawner/gate/density_area/level), location, yaw, size, name, sets, arrival_area and arrival_tolerance, gate plane size, a Density Area's area_type, spawner settings and steps; the layout bounds |
 | `list_object_types` | Placeable types (Wall, Pillar, Barrier, Box, Floor, Waypoint, Throughput Gate, Spawner, imported models) with default sizes |
-| `place_objects` | Places a batch (one undo step): type, location, yaw/pitch/roll, size, name, sets, plane_size |
-| `update_objects` | Moves, rotates, resizes, changes sets or gate size by id (one undo step); `[x,y]` keeps the height. An item with an error changes nothing |
+| `place_objects` | Places a batch (one undo step): type, location, yaw/pitch/roll, size (blocks, Density Areas), name, sets, arrival_area, arrival_tolerance, plane_size, area_type (Density Areas: walkway/stairway/queuing) |
+| `update_objects` | Moves, rotates, resizes, changes sets, arrival area/tolerance, gate size or a Density Area's area_type by id (one undo step); `[x,y]` keeps the height. An item with an error changes nothing |
 | `delete_objects` | By id, or every placed object (`all`) |
 | `undo`, `redo` | The editor's own history |
 | `configure_spawner` | Batch count, delay, spawn area, personality, steps (`walk` NAME/SET, `end`), within the editor's limits (`ASpawnerWaypoint::MaxBatchCount` etc.); returns problems and warnings |
@@ -39,7 +39,7 @@ also by their `name` (what spawner steps target).
 | `validate_layout` | Every spawner's steps: targets exist, everything is on the navmesh, and a path goes from each step's waypoints to the next |
 | `simulation` | play / pause / restart (as the Simulation bar); optional `speed` 0.25–8 (the speed slider); its state has `following_recording` (true while a Run from Here in the editor still follows the recording) |
 | `run_simulation` | Restarts (by default), runs N simulated seconds, pauses, returns the metrics. Answers when done; one run at a time (stopping the server ends it with an error) |
-| `get_metrics` | Time, agents per spawner, each heatmap's peak density and Fruin level, gate counts and flow per minute, optional density grid, `congestion_level` ("Off", "D", "E" or "F") and the `congestion` spans marked on the replay timeline (start, end, label, location in metres) |
+| `get_metrics` | Time, agents per spawner, each heatmap's peak density and worst Fruin level (each spot by its kind of area's table), the same per level of the station (`levels`: name, floor_z, peak_density, worst_los (the worst level of service A–F), worst_density, worst_area_type), gate counts and flow per minute, optional density grid (the densest level at each spot), `congestion_level` ("Off", "D", "E" or "F") and the `congestion` spans marked on the replay timeline (start, end, label, location in metres) |
 | `capture_view` | Top-down orthographic PNG of the layout (or an area), flat colours, or lit with the heatmap |
 | `save_layout` | To the open project, or as a named layout (= a station; `StationLayouts/` in the editor) |
 | `load_layout`, `list_layouts`, `open_project` | Named layouts, projects, opening a station / project / new project |
