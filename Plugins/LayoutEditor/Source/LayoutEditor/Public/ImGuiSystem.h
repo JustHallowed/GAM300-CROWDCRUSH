@@ -236,6 +236,14 @@ private:
 	void OpenReplayWindow();
 	void DrawReplayWindow();
 
+	/**
+	 * "Pedestrian Flow Analysis Report" window (File > Analysis Report..., the Simulation bar's Report button): the report
+	 * built from the replay recording (UCrowdReportSubsystem), its written sections, pictures and charts, Rebuild and
+	 * Export HTML. Clicking a problem area shows it like clicking its congestion band (JumpToMarker). In ImGuiReport.cpp
+	 */
+	void OpenReportWindow();
+	void DrawReportWindow();
+
 	/** "Crowd & Ambient Settings" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
 	void DrawCrowdSettingsWindow();
 
@@ -541,6 +549,11 @@ private:
 	char ReplayNameBuffer[64] = "replay";
 	TArray<FString> SavedReplays;
 	bool bSavedReplaysDirty = true;
+
+	/** Analysis report window: open, and the result of the last export */
+	bool bShowReportWindow = false;
+	FString ReportMessage;
+	bool bReportFailed = false;
 
 	/** Result of the last replay action (resume, save, load), shown under the timeline */
 	FString ReplayMessage;

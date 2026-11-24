@@ -85,3 +85,6 @@ Packaged/
 
 # The shared personality file's interrupted saves (UCrowdPersonalityLibrary)
 Content/Mass/Config/Personalities/*.tmp
+
+# Analysis report written sections are per user (Saved/Reports, %LOCALAPPDATA%): never next to the team layouts
+StationLayouts/*.ccreport
