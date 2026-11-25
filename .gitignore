@@ -82,3 +82,6 @@ TestModels/
 
 # Packaged game builds (PackageProject.bat)
 Packaged/
+
+# Analysis report written sections are per user (Saved/Reports, %LOCALAPPDATA%): never next to the team layouts
+StationLayouts/*.ccreport

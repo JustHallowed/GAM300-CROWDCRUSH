@@ -23,6 +23,8 @@ struct FReplaySnapshot {
 	double RenderedAt = 0.0;	// Real seconds (FPlatformTime::Seconds)
 	uint64 LastUse = 0;	// UReplaySnapshotSubsystem::UseCount when last asked for
 
+	// Only the texture: its pixels aren't kept on the CPU (about 225 KB each). A caller that needs them asks FindOrRender
+	// for them and keeps its own copy.
 	UPROPERTY()
 	TObjectPtr<UTexture2D> Texture;
 };
@@ -63,8 +65,12 @@ public:
 	 * a picture rendered less than LiveBandRefreshSeconds ago gets that picture, even if its moment or focus has moved
 	 * since. Null if the marker has no focus or moment, the moment isn't in the recording any more (trimmed), or the
 	 * picture couldn't be made (then null for that band for FailureRetrySeconds, without trying again).
+	 *
+	 * OutPixels (e.g. the analysis report's export): also the picture's pixels (Width x Height, opaque BGRA, rows top to
+	 * bottom). The cache doesn't keep pixels, so this always renders the exact moment (never a band's recent picture), and
+	 * a cached picture of it is rendered again and replaced. The timeline's hover passes none and never pays for it.
 	 */
-	UTexture2D* FindOrRender(const FReplayTimelineMarker& Marker);
+	UTexture2D* FindOrRender(const FReplayTimelineMarker& Marker, TArray<FColor>* OutPixels = nullptr);
 
 	/** Pictures rendered so far (not taken from the cache), for tests */
 	int32 GetRenderCount() const { return RenderCount; }
@@ -75,14 +81,14 @@ protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 private:
-	/** A new picture of the recorded crowd at Time, seen from a clear view of Focus; null if it couldn't be made */
-	UTexture2D* Render(double Time, const FVector& Focus);
+	/** A new picture of the recorded crowd at Time, seen from a clear view of Focus (its pixels in OutPixels); null if it couldn't be made */
+	UTexture2D* Render(double Time, const FVector& Focus, TArray<FColor>& OutPixels);
 
 	/** The capture component, its target and the crowd it draws, made the first time (the crowd again for a new recording) */
 	bool EnsureRig();
 
-	/** The capture's pixels as an opaque texture; null if they couldn't be read */
-	UTexture2D* ReadBack();
+	/** The capture's pixels as an opaque texture (and in OutPixels); null if they couldn't be read */
+	UTexture2D* ReadBack(TArray<FColor>& OutPixels);
 
 	/** Drops every picture (released once ImGui can no longer draw them) and the remembered failures */
 	void DropSnapshots();

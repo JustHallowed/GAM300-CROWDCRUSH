@@ -15,6 +15,7 @@
 #include "CrowdZoneFlow.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplaySubsystem.h"
+#include "CrowdReportSubsystem.h"
 #include "CrowdSettingsSubsystem.h"
 #include "CrowdSimulationSubsystem.h"
 #include "DensityArea.h"
@@ -671,6 +672,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawSiteImportWindow();
 	DrawHeatmapWindow();
 	DrawReplayWindow();
+	DrawReportWindow();
 	DrawPerformanceWindow();
 	DrawExitPopup();
 	DrawProjectPopups();
@@ -880,6 +882,16 @@ void UImGuiSystem::DrawFileMenu(ULayoutEditorSystem& Layout) {
 	}
 	if (ImGui::MenuItem(ICON_FA_FILM "  Save / Load Replay...", nullptr, false, UCrowdReplaySubsystem::Get(GetWorld()) != nullptr)) {
 		OpenReplayWindow();
+	}
+	{
+		// The report is built from the recording: nothing to show before the simulation has run
+		const UCrowdReportSubsystem* Reports = UCrowdReportSubsystem::Get(GetWorld());
+		const bool bCanBuild = Reports && Reports->CanBuild();
+		if (ImGui::MenuItem(ICON_FA_CHART_LINE "  Analysis Report...", nullptr, false, bCanBuild)) {
+			OpenReportWindow();
+		}
+		ImGui::SetItemTooltip(bCanBuild ? "Pauses the simulation and opens the report of the recorded run"
+			: "Nothing recorded yet: run the simulation first");
 	}
 	// A station saved in the .exe keeps the user's copy: this goes back to the team's layout
 	if (Projects && Projects->CanRevertToTeamLayout() && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to team layout")) {
@@ -2266,6 +2278,21 @@ void UImGuiSystem::DrawSimulationBar() {
 			if (Replay) {
 				ImGui::SameLine();
 				DrawCongestionControls(*Replay);
+
+				// The analysis report of the run so far (built from the recording)
+				ImGui::SameLine();
+				const UCrowdReportSubsystem* Reports = UCrowdReportSubsystem::Get(GetWorld());
+				ImGui::BeginDisabled(!Reports || !Reports->CanBuild());
+				if (ImGui::Button(ICON_FA_CHART_LINE "  Report")) {
+					OpenReportWindow();
+				}
+				ImGui::EndDisabled();
+				if (Reports && Reports->CanBuild()) {
+					ImGui::SetItemTooltip("Pedestrian flow analysis report of the recorded run: densities, problem areas, grade.\n"
+						"Pauses the simulation: the report is built from the recording as it is.");
+				} else {
+					ImGui::SetItemTooltip("Nothing recorded yet: run the simulation first, then open the report.");
+				}
 
 				ImGui::SameLine();
 				if (Replay->IsPlayingBack()) {

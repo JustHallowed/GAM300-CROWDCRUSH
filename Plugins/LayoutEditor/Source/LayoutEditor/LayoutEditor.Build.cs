@@ -11,10 +11,11 @@ public class LayoutEditor : ModuleRules
 		// the floorplan settings and picture USiteImportSubsystem keeps (SiteImport: FFloorplanSettings, FGrayImage), the
 		// congestion markers' density probes and level (CrowdHeatmap: FDensityProbe, ECongestionLevel in
 		// CongestionMarkerSubsystem.h) and the replay tracks (CrowdReplay: IReplayTrack, FReplayTimelineMarker in
-		// HeatmapReplayTrack.h, LayoutReplayTrack.h, CongestionMarkerSubsystem.h)
+		// HeatmapReplayTrack.h, LayoutReplayTrack.h, CongestionMarkerSubsystem.h), the analysis report and its builder
+		// (CrowdReport: FCrowdReport, FCrowdReportBuilder in CrowdReportSubsystem.h)
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core", "CoreUObject", "Engine", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation", "SiteImport",
-			"CrowdHeatmap", "CrowdReplay"
+			"CrowdHeatmap", "CrowdReplay", "CrowdReport"
 		});
 
 		// Our other feature plugins: the layout places waypoints, spawners (CrowdSim) and throughput gates (CrowdAnalytics),
@@ -24,6 +25,9 @@ public class LayoutEditor : ModuleRules
 
 		// The floorplan picture on the floor (ProceduralMeshComponent: AFloorplanUnderlay's quad)
 		PrivateDependencyModuleNames.Add("ProceduralMeshComponent");
+
+		// The analysis report's HTML export encodes its pictures as PNG (UCrowdReportSubsystem)
+		PrivateDependencyModuleNames.Add("ImageWrapper");
 
 		// Layout and project files (Json, JsonUtilities), the Mass config scan (AssetRegistry), the runtime navmesh
 		// (NavigationSystem). Runtime model import (UModelImportSubsystem): glTFRuntime loads the models, Slate for the
@@ -35,8 +39,13 @@ public class LayoutEditor : ModuleRules
 		});
 
 		// The team's named layouts (FLayoutSaveLoad::GetTeamLayoutDirectory) are plain files read at runtime: staged with
-		// the .exe as loose files. Project data, so $(ProjectDir), not the plugin's folder. The wildcard is expanded when UBT
-		// runs, so a new layout ships after the next build.
-		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/...", StagedFileType.NonUFS);
+		// the .exe as loose files. Project data, so $(ProjectDir), not the plugin's folder. The wildcards are expanded when UBT
+		// runs, so a new layout ships after the next build. Only what a layout is made of: <name>.json, its models
+		// (<name>_Models/) and its floorplan picture (<name>_Reference/), so nothing else left in the folder (e.g. an old
+		// analysis report's *.ccreport, now per user in Saved/Reports) is packaged. UBT's FileFilter: "*.json" matches at
+		// any depth, "*_Models/..." every file under a matching folder.
+		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*.json", StagedFileType.NonUFS);
+		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*_Models/...", StagedFileType.NonUFS);
+		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*_Reference/...", StagedFileType.NonUFS);
 	}
 }

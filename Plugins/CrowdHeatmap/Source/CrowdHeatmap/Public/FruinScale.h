@@ -112,4 +112,8 @@ namespace FruinLOS {
 
 	/** The heatmap's colour of a level (index 0 A ... 5 F, clamped), with the opacity it's drawn at; the UI uses it opaque */
 	CROWDHEATMAP_API FColor GetLosColor(int32 LosIndex);
+
+	/** A level letter's colour, opaque (GetLosColor without its opacity); grey for anything but A..F. The report's
+	 * pictures and badges use it, so they match the heatmap. */
+	CROWDHEATMAP_API FColor GetColor(TCHAR Level);
 }

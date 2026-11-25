@@ -153,6 +153,16 @@ namespace FruinLOS {
 		return Colors[FMath::Clamp(LosIndex, 0, int32(UE_ARRAY_COUNT(Colors)) - 1)];
 	}
 
+	FColor GetColor(TCHAR Level) {
+		const int32 Index = GetLevelIndex(Level);
+		if (Index == INDEX_NONE) {
+			return FColor(128, 128, 128);
+		}
+		FColor Color = GetLosColor(Index);
+		Color.A = 255;
+		return Color;
+	}
+
 	TCHAR GetLevelFromValue(float LevelValue) {
 		const int32 Index = FMath::Clamp(FMath::FloorToInt(LevelValue), 0, int32(UE_ARRAY_COUNT(LevelLetters)) - 1);
 		return LevelLetters[Index];

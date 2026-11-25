@@ -179,13 +179,7 @@ bool UCongestionMarkerSubsystem::MeasureNewSamples(const FReplayAgentTrack& Trac
 				// The worst cell of any level of any heatmap, by its own kind of area's table
 				for (FMeasuredHeatmap& Heatmap : Heatmaps) {
 					for (FDensityLevelProbe& LevelProbe : Heatmap.Probes) {
-						const FDensityProbeResult Result = LevelProbe.Probe.Measure(Positions, &Heatmap.Scales);
-						if (Result.PeakLevelValue > Measured.Peak) {
-							Measured.Peak = Result.PeakLevelValue;
-							Measured.Density = Result.PeakDensity;
-							Measured.AreaType = Result.PeakAreaType;
-							Measured.Location = Result.PeakLocation;
-						}
+						Measured.KeepWorse(LevelProbe.Probe.Measure(Positions, &Heatmap.Scales));
 					}
 				}
 				NextSample = Sample + 1;
