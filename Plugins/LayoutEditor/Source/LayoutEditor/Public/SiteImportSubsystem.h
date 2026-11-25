@@ -278,16 +278,14 @@ public:
 	int32 ClearGenerated();
 
 	/**
-	 * The generated walls in the layout now: from every Generate, so walls brought back by undo or redo count too (they're
-	 * new actors with the old undo ids), and walls loaded from a layout as generated ones. Ones the user deleted or undid don't.
+	 * The generated walls in the layout now: the layout objects flagged FLayoutObjectState::FromFloorplanTag. Generate and
+	 * loading a layout that saved them as such set it; undo, redo and replay seeks, which re-make walls as new actors, keep it
+	 * (it's in FLayoutObjectState); a paste doesn't.
 	 */
 	TArray<AActor*> GetGeneratedActors() const;
 
 	/** GetGeneratedActors().Num() without building the array, for the panel's button every frame. */
 	int32 GetGeneratedCount() const;
-
-	/** Counts these walls as generated, so Generate and Clear replace them: walls loaded from a layout that saved them as such. */
-	void MarkGenerated(TConstArrayView<AActor*> Walls);
 
 	// --- Limits
 	/** More walls than this and Generate refuses: the settings are probably wrong (scale, threshold) and it would freeze. */
@@ -406,10 +404,4 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<AFloorplanUnderlay> Underlay;
-
-	/**
-	 * Undo ids (ULayoutUndoRedoSystem::GetObjectId) of every wall any Generate placed. Ids, not actors: undo and redo
-	 * re-make walls as new actors with the same id. Ids of walls that are gone stay, as redo may bring them back
-	 */
-	TSet<int32> GeneratedIds;
 };

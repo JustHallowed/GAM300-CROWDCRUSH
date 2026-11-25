@@ -7,7 +7,8 @@
 
 class ACrowdLaneZone;
 
-// A "photo" of one layout object: its transform and the settings the editor can change.
+// A "photo" of one layout object: its transform, the settings the editor can change and where it came from (made by
+// the floorplan importer).
 // Used by undo / redo (ULayoutUndoRedoSystem), copy / paste (ULayoutClipboard) and the replay timeline (FLayoutReplayTrack).
 // Every setting the panel can edit must be here (Refresh, ApplyTo, operator==, Serialize) and in the layout file, or
 // undo, copy and replays will miss it
@@ -39,6 +40,15 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	EFruinAreaType DensityAreaType = EFruinAreaType::Queuing;	//Density Areas (ADensityArea): the kind of area it marks
 
+	// Made by the floorplan importer (USiteImportSubsystem), which replaces such objects on the next Generate or Clear.
+	// Kept on the actor as FromFloorplanTag, so undo, redo and replay seeks, which re-make objects as new actors, keep it.
+	// A paste is hand-placed: ULayoutClipboard copies with it off
+	bool bFromFloorplan = false;
+
+	static const FName FromFloorplanTag;
+	static bool IsFromFloorplan(const AActor& Actor) { return Actor.Tags.Contains(FromFloorplanTag); }
+	static void SetFromFloorplan(AActor& Actor, bool bIsFromFloorplan);
+
 	// Read the object into this photo. Returns true if anything changed
 	bool Refresh(const AActor& Actor);
 
@@ -62,6 +72,6 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	// Writes or reads every field (replay files). Steps by path (FControllerEntryPaths); a damaged count sets Ar's error.
 	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on, arrival from 3, Density Area kind from
-	// 4); writing, always the current one
+	// 4, made by the floorplan importer from 5); writing, always the current one
 	void Serialize(FArchive& Ar, int32 FileVersion);
 };

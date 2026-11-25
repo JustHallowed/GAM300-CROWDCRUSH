@@ -58,6 +58,7 @@ int32 ULayoutClipboard::Copy(TConstArrayView<AActor*> Actors) {
 		FCopiedObject& Object = NewCopy.AddDefaulted_GetRef();
 		Object.TypeIndex = *TypeIndex;
 		Object.State.Refresh(*Actor);
+		Object.State.bFromFloorplan = false;	// A paste is hand-placed: the next Generate leaves it alone
 	}
 
 	// Replace the clipboard only if something was copied; otherwise keep the last copy

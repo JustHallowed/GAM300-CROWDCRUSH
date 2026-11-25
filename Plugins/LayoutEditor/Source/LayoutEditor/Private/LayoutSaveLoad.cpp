@@ -16,6 +16,7 @@
 #include "HAL/PlatformProcess.h"
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
+#include "LayoutObjectState.h"
 #include "LayoutUndoRedoSystem.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -293,7 +294,6 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 	UModelImportSubsystem* ModelImport = UWorld::GetSubsystem<UModelImportSubsystem>(Layout.GetWorld());
 	const USiteImportSubsystem* SiteImport = UWorld::GetSubsystem<USiteImportSubsystem>(Layout.GetWorld());
-	const TSet<AActor*> GeneratedWalls = SiteImport ? TSet<AActor*>(SiteImport->GetGeneratedActors()) : TSet<AActor*>();
 
 	// Copy every placed object into the save struct, using its current transform so gizmo moves are saved
 	FLayoutSaveFile SaveFile;
@@ -346,7 +346,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		if (ModelImport && ModelImport->IsImportedType(Object.TypeIndex)) {
 			ModelTypeIndices.AddUnique(Object.TypeIndex);
 		}
-		SaveObject.bFromFloorplan = GeneratedWalls.Contains(Object.Actor);
+		SaveObject.bFromFloorplan = FLayoutObjectState::IsFromFloorplan(*Object.Actor);
 	}
 
 	// The model folder is replaced in steps that each either fully happen or not at all (folder renames):
@@ -589,7 +589,6 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 
 	int32 SkippedCount = 0;
 	int32 MissingLevelObjectCount = 0;
-	TArray<AActor*> GeneratedWalls;	//Saved as made by the floorplan importer
 	for (const FLayoutSaveObject& SaveObject : SaveFile.Objects) {
 		const FTransform Transform(SaveObject.Rotation, SaveObject.Location, SaveObject.Scale);
 
@@ -617,6 +616,8 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		}
 		// A waypoint registers its name and joins its sets in BeginPlay, so they're set before that
 		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject](AActor& NewActor) {
+			// Made by the floorplan importer: the next Generate or Clear replaces it
+			FLayoutObjectState::SetFromFloorplan(NewActor, SaveObject.bFromFloorplan);
 			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
 				Waypoint->WaypointName = SaveObject.WaypointName;
 				Waypoint->SetWaypointSets(SaveObject.WaypointSets);
@@ -666,9 +667,6 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		} else if (AThroughputTrigger* Gate = Cast<AThroughputTrigger>(Actor); Gate && !SaveObject.PlaneSize.IsZero()) {
 			Gate->SetPlaneSize(SaveObject.PlaneSize);
 		}
-		if (Actor && SaveObject.bFromFloorplan) {
-			GeneratedWalls.Add(Actor);
-		}
 	}
 
 	// The heatmap's settings (a file before version 13 has the defaults: standard tables, levels found in the navmesh)
@@ -685,12 +683,12 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		Replay->ResetRecording();
 	}
 
-	// The floorplan picture under the walls (or none: this layout's, not the one shown before), and which walls it made
+	// The floorplan picture under the walls (or none: this layout's, not the one shown before). The walls it made were
+	// flagged as they were spawned, above
 	FString FloorplanError;
 	bool bFloorplanLoaded = true;
 	if (USiteImportSubsystem* SiteImport = UWorld::GetSubsystem<USiteImportSubsystem>(Layout.GetWorld())) {
 		bFloorplanLoaded = ReadFloorplan(*SiteImport, GetReferenceDirectoryForFile(FilePath), SaveFile.Floorplan, FloorplanError);
-		SiteImport->MarkGenerated(GeneratedWalls);
 	}
 
 	OutMessage = FString::Printf(TEXT("Loaded %d objects from %s"), SaveFile.Objects.Num() - SkippedCount - MissingLevelObjectCount, *FileName);

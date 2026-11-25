@@ -51,7 +51,8 @@ public:
 	// 2: objects' lane zone settings (FLayoutObjectState: flow, lanes, belt, hold, Max inside, escalator way)
 	// 3: waypoints' arrival area and arrival tolerance
 	// 4: Density Areas' kind of area
-	static constexpr int32 Version = 4;
+	// 5: objects made by the floorplan importer
+	static constexpr int32 Version = 5;
 
 	explicit FLayoutReplayTrack(UWorld& InWorld);
 

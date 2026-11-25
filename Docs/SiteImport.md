@@ -14,20 +14,96 @@ Built in phases, each pushed on its own:
 | 3b | Filters so only walls come in: a keep area drawn on the plan (both), *Ignore lines thinner than* (pictures), leaving out blocks such as doors (DXF) | **Done** (2026-11-20) |
 | 4 | Hands-on test of every source (picture, DXF) in the packaged `.exe` | Planned |
 | 6a | **Choose areas** when a floorplan is opened: the whole drawing as a picture in the panel, boxes dragged round the plan to import (Top view) and sections (Side view); a **preview** of the walls before Generate; the panel in four steps | **Done** (2026-11-24), not yet tried in PIE |
-| 6b | Floor heights from floor lines picked in side views (for the levels phase 5a) | Planned |
-| 6c | Stairs, escalators and lifts recognised (CAD layer/block names, then drawn symbols: treads, a box with an X, then a sample the user marks) and placed as markers | Planned |
+| 3c | Fixes after the replay, report and station-object features: generated walls stay generated through replay seeks and replay files, Generate/Clear off while viewing the past, the floor picture left out of replay and report pictures, `from_floorplan` for the layout agent | **Done** (2026-11-25) |
+| 5a | **Floors**: every Top area a floor at a typed height and shift (plans drawn side by side stacked), slabs (Floor objects) from floor-layer shapes; each layer gets a role (Walls / Floors / Ignore, more in 6c) | Next |
+| 6b | Floor heights from the floor lines picked in side views (fill 5a's heights), and a height per floor-layer shape (landings at other heights inside a plan) | Planned |
+| 6c | **Objects from the drawing**: barriers, boxes, pillars, gantries and escalators placed as the layout editor's real objects, by layer role and block name | Planned |
+| 6d | **Labels**: `SPAWN <name>` texts → Spawners, other labels → Waypoints named by them | Planned |
+| UI-2 | A layer's lines highlighted in the overview while hovering it in step 2 | Planned |
+| 5b | Linking floors (what 6c leaves): holes in box-fallback slabs over escalator wells, escalator ends snapped to floor heights | Planned |
+| 5c | Floors aligned by clicking matching points on two plans (instead of a typed shift) | Planned |
 
-Why 6a–6c: real station drawings put several plans and sections side by side in one file, often with no stair or
+Why 6a–6d: real station drawings put several plans and sections side by side in one file, often with no stair or
 lift layer or block names (block names are lost when a drawing is converted; 3D exports put everything on one layer),
-and the importer made walls of all of it.
+and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
+spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
+
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b → 6c → 6d → UI-2 → 5b → 5c**.
+
+**Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
+layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
+spawners' steps, which drawings don't have):
+
+| Drawing | Count | Becomes |
+|---|---|---|
+| `A-WALL` thin closed rectangles | 13 | Wall |
+| `A-WALL-BARRIER` thin rectangles | 7 | Barrier (1.2 m) |
+| `A-COLS` blocks `COLUMN_900` / `COLUMN_1600` (24-sided polylines) | 2 + 11 | Pillar Ø0.9 × 5.8 m / Ø1.6 × 4.5 m |
+| `A-GANTRY` blocks `GANTRY_1500x1000` / `GANTRY_1500x1500` (two cabinets and two lines; turned ±90°) | 8 + 4 | Gantry / Gantry (accessible) |
+| `A-ESCL` closed rectangles (run + 1 m landing each end: 10.5 m for 8.5 m) + `ESC UP` / `ESC DN` texts | 8 | Escalator (2 lanes), down for DN |
+| `A-FLOR` closed rectangles | 7 | Floor (platform, concourse, escalator landings, exit landings at 11 / 16 m) |
+| `A-EQPM` closed rectangles | 14 | Box |
+| `A-ANNO` `SPAWN <name>` + the rectangle beside it | 7 | Spawner named `<name>`, that spawn area |
+| `A-ANNO` other texts (`DoorA_5`, `ExitDD`, ...) | 28 | Waypoint named by the text |
+| `A-SECT` SECTION A-A | 74 | floor lines at 0 / 6 / 11 / 16 m (6b) |
+
+PLATFORM LEVEL PLAN is at 0 m; CONCOURSE LEVEL PLAN at 6 m, drawn 40 m right of its true place (shift right −40).
 
 Phone LiDAR scans and survey point clouds (the old Phases 4–5) were dropped on 2026-11-20: not needed for the MVP, and a
 phone scan (about 5 m range) can't capture a whole station. PDF floorplans: export the page as PNG. Built-in PDF and
 IFC (BIM) reading aren't planned.
 
-## Remaining phase
+## Remaining phases
 
-It gets the two-reviewer feature review (CLAUDE.md) if it changes code, and its doc update, and can be pushed on its own.
+Each gets the two-reviewer feature review (CLAUDE.md) if it changes code, and its doc update, and can be pushed on its own.
+
+### Phase 5a: Floors
+- Every Top area is a floor with a **Height** (m) and a **Shift** right/up (m, to stack plans drawn side by side); no areas:
+  one floor at 0 m. All floors are generated in one undo step, replacing everything generated before; one failing floor
+  refuses the whole Generate.
+- **Layer roles** instead of a separate floor-layer list: each layer of a drawing becomes Walls, Floors or Ignore (guesses:
+  WALL → Walls as now, FLOR/FLOOR/SLAB → Floors). `WallLayers` stays for older layouts. 6c adds roles to the same list.
+- **Slabs** (Floor objects, 20 cm, top at the floor's height) under floors not at 0 m: from closed shapes on Floors layers
+  in that floor (a rectangle → one turned Floor, other shapes filled on a grid → a few), else one box under its walls.
+- The heatmap finds the levels in the navmesh by itself (0 and 6 m on Punggol).
+- Punggol: Platform 0 m and Concourse 6 m (shift −40); `A-FLOR` gives the concourse and the escalator landings, which
+  already leave the escalator wells open. The exit landings at 11 / 16 m need their own small top views until 6b.
+
+### Phase 6b: Heights from side views
+- Floor lines picked in a Side view fill the floors' heights (Punggol's SECTION A-A: 0 / 6 / 11 / 16 m, no level texts).
+- A height per Floors-layer shape when it lies over another floor line in the section (Punggol's exit landings).
+
+### Phase 6c: Objects from the drawing
+- Parser: keep each INSERT (block, position, rotation, scale), closed polylines as shapes, and each text's layer and
+  rotation (today only the lines of a block survive, and texts have neither).
+- More layer roles, with guesses, and block names:
+  - **Barriers**: thin rectangle → Barrier, its length × 0.1 × 1.2 m.
+  - **Boxes**: closed rectangle → Box, its plan size × a default height.
+  - **Pillars**: round or square block or shape → Pillar, diameter its extent, height to the next floor (top floor: a setting).
+  - **Gantries**: INSERT → Gantry at the block's centre, through = its rotation; accessible when the passage is ≥ 1.2 m
+    (`…x1500`, or the gap between its cabinets).
+  - **Escalators**: closed rectangle → Escalator: run = length − 2 m of landings, foot at the end away from the upper floor's
+    slab, rise = upper floor − this floor (5a/6b), down when the nearest text says DN/DOWN, 1-lane when under 1.3 m wide.
+- Placed with the walls in one undo step and flagged generated. Settings are applied before `RecordPlaced` (redo re-makes
+  objects from that photo), and actor classes (escalator, gantry) are sized after spawning (`SpawnObject` ignores the size
+  multiplier for them).
+- Step 4's preview colours and counts each kind ("13 walls, 7 barriers, 13 pillars, 12 gantries, 8 escalators, ...").
+- Later: drawn symbols with no names (treads, a box with an X, a sample the user marks).
+
+### Phase 6d: Labels
+- A Labels role: `SPAWN <name>` → Spawner named `<name>` with the rectangle beside it as its spawn area; any other text → a
+  Waypoint named by it. Names are set before BeginPlay (`SpawnObjectAt`'s callback, as loading does).
+- Spawners come with no steps (they spawn nothing until given some): the panel says so.
+
+### UI-2: Layer highlight
+Hovering a layer in step 2 highlights its lines in the overview picture.
+
+### Phase 5b: Linking floors
+What 6c leaves: holes in box-fallback slabs (floors with no Floors-layer shape) over escalator wells, and escalator ends
+snapped to the floors' heights when shifts don't quite line up.
+
+### Phase 5c: Alignment by clicks
+Click matching points on two plans instead of typing the shift.
 
 Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-becomes-walls-buildwallsfromdxf).
 
@@ -36,6 +112,9 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
   station, reopen it from the menu.
 - Check the underlay's engine material (`Widget3DPassThrough_Translucent`) is cooked into the `.exe` (CLAUDE.md open item 4).
 - Floorplan files (`.png`, `.jpg`, `.bmp`, `.dxf`) dragged onto the game window open the Import Floorplan panel (like models today).
+- PunggolCoast.dxf imported in the `.exe` and compared with the team station (table above); the simulation run and the
+  analysis report built on it.
+- Seeking and recording with 2000+ generated walls: each seek copies the whole layout snapshot (see Known limits).
 - Fix what the test finds; final pass over this doc and CLAUDE.md (open items, MVP table).
 
 ## Code
@@ -112,10 +191,13 @@ angles count the same; a tie keeps the angle nearest 0, so a straight plan stays
 More than `WarnWalls` (2000) is placed with a warning. No walls found is also refused, keeping the previous walls.
 
 **Undo:** a Generate is one step, also when it replaces walls: removing and placing are grouped (`ULayoutUndoRedoSystem::BeginStepGroup`/
-`EndStepGroup`). Clear is one step. The generated walls are kept as **undo ids** (`GetObjectId`, `FindObjectById`) from every Generate:
-undo and redo re-make walls as new actors with the same id, so walls brought back by Ctrl+Z still count and the next Generate replaces
-them instead of stacking a second set. Hand-placed walls are never touched. Clearing the undo history (loading a layout, removing an imported
-model) keeps the ids of objects still there, so the generated walls stay tracked. The picture, its opacity and the settings aren't undone.
+`EndStepGroup`). Clear is one step. A generated wall carries the actor tag `FLayoutObjectState::FromFloorplanTag` (set by
+Generate before `RecordPlaced`, and by loading a layout as each wall is spawned), and `bFromFloorplan` is part of
+`FLayoutObjectState`: undo, redo and replay seeks (Live, Run from Here, a congestion or report marker, a loaded `.ccreplay`)
+re-make walls as new actors from that photo, so they still count and the next Generate replaces them instead of stacking a
+second set. A paste is hand-placed (`ULayoutClipboard` copies with the flag off). Hand-placed walls are never touched. The
+picture, its opacity and the settings aren't undone. Generate and Clear are disabled while the timeline shows a past moment:
+Live would put back the walls they removed and keep the ones they placed (the recording doesn't know them).
 
 ## How a DXF drawing becomes walls (`BuildWallsFromDxf`)
 
@@ -364,6 +446,17 @@ something whose length you know (a platform, a gantry line) on the picture, type
 - One top view is imported at a time (the levels phase 5a will make each top view a level). Suggested areas are only
   suggestions: plans drawn touching each other come out as one. Paper-space layouts (viewports) are still skipped.
 - Generating is synchronous: a very large picture freezes the app for a moment (the log has the time).
+- Ctrl+Z after Generate brings the old walls back but not the panel's settings or preview.
+- Partitions on WALL layers (A-WALL-BARRIER, glass, railings) come in as full-height walls: they block agents as they
+  should, but look too tall until 6c gives such layers the Barrier role.
+- A replay saved before replay format 5 counts every wall as hand-placed once it's sought (live generated walls lose the
+  flag too): the next Generate then stacks a second set. Clear them by hand, or reopen the station.
+- Undo / redo while the timeline shows the past still works (for any edit, not only Generate): undoing a Clear there and
+  then pressing Live leaves the walls twice. Go Live first.
+- Replay seeks copy the whole layout snapshot: with thousands of generated walls, scrubbing and Play Replay may cost
+  frames (to measure in Phase 4).
+- Flat wall tops over 20 m² in all, 2.5 m+ up (thick walls from a picture) might be found as a heatmap level: not yet
+  checked.
 - DXF: walls drawn as `ARC`s or `SPLINE`s aren't made (only polyline bulges are curves); the layers' on/off and frozen state is
   ignored (tick the layers instead); a wall drawn with its centre line on the wall layer too gets a half-thick wall plus a
   single-line one; two separate single-line walls closer than *Two lines closer than* are taken for one thick wall (lower it).
@@ -410,6 +503,9 @@ something whose length you know (a platform, a gantry line) on the picture, type
   for 1 and 2 px line drawings), turned, in place
 - `Floorplan.ShrinkAndPng`: averaging, PNG written and read back
 - `GenerateAndUndo`: placed as Walls, one-step replace and clear, tracking through undo/redo, hand-placed walls kept, plan-size and too-many limits
+- `ReplayKeepsGenerated`: walls re-made by a replay seek still generated (Generate again replaces, Clear removes them), a paste
+  isn't, the flag in replay files from format 5 (older: hand-placed), putting a photo back sets it
+- `Dxf.GuessWallLayers`: every WALL layer guessed, partitions (A-WALL-BARRIER) too; no wall layer: all
 - `UnderlayAndScale`: the picture on the floor (size, texture, no collision, not a layout object, opacity, hide), measuring and setting the scale, removing
 - `SaveAndLoadWithLayout`: picture and settings saved and loaded, generated walls marked and replaced after loading, copied to another
   layout, folder removed when saved without, a layout without a picture takes it away, a missing picture

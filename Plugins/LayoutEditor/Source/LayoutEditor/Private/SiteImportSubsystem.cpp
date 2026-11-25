@@ -5,6 +5,7 @@
 #include "FileDialogs.h"
 #include "FloorplanUnderlay.h"
 #include "LayoutEditorSystem.h"
+#include "LayoutObjectState.h"
 #include "LayoutUndoRedoSystem.h"
 #include "Misc/Paths.h"
 
@@ -734,16 +735,6 @@ bool USiteImportSubsystem::SetScaleFromMeasurement(double Pixels, double Metres)
 	return true;
 }
 
-void USiteImportSubsystem::MarkGenerated(TConstArrayView<AActor*> Walls) {
-	if (ULayoutUndoRedoSystem* UndoRedo = GetUndoRedo()) {
-		for (AActor* Wall : Walls) {
-			if (Wall) {
-				GeneratedIds.Add(UndoRedo->GetObjectId(*Wall));
-			}
-		}
-	}
-}
-
 bool USiteImportSubsystem::Generate(FString& OutMessage) {
 	ULayoutEditorSystem* Layout = GetLayout();
 	ULayoutUndoRedoSystem* UndoRedo = GetUndoRedo();
@@ -792,14 +783,12 @@ int32 USiteImportSubsystem::PlaceWalls(const TArray<FWallBox>& Walls, int32 Wall
 	Placed.Reserve(Walls.Num());
 	for (const FWallBox& Wall : Walls) {
 		if (AActor* Actor = Layout->SpawnObject(WallType, Wall.BottomCentre * 100.0, float(Wall.Yaw), Wall.Size / DefaultSize)) {
+			FLayoutObjectState::SetFromFloorplan(*Actor, true);	// Before RecordPlaced, so redo makes them generated again
 			Placed.Add(Actor);
 		}
 	}
 	UndoRedo->RecordPlaced(Placed);
 	UndoRedo->EndStepGroup();
-	for (AActor* Actor : Placed) {
-		GeneratedIds.Add(UndoRedo->GetObjectId(*Actor));
-	}
 	return Placed.Num();
 }
 
@@ -820,12 +809,10 @@ int32 USiteImportSubsystem::ClearGenerated() {
 
 TArray<AActor*> USiteImportSubsystem::GetGeneratedActors() const {
 	TArray<AActor*> Actors;
-	if (const ULayoutUndoRedoSystem* UndoRedo = GetUndoRedo()) {
-		// Every way a layout object goes (delete, undo, loading a layout, removing its type) destroys the actor, so a
-		// living actor is still in the layout
-		for (const int32 Id : GeneratedIds) {
-			if (AActor* Actor = UndoRedo->FindObjectById(Id)) {
-				Actors.Add(Actor);
+	if (const ULayoutEditorSystem* Layout = GetLayout()) {
+		for (const FLayoutObject& Object : Layout->GetObjects()) {
+			if (IsValid(Object.Actor) && FLayoutObjectState::IsFromFloorplan(*Object.Actor)) {
+				Actors.Add(Object.Actor);
 			}
 		}
 	}
@@ -834,9 +821,9 @@ TArray<AActor*> USiteImportSubsystem::GetGeneratedActors() const {
 
 int32 USiteImportSubsystem::GetGeneratedCount() const {
 	int32 Count = 0;
-	if (const ULayoutUndoRedoSystem* UndoRedo = GetUndoRedo()) {
-		for (const int32 Id : GeneratedIds) {
-			Count += UndoRedo->FindObjectById(Id) != nullptr ? 1 : 0;
+	if (const ULayoutEditorSystem* Layout = GetLayout()) {
+		for (const FLayoutObject& Object : Layout->GetObjects()) {
+			Count += IsValid(Object.Actor) && FLayoutObjectState::IsFromFloorplan(*Object.Actor) ? 1 : 0;
 		}
 	}
 	return Count;

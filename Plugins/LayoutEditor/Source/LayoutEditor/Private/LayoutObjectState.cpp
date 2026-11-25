@@ -43,8 +43,18 @@ namespace {
 	}
 }
 
+const FName FLayoutObjectState::FromFloorplanTag(TEXT("FromFloorplan"));
+
+void FLayoutObjectState::SetFromFloorplan(AActor& Actor, bool bIsFromFloorplan) {
+	if (bIsFromFloorplan) {
+		Actor.Tags.AddUnique(FromFloorplanTag);
+	} else {
+		Actor.Tags.Remove(FromFloorplanTag);
+	}
+}
+
 bool FLayoutObjectState::Refresh(const AActor& Actor) {
-	bool bChanged = false;
+	bool bChanged = SetIfDifferent(bFromFloorplan, IsFromFloorplan(Actor));
 	const FTransform& ActorTransform = Actor.GetActorTransform();
 	if (!AreSameTransforms(Transform, ActorTransform)) {
 		Transform = ActorTransform;
@@ -89,6 +99,7 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 
 void FLayoutObjectState::ApplyTo(AActor& Actor) const {
 	Actor.SetActorTransform(Transform);
+	SetFromFloorplan(Actor, bFromFloorplan);
 	ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor);
 	if (Waypoint) {
 		if (Waypoint->WaypointSets != WaypointSets) {
@@ -204,6 +215,10 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 			DensityAreaType = EFruinAreaType(FMath::Min<uint8>(AreaType, uint8(FruinAreaTypeCount - 1)));
 		}
 	}
+	// Format 5: made by the floorplan importer (older files: hand-placed)
+	if (FileVersion >= 5) {
+		Ar << bFromFloorplan;
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
@@ -215,5 +230,5 @@ bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
 		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown
-		&& DensityAreaType == Other.DensityAreaType;
+		&& DensityAreaType == Other.DensityAreaType && bFromFloorplan == Other.bFromFloorplan;
 }

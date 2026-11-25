@@ -6252,7 +6252,7 @@ bool FCrowdCrushSiteImportGenerate::RunTest(const FString& Parameters) {
 	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
 	TestEqual(TEXT("Replacing is one step"), UndoRedoSystem->GetUndoStepCount(), 2);
 
-	// One Ctrl+Z brings the first walls back, still known as generated (new actors, same undo ids); redo the second again
+	// One Ctrl+Z brings the first walls back, still known as generated (new actors, flagged from their undo photo); redo the second again
 	TestTrue(TEXT("Undo replace"), UndoRedoSystem->Undo().bApplied);
 	TestEqual(TEXT("Old walls back, new ones gone"), Layout->GetPlacedObjectCount(), NumWalls);
 	TestEqual(TEXT("Restored walls are tracked"), Importer->GetGeneratedCount(), NumWalls);
@@ -6529,6 +6529,70 @@ bool FCrowdCrushSiteImportSaveLoad::RunTest(const FString& Parameters) {
 	return true;
 }
 
+// Generated walls are flagged on the actor (FLayoutObjectState::FromFloorplanTag): replay seeks and replay files, which
+// re-make objects as new actors, keep them generated; a paste is hand-placed
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportReplay, "CrowdCrush.SiteImport.ReplayKeepsGenerated", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportReplay::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	ULayoutClipboard* Clipboard = TestWorld.World->GetSubsystem<ULayoutClipboard>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Site import exists"), Importer)
+		|| !TestNotNull(TEXT("Clipboard exists"), Clipboard)) return false;
+
+	// Generated a second into the recording
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	Track.Record(0.25, 0.f, true);	// Objects in the first sample count as there from the start
+	FString Message;
+	Importer->SetFloorplan(CrowdCrushTests::RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	const int32 NumWalls = Importer->GetGeneratedCount();
+	if (!TestTrue(TEXT("Some walls"), NumWalls > 0)) return false;
+	Track.Record(1.0, 0.f, true);
+
+	// Back before it, then to the end (Live): the walls come back as new actors, still generated
+	Track.Seek(0.5);
+	TestEqual(TEXT("Not there before Generate"), Layout->GetPlacedObjectCount(), 0);
+	Track.Seek(1.0);
+	TestEqual(TEXT("Made again"), Layout->GetPlacedObjectCount(), NumWalls);
+	TestEqual(TEXT("Still generated after the seek"), Importer->GetGeneratedCount(), NumWalls);
+	TestTrue(TEXT("Generate again replaces them, not stacks"), Importer->Generate(Message));
+	TestEqual(TEXT("One set"), Layout->GetPlacedObjectCount(), NumWalls);
+
+	// A copy pasted is hand-placed: Generate and Clear leave it
+	const TArray<AActor*> Generated = Importer->GetGeneratedActors();
+	TestEqual(TEXT("Copies one"), Clipboard->Copy({ Generated[0] }), 1);
+	const TArray<AActor*> Pasted = Clipboard->Paste();
+	if (!TestEqual(TEXT("Pastes one"), Pasted.Num(), 1)) return false;
+	TestFalse(TEXT("The paste isn't generated"), FLayoutObjectState::IsFromFloorplan(*Pasted[0]));
+	TestEqual(TEXT("Clear removes the generated ones"), Importer->ClearGenerated(), NumWalls);
+	TestEqual(TEXT("The paste stays"), Layout->GetPlacedObjectCount(), 1);
+
+	// Replay files keep the flag from format 5; older ones read hand-placed
+	FLayoutObjectState Photo;
+	Photo.Refresh(*Pasted[0]);
+	TestFalse(TEXT("Photo of a hand-placed wall"), Photo.bFromFloorplan);
+	FLayoutObjectState::SetFromFloorplan(*Pasted[0], true);
+	TestTrue(TEXT("The flag shows as a change"), Photo.Refresh(*Pasted[0]));
+	auto RoundTrip = [&Photo](int32 FileVersion) {
+		TArray<uint8> Bytes;
+		FMemoryWriter Writer(Bytes);
+		FLayoutObjectState Saved = Photo;
+		Saved.Serialize(Writer, FileVersion);
+		FMemoryReader Reader(Bytes);
+		FLayoutObjectState Read;
+		Read.Serialize(Reader, FileVersion);
+		return Read;
+	};
+	TestTrue(TEXT("Replay file keeps it"), RoundTrip(FLayoutReplayTrack::Version).bFromFloorplan);
+	TestFalse(TEXT("Format 4 file: hand-placed"), RoundTrip(4).bFromFloorplan);
+	Photo.bFromFloorplan = false;
+	Photo.ApplyTo(*Pasted[0]);
+	TestFalse(TEXT("Putting a photo back clears it"), FLayoutObjectState::IsFromFloorplan(*Pasted[0]));
+	return true;
+}
+
 // DXF drawings (SiteImport DxfSource.h): CAD floorplans to walls
 
 namespace CrowdCrushTests {
@@ -6686,6 +6750,25 @@ bool FCrowdCrushSiteImportDxfParse::RunTest(const FString& Parameters) {
 	FFileHelper::SaveStringToFile(DxfDocument(DxfLine(TEXT("W"), 0, 0, 10, 0)), *Good);
 	TestTrue(TEXT("A file loads"), SiteImport::LoadDxf(Good, Drawing, Error) && Drawing.Segments.Num() == 1);
 	IFileManager::Get().DeleteDirectory(*Directory, false, true);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfGuessWalls, "CrowdCrush.SiteImport.Dxf.GuessWallLayers", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfGuessWalls::RunTest(const FString& Parameters) {
+	// Every WALL layer, partitions too (PunggolCoast.dxf: A-WALL-BARRIER): they block agents as walls until 6c gives
+	// them the Barrier role
+	FDxfDrawing Drawing;
+	for (const TCHAR* Name : { TEXT("A-WALL"), TEXT("A-WALL-BARRIER"), TEXT("A-ESCL"), TEXT("Walls") }) {
+		Drawing.Layers.Add({ Name, 1 });
+	}
+	const TArray<FString> Guessed = SiteImport::GuessWallLayers(Drawing);
+	TestEqual(TEXT("Three wall layers"), Guessed.Num(), 3);
+	TestTrue(TEXT("Partitions included"), Guessed.Contains(TEXT("A-WALL-BARRIER")));
+	TestFalse(TEXT("Not the escalators"), Guessed.Contains(TEXT("A-ESCL")));
+
+	// No wall layer: every layer
+	Drawing.Layers = { { TEXT("0"), 1 }, { TEXT("A-ESCL"), 1 } };
+	TestEqual(TEXT("No wall layer: all"), SiteImport::GuessWallLayers(Drawing).Num(), 2);
 	return true;
 }
 

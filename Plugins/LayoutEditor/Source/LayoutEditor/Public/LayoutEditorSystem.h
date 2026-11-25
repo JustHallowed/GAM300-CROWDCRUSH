@@ -119,7 +119,8 @@ public:
 
 	/**
 	 * Spawns an object with an exact transform, e.g. when loading a layout. Returns the new actor, or null on failure.
-	 * BeforeBeginPlay can set up an actor-class object before its BeginPlay runs (e.g. the name a waypoint registers under).
+	 * BeforeBeginPlay sets up any object before its BeginPlay runs (e.g. the name a waypoint registers under, or a wall's
+	 * FLayoutObjectState::FromFloorplanTag).
 	 */
 	AActor* SpawnObjectAt(int32 TypeIndex, const FTransform& Transform, TFunction<void(AActor&)> BeforeBeginPlay = nullptr);
 

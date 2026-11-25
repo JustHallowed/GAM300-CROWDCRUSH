@@ -315,6 +315,9 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 	// (e.g. a Box scaled up with the gizmo) gets walkable navmesh inside it, trapping agents there.
 	// Off for imported models, which may have openings agents walk under (see FLayoutObjectType::bSolidUnderneath).
 	Actor->GetStaticMeshComponent()->bFillCollisionUnderneathForNavmesh = Type.bSolidUnderneath;
+	if (BeforeBeginPlay) {
+		BeforeBeginPlay(*Actor);	// e.g. loading flags walls the floorplan importer made
+	}
 	Actor->FinishSpawning(Transform);
 
 	AddObject(Actor, TypeIndex);

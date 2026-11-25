@@ -12,6 +12,7 @@
 #include "Engine/World.h"
 #include "ImGuiSystem.h"
 #include "LayoutEditorSystem.h"
+#include "LayoutObjectState.h"
 #include "MainMenuGameMode.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -128,6 +129,10 @@ TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& La
 
 	if (const AStaticMeshActor* Block = Cast<AStaticMeshActor>(Actor)) {
 		Json->SetArrayField(TEXT("size"), ToJson(ULayoutEditorSystem::GetBlockSize(*Block)));
+	}
+	// Made by the floorplan importer: its next Generate or Clear replaces it (only said when true)
+	if (FLayoutObjectState::IsFromFloorplan(*Actor)) {
+		Json->SetBoolField(TEXT("from_floorplan"), true);
 	}
 	if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Actor)) {
 		Json->SetStringField(TEXT("name"), Waypoint->GetWaypointName());

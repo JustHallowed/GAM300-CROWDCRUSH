@@ -9,6 +9,7 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "CrowdReplaySubsystem.h"
 #include "FloorplanUnderlay.h"
 #include "GameFramework/PlayerController.h"
 #include "SceneView.h"
@@ -1017,13 +1018,17 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 	}
 
 	// --- Generate / Clear. Both may delete generated walls: take the gizmo off them first (the selection drops deleted
-	// objects by itself), and stop replay playback, whose next seek would put the old walls back
+	// objects by itself)
 	auto HideGizmoIfOnGeneratedWall = [this, &Importer]() {
-		StopReplayPlayback();
 		const TArray<AActor*> Generated = Importer.GetGeneratedActors();
 		HideGizmoIf([&Generated](const AActor* GizmoTarget) { return Generated.Contains(GizmoTarget); });
 	};
-	ImGui::BeginDisabled(!Importer.HasFloorplan());
+	// Not while the timeline shows the past (nor replay playback, which only runs then): Live would put back the walls
+	// they removed and keep the ones Generate placed alongside them (the recording doesn't know those)
+	const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
+	const bool bShowingPast = Replay && Replay->IsScrubbing();
+	constexpr const char* ShowingPastTip = "The timeline shows a past moment: press Live (or Run from Here) first";
+	ImGui::BeginDisabled(!Importer.HasFloorplan() || bShowingPast);
 	if (ImGui::Button(ICON_FA_FILE_IMPORT "  Generate walls")) {
 		HideGizmoIfOnGeneratedWall();
 		FString Message;
@@ -1031,14 +1036,20 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 		SetSiteImportMessage(Message, !bGenerated);
 	}
 	ImGui::EndDisabled();
+	if (bShowingPast) {
+		ImGui::SetItemTooltip("%s", ShowingPastTip);
+	}
 	const int32 NumGenerated = Importer.GetGeneratedCount();
 	ImGui::SameLine();
-	ImGui::BeginDisabled(NumGenerated == 0);
+	ImGui::BeginDisabled(NumGenerated == 0 || bShowingPast);
 	if (ImGui::Button(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s  Clear generated (%d)###ClearGenerated"), UTF8_TO_TCHAR(ICON_FA_TRASH), NumGenerated)))) {
 		HideGizmoIfOnGeneratedWall();
 		SetSiteImportMessage(FString::Printf(TEXT("Removed %d walls"), Importer.ClearGenerated()), false);
 	}
 	ImGui::EndDisabled();
+	if (bShowingPast) {
+		ImGui::SetItemTooltip("%s", ShowingPastTip);
+	}
 }
 
 void UImGuiSystem::StopFloorplanClicks() {

@@ -35,8 +35,8 @@ void ULayoutUndoRedoSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 void ULayoutUndoRedoSystem::ClearHistory() {
 	UndoSteps.Reset();
 	RedoSteps.Reset();
-	// Objects still there keep their ids, so lists of ids (the floorplan importer's generated walls) still find them after
-	// e.g. removing a model. Ids aren't reused (NextId isn't reset), so a kept one can't name another object
+	// Objects still there keep their ids, so lists of ids still find them after e.g. removing a model. Ids aren't reused
+	// (NextId isn't reset), so a kept one can't name another object
 	for (auto It = ActorOfId.CreateIterator(); It; ++It) {
 		if (!It.Value().IsValid()) {
 			It.RemoveCurrent();
