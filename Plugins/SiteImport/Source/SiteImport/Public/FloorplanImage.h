@@ -77,13 +77,16 @@ struct SITEIMPORT_API FFloorplanSettings {
 	FBox2D KeepArea = FBox2D(ForceInit);
 
 	/**
-	 * Areas the user marked on the picture (fractions, like KeepArea): top views and side views. With areas, KeepArea is
-	 * the import area's box (SiteImport::SanitizeImportAreas), so walls only come from it
+	 * Areas the user marked on the picture (fractions, like KeepArea): top views (each a floor) and side views. With areas,
+	 * KeepArea is the import area's box (SiteImport::SanitizeImportAreas)
 	 */
 	UPROPERTY()
 	TArray<FImportArea> Areas;
 
-	/** Index into Areas of the top view walls are made from; INDEX_NONE if there's none */
+	/**
+	 * Index into Areas of the main floor (a top view), as FDxfSettings::ImportArea; BuildWalls sets it on a copy to build
+	 * each floor in turn. INDEX_NONE if there's no top view
+	 */
 	UPROPERTY()
 	int32 ImportArea = INDEX_NONE;
 
@@ -204,6 +207,16 @@ namespace SiteImport {
 	 * shown under the walls: a texture that size is enough to see by and stays in GPU limits). Smaller images are copied
 	 */
 	SITEIMPORT_API FGrayImage ShrinkImage(const FGrayImage& Image, int32 MaxSize);
+
+	/** The part of the picture in Fractions (a box in its fractions, as an area's), whole pixels; empty if that's none of it. */
+	SITEIMPORT_API FGrayImage CropGrayImage(const FGrayImage& Image, const FBox2D& Fractions);
+
+	/**
+	 * One slab over the box round Walls (world axes, metres), turned with the plan: the box is measured in the frame of the
+	 * longest wall's yaw. SlabThicknessMetres thick, standing on Z = 0. For a floor without Floors-layer shapes (and a
+	 * picture's floors).
+	 */
+	SITEIMPORT_API FWallBox MakeSlabUnderWalls(TConstArrayView<FWallBox> Walls);
 
 	/** Writes the picture as a greyscale PNG at Path (its folder is created). The floorplan saved with a layout, when there's no file to copy */
 	SITEIMPORT_API bool SaveGrayImageAsPng(const FGrayImage& Image, const FString& Path, FString& OutError);

@@ -7701,6 +7701,405 @@ bool FCrowdCrushSiteImportDrawingOrigin::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfShapes, "CrowdCrush.SiteImport.Dxf.Shapes", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfShapes::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	// Closed polylines are kept whole as well as their lines: flagged closed, or ending where they start; open ones aren't
+	FDxfDrawing Drawing;
+	FString Error;
+	const FString Entities = DxfPolyline(TEXT("A-FLOR"), { FVector(0, 0, 0), FVector(4000, 0, 0), FVector(4000, 3000, 0), FVector(0, 3000, 0) }, true)
+		+ DxfPolyline(TEXT("A-FLOR"), { FVector(0, 0, 0), FVector(1000, 0, 0), FVector(1000, 1000, 0), FVector(0, 1000, 0), FVector(0, 0, 0) }, false)
+		+ DxfPolyline(TEXT("A-WALL"), { FVector(0, 0, 0), FVector(5000, 0, 0), FVector(5000, 5000, 0) }, false);
+	// The same rectangle in a block, inserted 10 m along X on layer A-FLOR (its lines are on layer 0)
+	const FString Blocks = TEXT("0\nBLOCK\n2\nPAD\n10\n0\n20\n0\n")
+		+ DxfPolyline(TEXT("0"), { FVector(0, 0, 0), FVector(2000, 0, 0), FVector(2000, 2000, 0), FVector(0, 2000, 0) }, true) + TEXT("0\nENDBLK\n");
+	const FString Insert = TEXT("0\nINSERT\n8\nA-FLOR\n2\nPAD\n10\n10000\n20\n0\n");
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities + Insert, 4, Blocks), Drawing, Error))) return false;
+	TestEqual(TEXT("Three closed shapes"), Drawing.Shapes.Num(), 3);
+	bool bFourCorners = true;
+	for (const FDxfShape& Shape : Drawing.Shapes) {
+		bFourCorners &= Shape.Points.Num() == 4 && Drawing.Layers[Shape.Layer].Name == TEXT("A-FLOR");
+	}
+	TestTrue(TEXT("Four corners each (the repeated one dropped), on A-FLOR (the block's on the insert's layer)"), bFourCorners);
+	const FDxfLayer* FloorLayer = Drawing.Layers.FindByPredicate([](const FDxfLayer& Layer) { return Layer.Name == TEXT("A-FLOR"); });
+	TestTrue(TEXT("Counted on the layer"), FloorLayer && FloorLayer->NumShapes == 3);
+	TestTrue(TEXT("The block's shape moved with the insert"), Drawing.Shapes.Last().Points[0].Equals(FVector2D(10000, 0), 1e-6)
+		&& Drawing.Shapes.Last().Block != INDEX_NONE);
+	TestEqual(TEXT("Their lines are still lines"), Drawing.Segments.Num(), 4 + 4 + 2 + 4);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportLayerRoles, "CrowdCrush.SiteImport.Dxf.LayerRoles", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportLayerRoles::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	auto RoleOf = [](const TArray<FDxfLayerRole>& Roles, const TCHAR* Layer) {
+		const FDxfLayerRole* Found = Roles.FindByPredicate([Layer](const FDxfLayerRole& Role) { return Role.Layer == Layer; });
+		return Found ? Found->Role : EDxfLayerRole::Ignore;
+	};
+
+	// Guesses: PunggolCoast.dxf's names. Barriers are walls until they get a role of their own
+	FDxfDrawing Drawing;
+	for (const TCHAR* Name : { TEXT("A-WALL"), TEXT("A-WALL-BARRIER"), TEXT("A-FLOR"), TEXT("A-ESCL"), TEXT("S-SLAB"), TEXT("A-FLOR-OTLN"), TEXT("A-FLOR-CASE") }) {
+		Drawing.Layers.Add({ Name, 1, 0 });
+	}
+	TArray<FDxfLayerRole> Guessed = SiteImport::GuessLayerRoles(Drawing);
+	TestEqual(TEXT("One per layer"), Guessed.Num(), 7);
+	// The US National CAD Standard's floor outline layers, not its other A-FLOR-... ones (casework)
+	TestTrue(TEXT("A-FLOR-OTLN a floor, A-FLOR-CASE not"), RoleOf(Guessed, TEXT("A-FLOR-OTLN")) == EDxfLayerRole::Floors
+		&& RoleOf(Guessed, TEXT("A-FLOR-CASE")) == EDxfLayerRole::Ignore);
+	TestTrue(TEXT("Walls"), RoleOf(Guessed, TEXT("A-WALL")) == EDxfLayerRole::Walls && RoleOf(Guessed, TEXT("A-WALL-BARRIER")) == EDxfLayerRole::Walls);
+	TestTrue(TEXT("Floors"), RoleOf(Guessed, TEXT("A-FLOR")) == EDxfLayerRole::Floors && RoleOf(Guessed, TEXT("S-SLAB")) == EDxfLayerRole::Floors);
+	TestTrue(TEXT("The rest ignored"), RoleOf(Guessed, TEXT("A-ESCL")) == EDxfLayerRole::Ignore);
+	// No WALL layer: every layer but the floors' is a wall layer, as before
+	FDxfDrawing NoWalls;
+	NoWalls.Layers = { { TEXT("0"), 1, 0 }, { TEXT("A-ESCL"), 1, 0 }, { TEXT("A-FLOR"), 1, 0 } };
+	Guessed = SiteImport::GuessLayerRoles(NoWalls);
+	TestTrue(TEXT("No WALL layer: the others are walls"), RoleOf(Guessed, TEXT("0")) == EDxfLayerRole::Walls
+		&& RoleOf(Guessed, TEXT("A-ESCL")) == EDxfLayerRole::Walls && RoleOf(Guessed, TEXT("A-FLOR")) == EDxfLayerRole::Floors);
+
+	// Without roles (an older layout, or code that sets WallLayers): WallLayers say what's a wall, nothing is a floor
+	FDxfSettings Old;
+	Old.WallLayers = { TEXT("A-ESCL") };
+	TestTrue(TEXT("Old: its wall layer"), SiteImport::GetLayerRole(Old, TEXT("a-escl")) == EDxfLayerRole::Walls);
+	TestTrue(TEXT("Old: no floors"), SiteImport::GetLayerRole(Old, TEXT("A-FLOR")) == EDxfLayerRole::Ignore);
+	// Turned on: the old wall layers stay the walls (not the guessed ones), floors guessed, nothing else changed
+	SiteImport::InitLayerRoles(Drawing, Old);
+	TestTrue(TEXT("Roles on"), Old.bHasLayerRoles);
+	TestTrue(TEXT("The old wall layer is still the only wall layer"), Old.WallLayers == TArray<FString>{ TEXT("A-ESCL") }
+		&& SiteImport::GetLayerRole(Old, TEXT("A-WALL")) == EDxfLayerRole::Ignore);
+	TestTrue(TEXT("Floors guessed"), SiteImport::GetLayerRole(Old, TEXT("A-FLOR")) == EDxfLayerRole::Floors);
+	const FDxfSettings Before = Old;
+	SiteImport::InitLayerRoles(Drawing, Old);
+	TestTrue(TEXT("Settings with roles are left as they are"), Old == Before);
+
+	// Setting a role keeps WallLayers in step straight away
+	SiteImport::SetLayerRole(Old, TEXT("A-WALL"), EDxfLayerRole::Walls);
+	SiteImport::SetLayerRole(Old, TEXT("A-ESCL"), EDxfLayerRole::Ignore);
+	TestTrue(TEXT("Walls follow the roles"), Old.WallLayers == TArray<FString>{ TEXT("A-WALL") });
+	// ...and WallLayers set straight (code from before roles) change the roles
+	Old.WallLayers = { TEXT("A-FLOR") };
+	Old.Sanitize();
+	TestTrue(TEXT("Set straight: that layer is the wall layer"), SiteImport::GetLayerRole(Old, TEXT("A-FLOR")) == EDxfLayerRole::Walls
+		&& SiteImport::GetLayerRole(Old, TEXT("A-WALL")) == EDxfLayerRole::Ignore && Old.WallLayers == TArray<FString>{ TEXT("A-FLOR") });
+
+	// Sanitising: one role per layer (case ignored, the last given), none without a name
+	FDxfSettings Messy;
+	Messy.bHasLayerRoles = true;
+	Messy.LayerRoles = { { TEXT("A-WALL"), EDxfLayerRole::Walls }, { TEXT(""), EDxfLayerRole::Walls }, { TEXT("a-wall "), EDxfLayerRole::Floors } };
+	Messy.Sanitize();
+	TestTrue(TEXT("One role left, the last"), Messy.LayerRoles.Num() == 1 && Messy.LayerRoles[0].Role == EDxfLayerRole::Floors);
+	TestTrue(TEXT("...no wall layers"), Messy.WallLayers.IsEmpty());
+	SiteImport::SetLayerRole(Messy, TEXT("A-WALL"), EDxfLayerRole::Walls);
+	FDxfSettings Unknown = Messy;
+	Unknown.LayerRoles[0].Role = EDxfLayerRole(200);
+	Unknown.WallLayers.Reset();	// as a newer build's file would have it: that layer isn't a wall layer
+	Unknown.Sanitize();
+	TestTrue(TEXT("An unknown role read from a file: ignored"), Unknown.LayerRoles[0].Role == EDxfLayerRole::Ignore && Unknown.WallLayers.IsEmpty());
+
+	// Saved and read back as JSON (the layout file); a file from before roles has none
+	FString Json;
+	TestTrue(TEXT("Writes"), FJsonObjectConverter::UStructToJsonObjectString(Messy, Json));
+	TestTrue(TEXT("By name"), Json.Contains(TEXT("\"Walls\"")));
+	FDxfSettings Read;
+	TestTrue(TEXT("Reads"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &Read));
+	TestTrue(TEXT("Roles back"), Read.bHasLayerRoles && Read.LayerRoles == Messy.LayerRoles && Read.WallLayers == Messy.WallLayers);
+	FDxfSettings Older;
+	TestTrue(TEXT("An older file reads"), FJsonObjectConverter::JsonObjectStringToUStruct(TEXT("{\"wallLayers\":[\"A-WALL\"]}"), &Older));
+	TestTrue(TEXT("...without roles, its walls kept"), !Older.bHasLayerRoles && SiteImport::GetLayerRole(Older, TEXT("A-WALL")) == EDxfLayerRole::Walls);
+
+	// Opened with an older layout's settings: roles from them; a new drawing: guessed
+	FTestWorld TestWorld;
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	FDxfDrawing Room;
+	FString Error;
+	SiteImport::ParseDxf(DxfDocument(DxfDoubleRoom(TEXT("A-WALL"), 10000, 6000, 200) + DxfDoubleRoom(TEXT("A-FLOR"), 10000, 6000, 200)), Room, Error);
+	FDxfDrawing RoomCopy = Room;
+	Importer->SetDrawing(MoveTemp(Room), TEXT("Room.dxf"), FString());
+	TestTrue(TEXT("New drawing: roles guessed"), Importer->GetDrawingSettings().bHasLayerRoles
+		&& SiteImport::GetLayerRole(Importer->GetDrawingSettings(), TEXT("A-FLOR")) == EDxfLayerRole::Floors
+		&& Importer->GetDrawingSettings().WallLayers == TArray<FString>{ TEXT("A-WALL") });
+	FDxfSettings Saved = Importer->GetDrawingSettings();
+	Saved.LayerRoles.Reset();
+	Saved.bHasLayerRoles = false;
+	Saved.WallLayers = { TEXT("A-WALL"), TEXT("A-FLOR") };	// both were wall layers in the older build
+	Importer->SetDrawing(MoveTemp(RoomCopy), TEXT("Room.dxf"), FString(), &Saved);
+	TestTrue(TEXT("Older layout: its wall layers stay walls"), Importer->GetDrawingSettings().bHasLayerRoles
+		&& SiteImport::GetLayerRole(Importer->GetDrawingSettings(), TEXT("A-FLOR")) == EDxfLayerRole::Walls);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportSlabs, "CrowdCrush.SiteImport.Dxf.Slabs", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportSlabs::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FDxfDrawing Drawing;
+	FString Error;
+	// mm: a rectangle turned 30 degrees, an L (64 m2), a round floor 10 m across (two half circles: bulge 1), a rectangle on
+	// a layer that isn't a floor, and one outside the area
+	TArray<FVector> Turned;
+	for (const FVector2D& Corner : { FVector2D(0, 0), FVector2D(8000, 0), FVector2D(8000, 3000), FVector2D(0, 3000) }) {
+		const FVector2D P = Corner.GetRotated(30.0);
+		Turned.Emplace(P.X, P.Y, 0.0);
+	}
+	const FString Entities = DxfPolyline(TEXT("A-FLOR"), Turned, true)
+		+ DxfPolyline(TEXT("A-FLOR"), { FVector(20000, 0, 0), FVector(30000, 0, 0), FVector(30000, 4000, 0), FVector(24000, 4000, 0),
+			FVector(24000, 10000, 0), FVector(20000, 10000, 0) }, true)
+		+ DxfPolyline(TEXT("A-FLOR"), { FVector(60000, 0, 1.0), FVector(70000, 0, 1.0) }, true)
+		+ DxfPolyline(TEXT("A-EQPM"), { FVector(40000, 0, 0), FVector(42000, 0, 0), FVector(42000, 2000, 0), FVector(40000, 2000, 0) }, true)
+		+ DxfPolyline(TEXT("A-FLOR"), { FVector(90000, 0, 0), FVector(92000, 0, 0), FVector(92000, 2000, 0), FVector(90000, 2000, 0) }, true);
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities), Drawing, Error))) return false;
+	FDxfSettings Settings;
+	Settings.bUseDrawingOrigin = true;
+	SiteImport::InitLayerRoles(Drawing, Settings);
+	Settings.KeepArea = FBox2D(FVector2D(-10000, -10000), FVector2D(75000, 20000));
+	bool bTooMany = false;
+	const TArray<FWallBox> Slabs = SiteImport::BuildSlabsFromDxf(Drawing, Settings, 1000, bTooMany);
+	if (!TestFalse(TEXT("Not too many"), bTooMany)) return false;
+
+	const FWallBox* TurnedSlab = Slabs.FindByPredicate([](const FWallBox& Slab) { return Slab.BottomCentre.Y < 10.0; });
+	if (!TestNotNull(TEXT("The turned rectangle"), TurnedSlab)) return false;
+	TestTrue(TEXT("...one slab its size"), FMath::IsNearlyEqual(TurnedSlab->Size.X, 8.0, 1e-3) && FMath::IsNearlyEqual(TurnedSlab->Size.Y, 3.0, 1e-3));
+	// Its long side runs at 30 degrees from the drawing's X (world +Y): yaw 90 - 30
+	TestTrue(TEXT("...turned with it"), HasYaw(*TurnedSlab, 60.0));
+	const FVector2D Middle = FVector2D(4000, 1500).GetRotated(30.0) / 1000.0;
+	TestTrue(TEXT("...where it's drawn"), FVector2D(TurnedSlab->BottomCentre.Y, TurnedSlab->BottomCentre.X).Equals(Middle, 1e-3));
+	TestTrue(TEXT("...20 cm thick, on Z = 0"), FMath::IsNearlyEqual(TurnedSlab->Size.Z, SiteImport::SlabThicknessMetres) && TurnedSlab->BottomCentre.Z == 0.0);
+
+	// The world's +Y is the drawing's X: each shape's slabs by where they are along it
+	auto Cover = [&Slabs](double MinY, double MaxY, double& OutArea) {
+		OutArea = 0.0;
+		int32 Count = 0;
+		for (const FWallBox& Slab : Slabs) {
+			if (Slab.BottomCentre.Y > MinY && Slab.BottomCentre.Y < MaxY) {
+				OutArea += Slab.Size.X * Slab.Size.Y;
+				++Count;
+			}
+		}
+		return Count;
+	};
+	double LShapeArea = 0.0, RoundArea = 0.0;
+	const int32 LShapeSlabCount = Cover(19.0, 31.0, LShapeArea);
+	const int32 RoundSlabCount = Cover(59.0, 71.0, RoundArea);
+	TestTrue(TEXT("The L: a few rectangles covering it"), LShapeSlabCount >= 2 && LShapeSlabCount <= 3 && FMath::IsNearlyEqual(LShapeArea, 64.0, 0.5));
+	// Filled row by row on 10 cm cells: within a cell's width of the 24-sided outline (77.6 m2) all round
+	TestTrue(TEXT("The round floor: rectangles covering it"), RoundSlabCount > 3 && FMath::IsNearlyEqual(RoundArea, 77.6, 1.6));
+	TestEqual(TEXT("Not the equipment, nor the one outside the area"), Slabs.Num(), 1 + LShapeSlabCount + RoundSlabCount);
+
+	SiteImport::BuildSlabsFromDxf(Drawing, Settings, 1, bTooMany);
+	TestTrue(TEXT("Over the most: says so"), bTooMany);
+
+	// Without Floors layers: none
+	FDxfSettings NoFloors = Settings;
+	SiteImport::SetLayerRole(NoFloors, TEXT("A-FLOR"), EDxfLayerRole::Ignore);
+	TestEqual(TEXT("No Floors layer: no slabs"), SiteImport::BuildSlabsFromDxf(Drawing, NoFloors, 100, bTooMany).Num(), 0);
+
+	// Under walls: the box round them, in the frame of the longest
+	TArray<FWallBox> Walls;
+	for (const double Y : { -3.0, 3.0 }) {
+		FWallBox Wall;
+		Wall.BottomCentre = FVector(0.0, Y, 0.0);
+		Wall.Size = FVector(10.0, 0.2, 3.0);
+		Walls.Add(Wall);
+	}
+	const FWallBox SlabUnderWalls = SiteImport::MakeSlabUnderWalls(Walls);
+	TestTrue(TEXT("Under the walls"), SlabUnderWalls.BottomCentre.Equals(FVector::ZeroVector, 1e-6) && FMath::IsNearlyEqual(SlabUnderWalls.Size.X, 10.0, 1e-6)
+		&& FMath::IsNearlyEqual(SlabUnderWalls.Size.Y, 6.2, 1e-6) && FMath::IsNearlyEqual(SlabUnderWalls.Size.Z, SiteImport::SlabThicknessMetres));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportFloors, "CrowdCrush.SiteImport.Floors", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportFloors::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	SettleUndo(*UndoRedoSystem);
+	const int32 FloorType = Layout->FindObjectType(TEXT("Floor"));
+	if (!TestTrue(TEXT("The layout has floors"), FloorType != INDEX_NONE)) return false;
+
+	// Two floors side by side as PunggolCoast.dxf has them (mm): the lower round the drawing's (0, 0), the upper 40 m to
+	// its right with its floor drawn on A-FLOR; a section box between them in the area list
+	FDxfDrawing Drawing;
+	FString Error, Message;
+	const FString UpperFloor = DxfPolyline(TEXT("A-FLOR"), { FVector(35000, -3000, 0), FVector(45000, -3000, 0), FVector(45000, 3000, 0), FVector(35000, 3000, 0) }, true);
+	SiteImport::ParseDxf(DxfDocument(DxfViewAt(-5000, -3000, 10000, 6000) + DxfViewAt(35000, -3000, 10000, 6000) + UpperFloor), Drawing, Error);
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Floors.dxf"), FString());
+	TestTrue(TEXT("Roles guessed"), SiteImport::GetLayerRole(Importer->GetDrawingSettings(), TEXT("A-WALL")) == EDxfLayerRole::Walls
+		&& SiteImport::GetLayerRole(Importer->GetDrawingSettings(), TEXT("A-FLOR")) == EDxfLayerRole::Floors
+		&& SiteImport::GetLayerRole(Importer->GetDrawingSettings(), TEXT("A-STAIR")) == EDxfLayerRole::Ignore);
+	Importer->SetUseDrawingOrigin(true);
+	const int32 PlatformAreaIndex = Importer->AddArea(FVector2D(-6000, -4000), FVector2D(6000, 4000), EImportAreaKind::Top, TEXT("Platform"));
+	const int32 SectionAreaIndex = Importer->AddArea(FVector2D(60000, -4000), FVector2D(70000, 4000), EImportAreaKind::Side, TEXT("Section"));
+	int32 ConcourseAreaIndex = Importer->AddArea(FVector2D(34000, -4000), FVector2D(46000, 4000), EImportAreaKind::Top, TEXT("Concourse"));
+	if (!TestTrue(TEXT("Two floors and a section, the platform the main floor"), PlatformAreaIndex == 0 && SectionAreaIndex == 1
+		&& ConcourseAreaIndex == 2 && Importer->GetImportArea() == PlatformAreaIndex)) return false;
+
+	// Both at 0 m, unshifted: walls from both plans, where they're drawn, no slabs
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("Both plans build"), Importer->IsPreviewOk() && Importer->GetPreviewWallCount() == 8 && Importer->GetPreviewSlabCount() == 0);
+	TestEqual(TEXT("Two floors"), Importer->GetPreviewFloors().Num(), 2);
+	TestEqual(TEXT("A picture for the other floor"), Importer->GetFloorUnderlays().Num(), 1);
+
+	// The concourse 6 m up and 40 m back to the left: on top of the platform, on a slab from its drawn floor
+	TestTrue(TEXT("Height set"), Importer->SetFloorHeight(ConcourseAreaIndex, 6.0));
+	TestTrue(TEXT("A floor's height makes the preview due"), Importer->IsPreviewPending());
+	TestTrue(TEXT("Shift set"), Importer->SetFloorShift(ConcourseAreaIndex, FVector2D(-40.0, 0.0)));
+	FImportArea Renamed = Importer->GetAreas()[ConcourseAreaIndex];
+	Importer->UpdatePreview(true);
+	Renamed.Name = TEXT("Upper concourse");
+	Importer->SetArea(ConcourseAreaIndex, Renamed);
+	TestFalse(TEXT("Renaming a floor: not due"), Importer->IsPreviewPending());
+	Importer->UpdatePreview(true);
+	if (!TestTrue(TEXT("Builds"), Importer->IsPreviewOk())) return false;
+	TestTrue(TEXT("8 walls and the drawn slab"), Importer->GetPreviewWallCount() == 8 && Importer->GetPreviewSlabCount() == 1);
+	TestTrue(TEXT("Says so per floor"), Importer->GetPreviewFloors().Num() == 2 && Importer->GetPreviewFloors()[1].SlabCount == 1
+		&& Importer->GetPreviewFloors()[1].bSlabsFromDrawing && Importer->GetPreviewFloors()[1].FloorHeight == 6.0);
+	// Its name as built (renaming doesn't rebuild): the panel takes the area's name now through its index
+	TestEqual(TEXT("...as one line"), USiteImportSubsystem::DescribeFloor(Importer->GetPreviewFloors()[1]),
+		FString(TEXT("Concourse 6 m: 4 walls, 1 slab (Floors layers)")));
+	TestEqual(TEXT("...with its area"), Importer->GetPreviewFloors()[1].AreaIndex, ConcourseAreaIndex);
+	TestTrue(TEXT("...and in the message"), Importer->GetPreviewMessage().Contains(TEXT("on 2 floors")));
+	TestEqual(TEXT("Slab outlines"), Importer->GetPreviewSlabCorners().Num(), 4);
+	// The overview shows each floor's walls on the plan they're drawn on
+	auto IsOnItsPlan = [Importer](const TArray<FVector2D>& Overview) {
+		bool bOnTheirPlans = true;
+		for (const FVector2D& Corner : Overview) {
+			const FVector2D Source = Importer->OverviewToSource(Corner);
+			bOnTheirPlans &= (Source.X > -6000.0 && Source.X < 6000.0) || (Source.X > 34000.0 && Source.X < 46000.0);
+		}
+		return bOnTheirPlans;
+	};
+	TestTrue(TEXT("Previewed on their own plans"), IsOnItsPlan(Importer->GetPreviewOverviewCorners()) && Importer->GetPreviewOverviewCorners().Num() == 32);
+	const TArray<AFloorplanUnderlay*> FloorPictures = Importer->GetFloorUnderlays();
+	TestTrue(TEXT("The concourse's picture over the platform, 6 m up"), FloorPictures.Num() == 1
+		&& FloorPictures[0]->GetActorLocation().Equals(FVector(0.0, 0.0, 600.0), 1.0));
+
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestTrue(TEXT("...saying so"), Message.StartsWith(TEXT("Placed 8 walls and 1 slab ")));
+	TestEqual(TEXT("Walls and slab generated"), Importer->GetGeneratedCount(), 9);
+	// Where each is, and whether it fills underneath for the navmesh: not on the upper floor, or the platform below goes
+	auto CheckGenerated = [&](const TCHAR* When) {
+		int32 PlatformWallCount = 0, ConcourseWallCount = 0, SlabsUnderConcourse = 0, FillingAbove = 0, NotFillingBelow = 0;
+		for (AActor* Actor : Importer->GetGeneratedActors()) {
+			const FVector Location = Actor->GetActorLocation();
+			const double Bottom = Location.Z - ULayoutEditorSystem::GetPivotHeightAboveBase(*Actor);
+			const bool bFills = CastChecked<AStaticMeshActor>(Actor)->GetStaticMeshComponent()->bFillCollisionUnderneathForNavmesh;
+			FillingAbove += Bottom > 100.0 && bFills ? 1 : 0;
+			NotFillingBelow += Bottom < 1.0 && !bFills ? 1 : 0;
+			if (Layout->GetObjects()[Layout->FindObject(Actor)].TypeIndex == FloorType) {
+				const FVector Size = ULayoutEditorSystem::GetBlockSize(*CastChecked<AStaticMeshActor>(Actor));
+				const bool bUnder = FMath::IsNearlyEqual(Bottom + Size.Z * 100.0, 600.0, 0.5) && FVector2D(Location.X, Location.Y).Equals(FVector2D::ZeroVector, 1.0)
+					&& ((FMath::IsNearlyEqual(Size.X, 10.0, 0.01) && FMath::IsNearlyEqual(Size.Y, 6.0, 0.01)) || (FMath::IsNearlyEqual(Size.X, 6.0, 0.01) && FMath::IsNearlyEqual(Size.Y, 10.0, 0.01)));
+				SlabsUnderConcourse += bUnder ? 1 : 0;
+				continue;
+			}
+			// Every wall over the platform's room (the drawing's right is world +Y)
+			const bool bOverPlatform = FMath::Abs(Location.Y) < 600.0 && FMath::Abs(Location.X) < 400.0;
+			PlatformWallCount += bOverPlatform && FMath::IsNearlyZero(Bottom, 0.5) ? 1 : 0;
+			ConcourseWallCount += bOverPlatform && FMath::IsNearlyEqual(Bottom, 600.0, 0.5) ? 1 : 0;
+		}
+		TestTrue(FString::Printf(TEXT("%s: 4 walls on the platform, 4 on the concourse over it, the slab under the concourse's walls"), When),
+			PlatformWallCount == 4 && ConcourseWallCount == 4 && SlabsUnderConcourse == 1);
+		TestTrue(FString::Printf(TEXT("%s: only the platform's walls fill underneath for the navmesh"), When), FillingAbove == 0 && NotFillingBelow == 0);
+	};
+	CheckGenerated(TEXT("Generated"));
+
+	// One Ctrl+Z for all of it
+	SettleUndo(*UndoRedoSystem);
+	TestTrue(TEXT("Undone"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("...walls and slab gone"), Layout->GetPlacedObjectCount(), 0);
+	TestTrue(TEXT("Redone"), UndoRedoSystem->Redo().bApplied);
+	TestEqual(TEXT("...back, generated"), Importer->GetGeneratedCount(), 9);
+	CheckGenerated(TEXT("Redone"));
+	TestTrue(TEXT("Generates again"), Importer->Generate(Message));
+	TestTrue(TEXT("...replacing them"), Importer->GetGeneratedCount() == 9 && Layout->GetPlacedObjectCount() == 9 && Message.Contains(TEXT("replacing 9")));
+
+	// Removing the section before the concourse: its picture still follows its floor (the area indices moved)
+	Importer->RemoveArea(SectionAreaIndex);
+	ConcourseAreaIndex = 1;
+	TestTrue(TEXT("Section removed"), Importer->GetAreas().Num() == 2 && Importer->GetAreas()[ConcourseAreaIndex].FloorHeight == 6.0);
+	TestTrue(TEXT("...the concourse's picture still 6 m up over the platform"), Importer->GetFloorUnderlays().Num() == 1
+		&& Importer->GetFloorUnderlays()[0]->GetActorLocation().Equals(FVector(0.0, 0.0, 600.0), 1.0));
+	Importer->SetFloorHeight(ConcourseAreaIndex, 7.0);
+	TestTrue(TEXT("...and moves with it"), Importer->GetFloorUnderlays()[0]->GetActorLocation().Equals(FVector(0.0, 0.0, 700.0), 1.0));
+	Importer->SetFloorHeight(ConcourseAreaIndex, 6.0);
+
+	// No floor drawn: one slab under its walls; at 0 m: none
+	FDxfSettings Settings = Importer->GetDrawingSettings();
+	SiteImport::SetLayerRole(Settings, TEXT("A-FLOR"), EDxfLayerRole::Ignore);
+	Importer->SetDrawingSettings(Settings);
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("Without the Floors layer: one slab under the walls"), Importer->IsPreviewOk() && Importer->GetPreviewSlabCount() == 1
+		&& !Importer->GetPreviewFloors()[1].bSlabsFromDrawing);
+	Importer->SetFloorHeight(ConcourseAreaIndex, 0.0);
+	Importer->UpdatePreview(true);
+	TestEqual(TEXT("At 0 m: on the level's floor, no slab"), Importer->GetPreviewSlabCount(), 0);
+	Importer->SetFloorHeight(ConcourseAreaIndex, 6.0);
+
+	// The main floor raised and shifted: its picture, the floor clicks and the keep area outline go with it
+	Importer->SetFloorHeight(PlatformAreaIndex, 2.0);
+	Importer->SetFloorShift(PlatformAreaIndex, FVector2D(10.0, 0.0));
+	TestEqual(TEXT("Floor clicks land on the main floor"), Importer->GetMainPictureZ(), 200.0 + AFloorplanUnderlay::HeightAboveGround);
+	TestTrue(TEXT("Its picture is there"), Importer->GetUnderlay()->GetActorLocation().Equals(FVector(0.0, 1000.0, 200.0), 1.0));
+	TArray<FVector> KeepCorners;
+	FBox KeepBox(ForceInit);
+	if (Importer->GetKeepAreaWorldCorners(KeepCorners)) {
+		for (const FVector& Corner : KeepCorners) {
+			KeepBox += Corner;
+		}
+	}
+	TestTrue(TEXT("Its area's outline too"), KeepBox.IsValid && KeepBox.Min.Equals(FVector(-400.0, 400.0, 202.0), 1.0) && KeepBox.Max.Equals(FVector(400.0, 1600.0, 202.0), 1.0));
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("...its walls previewed on its own plan"), Importer->IsPreviewOk() && IsOnItsPlan(Importer->GetPreviewOverviewCorners()));
+	Importer->SetFloorShift(PlatformAreaIndex, FVector2D::ZeroVector);
+	Importer->SetFloorHeight(PlatformAreaIndex, 0.0);
+
+	// A floor with nothing in it refuses the whole Generate, naming it, and keeps what there is
+	const int32 MezzanineAreaIndex = Importer->AddArea(FVector2D(100000, 0), FVector2D(110000, 5000), EImportAreaKind::Top, TEXT("Mezzanine"));
+	TestTrue(TEXT("A third floor"), MezzanineAreaIndex == 2);
+	Importer->UpdatePreview(true);
+	TestFalse(TEXT("...that has no walls: not OK"), Importer->IsPreviewOk());
+	TestTrue(TEXT("...naming it"), Importer->GetPreviewMessage().StartsWith(TEXT("Mezzanine:")));
+	TestFalse(TEXT("Generate refuses"), Importer->Generate(Message));
+	TestEqual(TEXT("...keeping the walls and slab there are"), Importer->GetGeneratedCount(), 9);
+	Importer->RemoveArea(MezzanineAreaIndex);
+
+	TestTrue(TEXT("Clear takes the slab too"), Importer->ClearGenerated() == 9 && Layout->GetPlacedObjectCount() == 0);
+
+	// Heights and shifts are clamped, and saved with the settings
+	TArray<FImportArea> Odd = { { TEXT("Odd"), FBox2D(FVector2D(0, 0), FVector2D(10, 10)), EImportAreaKind::Top } };
+	Odd[0].FloorHeight = FMath::Sqrt(-1.0);	// not a number
+	Odd[0].Shift = FVector2D(1e9, -1e9);
+	int32 ImportArea = 0;
+	FBox2D Keep(ForceInit);
+	SiteImport::SanitizeImportAreas(Odd, ImportArea, Keep);
+	TestTrue(TEXT("Not a number: 0; huge: the most"), Odd[0].FloorHeight == 0.0
+		&& Odd[0].Shift.Equals(FVector2D(SiteImport::MaxFloorShiftMetres, -SiteImport::MaxFloorShiftMetres)));
+	FString Json;
+	FJsonObjectConverter::UStructToJsonObjectString(Importer->GetDrawingSettings(), Json);
+	FDxfSettings Read;
+	TestTrue(TEXT("Reads back"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &Read));
+	TestTrue(TEXT("Heights and shifts kept"), Read.Areas.Num() == 2 && Read.Areas[1].FloorHeight == 6.0 && Read.Areas[1].Shift == FVector2D(-40.0, 0.0));
+
+	// A picture: each top area a floor as well, the upper one on a slab under its walls
+	Importer->SetFloorplan(RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	Importer->UpdatePreview(true);
+	const int32 OneFloorWallCount = Importer->GetPreviewWallCount();
+	Importer->AddArea(FVector2D(0, 0), FVector2D(1, 1), EImportAreaKind::Top);
+	Importer->AddArea(FVector2D(0, 0), FVector2D(1, 1), EImportAreaKind::Top);
+	Importer->SetFloorHeight(1, 4.0);
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("A picture's two floors: twice the walls, one slab"), Importer->IsPreviewOk() && Importer->GetPreviewWallCount() == 2 * OneFloorWallCount
+		&& Importer->GetPreviewSlabCount() == 1);
+	TestEqual(TEXT("...and its part shown for the other floor"), Importer->GetFloorUnderlays().Num(), 1);
+	Importer->ClearFloorplan();
+	TestEqual(TEXT("No floorplan: no floors' pictures"), Importer->GetFloorUnderlays().Num(), 0);
+	return true;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Crowd replay (CrowdReplay plugin, layout track in LayoutEditor)
 // ---------------------------------------------------------------------------------------------------------------------

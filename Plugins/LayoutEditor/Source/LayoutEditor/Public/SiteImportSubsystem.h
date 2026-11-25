@@ -12,9 +12,34 @@ class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
 class UTexture2D;
 
+/** What one floor of a floorplan gave (USiteImportSubsystem::BuildWalls), for the panel's step 4. */
+struct FSiteImportFloor {
+	/** Its area's name when built (a rename doesn't rebuild the preview: the panel shows the area's name now), and index; empty and INDEX_NONE without areas */
+	FString Name;
+	int32 AreaIndex = INDEX_NONE;
+	double FloorHeight = 0.0;
+	int32 WallCount = 0;
+	int32 SlabCount = 0;
+
+	/** Its slabs came from Floors-layer shapes (else one box under its walls, or none) */
+	bool bSlabsFromDrawing = false;
+};
+
 /** Walls built from a floorplan, ready to place (Generate) or to show (the preview), and what the message says about them. */
 struct FSiteImportWalls {
+	/** Every floor's walls, at their heights and shifts (world axes, metres) */
 	TArray<FWallBox> Walls;
+
+	/** The slabs under floors above (or below) the level's floor (Floor objects), placed as the walls */
+	TArray<FWallBox> Slabs;
+
+	/** Index into the areas of the floor each wall and slab is on (INDEX_NONE without areas): the picker shows them on its plan */
+	TArray<int32> WallAreaIndices;
+	TArray<int32> SlabAreaIndices;
+
+	/** One per floor, in area order (one without areas) */
+	TArray<FSiteImportFloor> Floors;
+
 	FVector2D PlanSize = FVector2D::ZeroVector;
 	FString Summary;
 
@@ -22,8 +47,23 @@ struct FSiteImportWalls {
 	const TCHAR* FewerWallsHint = TEXT("");
 	const TCHAR* ScaleSetting = TEXT("");
 
-	/** How far the walls reach from the world centre, in metres (drawings: SiteImport::GetDxfReachMetres; 0 for pictures) */
+	/**
+	 * How far the walls reach from the world centre, in metres: a drawing's (SiteImport::GetDxfReachMetres), or a shifted
+	 * floor's from where its shift puts it; 0 for an unshifted picture
+	 */
 	double ReachMetres = 0.0;
+};
+
+/** What the pictures of the floors other than the main one are drawn from: their heights and shifts only move them. */
+struct FFloorUnderlaysKey {
+	TArray<int32> AreaIndices;
+	TArray<FBox2D> AreaBoxes;
+	int32 MainAreaIndex = INDEX_NONE;
+
+	/** A picture's scale (it sizes the parts); 0 for a drawing */
+	double MetresPerPixel = 0.0;
+
+	bool operator==(const FFloorUnderlaysKey& Other) const = default;
 };
 
 /**
@@ -56,8 +96,9 @@ public:
 	/**
 	 * Uses a DXF drawing as the floorplan and shows its lines on the floor. SourceFile is the .dxf, copied when the layout
 	 * is saved (a drawing without one can't be saved with a layout). InSettings: the drawing settings to use (a layout's);
-	 * null keeps the current ones but uses the file's own units. Either way, no wall layers means this drawing's likely
-	 * ones (SiteImport::GuessWallLayers), and no origin means the centre of its wall layers, fixed from then on.
+	 * null keeps the current ones but uses the file's own units. Either way, settings without layer roles get them
+	 * (SiteImport::InitLayerRoles: a new drawing's guessed, an older layout's from its wall layers), and no origin means
+	 * the centre of its wall layers, fixed from then on.
 	 */
 	void SetDrawing(FDxfDrawing&& InDrawing, const FString& DisplayName, const FString& SourceFile, const FDxfSettings* InSettings = nullptr);
 
@@ -136,15 +177,15 @@ public:
 	/** Two clicks closer than this (cm) aren't an area. */
 	static constexpr double MinKeepAreaCm = 10.0;
 
-	// --- Areas: the parts of the floorplan the user marked, top views (plans) and side views (sections). With areas,
-	// walls come only from the import area (it is the keep area: SiteImport::SanitizeImportAreas), and a drawing on the
-	// floor shows only it. An import area that doesn't contain the drawing's origin moves the origin to the middle of its
-	// box (walls move when generated again); one still round it keeps it, and ticking layers never moves it. Chosen in
-	// the panel on the whole floorplan (GetOverviewTexture)
+	// --- Areas: the parts of the floorplan the user marked, top views (plans, each a floor) and side views (sections).
+	// The import area is the main floor (it is the keep area: SiteImport::SanitizeImportAreas): the main picture on the
+	// floor shows only it. A main floor that doesn't contain the drawing's origin moves the origin to the middle of its
+	// box (walls move when generated again); one still round it keeps it, and changing layer roles never moves it. Chosen
+	// in the panel on the whole floorplan (GetOverviewTexture)
 	/** The floorplan's areas, in its own coordinates (a picture's fractions, a drawing's units). */
 	const TArray<FImportArea>& GetAreas() const;
 
-	/** Index into GetAreas of the top view walls come from; INDEX_NONE if there's none. */
+	/** Index into GetAreas of the main floor (a top view); INDEX_NONE if there's none. */
 	int32 GetImportArea() const;
 
 	/**
@@ -160,10 +201,29 @@ public:
 	/** Removes an area; removing the last one makes the whole floorplan count again. */
 	void RemoveArea(int32 Index);
 
-	/** Walls come from this area (nothing changes if it isn't a top view). */
+	/** Makes this area the main floor (nothing changes if it isn't a top view). */
 	void SetImportArea(int32 Index);
 
-	/** Removes every area: walls come from the whole floorplan again, all of it is shown on the floor, and a drawing is
+	/**
+	 * A top area's floor height (metres, its walking surface) and shift (metres along the floorplan's right and up: plans
+	 * drawn side by side stacked). Clamped (SiteImport::SanitizeImportAreas). False, changing nothing, if there's no such area.
+	 */
+	bool SetFloorHeight(int32 Index, double Metres);
+	bool SetFloorShift(int32 Index, const FVector2D& Metres);
+
+	/** Where a top area's floor is from where its plan is drawn (SiteImport::GetFloorOffsetMetres), in cm. Zero for anything else. */
+	FVector GetFloorOffsetCm(int32 AreaIndex) const;
+
+	/** Height (cm) of the main floor's picture on the floor, where floor clicks land. */
+	double GetMainPictureZ() const;
+
+	/** One floor as the panel and messages put it: "Concourse 6 m: 14 walls, 3 slabs (Floors layers)". */
+	static FString DescribeFloor(const FSiteImportFloor& Floor);
+
+	/** "1 slab", "3 slabs": a count with the word for it, as the panel and messages put it. */
+	static FString CountOf(int32 Count, const TCHAR* One, const TCHAR* Many);
+
+	/** Removes every area: the whole floorplan is one floor again, all of it is shown on the floor, and a drawing is
 	 * centred on its wall layers again. Removing the last area one by one does the same. */
 	void ClearAreas();
 
@@ -206,13 +266,21 @@ public:
 	/** Whether Generate would place walls, how many, and what it would say (why not, when it wouldn't). */
 	bool IsPreviewOk() const { return bPreviewOk; }
 	int32 GetPreviewWallCount() const { return Preview.Walls.Num(); }
+	int32 GetPreviewSlabCount() const { return Preview.Slabs.Num(); }
 	const FString& GetPreviewMessage() const { return PreviewMessage; }
 
-	/** The previewed walls' outlines: four corners each, on the floor (world, cm, at the picture's height). */
+	/** What each floor would get (empty when the preview isn't OK). */
+	const TArray<FSiteImportFloor>& GetPreviewFloors() const { return Preview.Floors; }
+
+	/** The previewed walls' outlines: four corners each, on their floors (world, cm, just above each floor). */
 	const TArray<FVector>& GetPreviewCorners() const { return PreviewCorners; }
 
-	/** The same corners as fractions of the overview picture (SourceToOverview), to draw them in the panel. */
+	/** The same corners as fractions of the overview picture (SourceToOverview, on the plan each floor is drawn on), to draw them in the panel. */
 	const TArray<FVector2D>& GetPreviewOverviewCorners() const { return PreviewOverviewCorners; }
+
+	/** The previewed slabs' outlines, as the walls' (world, cm, at their tops), and in the overview picture. */
+	const TArray<FVector>& GetPreviewSlabCorners() const { return PreviewSlabCorners; }
+	const TArray<FVector2D>& GetPreviewSlabOverviewCorners() const { return PreviewSlabOverviewCorners; }
 
 	/** How long after the last change the preview waits: dragging a setting doesn't rebuild it every frame. */
 	static constexpr double PreviewDelaySeconds = 0.3;
@@ -255,6 +323,12 @@ public:
 	/** The actor showing the picture (hidden while IsShowingPicture is false), or null when there's no picture. */
 	AFloorplanUnderlay* GetUnderlay() const { return Underlay; }
 
+	/**
+	 * The pictures of the floors other than the main one, at their heights and shifts (a drawing's: each its own area's;
+	 * a picture's: the part in its area), in area order. Empty with fewer than two floors.
+	 */
+	TArray<AFloorplanUnderlay*> GetFloorUnderlays() const;
+
 	// --- Measuring the scale on the picture
 	/** How many of the picture's pixels lie between two points on the floor (their distance on X and Y), at the current scale. */
 	double GetPixelsBetween(const FVector& From, const FVector& To) const;
@@ -269,12 +343,14 @@ public:
 	// --- Walls
 	/**
 	 * Makes walls from the loaded floorplan (picture or drawing) and places them, replacing the generated walls still in
-	 * the layout: one undo step either way. Refuses, changing nothing, if there's no floorplan, no wall comes out, the plan
-	 * is over MaxPlanSizeMetres, or it would make more than MaxWalls walls. OutMessage describes the result for the UI.
+	 * the layout: one undo step either way. Every top area is a floor: its walls at its height and shift, and under a floor
+	 * not at 0 m slabs (Floor objects) from its Floors-layer shapes, or one under its walls. Refuses, changing nothing, if
+	 * there's no floorplan, a floor gives no wall, a plan is over MaxPlanSizeMetres, or it would make more than MaxWalls
+	 * walls in all. OutMessage describes the result for the UI.
 	 */
 	bool Generate(FString& OutMessage);
 
-	/** Deletes the generated walls still in the layout (one undo step). Returns how many. */
+	/** Deletes the generated walls and slabs still in the layout (one undo step). Returns how many. */
 	int32 ClearGenerated();
 
 	/**
@@ -319,8 +395,17 @@ private:
 	/** Puts the current picture on the floor (spawning the actor if needed, uploading the picture), or removes the actor if there's no picture. */
 	void RebuildUnderlay();
 
-	/** Makes the picture on the floor match the scale, opacity and shown. Cheap when nothing changed. */
+	/** Makes the picture on the floor match the scale, opacity, shown, and the floors' places. Cheap when nothing changed. */
 	void UpdateUnderlay();
+
+	/** Draws the pictures of the floors other than the main one again (their areas or the drawing settings changed), or removes them */
+	void RebuildFloorUnderlays();
+
+	/** What those pictures are drawn from now; no areas when there are fewer than two floors */
+	FFloorUnderlaysKey GetFloorUnderlaysKey() const;
+
+	/** A point on the floor (world, cm) in the floorplan's own coordinates without any floor's shift: as WorldToSource for an unshifted main floor */
+	FVector2D WorldToSourceUnshifted(const FVector& World) const;
 
 	/** Draws the drawing's lines into Floorplan (SiteImport::RasterizeDxf), measures its plan size, and puts it on the floor. */
 	void RasterizeDrawing();
@@ -347,8 +432,14 @@ private:
 	/** Whether Edit, applied to a sanitised copy of the settings, keeps every area it leaves (none dropped as not an area) */
 	bool KeepsEveryArea(TFunctionRef<void(TArray<FImportArea>& Areas, int32& ImportArea)> Edit) const;
 
-	/** Builds the walls of the floorplan there is (as Generate would). False, with OutMessage, if they can't or shouldn't be placed */
+	/** Builds the walls (and slabs) of the floorplan there is (as Generate would). False, with OutMessage, if they can't or shouldn't be placed */
 	bool BuildWalls(FString& OutMessage, FSiteImportWalls& Out) const;
+
+	/**
+	 * One floor (an area index; INDEX_NONE: the whole floorplan) built as the import area of a copy of the settings, its
+	 * walls and slabs moved to where the floor is. False, with OutFloorMessage, if it can't be placed
+	 */
+	bool BuildFloor(int32 AreaIndex, FSiteImportWalls& OutFloorBuild, TArray<FWallBox>& OutSlabs, bool& bOutSlabsFromDrawing, FString& OutFloorMessage) const;
 
 	/** The floorplan or its settings changed: the preview is out of date */
 	void MarkPreviewDirty();
@@ -357,10 +448,11 @@ private:
 	void RebuildOverview();
 
 	/**
-	 * Replaces the generated walls with Walls in one undo step (checks done: there are some, no more than MaxWalls).
-	 * OutRemoved: generated walls taken away. Returns how many were placed.
+	 * Replaces the generated walls and slabs with Built's in one undo step (checks done: there are some, no more than
+	 * MaxWalls). OutRemoved: generated objects taken away. OutSlabsPlaced: none without a Floor type. Returns how many walls
+	 * were placed.
 	 */
-	int32 PlaceWalls(const TArray<FWallBox>& Walls, int32 WallType, const FVector& DefaultSize, int32& OutRemoved);
+	int32 PlaceWallsAndSlabs(const FSiteImportWalls& Built, int32 WallType, const FVector& WallDefaultSize, int32& OutRemoved, int32& OutSlabsPlaced);
 
 	FGrayImage Floorplan;
 	FString FloorplanName;
@@ -395,6 +487,8 @@ private:
 	FString PreviewMessage;
 	TArray<FVector> PreviewCorners;
 	TArray<FVector2D> PreviewOverviewCorners;
+	TArray<FVector> PreviewSlabCorners;
+	TArray<FVector2D> PreviewSlabOverviewCorners;
 
 	/** GetFloorplanRevision */
 	int32 FloorplanRevision = 0;
@@ -404,4 +498,14 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<AFloorplanUnderlay> Underlay;
+
+	/**
+	 * GetFloorUnderlays (a UPROPERTY, so they aren't collected), and for each the index of the area it shows and where its
+	 * picture's centre is (world, cm, before its floor's shift); what they were drawn from
+	 */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<AFloorplanUnderlay>> FloorUnderlays;
+	TArray<int32> FloorUnderlayAreaIndices;
+	TArray<FVector2D> FloorUnderlayCentresCm;
+	FFloorUnderlaysKey FloorUnderlaysKey;
 };

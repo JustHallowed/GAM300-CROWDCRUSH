@@ -6,6 +6,10 @@
 #include "CrowdReplayTypes.h"
 #include "DensityArea.h"
 #include "ThroughputTrigger.h"
+#include "AI/NavigationSystemBase.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMeshActor.h"
+#include "LayoutEditorSystem.h"
 
 namespace {
 	//Small changes may not be a change, can be due to decimals numbers changes by 0.000001. so need this tolerance to check is it a actual change or not
@@ -46,10 +50,24 @@ namespace {
 const FName FLayoutObjectState::FromFloorplanTag(TEXT("FromFloorplan"));
 
 void FLayoutObjectState::SetFromFloorplan(AActor& Actor, bool bIsFromFloorplan) {
-	if (bIsFromFloorplan) {
-		Actor.Tags.AddUnique(FromFloorplanTag);
-	} else {
+	if (!bIsFromFloorplan) {
 		Actor.Tags.Remove(FromFloorplanTag);
+		return;
+	}
+	Actor.Tags.AddUnique(FromFloorplanTag);
+	// Filling underneath makes everything under the block solid for the navmesh, down to its bottom: under an upper
+	// floor's wall or slab that's the floor below (checked in the game 2026-11-25: no navmesh under a Floor at 6 m)
+	UStaticMeshComponent* Mesh = Cast<AStaticMeshActor>(&Actor) ? CastChecked<AStaticMeshActor>(&Actor)->GetStaticMeshComponent() : nullptr;
+	if (!Mesh) {
+		return;
+	}
+	const double BottomCm = Actor.GetActorLocation().Z - ULayoutEditorSystem::GetPivotHeightAboveBase(Actor);
+	const bool bFillUnderneath = BottomCm <= MaxStepUpCm;
+	if (Mesh->bFillCollisionUnderneathForNavmesh != bFillUnderneath) {
+		Mesh->bFillCollisionUnderneathForNavmesh = bFillUnderneath;
+		if (Mesh->IsRegistered()) {
+			FNavigationSystem::UpdateComponentData(*Mesh);	// before registering (loading) it's read when it registers
+		}
 	}
 }
 

@@ -174,9 +174,16 @@ namespace {
 		double RowSpacing = 0.0;
 	};
 
+	/** A closed polyline as read: its corners (curves as chords, the first not repeated), in the block's units */
+	struct FRawShape {
+		TArray<FVector2D> Points;
+		int32 Layer;	// index into FRawDrawing::LayerNames
+	};
+
 	struct FRawBlock {
 		FVector2D Base = FVector2D::ZeroVector;
 		TArray<FRawLine> Lines;
+		TArray<FRawShape> Shapes;
 		TArray<FRawInsert> Inserts;
 	};
 
@@ -251,7 +258,10 @@ namespace {
 		double Bulge = 0.0;
 	};
 
-	/** Lines along the vertices (curved parts as chords), closed back to the first if bClosed; each knows the whole polyline's length */
+	/**
+	 * Lines along the vertices (curved parts as chords), closed back to the first if bClosed; each knows the whole polyline's
+	 * length. A closed one (or one ending where it starts) is also kept whole as a shape, for slabs
+	 */
 	void AddPolyline(const TArray<FVertex>& Vertices, bool bClosed, bool bMirrored, int32 Layer, FRawDrawing& Drawing, FRawBlock& Block) {
 		if (Vertices.Num() < 2) {
 			return;
@@ -275,6 +285,24 @@ namespace {
 			}
 			Block.Lines.Add({ A, B, Layer, Length });
 			++Drawing.RawLines;
+		}
+		// A closed outline is also kept whole (a floor's shape): flagged closed, or ending where it started
+		const bool bEndsAtStart = Points.Num() >= 4 && Points.Last().Equals(Points[0], 1e-9);
+		if ((bClosed || bEndsAtStart) && Points.Num() >= 3) {
+			FRawShape& Shape = Block.Shapes.AddDefaulted_GetRef();
+			Shape.Layer = Layer;
+			Shape.Points = MoveTemp(Points);
+			if (Shape.Points.Num() > 1 && Shape.Points.Last().Equals(Shape.Points[0], 1e-9)) {
+				Shape.Points.Pop();	// the first corner repeated at the end (a closed span leads back to it)
+			}
+			if (bMirrored) {
+				for (FVector2D& Point : Shape.Points) {
+					Point.X = -Point.X;
+				}
+			}
+			if (Shape.Points.Num() < 3) {
+				Block.Shapes.Pop();
+			}
 		}
 	}
 
@@ -581,7 +609,7 @@ namespace {
 			if (const int32* Found = FinalLayer.Find(RawLayer)) {
 				return *Found;
 			}
-			const int32 Index = Out.Layers.Add({ Raw.LayerNames[RawLayer], 0 });
+			const int32 Index = Out.Layers.Add({ Raw.LayerNames[RawLayer], 0, 0 });
 			FinalLayer.Add(RawLayer, Index);
 			return Index;
 		}
@@ -609,6 +637,11 @@ namespace {
 			for (FDxfSegment& Segment : Out.Segments) {
 				if (Segment.Block != INDEX_NONE) {
 					Segment.Block = NewIndex[Segment.Block];
+				}
+			}
+			for (FDxfShape& Shape : Out.Shapes) {
+				if (Shape.Block != INDEX_NONE) {
+					Shape.Block = NewIndex[Shape.Block];
 				}
 			}
 			Out.Blocks = MoveTemp(Kept);
@@ -641,6 +674,27 @@ namespace {
 				if (TopBlock != INDEX_NONE) {
 					++Out.Blocks[TopBlock].NumSegments;
 				}
+			}
+			for (const FRawShape& RawShape : Block.Shapes) {
+				if (Out.Shapes.Num() >= SiteImport::MaxDxfShapes) {
+					break;	// its lines are kept: only no slab comes from it
+				}
+				FDxfShape Shape;
+				Shape.Points.Reserve(RawShape.Points.Num());
+				bool bFinite = true;
+				for (const FVector2D& Point : RawShape.Points) {
+					const FVector2D Placed = Transform.Apply(Point);
+					bFinite &= IsFinite(Placed);
+					Shape.Points.Add(Placed);
+				}
+				if (!bFinite) {
+					continue;	// its lines were counted as skipped above
+				}
+				const int32 RawLayer = (RawShape.Layer == ZeroLayer && InheritedLayer != INDEX_NONE) ? InheritedLayer : RawShape.Layer;
+				Shape.Layer = GetFinalLayer(RawLayer);
+				Shape.Block = TopBlock;
+				++Out.Layers[Shape.Layer].NumShapes;
+				Out.Shapes.Add(MoveTemp(Shape));
 			}
 			for (const FRawInsert& Insert : Block.Inserts) {
 				const FRawBlock* Child = Raw.Blocks.Find(Insert.Block);
@@ -944,32 +998,41 @@ namespace {
 	}
 
 	/**
-	 * Which lines are walls, and what part of them: the one place the rule is (SiteImport::IsWallSegment, the plan's box,
-	 * the walls, the picture on the floor all use it). The wall layers and excluded blocks are flags looked up once per
-	 * conversion, not by name per line
+	 * What counts of a drawing: lines and shapes on the layers of one role (walls unless told otherwise), not drawn by an
+	 * excluded block, and for lines their part inside the keep area. The one place the rule is (SiteImport::IsWallSegment,
+	 * the plan's box, the walls, the picture on the floor, the slabs all use it); layers and blocks are flags looked up once
+	 * per conversion, not by name per line
 	 */
-	struct FWallFilter {
-		TArray<bool> WallLayers;
-		TArray<bool> ExcludedBlocks;
+	struct FLayerFilter {
+		TArray<bool> LayerFlags;
+		TArray<bool> ExcludedBlockFlags;
 		FBox2D KeepArea;	// not valid: no cut
 
 		/** bWithKeepArea false: whole lines (the picture on the floor still shows what the keep area leaves out) */
-		FWallFilter(const FDxfDrawing& Drawing, const FDxfSettings& Settings, bool bWithKeepArea = true)
+		FLayerFilter(const FDxfDrawing& Drawing, const FDxfSettings& Settings, bool bWithKeepArea = true, EDxfLayerRole Role = EDxfLayerRole::Walls)
 			: KeepArea(bWithKeepArea ? Settings.KeepArea : FBox2D(ForceInit)) {
-			WallLayers.SetNumZeroed(Drawing.Layers.Num());
+			LayerFlags.SetNumZeroed(Drawing.Layers.Num());
 			for (int32 Layer = 0; Layer < Drawing.Layers.Num(); ++Layer) {
-				WallLayers[Layer] = SiteImport::IsWallLayer(Settings, Drawing.Layers[Layer].Name);
+				const FString& Name = Drawing.Layers[Layer].Name;
+				LayerFlags[Layer] = Role == EDxfLayerRole::Walls ? SiteImport::IsWallLayer(Settings, Name) : SiteImport::GetLayerRole(Settings, Name) == Role;
 			}
-			ExcludedBlocks.SetNumZeroed(Drawing.Blocks.Num());
+			ExcludedBlockFlags.SetNumZeroed(Drawing.Blocks.Num());
 			for (int32 Block = 0; Block < Drawing.Blocks.Num(); ++Block) {
-				ExcludedBlocks[Block] = SiteImport::IsExcludedBlock(Settings, Drawing.Blocks[Block].Name);
+				ExcludedBlockFlags[Block] = SiteImport::IsExcludedBlock(Settings, Drawing.Blocks[Block].Name);
 			}
 		}
 
-		/** On a wall layer and not drawn by an excluded block (the keep area isn't looked at) */
+		/** On one of the layers and not drawn by an excluded block (the keep area isn't looked at) */
+		bool IsKept(int32 Layer, int32 Block) const {
+			return LayerFlags.IsValidIndex(Layer) && LayerFlags[Layer] && !(ExcludedBlockFlags.IsValidIndex(Block) && ExcludedBlockFlags[Block]);
+		}
+
+		bool HasAnyLayer() const {
+			return LayerFlags.Contains(true);
+		}
+
 		bool IsWall(const FDxfSegment& Segment) const {
-			return WallLayers.IsValidIndex(Segment.Layer) && WallLayers[Segment.Layer]
-				&& !(ExcludedBlocks.IsValidIndex(Segment.Block) && ExcludedBlocks[Segment.Block]);
+			return IsKept(Segment.Layer, Segment.Block);
 		}
 
 		/** The part of a wall line inside the keep area (all of it without one) in OutA, OutB; false if it isn't a wall line or lies outside */
@@ -985,7 +1048,7 @@ namespace {
 	 * after joining; a line cut by the keep area keeps its shape's length)
 	 */
 	TArray<FLine> GatherWallLines(const FDxfDrawing& Drawing, const FDxfSettings& Settings, const FVector2D& Origin, double MetresPerUnit) {
-		const FWallFilter Filter(Drawing, Settings);
+		const FLayerFilter Filter(Drawing, Settings);
 		TArray<FLine> Lines;
 		for (const FDxfSegment& Segment : Drawing.Segments) {
 			FVector2D SegmentA, SegmentB;
@@ -1324,6 +1387,45 @@ namespace {
 	}
 }
 
+namespace {
+	/** Two layer names are the same layer: case ignored, as in CAD, and spaces round them */
+	bool IsSameLayerName(const FString& A, const FString& B) {
+		return A.TrimStartAndEnd().Equals(B.TrimStartAndEnd(), ESearchCase::IgnoreCase);
+	}
+
+	bool ContainsLayerName(const TArray<FString>& Names, const FString& Layer) {
+		return Names.ContainsByPredicate([&Layer](const FString& Name) { return IsSameLayerName(Name, Layer); });
+	}
+
+	FDxfLayerRole* FindLayerRole(TArray<FDxfLayerRole>& Roles, const FString& Layer) {
+		return Roles.FindByPredicate([&Layer](const FDxfLayerRole& Role) { return IsSameLayerName(Role.Layer, Layer); });
+	}
+
+	TArray<FString> GetRoleLayers(const TArray<FDxfLayerRole>& Roles, EDxfLayerRole Wanted) {
+		TArray<FString> Layers;
+		for (const FDxfLayerRole& Role : Roles) {
+			if (Role.Role == Wanted) {
+				Layers.Add(Role.Layer);
+			}
+		}
+		return Layers;
+	}
+
+	/** WallLayers kept in step with the Walls roles: every change of roles ends with this */
+	void MakeWallLayersFromRoles(FDxfSettings& Settings) {
+		Settings.WallLayers = GetRoleLayers(Settings.LayerRoles, EDxfLayerRole::Walls);
+	}
+
+	bool IsKnownLayerRole(EDxfLayerRole Role) {
+		for (const EDxfLayerRole Known : SiteImport::AllLayerRoles) {
+			if (Known == Role) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
 void FDxfSettings::Sanitize() {
 	if (Units >= 0 && !FindUnit(Units)) {
 		Units = -1;
@@ -1341,6 +1443,41 @@ void FDxfSettings::Sanitize() {
 		KeepArea = FBox2D(ForceInit);
 	}
 	SiteImport::SanitizeImportAreas(Areas, ImportArea, KeepArea);
+	if (bHasLayerRoles) {
+		// One role per layer, the last given, names trimmed; an unknown value read from a file (a newer build's role) ignored
+		TArray<FDxfLayerRole> Kept;
+		for (int32 Index = LayerRoles.Num() - 1; Index >= 0; --Index) {
+			FDxfLayerRole Role = LayerRoles[Index];
+			Role.Layer.TrimStartAndEndInline();
+			if (!IsKnownLayerRole(Role.Role)) {
+				Role.Role = EDxfLayerRole::Ignore;
+			}
+			if (!Role.Layer.IsEmpty() && !FindLayerRole(Kept, Role.Layer)) {
+				Kept.Insert(MoveTemp(Role), 0);
+			}
+		}
+		LayerRoles = MoveTemp(Kept);
+		// WallLayers that no longer match the Walls roles were set straight (code from before roles; SetLayerRole and
+		// InitLayerRoles keep them in step), so they win: their layers become Walls, the other Walls layers Ignore
+		const TArray<FString> RoleWalls = GetRoleLayers(LayerRoles, EDxfLayerRole::Walls);
+		const bool bInStep = RoleWalls.Num() == WallLayers.Num() && !WallLayers.ContainsByPredicate([&RoleWalls](const FString& Wall) { return !ContainsLayerName(RoleWalls, Wall); });
+		if (!bInStep) {
+			for (FDxfLayerRole& Role : LayerRoles) {
+				if (ContainsLayerName(WallLayers, Role.Layer)) {
+					Role.Role = EDxfLayerRole::Walls;
+				} else if (Role.Role == EDxfLayerRole::Walls) {
+					Role.Role = EDxfLayerRole::Ignore;
+				}
+			}
+			for (const FString& Wall : WallLayers) {
+				const FString Trimmed = Wall.TrimStartAndEnd();
+				if (!Trimmed.IsEmpty() && !FindLayerRole(LayerRoles, Trimmed)) {
+					LayerRoles.Add({ Trimmed, EDxfLayerRole::Walls });
+				}
+			}
+		}
+		MakeWallLayersFromRoles(*this);
+	}
 	MaxPairGap = FMath::Clamp(MaxPairGap, 0.0, 10.0);
 	SingleLineThickness = FMath::Clamp(SingleLineThickness, 0.01, 10.0);
 	MinSegmentLength = FMath::Clamp(MinSegmentLength, 0.0, 10.0);
@@ -1453,6 +1590,99 @@ namespace SiteImport {
 		return Walls;
 	}
 
+	EDxfLayerRole GetLayerRole(const FDxfSettings& Settings, const FString& Layer) {
+		if (!Settings.bHasLayerRoles) {
+			return IsWallLayer(Settings, Layer) ? EDxfLayerRole::Walls : EDxfLayerRole::Ignore;
+		}
+		const FDxfLayerRole* Found = Settings.LayerRoles.FindByPredicate([&Layer](const FDxfLayerRole& Role) { return IsSameLayerName(Role.Layer, Layer); });
+		return Found ? Found->Role : EDxfLayerRole::Ignore;
+	}
+
+	void SetLayerRole(FDxfSettings& Settings, const FString& Layer, EDxfLayerRole Role) {
+		if (!Settings.bHasLayerRoles) {
+			// From WallLayers, so turning roles on changes nothing else
+			Settings.LayerRoles.Reset();
+			for (const FString& Wall : Settings.WallLayers) {
+				Settings.LayerRoles.Add({ Wall.TrimStartAndEnd(), EDxfLayerRole::Walls });
+			}
+			Settings.bHasLayerRoles = true;
+		}
+		Settings.LayerRoles.RemoveAll([&Layer](const FDxfLayerRole& Other) { return IsSameLayerName(Other.Layer, Layer); });
+		Settings.LayerRoles.Add({ Layer.TrimStartAndEnd(), Role });
+		MakeWallLayersFromRoles(Settings);	// at once: code reading them before the next Sanitize sees the new walls
+	}
+
+	namespace {
+		/**
+		 * A layer of floors' outlines: FLOOR or SLAB in its name, or FLOR as the last part of it or before OTLN (A-FLOR,
+		 * A-FLOR-OTLN). Not the US National CAD Standard's other A-FLOR-... layers (casework, fixtures, toilet partitions,
+		 * stairs, handrails, lifts), whose outlines on a raised floor would all become slabs
+		 */
+		bool IsFloorLayerName(const FString& Name) {
+			if (Name.Contains(TEXT("FLOOR"), ESearchCase::IgnoreCase) || Name.Contains(TEXT("SLAB"), ESearchCase::IgnoreCase)) {
+				return true;
+			}
+			TArray<FString> Parts;
+			Name.ToUpper().ParseIntoArray(Parts, TEXT("-"));
+			for (int32 Index = 0; Index < Parts.Num(); ++Index) {
+				Parts[Index].TrimStartAndEndInline();
+			}
+			const int32 Flor = Parts.IndexOfByKey(TEXT("FLOR"));
+			return Flor != INDEX_NONE && (Flor == Parts.Num() - 1 || Parts[Flor + 1] == TEXT("OTLN"));
+		}
+	}
+
+	TArray<FDxfLayerRole> GuessLayerRoles(const FDxfDrawing& Drawing) {
+		// Walls guessed among the layers that aren't floors (a drawing with no WALL layer: all the others)
+		FDxfDrawing NotFloors;
+		for (const FDxfLayer& Layer : Drawing.Layers) {
+			if (!IsFloorLayerName(Layer.Name)) {
+				NotFloors.Layers.Add(Layer);
+			}
+		}
+		const TArray<FString> Walls = GuessWallLayers(NotFloors);
+		TArray<FDxfLayerRole> Roles;
+		for (const FDxfLayer& Layer : Drawing.Layers) {
+			const EDxfLayerRole Role = IsFloorLayerName(Layer.Name) ? EDxfLayerRole::Floors
+				: Walls.Contains(Layer.Name) ? EDxfLayerRole::Walls : EDxfLayerRole::Ignore;
+			Roles.Add({ Layer.Name, Role });
+		}
+		return Roles;
+	}
+
+	void InitLayerRoles(const FDxfDrawing& Drawing, FDxfSettings& Settings) {
+		if (Settings.bHasLayerRoles) {
+			return;
+		}
+		const TArray<FDxfLayerRole> Guessed = GuessLayerRoles(Drawing);
+		const bool bHasWalls = !Settings.WallLayers.IsEmpty();
+		TArray<FDxfLayerRole> Roles;
+		for (const FDxfLayerRole& Guess : Guessed) {
+			const bool bWall = bHasWalls ? IsWallLayer(Settings, Guess.Layer) : Guess.Role == EDxfLayerRole::Walls;
+			const EDxfLayerRole Role = bWall ? EDxfLayerRole::Walls : (Guess.Role == EDxfLayerRole::Floors ? EDxfLayerRole::Floors : EDxfLayerRole::Ignore);
+			Roles.Add({ Guess.Layer, Role });
+		}
+		// Wall layers the drawing no longer has stay walls, as they were
+		for (const FString& Wall : Settings.WallLayers) {
+			if (!FindLayerRole(Roles, Wall)) {
+				Roles.Add({ Wall, EDxfLayerRole::Walls });
+			}
+		}
+		Settings.LayerRoles = MoveTemp(Roles);
+		Settings.bHasLayerRoles = true;
+		MakeWallLayersFromRoles(Settings);	// first, or Sanitize would take the old ones as set straight
+		Settings.Sanitize();
+	}
+
+	const TCHAR* GetLayerRoleName(EDxfLayerRole Role) {
+		switch (Role) {
+		case EDxfLayerRole::Ignore: return TEXT("Ignore");
+		case EDxfLayerRole::Walls: return TEXT("Walls");
+		case EDxfLayerRole::Floors: return TEXT("Floors");
+		}
+		return TEXT("Ignore");
+	}
+
 	bool IsExcludedBlock(const FDxfSettings& Settings, const FString& Block) {
 		return Settings.ExcludedBlocks.ContainsByPredicate([&Block](const FString& Excluded) { return Excluded.Equals(Block, ESearchCase::IgnoreCase); });
 	}
@@ -1475,11 +1705,11 @@ namespace SiteImport {
 	}
 
 	bool IsWallSegment(const FDxfDrawing& Drawing, const FDxfSettings& Settings, const FDxfSegment& Segment) {
-		return FWallFilter(Drawing, Settings, false).IsWall(Segment);
+		return FLayerFilter(Drawing, Settings, false).IsWall(Segment);
 	}
 
 	FBox2D GetDxfPlanBounds(const FDxfDrawing& Drawing, const FDxfSettings& Settings, bool bWithKeepArea) {
-		const FWallFilter Filter(Drawing, Settings, bWithKeepArea);
+		const FLayerFilter Filter(Drawing, Settings, bWithKeepArea);
 		FBox2D Walls(ForceInit), All(ForceInit);
 		for (const FDxfSegment& Segment : Drawing.Segments) {
 			All += Segment.A;
@@ -1607,7 +1837,7 @@ namespace SiteImport {
 		};
 		// Every line grey (with areas, only inside the import area: with the drawing's own (0, 0) the frame round it can
 		// take in other views), then what becomes walls (the wall lines' parts inside the keep area) black over it
-		const FWallFilter Filter(Drawing, Settings);
+		const FLayerFilter Filter(Drawing, Settings);
 		constexpr uint8 OtherLayerGrey = 170;
 		for (const FDxfSegment& Segment : Drawing.Segments) {
 			FVector2D A = Segment.A, B = Segment.B;
@@ -1623,6 +1853,176 @@ namespace SiteImport {
 		}
 		OutMetresPerPixel = MetresPerPixel;
 		return Image;
+	}
+
+	FGrayImage RasterizeDxfArea(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSize, double& OutMetresPerPixel,
+		FVector2D& OutCentreMetres) {
+		OutMetresPerPixel = 0.0;
+		OutCentreMetres = FVector2D::ZeroVector;
+		if (!Settings.KeepArea.bIsValid) {
+			return FGrayImage();
+		}
+		// RasterizeDxf about the box's own centre: the same picture as the main floor's, without the empty half round the origin
+		FDxfSettings Centred = Settings;
+		Centred.bUseDrawingOrigin = false;
+		Centred.bHasOrigin = true;
+		Centred.Origin = Settings.KeepArea.GetCenter();
+		const FGrayImage Image = RasterizeDxf(Drawing, Centred, MaxSize, OutMetresPerPixel);
+		const FVector2D Offset = (Centred.Origin - GetDxfOrigin(Drawing, Settings)) * GetMetresPerUnit(GetEffectiveUnits(Drawing, Settings));
+		OutCentreMetres = FVector2D(Offset.Y, Offset.X);
+		return Image;
+	}
+
+	namespace {
+		/**
+		 * A slab: the box Size (metres, along U and across it) round Centre (metres from the origin, the drawing's axes),
+		 * placed as a wall is (ToWall's length, thickness and height are the slab's two sides and its thickness; 1 cm is
+		 * only a guard: shapes and grid cells are larger)
+		 */
+		FWallBox MakeSlab(const FVector2D& Centre, const FVector2D& U, const FVector2D& Size) {
+			return ToWall(Centre, U, Size.X, Size.Y, SlabThicknessMetres, 0.01);
+		}
+
+		/** Whether the shape is a rectangle: four corners (corners on a straight edge not counted), right angles within a degree */
+		bool IsRectangle(TArray<FVector2D> Points) {
+			// Corners on a straight edge (an exporter's extra vertex) aren't corners
+			for (int32 Index = Points.Num() - 1; Index >= 0 && Points.Num() > 4; --Index) {
+				const FVector2D& Before = Points[(Index + Points.Num() - 1) % Points.Num()];
+				const FVector2D& After = Points[(Index + 1) % Points.Num()];
+				const FVector2D In = (Points[Index] - Before).GetSafeNormal();
+				const FVector2D Out = (After - Points[Index]).GetSafeNormal();
+				if (FMath::Abs(Cross(In, Out)) < 1e-4 && FVector2D::DotProduct(In, Out) > 0.0) {
+					Points.RemoveAt(Index);
+				}
+			}
+			if (Points.Num() != 4) {
+				return false;
+			}
+			// Two sides meet at a right angle within a degree when the cosine between them is under cos 89 = sin 1
+			const double MaxCornerCos = FMath::Sin(FMath::DegreesToRadians(1.0));
+			for (int32 Index = 0; Index < 4; ++Index) {
+				const FVector2D A = (Points[(Index + 1) % 4] - Points[Index]).GetSafeNormal();
+				const FVector2D B = (Points[(Index + 2) % 4] - Points[(Index + 1) % 4]).GetSafeNormal();
+				if (A.IsNearlyZero() || B.IsNearlyZero() || FMath::Abs(FVector2D::DotProduct(A, B)) > MaxCornerCos) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		/**
+		 * Marks the cells of Grid whose centres lie inside the outline (even-odd, as a polyline is filled), row by row: each
+		 * row crosses the edges once, and the cells between pairs of crossings are filled. CellOrigin is the corner of cell
+		 * (0, 0), in the outline's units
+		 */
+		void FillOutline(FOccupancyGrid& Grid, TConstArrayView<FVector2D> Outline, const FVector2D& CellOrigin, double Cell) {
+			TArray<double> Crossings;
+			for (int32 Y = 0; Y < Grid.GetHeight(); ++Y) {
+				const double RowY = CellOrigin.Y + (Y + 0.5) * Cell;
+				Crossings.Reset();
+				for (int32 Index = 0, Previous = Outline.Num() - 1; Index < Outline.Num(); Previous = Index++) {
+					const FVector2D& A = Outline[Index];
+					const FVector2D& B = Outline[Previous];
+					if ((A.Y > RowY) != (B.Y > RowY)) {
+						Crossings.Add(A.X + (RowY - A.Y) * (B.X - A.X) / (B.Y - A.Y));
+					}
+				}
+				Crossings.Sort();
+				for (int32 Pair = 0; Pair + 1 < Crossings.Num(); Pair += 2) {
+					// Cells whose centre lies strictly between the two crossings
+					const int32 First = FMath::Max(FMath::FloorToInt((Crossings[Pair] - CellOrigin.X) / Cell - 0.5) + 1, 0);
+					const int32 Last = FMath::Min(FMath::CeilToInt((Crossings[Pair + 1] - CellOrigin.X) / Cell - 0.5) - 1, Grid.GetWidth() - 1);
+					for (int32 X = First; X <= Last; ++X) {
+						Grid.SetSolid(X, Y, true);
+					}
+				}
+			}
+		}
+
+		/** Cells of the grid an odd-shaped slab is filled on, metres */
+		constexpr double SlabCellMetres = 0.1;
+
+		/** Most cells on a side of that grid: a shape larger than this many cells is filled on coarser ones */
+		constexpr int32 MaxSlabGridCells = 4000;
+	}
+
+	TArray<FWallBox> BuildSlabsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& InSettings, int32 MaxSlabs, bool& OutTooMany) {
+		OutTooMany = false;
+		FDxfSettings Settings = InSettings;
+		Settings.Sanitize();
+		TArray<FWallBox> Slabs;
+		if (!Settings.bHasLayerRoles) {
+			return Slabs;	// no Floors layers
+		}
+		const FLayerFilter FloorFilter(Drawing, Settings, true, EDxfLayerRole::Floors);
+		if (!FloorFilter.HasAnyLayer()) {
+			return Slabs;
+		}
+		const FVector2D Origin = GetDxfOrigin(Drawing, Settings);
+		const double MetresPerUnit = GetMetresPerUnit(GetEffectiveUnits(Drawing, Settings));
+
+		for (const FDxfShape& Shape : Drawing.Shapes) {
+			if (!FloorFilter.IsKept(Shape.Layer, Shape.Block) || Shape.Points.Num() < 3) {
+				continue;
+			}
+			FBox2D Bounds(ForceInit);
+			for (const FVector2D& Point : Shape.Points) {
+				Bounds += Point;
+			}
+			if (Settings.KeepArea.bIsValid && !Settings.KeepArea.IsInsideOrOn(Bounds.GetCenter())) {
+				continue;
+			}
+			TArray<FVector2D> PointsMetres;	// about the origin
+			PointsMetres.Reserve(Shape.Points.Num());
+			for (const FVector2D& Point : Shape.Points) {
+				PointsMetres.Add((Point - Origin) * MetresPerUnit);
+			}
+			// Measured along the shape's longest side
+			int32 LongestSideIndex = 0;
+			auto SideLengthSquared = [&PointsMetres](int32 Index) { return FVector2D::DistSquared(PointsMetres[Index], PointsMetres[(Index + 1) % PointsMetres.Num()]); };
+			for (int32 Index = 1; Index < PointsMetres.Num(); ++Index) {
+				if (SideLengthSquared(Index) > SideLengthSquared(LongestSideIndex)) {
+					LongestSideIndex = Index;
+				}
+			}
+			const FVector2D U = (PointsMetres[(LongestSideIndex + 1) % PointsMetres.Num()] - PointsMetres[LongestSideIndex]).GetSafeNormal();
+			if (U.IsNearlyZero()) {
+				continue;
+			}
+			const FVector2D V = Perp(U);
+			FVector2D Min(TNumericLimits<double>::Max()), Max(TNumericLimits<double>::Lowest());
+			TArray<FVector2D> LocalPoints;	// along U and V
+			LocalPoints.Reserve(PointsMetres.Num());
+			for (const FVector2D& Point : PointsMetres) {
+				const FVector2D LocalPoint(FVector2D::DotProduct(Point, U), FVector2D::DotProduct(Point, V));
+				LocalPoints.Add(LocalPoint);
+				Min = FVector2D::Min(Min, LocalPoint);
+				Max = FVector2D::Max(Max, LocalPoint);
+			}
+			const FVector2D Size = Max - Min;
+			if (Size.X < 0.05 || Size.Y < 0.05) {
+				continue;	// a line, not a floor
+			}
+			auto ToDrawingAxes = [&U, &V](const FVector2D& LocalPoint) { return U * LocalPoint.X + V * LocalPoint.Y; };
+			if (IsRectangle(PointsMetres)) {
+				Slabs.Add(MakeSlab(ToDrawingAxes((Min + Max) * 0.5), U, Size));
+			} else {
+				// Filled on a grid along U, covered with rectangles
+				const double Cell = FMath::Max(SlabCellMetres, Size.GetMax() / MaxSlabGridCells);
+				FOccupancyGrid Grid(FMath::Max(1, FMath::CeilToInt(Size.X / Cell)), FMath::Max(1, FMath::CeilToInt(Size.Y / Cell)));
+				FillOutline(Grid, LocalPoints, Min, Cell);
+				for (const FGridRect& Rect : ExtractRects(Grid, MaxSlabs + 1)) {
+					const FVector2D RectMin(Min.X + Rect.X * Cell, Min.Y + Rect.Y * Cell);
+					const FVector2D RectSize(Rect.Width * Cell, Rect.Height * Cell);
+					Slabs.Add(MakeSlab(ToDrawingAxes(RectMin + RectSize * 0.5), U, RectSize));
+				}
+			}
+			if (Slabs.Num() > MaxSlabs) {
+				OutTooMany = true;
+				return Slabs;
+			}
+		}
+		return Slabs;
 	}
 
 	FString DecodeDxfText(FStringView Raw, bool bMText) {

@@ -47,7 +47,16 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	static const FName FromFloorplanTag;
 	static bool IsFromFloorplan(const AActor& Actor) { return Actor.Tags.Contains(FromFloorplanTag); }
+	/**
+	 * Tags the actor as made by the floorplan importer (or not). A generated block standing more than MaxStepUpCm above the
+	 * level's floor (Z = 0: a wall or slab of an upper floor) also stops filling collision underneath for the navmesh, which
+	 * would make the floor below it unwalkable; at or near the floor it fills, as its type does. Hand-placed objects keep
+	 * their type's setting. Called with the actor at its place (Generate, undo/redo and seeks through ApplyTo, loading)
+	 */
 	static void SetFromFloorplan(AActor& Actor, bool bIsFromFloorplan);
+
+	/** How far above the level's floor a generated block's bottom may be and still fill underneath for the navmesh (cm) */
+	static constexpr double MaxStepUpCm = 35.0;
 
 	// Read the object into this photo. Returns true if anything changed
 	bool Refresh(const AActor& Actor);

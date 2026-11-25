@@ -88,6 +88,7 @@ namespace {
 	const ImU32 SideAreaColour = IM_COL32(175, 95, 225, 255);
 	const ImU32 SuggestionColour = IM_COL32(255, 150, 40, 230);
 	const ImU32 PreviewWallColour = IM_COL32(225, 50, 40, 230);
+	const ImU32 PreviewSlabColour = IM_COL32(40, 120, 235, 230);
 	const ImU32 OriginColour = IM_COL32(20, 160, 60, 255);
 
 	/** Grab distance of an area's corner in the picker, pixels */
@@ -110,6 +111,12 @@ namespace {
 		return ImGui::DragScalar(Label, ImGuiDataType_Double, &Value, float(Speed), &Min, &Max, Format, ImGuiSliderFlags_AlwaysClamp);
 	}
 
+	/** Height of a scrolling list of Num rows, at most MaxRows of them shown */
+	float GetListHeight(int32 Num, int32 MaxRows) {
+		const float RowHeight = ImGui::GetFrameHeightWithSpacing();
+		return FMath::Min(RowHeight * Num, RowHeight * MaxRows) + ImGui::GetStyle().WindowPadding.y;
+	}
+
 	/**
 	 * All / None buttons, a hint, and a scrolling list (at most MaxRows high) of Num names with a checkbox each and a
 	 * detail beside it, ticked when in Ticked (case ignored, as CAD names are); ticking adds the name, unticking removes it.
@@ -130,9 +137,7 @@ namespace {
 		}
 		ImGui::SameLine();
 		ImGui::TextDisabled("%s", Hint);
-		const float RowHeight = ImGui::GetFrameHeightWithSpacing();
-		const float ListHeight = FMath::Min(RowHeight * Num, RowHeight * MaxRows) + ImGui::GetStyle().WindowPadding.y;
-		if (ImGui::BeginChild("##List", ImVec2(0.f, ListHeight), ImGuiChildFlags_Borders)) {
+		if (ImGui::BeginChild("##List", ImVec2(0.f, GetListHeight(Num, MaxRows)), ImGuiChildFlags_Borders)) {
 			for (int32 Index = 0; Index < Num; ++Index) {
 				const FString ItemName = Name(Index);
 				auto IsThis = [&ItemName](const FString& Other) { return Other.Equals(ItemName, ESearchCase::IgnoreCase); };
@@ -146,6 +151,52 @@ namespace {
 				}
 				ImGui::SameLine();
 				ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*Detail(Index)));
+			}
+		}
+		ImGui::EndChild();
+		ImGui::PopID();
+	}
+
+	/**
+	 * All walls / All ignored buttons, a hint, and a scrolling list of the drawing's layers, each with a combo of its role
+	 * (SiteImport::AllLayerRoles) and its lines and closed shapes. Changes the roles in Settings
+	 */
+	void DrawLayerRoleList(const FDxfDrawing& Drawing, FDxfSettings& Settings) {
+		ImGui::PushID("LayerRoles");
+		if (ImGui::SmallButton("All walls")) {
+			for (const FDxfLayer& Layer : Drawing.Layers) {
+				SiteImport::SetLayerRole(Settings, Layer.Name, EDxfLayerRole::Walls);
+			}
+		}
+		ImGui::SameLine();
+		if (ImGui::SmallButton("All ignored")) {
+			for (const FDxfLayer& Layer : Drawing.Layers) {
+				SiteImport::SetLayerRole(Settings, Layer.Name, EDxfLayerRole::Ignore);
+			}
+		}
+		ImGui::SameLine();
+		ImGui::TextDisabled("Walls: its lines are walls (e.g. A-WALL). Floors: its closed shapes are the slabs under upper floors");
+		if (ImGui::BeginChild("##List", ImVec2(0.f, GetListHeight(Drawing.Layers.Num(), 8)), ImGuiChildFlags_Borders)) {
+			for (int32 Index = 0; Index < Drawing.Layers.Num(); ++Index) {
+				const FDxfLayer& Layer = Drawing.Layers[Index];
+				ImGui::PushID(Index);
+				const EDxfLayerRole Role = SiteImport::GetLayerRole(Settings, Layer.Name);
+				ImGui::SetNextItemWidth(90.f);
+				if (ImGui::BeginCombo("##Role", TCHAR_TO_UTF8(SiteImport::GetLayerRoleName(Role)))) {
+					for (const EDxfLayerRole Choice : SiteImport::AllLayerRoles) {
+						if (ImGui::Selectable(TCHAR_TO_UTF8(SiteImport::GetLayerRoleName(Choice)), Role == Choice) && Role != Choice) {
+							SiteImport::SetLayerRole(Settings, Layer.Name, Choice);
+						}
+					}
+					ImGui::EndCombo();
+				}
+				ImGui::SameLine();
+				ImGui::TextUnformatted(TCHAR_TO_UTF8(*Layer.Name));
+				ImGui::SameLine();
+				const FString Detail = Layer.NumShapes > 0 ? FString::Printf(TEXT("%d lines, %d closed shapes"), Layer.NumSegments, Layer.NumShapes)
+					: FString::Printf(TEXT("%d lines"), Layer.NumSegments);
+				ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*Detail));
+				ImGui::PopID();
 			}
 		}
 		ImGui::EndChild();
@@ -313,6 +364,12 @@ namespace {
 		DrawList->AddImage(Texture, View.ToScreen(FVector2D(0.0, 0.0)), View.ToScreen(FVector2D(1.0, 1.0)));
 
 		if (bShowPreview && !Importer.IsPreviewPending() && Importer.IsPreviewOk()) {
+			// Slabs as outlines under the walls
+			const TArray<FVector2D>& SlabCorners = Importer.GetPreviewSlabOverviewCorners();
+			for (int32 Index = 0; Index + 3 < SlabCorners.Num(); Index += 4) {
+				DrawList->AddQuad(View.ToScreen(SlabCorners[Index]), View.ToScreen(SlabCorners[Index + 1]), View.ToScreen(SlabCorners[Index + 2]),
+					View.ToScreen(SlabCorners[Index + 3]), PreviewSlabColour, 2.f);
+			}
 			const TArray<FVector2D>& Corners = Importer.GetPreviewOverviewCorners();
 			for (int32 Index = 0; Index + 3 < Corners.Num(); Index += 4) {
 				DrawList->AddQuadFilled(View.ToScreen(Corners[Index]), View.ToScreen(Corners[Index + 1]), View.ToScreen(Corners[Index + 2]),
@@ -342,7 +399,9 @@ namespace {
 			for (const ImVec2& Corner : { Min, ImVec2(Max.x, Min.y), Max, ImVec2(Min.x, Max.y) }) {
 				DrawList->AddRectFilled(ImVec2(Corner.x - 3.f, Corner.y - 3.f), ImVec2(Corner.x + 3.f, Corner.y + 3.f), Colour);
 			}
-			const FString Label = FString::Printf(TEXT("%s%s"), *Areas[Index].Name, bImport ? TEXT("  (import)") : TEXT(""));
+			const bool bOffLevelFloor = Areas[Index].Kind == EImportAreaKind::Top && !FMath::IsNearlyZero(Areas[Index].FloorHeight);
+			const FString Label = FString::Printf(TEXT("%s%s%s"), *Areas[Index].Name,
+				bOffLevelFloor ? *(TEXT("  ") + SiteImport::FormatFloorHeight(Areas[Index].FloorHeight)) : TEXT(""), bImport ? TEXT("  (main)") : TEXT(""));
 			DrawList->AddText(ImVec2(Min.x + 4.f, Min.y + 3.f), Colour, TCHAR_TO_UTF8(*Label));
 		}
 		// Where the world centre is: the drawing point placed at the middle of the floor
@@ -533,7 +592,7 @@ void UImGuiSystem::DrawSiteImportWindow() {
 	if (bDrawingSettings) {
 		const FVector2D PlanSize = Importer->GetDrawingPlanSizeMetres();
 		const bool bLayersProblem = PlanSize.GetMax() < USiteImportSubsystem::MinDrawingSizeMetres || Importer->GetDrawingSettings().WallLayers.IsEmpty();
-		if (StepHeader("Layers", "2  Units and wall layers", bLayersProblem ? EStepState::Problem : EStepState::Done)) {
+		if (StepHeader("Layers", "2  Units and layers", bLayersProblem ? EStepState::Problem : EStepState::Done)) {
 			DrawDrawingLayers(*Importer);
 		}
 		if (StepHeader("Filters", "3  Filters", EStepState::None, TOptional<bool>(), false)) {
@@ -564,10 +623,10 @@ void UImGuiSystem::DrawSiteImportWindow() {
 	}
 
 	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-	ImGui::TextWrapped("The plan is centred on the world origin, the top of the plan towards +X. The walls are ordinary "
-		"Wall objects: fix them with the gizmo, add start and end points, then save; the floorplan and these settings are saved "
-		"with the layout. Generating again replaces the generated walls (also ones brought back by Ctrl+Z); one Ctrl+Z undoes "
-		"a Generate or a Clear.");
+	ImGui::TextWrapped("The main floor is centred on the world origin, the top of the plan towards +X; every other Top "
+		"view is a floor at its height and shift. The walls are ordinary Wall objects and the slabs Floor objects: fix them with "
+		"the gizmo, add start and end points, then save; the floorplan and these settings are saved with the layout. Generating "
+		"again replaces the generated walls and slabs (also ones brought back by Ctrl+Z); one Ctrl+Z undoes a Generate or a Clear.");
 	ImGui::PopStyleColor();
 
 	ImGui::End();
@@ -577,8 +636,9 @@ void UImGuiSystem::DrawSiteImportWindow() {
 
 void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 	FAreaPickerState& Picker = *AreaPicker;
-	ImGui::TextDisabled("Drag a box round the plan to make walls from (Top view) and round sections (Side view: never walls).\n"
-		"Everything outside the boxes is left out. No boxes: the whole floorplan.");
+	ImGui::TextDisabled("Drag a box round each plan to make walls from (Top view: a floor) and round sections (Side view: never\n"
+		"walls). Give each floor its height, and a shift if its plan is drawn beside the others. Everything outside the\n"
+		"boxes is left out. No boxes: the whole floorplan, one floor.");
 
 	// --- Toolbar: the kind of the next box, view, suggestions, back to the whole floorplan
 	ImGui::AlignTextToFramePadding();
@@ -651,11 +711,14 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 	const TArray<FImportArea> Areas = Importer.GetAreas();
 	if (!Areas.IsEmpty()) {
 		ImGui::SeparatorText("Areas");
-		if (ImGui::BeginTable("##Areas", 4, ImGuiTableFlags_SizingFixedFit)) {
-			ImGui::TableSetupColumn("Import", ImGuiTableColumnFlags_WidthFixed);
+		if (ImGui::BeginTable("##Areas", 6, ImGuiTableFlags_SizingFixedFit)) {
+			ImGui::TableSetupColumn("Main", ImGuiTableColumnFlags_WidthFixed);
 			ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
-			ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, 110.f);
+			ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, 100.f);
+			ImGui::TableSetupColumn("Height", ImGuiTableColumnFlags_WidthFixed, 70.f);
+			ImGui::TableSetupColumn("Shift right, up", ImGuiTableColumnFlags_WidthFixed, 140.f);
 			ImGui::TableSetupColumn("Remove", ImGuiTableColumnFlags_WidthFixed);
+			ImGui::TableHeadersRow();
 			for (int32 Index = 0; Index < Areas.Num(); ++Index) {
 				const FImportArea& Area = Areas[Index];
 				ImGui::PushID(Index);
@@ -665,7 +728,8 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 					if (ImGui::RadioButton("##Import", Importer.GetImportArea() == Index)) {
 						Importer.SetImportArea(Index);
 					}
-					ImGui::SetItemTooltip("Walls are made from this plan.");
+					ImGui::SetItemTooltip("The main floor: it's placed at the middle of the world (with the drawing's own (0, 0), where\n"
+						"that is), and its picture is the one on the floor you click on. Every Top view is a floor.");
 				}
 				ImGui::TableNextColumn();
 				char Name[128];
@@ -694,6 +758,28 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 						}
 					}
 					ImGui::EndCombo();
+				}
+				ImGui::TableNextColumn();
+				if (Area.Kind == EImportAreaKind::Top) {
+					double Height = Area.FloorHeight;
+					ImGui::SetNextItemWidth(-FLT_MIN);
+					if (DragMetres("##Height", Height, 0.05, -SiteImport::MaxFloorHeightMetres, SiteImport::MaxFloorHeightMetres, "%.2f m")) {
+						Importer.SetFloorHeight(Index, Height);
+					}
+					ImGui::SetItemTooltip("The floor's height above the level's floor (its walking surface). Floors not at 0 m get\n"
+						"slabs under them: from the Floors layers' shapes, else one under the floor's walls.");
+					ImGui::TableNextColumn();
+					double Shift[2] = { Area.Shift.X, Area.Shift.Y };
+					const double MaxShift = SiteImport::MaxFloorShiftMetres;
+					const double MinShift = -MaxShift;
+					ImGui::SetNextItemWidth(-FLT_MIN);
+					if (ImGui::DragScalarN("##Shift", ImGuiDataType_Double, Shift, 2, 0.1f, &MinShift, &MaxShift, "%.2f m", ImGuiSliderFlags_AlwaysClamp)) {
+						Importer.SetFloorShift(Index, FVector2D(Shift[0], Shift[1]));
+					}
+					ImGui::SetItemTooltip("Where the plan really is from where it's drawn, in metres to the plan's right and up: a plan\n"
+						"drawn 40 m right of the one below it gets -40, 0. Plans drawn on top of each other: 0, 0.");
+				} else {
+					ImGui::TableNextColumn();
 				}
 				ImGui::TableNextColumn();
 				if (ImGui::SmallButton(ICON_FA_XMARK)) {
@@ -738,7 +824,11 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 		Picker.bChoosingAreas = false;
 		Picker.bApplyOpenState = true;
 		const TArray<FImportArea>& Now = Importer.GetAreas();
-		if (Now.IsValidIndex(Importer.GetImportArea())) {
+		const int32 NumFloors = SiteImport::GetFloorAreaIndices(Now).Num();
+		if (Now.IsValidIndex(Importer.GetImportArea()) && NumFloors > 1) {
+			SetSiteImportMessage(FString::Printf(TEXT("Walls come from %d floors (main: %s). Check the preview, then Generate"), NumFloors,
+				*Now[Importer.GetImportArea()].Name), false);
+		} else if (Now.IsValidIndex(Importer.GetImportArea())) {
 			SetSiteImportMessage(FString::Printf(TEXT("Walls come from %s. Check the preview, then Generate"), *Now[Importer.GetImportArea()].Name), false);
 		} else if (Now.IsEmpty()) {
 			SetSiteImportMessage(TEXT("Walls come from the whole floorplan. Check the preview, then Generate"), false);
@@ -822,12 +912,9 @@ void UImGuiSystem::DrawDrawingLayers(USiteImportSubsystem& Importer) {
 		Settings.Units = Importer.GetDrawingSettings().Units;	// the copy mustn't put the old units back
 	}
 
-	// --- Wall layers
-	ImGui::SeparatorText("Wall layers");
-	DrawNameChecklist("WallLayers", "Tick the layers the walls are drawn on (e.g. A-WALL)", Drawing.Layers.Num(), 8,
-		[&Drawing](int32 Index) { return Drawing.Layers[Index].Name; },
-		[&Drawing](int32 Index) { return FString::Printf(TEXT("%d lines"), Drawing.Layers[Index].NumSegments); },
-		Settings.WallLayers);
+	// --- What each layer becomes
+	ImGui::SeparatorText("Layers");
+	DrawLayerRoleList(Drawing, Settings);
 	if (Drawing.Layers.Num() <= 2 && Drawing.Segments.Num() > 10000) {
 		ImGui::TextColored(ImGuiTheme::WarningColor, "Nearly every line is on one layer (an export from a 3D program?):\n"
 			"the layers can't tell walls apart. Choose the area carefully; a 3D model (glTF) may import better.");
@@ -863,8 +950,8 @@ void UImGuiSystem::DrawDrawingLayers(USiteImportSubsystem& Importer) {
 		SetSiteImportMessage(TEXT("The wall layers' centre is now at the world origin: generate again to move the walls"), false);
 	}
 	ImGui::EndDisabled();
-	ImGui::SetItemTooltip("The drawing's place is fixed when it's opened (and when areas are chosen), so ticking layers\n"
-		"doesn't move it. This puts the middle of the ticked layers (with areas, the import area's) at the world origin\n"
+	ImGui::SetItemTooltip("The drawing's place is fixed when it's opened (and when areas are chosen), so changing layer roles\n"
+		"doesn't move it. This puts the middle of the Walls layers (with areas, the main floor's) at the world origin\n"
 		"instead (the walls move when generated again).");
 	ImGui::SameLine();
 	const FVector2D Origin = SiteImport::GetDxfOrigin(Drawing, Settings);
@@ -1006,15 +1093,31 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 		} else if (Importer.IsPreviewPending()) {
 			ImGui::TextDisabled("Updating the preview...");
 		} else if (Importer.IsPreviewOk()) {
-			ImGui::TextColored(ImGuiTheme::SuccessColor, "Would place %s", TCHAR_TO_UTF8(*Importer.GetPreviewMessage()));
+			const TArray<FSiteImportFloor>& Floors = Importer.GetPreviewFloors();
+			if (Floors.Num() > 1) {
+				const FString Heading = FString::Printf(TEXT("Would place %s and %s on %d floors:"),
+					*USiteImportSubsystem::CountOf(Importer.GetPreviewWallCount(), TEXT("wall"), TEXT("walls")),
+					*USiteImportSubsystem::CountOf(Importer.GetPreviewSlabCount(), TEXT("slab"), TEXT("slabs")), Floors.Num());
+				ImGui::TextColored(ImGuiTheme::SuccessColor, "%s", TCHAR_TO_UTF8(*Heading));
+				for (FSiteImportFloor Floor : Floors) {
+					if (Importer.GetAreas().IsValidIndex(Floor.AreaIndex)) {
+						Floor.Name = Importer.GetAreas()[Floor.AreaIndex].Name;	// renamed since the preview was built
+					}
+					ImGui::BulletText("%s", TCHAR_TO_UTF8(*USiteImportSubsystem::DescribeFloor(Floor)));
+				}
+			} else {
+				ImGui::PushStyleColor(ImGuiCol_Text, ImGuiTheme::SuccessColor);
+				ImGui::TextWrapped("Would place %s", TCHAR_TO_UTF8(*Importer.GetPreviewMessage()));
+				ImGui::PopStyleColor();
+			}
 		} else if (!Importer.GetPreviewMessage().IsEmpty()) {
 			ImGui::PushStyleColor(ImGuiCol_Text, ImGuiTheme::FailureColor);
 			ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Importer.GetPreviewMessage()));
 			ImGui::PopStyleColor();
 		}
-		ImGui::Checkbox("Show the preview (red)", &bShowWallPreview);
-		ImGui::SetItemTooltip("The walls Generate would place, drawn in the picture above and on the floor. Nothing is placed\n"
-			"until you press Generate walls.");
+		ImGui::Checkbox("Show the preview (walls red, slabs blue)", &bShowWallPreview);
+		ImGui::SetItemTooltip("The walls and slabs Generate would place, drawn in the picture above and on the floor. Nothing is\n"
+			"placed until you press Generate walls.");
 	}
 
 	// --- Generate / Clear. Both may delete generated walls: take the gizmo off them first (the selection drops deleted
@@ -1044,7 +1147,7 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 	ImGui::BeginDisabled(NumGenerated == 0 || bShowingPast);
 	if (ImGui::Button(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s  Clear generated (%d)###ClearGenerated"), UTF8_TO_TCHAR(ICON_FA_TRASH), NumGenerated)))) {
 		HideGizmoIfOnGeneratedWall();
-		SetSiteImportMessage(FString::Printf(TEXT("Removed %d walls"), Importer.ClearGenerated()), false);
+		SetSiteImportMessage(FString::Printf(TEXT("Removed %d generated walls and slabs"), Importer.ClearGenerated()), false);
 	}
 	ImGui::EndDisabled();
 	if (bShowingPast) {
@@ -1107,7 +1210,8 @@ bool UImGuiSystem::GetFloorPointUnderMouse(FVector& OutPoint) const {
 	if (!PlayerController || !PlayerController->DeprojectMousePositionToWorld(RayOrigin, RayDirection) || RayDirection.Z > -UE_KINDA_SMALL_NUMBER) {
 		return false;
 	}
-	const double PlaneZ = AFloorplanUnderlay::HeightAboveGround;
+	const USiteImportSubsystem* Importer = GetWorld()->GetSubsystem<USiteImportSubsystem>();
+	const double PlaneZ = Importer ? Importer->GetMainPictureZ() : AFloorplanUnderlay::HeightAboveGround;
 	OutPoint = RayOrigin + RayDirection * ((PlaneZ - RayOrigin.Z) / RayDirection.Z);
 	return true;
 }
@@ -1132,19 +1236,22 @@ void UImGuiSystem::DrawFloorplanOverlay() const {
 		const ImGuiViewport* MainViewport = ImGui::GetMainViewport();
 		const FBox2D Screen(FVector2D(MainViewport->Pos.x, MainViewport->Pos.y),
 			FVector2D(MainViewport->Pos.x + MainViewport->Size.x, MainViewport->Pos.y + MainViewport->Size.y));
-		const TArray<FVector>& Corners = Importer->GetPreviewCorners();
-		ImVec2 Points[4];
-		for (int32 Index = 0; Index + 3 < Corners.Num(); Index += 4) {
-			FBox2D Extent(ForceInit);
-			bool bInFront = true;
-			for (int32 Corner = 0; Corner < 4 && bInFront; ++Corner) {
-				bInFront = Projector.Project(Corners[Index + Corner], Points[Corner]);
-				Extent += FVector2D(Points[Corner].x, Points[Corner].y);
+		auto DrawBoxes = [&](const TArray<FVector>& Corners, ImU32 Colour, float Thickness) {
+			ImVec2 Points[4];
+			for (int32 Index = 0; Index + 3 < Corners.Num(); Index += 4) {
+				FBox2D Extent(ForceInit);
+				bool bInFront = true;
+				for (int32 Corner = 0; Corner < 4 && bInFront; ++Corner) {
+					bInFront = Projector.Project(Corners[Index + Corner], Points[Corner]);
+					Extent += FVector2D(Points[Corner].x, Points[Corner].y);
+				}
+				if (bInFront && Extent.Intersect(Screen)) {
+					DrawList->AddPolyline(Points, 4, Colour, Thickness, ImDrawFlags_Closed);
+				}
 			}
-			if (bInFront && Extent.Intersect(Screen)) {
-				DrawList->AddPolyline(Points, 4, PreviewWallColour, 1.5f, ImDrawFlags_Closed);
-			}
-		}
+		};
+		DrawBoxes(Importer->GetPreviewSlabCorners(), PreviewSlabColour, 2.f);
+		DrawBoxes(Importer->GetPreviewCorners(), PreviewWallColour, 1.5f);
 	}
 
 	// The keep area (with areas, the import area): the one being drawn (to the mouse), or the one set

@@ -30,6 +30,23 @@ struct SITEIMPORT_API FDxfSegment {
 struct SITEIMPORT_API FDxfLayer {
 	FString Name;
 	int32 NumSegments = 0;
+
+	/** Closed outlines on it (FDxfDrawing::Shapes) */
+	int32 NumShapes = 0;
+};
+
+/**
+ * A closed polyline of a drawing (a rectangle, a floor's outline): its corners in model space, drawing units, block
+ * transforms applied, curves as chords, without the first corner repeated at the end. Its lines are in Segments too.
+ */
+struct SITEIMPORT_API FDxfShape {
+	TArray<FVector2D> Points;
+
+	/** Index into FDxfDrawing::Layers */
+	int32 Layer = 0;
+
+	/** Index into FDxfDrawing::Blocks, as FDxfSegment::Block */
+	int32 Block = INDEX_NONE;
 };
 
 /** A block inserted in model space (a door, a window, furniture, ...): how often, and the lines it drew in all. */
@@ -61,6 +78,9 @@ struct SITEIMPORT_API FDxfDrawing {
 
 	TArray<FDxfSegment> Segments;
 
+	/** Closed polylines, at most SiteImport::MaxDxfShapes (more give no slab; their lines are kept) */
+	TArray<FDxfShape> Shapes;
+
 	/** Texts in model space, at most SiteImport::MaxDxfTexts (titles for SiteImport::FindDxfViews) */
 	TArray<FDxfText> Texts;
 
@@ -73,6 +93,36 @@ struct SITEIMPORT_API FDxfDrawing {
 	bool IsEmpty() const { return Segments.IsEmpty(); }
 };
 
+/** What a drawing's layer becomes. Saved by name: add new roles at the end, and to SiteImport::AllLayerRoles. */
+UENUM()
+enum class EDxfLayerRole : uint8 {
+	/** Left out */
+	Ignore,
+	/** Its lines become walls */
+	Walls,
+	/** Its closed shapes become the slabs under floors off the level's floor (above or below it) */
+	Floors,
+};
+
+namespace SiteImport {
+	/** Every role, in the order the panel offers them; Sanitize turns any other value (a newer build's role) into Ignore. */
+	inline constexpr EDxfLayerRole AllLayerRoles[] = { EDxfLayerRole::Walls, EDxfLayerRole::Floors, EDxfLayerRole::Ignore };
+}
+
+/** A layer's role (FDxfSettings::LayerRoles). */
+USTRUCT()
+struct SITEIMPORT_API FDxfLayerRole {
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString Layer;
+
+	UPROPERTY()
+	EDxfLayerRole Role = EDxfLayerRole::Ignore;
+
+	bool operator==(const FDxfLayerRole& Other) const = default;
+};
+
 /**
  * How a DXF drawing is turned into walls. Lengths are in metres. Saved with the layout (FLayoutSaveFloorplan) as it is;
  * the conversion uses a Sanitize()d copy.
@@ -81,9 +131,24 @@ USTRUCT()
 struct SITEIMPORT_API FDxfSettings {
 	GENERATED_BODY()
 
-	/** Layers whose lines are walls (e.g. A-WALL). Case doesn't matter, as in CAD */
+	/**
+	 * Layers whose lines are walls (e.g. A-WALL). Case doesn't matter, as in CAD. With bHasLayerRoles, made by Sanitize
+	 * from the layers whose role is Walls (and saved too, so an older build still finds its walls); set straight instead
+	 * (code from before roles), Sanitize gives its layers the Walls role and the other Walls layers Ignore
+	 */
 	UPROPERTY()
 	TArray<FString> WallLayers;
+
+	/** What each layer becomes (SiteImport::GetLayerRole): a layer not listed is ignored. Used only with bHasLayerRoles */
+	UPROPERTY()
+	TArray<FDxfLayerRole> LayerRoles;
+
+	/**
+	 * LayerRoles are set (SiteImport::InitLayerRoles, SetLayerRole). False in a layout saved before layers had roles (and
+	 * in settings made in code with WallLayers only): WallLayers say which layers are walls, and no layer is a Floors layer
+	 */
+	UPROPERTY()
+	bool bHasLayerRoles = false;
 
 	/** Blocks (FDxfBlock::Name) whose lines are never walls, even on a wall layer: doors, furniture. Case ignored */
 	UPROPERTY()
@@ -94,14 +159,18 @@ struct SITEIMPORT_API FDxfSettings {
 	FBox2D KeepArea = FBox2D(ForceInit);
 
 	/**
-	 * Areas the user marked on the drawing (drawing units): its plans (top views) and sections (side views), often side by
-	 * side. With areas, KeepArea is the import area's box (SiteImport::SanitizeImportAreas), so walls only come from it,
-	 * and the drawing on the floor shows only it
+	 * Areas the user marked on the drawing (drawing units): its plans (top views, each a floor) and sections (side views),
+	 * often side by side. With areas, KeepArea is the import area's box (SiteImport::SanitizeImportAreas): the main floor's
+	 * picture on the floor shows only it
 	 */
 	UPROPERTY()
 	TArray<FImportArea> Areas;
 
-	/** Index into Areas of the top view walls are made from; INDEX_NONE if there's none */
+	/**
+	 * Index into Areas of the main floor (a top view): it fixes the origin when chosen, has the main picture on the floor
+	 * and takes the floor clicks. BuildWalls sets it on a copy of the settings to build each floor in turn. INDEX_NONE if
+	 * there's no top view
+	 */
 	UPROPERTY()
 	int32 ImportArea = INDEX_NONE;
 
@@ -146,7 +215,8 @@ struct SITEIMPORT_API FDxfSettings {
 	/**
 	 * Clamps every field: units a supported code or -1, gaps and thickness 0 - 10 m, height 0.05 - 100 m; an origin that
 	 * isn't a number is none, and so is a keep area that isn't an area (SiteImport::IsUsableArea); the keep area follows
-	 * the import area (SiteImport::SanitizeImportAreas).
+	 * the import area (SiteImport::SanitizeImportAreas). With bHasLayerRoles: roles without a layer name dropped, one per
+	 * layer (case ignored, the last kept), and WallLayers made from the Walls roles.
 	 */
 	void Sanitize();
 
@@ -184,6 +254,12 @@ namespace SiteImport {
 	/** Most texts kept (FDxfDrawing::Texts); more are counted as skipped only. */
 	constexpr int32 MaxDxfTexts = 20000;
 
+	/** Most closed polylines kept (FDxfDrawing::Shapes); more give no slab (their lines are kept). */
+	constexpr int32 MaxDxfShapes = 100000;
+
+	/** Most slabs one floor may get (BuildSlabsFromDxf): more refuses the Generate (a layer that isn't floors has the Floors role). */
+	constexpr int32 MaxSlabsPerFloor = 500;
+
 	/** Most pairs of nearby lines BuildWallsFromDxf compares: more (wrong units, dense hatching on a wall layer) is refused, not a freeze. */
 	constexpr int64 MaxDxfLinePairs = 5000000;
 
@@ -218,6 +294,32 @@ namespace SiteImport {
 
 	/** The layers a new drawing's walls are likely on: names with WALL in them (A-WALL, WALLS, ...), or every layer if none has. */
 	SITEIMPORT_API TArray<FString> GuessWallLayers(const FDxfDrawing& Drawing);
+
+	/**
+	 * What a layer becomes: with Settings.bHasLayerRoles its role in LayerRoles (case ignored; not listed: Ignore), else
+	 * Walls if it's one of WallLayers and Ignore if not.
+	 */
+	SITEIMPORT_API EDxfLayerRole GetLayerRole(const FDxfSettings& Settings, const FString& Layer);
+
+	/** Gives the layer that role (replacing the one it had), and turns roles on (bHasLayerRoles). WallLayers are updated at once. */
+	SITEIMPORT_API void SetLayerRole(FDxfSettings& Settings, const FString& Layer, EDxfLayerRole Role);
+
+	/**
+	 * The roles a new drawing's layers likely have: floors' outline layers Floors (FLOOR or SLAB in the name, or FLOR as its
+	 * last part or before OTLN: A-FLOR, A-FLOR-OTLN, not A-FLOR-CASE); the rest as GuessWallLayers says (Walls); every
+	 * other layer Ignore. One entry per layer.
+	 */
+	SITEIMPORT_API TArray<FDxfLayerRole> GuessLayerRoles(const FDxfDrawing& Drawing);
+
+	/**
+	 * Turns roles on for settings without them (a new drawing, or a layout saved before roles): its WallLayers become
+	 * Walls when there are some (else GuessLayerRoles' walls), and layers named as floors (GuessLayerRoles) that aren't
+	 * walls become Floors; then Sanitize. Settings that have roles are left as they are.
+	 */
+	SITEIMPORT_API void InitLayerRoles(const FDxfDrawing& Drawing, FDxfSettings& Settings);
+
+	/** "Walls" / "Floors" / "Ignore" */
+	SITEIMPORT_API const TCHAR* GetLayerRoleName(EDxfLayerRole Role);
 
 	/** Whether the block is one of Settings.ExcludedBlocks (case ignored). */
 	SITEIMPORT_API bool IsExcludedBlock(const FDxfSettings& Settings, const FString& Block);
@@ -274,6 +376,15 @@ namespace SiteImport {
 		double MinWallThickness = 0.05);
 
 	/**
+	 * The slabs under a floor from the closed shapes on Floors layers (GetLayerRole) whose centre lies in Settings.KeepArea
+	 * (the floor's box; everywhere if it isn't valid), not drawn by an excluded block: a rectangle (four corners, right
+	 * angles within a degree) one turned slab; any other shape filled on a grid of 10 cm cells along its longest side
+	 * and covered with a few rectangles. SlabThicknessMetres thick, standing on Z = 0 (lowered and lifted to the floor by the caller),
+	 * placed as BuildWallsFromDxf places walls. Stops over MaxSlabs, with OutTooMany set.
+	 */
+	SITEIMPORT_API TArray<FWallBox> BuildSlabsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSlabs, bool& OutTooMany);
+
+	/**
 	 * The drawing as a picture to show on the floor: the wall lines' box (without the keep area, so the rest can still be
 	 * seen; with areas marked (FDxfSettings::Areas), the import area's box only) with a 5 % margin, made symmetric about
 	 * GetDxfOrigin so the picture's centre is the world origin like the walls'; at most MaxSize pixels on its longer side
@@ -281,6 +392,14 @@ namespace SiteImport {
 	 * parts inside the keep area) black, everything else light grey. OutMetresPerPixel is its scale. Empty if the drawing is.
 	 */
 	SITEIMPORT_API FGrayImage RasterizeDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSize, double& OutMetresPerPixel);
+
+	/**
+	 * RasterizeDxf for a floor other than the main one: the import area's box (Settings.KeepArea) with a 5 % margin,
+	 * centred on that box rather than on the origin (it may be far from it). OutCentreMetres: the picture's centre from
+	 * the world origin, on world axes (X the drawing's up, Y its right), before the floor's shift. Empty without a keep area.
+	 */
+	SITEIMPORT_API FGrayImage RasterizeDxfArea(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSize, double& OutMetresPerPixel,
+		FVector2D& OutCentreMetres);
 
 	/**
 	 * Box round the whole drawing, every layer (drawing units), for choosing areas: lines far from all the rest (a stray

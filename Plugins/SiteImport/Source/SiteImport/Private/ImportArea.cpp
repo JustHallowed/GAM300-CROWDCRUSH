@@ -3,7 +3,8 @@
 #include "FloorplanImage.h"
 
 bool FImportArea::operator==(const FImportArea& Other) const {
-	return Name == Other.Name && Kind == Other.Kind && SiteImport::IsSameBox(Box, Other.Box);
+	return Name == Other.Name && Kind == Other.Kind && SiteImport::IsSameBox(Box, Other.Box) && FloorHeight == Other.FloorHeight
+		&& Shift == Other.Shift;
 }
 
 namespace SiteImport {
@@ -25,6 +26,9 @@ namespace SiteImport {
 			if (Area.Kind != EImportAreaKind::Top && Area.Kind != EImportAreaKind::Side) {
 				Area.Kind = EImportAreaKind::Top;	// an unknown value read from a file
 			}
+			auto Clamp = [](double Value, double Most) { return FMath::IsFinite(Value) ? FMath::Clamp(Value, -Most, Most) : 0.0; };
+			Area.FloorHeight = Clamp(Area.FloorHeight, MaxFloorHeightMetres);
+			Area.Shift = FVector2D(Clamp(Area.Shift.X, MaxFloorShiftMetres), Clamp(Area.Shift.Y, MaxFloorShiftMetres));
 			const int32 KeptIndex = Kept.Add(MoveTemp(Area));
 			if (Index == ImportArea) {
 				NewImport = KeptIndex;
@@ -51,5 +55,27 @@ namespace SiteImport {
 
 	const TCHAR* GetKeepAreaName(const TArray<FImportArea>& Areas) {
 		return Areas.IsEmpty() ? TEXT("keep area") : TEXT("import area");
+	}
+
+	TArray<int32> GetFloorAreaIndices(const TArray<FImportArea>& Areas) {
+		TArray<int32> Floors;
+		for (int32 Index = 0; Index < Areas.Num(); ++Index) {
+			if (Areas[Index].Kind == EImportAreaKind::Top) {
+				Floors.Add(Index);
+			}
+		}
+		return Floors;
+	}
+
+	FVector GetFloorOffsetMetres(const FImportArea& Floor) {
+		return Floor.Kind == EImportAreaKind::Top ? FVector(Floor.Shift.Y, Floor.Shift.X, Floor.FloorHeight) : FVector::ZeroVector;
+	}
+
+	void FloorToWorld(FWallBox& Wall, const FImportArea& Floor) {
+		Wall.BottomCentre += GetFloorOffsetMetres(Floor);
+	}
+
+	FString FormatFloorHeight(double Metres) {
+		return FString::Printf(TEXT("%s m"), *FString::SanitizeFloat(FMath::RoundToDouble(Metres * 100.0) / 100.0, 0));
 	}
 }

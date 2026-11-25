@@ -13,10 +13,10 @@ Built in phases, each pushed on its own:
 | 3 | DXF (CAD) floorplans: exact wall lines from the layers the user picks. DWG: the user converts it to DXF (free ODA File Converter, or Save As DXF in AutoCAD) | **Done** (2026-11-20) |
 | 3b | Filters so only walls come in: a keep area drawn on the plan (both), *Ignore lines thinner than* (pictures), leaving out blocks such as doors (DXF) | **Done** (2026-11-20) |
 | 4 | Hands-on test of every source (picture, DXF) in the packaged `.exe` | Planned |
-| 6a | **Choose areas** when a floorplan is opened: the whole drawing as a picture in the panel, boxes dragged round the plan to import (Top view) and sections (Side view); a **preview** of the walls before Generate; the panel in four steps | **Done** (2026-11-24), not yet tried in PIE |
+| 6a | **Choose areas** when a floorplan is opened: the whole drawing as a picture in the panel, boxes dragged round the plan to import (Top view) and sections (Side view); a **preview** of the walls before Generate; the panel in four steps | **Done** (2026-11-24), tried in PIE 2026-11-25 (Punggol platform: 6 walls, edit and one-step Ctrl+Z) |
 | 3c | Fixes after the replay, report and station-object features: generated walls stay generated through replay seeks and replay files, Generate/Clear off while viewing the past, the floor picture left out of replay and report pictures, `from_floorplan` for the layout agent | **Done** (2026-11-25) |
-| 5a | **Floors**: every Top area a floor at a typed height and shift (plans drawn side by side stacked), slabs (Floor objects) from floor-layer shapes; each layer gets a role (Walls / Floors / Ignore, more in 6c) | Next |
-| 6b | Floor heights from the floor lines picked in side views (fill 5a's heights), and a height per floor-layer shape (landings at other heights inside a plan) | Planned |
+| 5a | **Floors**: every Top area a floor at a typed height and shift (plans drawn side by side stacked), slabs (Floor objects) from floor-layer shapes; each layer gets a role (Walls / Floors / Ignore, more in 6c) | **Done** (2026-11-25), tried in PIE 2026-11-25 (Punggol: 28 walls and 3 slabs on 2 floors) |
+| 6b | Floor heights from the floor lines picked in side views (fill 5a's heights), and a height per floor-layer shape (landings at other heights inside a plan) | Next |
 | 6c | **Objects from the drawing**: barriers, boxes, pillars, gantries and escalators placed as the layout editor's real objects, by layer role and block name | Planned |
 | 6d | **Labels**: `SPAWN <name>` texts → Spawners, other labels → Waypoints named by them | Planned |
 | UI-2 | A layer's lines highlighted in the overview while hovering it in step 2 | Planned |
@@ -28,7 +28,7 @@ lift layer or block names (block names are lost when a drawing is converted; 3D 
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b → 6c → 6d → UI-2 → 5b → 5c**.
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b → 6c → 6d → UI-2 → 5b → 5c** (3c and 5a done).
 
 **Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
 layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
@@ -57,17 +57,7 @@ IFC (BIM) reading aren't planned.
 
 Each gets the two-reviewer feature review (CLAUDE.md) if it changes code, and its doc update, and can be pushed on its own.
 
-### Phase 5a: Floors
-- Every Top area is a floor with a **Height** (m) and a **Shift** right/up (m, to stack plans drawn side by side); no areas:
-  one floor at 0 m. All floors are generated in one undo step, replacing everything generated before; one failing floor
-  refuses the whole Generate.
-- **Layer roles** instead of a separate floor-layer list: each layer of a drawing becomes Walls, Floors or Ignore (guesses:
-  WALL → Walls as now, FLOR/FLOOR/SLAB → Floors). `WallLayers` stays for older layouts. 6c adds roles to the same list.
-- **Slabs** (Floor objects, 20 cm, top at the floor's height) under floors not at 0 m: from closed shapes on Floors layers
-  in that floor (a rectangle → one turned Floor, other shapes filled on a grid → a few), else one box under its walls.
-- The heatmap finds the levels in the navmesh by itself (0 and 6 m on Punggol).
-- Punggol: Platform 0 m and Concourse 6 m (shift −40); `A-FLOR` gives the concourse and the escalator landings, which
-  already leave the escalator wells open. The exit landings at 11 / 16 m need their own small top views until 6b.
+Phase 5a (floors) is done: see [Floors (Phase 5a)](#floors-phase-5a).
 
 ### Phase 6b: Heights from side views
 - Floor lines picked in a Side view fill the floors' heights (Punggol's SECTION A-A: 0 / 6 / 11 / 16 m, no level texts).
@@ -218,17 +208,19 @@ DXF doesn't go through the occupancy grid: its lines become walls directly, at t
 - DWG: the user converts it to DXF (free ODA File Converter, or Save As DXF in AutoCAD); opening a `.dwg` says so (`CheckFloorplanFile`).
   Reading DWG directly needs the paid ODA SDK, or LibreDWG, whose GPL licence would cover the `.exe`.
 
-**Wall layers.** Only lines on the ticked layers become walls. A new drawing ticks the layers with `WALL` in their name (`A-WALL`,
-`WALLS`, ...), or all of them if none has (`GuessWallLayers`); so does a layout whose saved wall layers are empty. The panel lists
-every layer with lines and its line count.
+**Wall layers.** Only lines on the layers with the **Walls** role become walls (roles since 5a: see
+[Floors (Phase 5a)](#floors-phase-5a)). A new drawing gives the layers with `WALL` in their name (`A-WALL`, `WALLS`, ...) the
+Walls role, or all of them but the floor layers if none has (`GuessWallLayers`, `GuessLayerRoles`). The panel lists every layer
+with lines, its line and closed-shape counts and its role.
 
 **Blocks left out.** Lines drawn by a block inserted in model space (`FDxfSegment::Block`; blocks nested in it count as it: a door
 made of a frame block and a leaf block is one door) are never walls when that block is ticked under *Leave out blocks*
 (`FDxfSettings::ExcludedBlocks`), even on a wall layer. A new drawing (or one whose saved settings an older build dropped) ticks
 names with DOOR, FURN, CHAIR, DESK, TABLE, TITLE, NORTH or LOGO in them (`GuessExcludedBlocks`). **Not windows:** a wall's face
 lines stop at a window's jambs and the window block draws the sill across the opening, so leaving it out would make a gap agents
-walk through; doors are openings anyway. Blocks that draw no line aren't listed. A line is a wall line when its layer is ticked
-and its block isn't (`IsWallSegment`, `FWallFilter` in `DxfSource.cpp`: the one place the rule is); only those count for the
+walk through; doors are openings anyway. Blocks that draw no line aren't listed. A line is a wall line when its layer has the
+Walls role and its block isn't ticked (`IsWallSegment`, `FLayerFilter` in `DxfSource.cpp`: the one place the rule is, also for
+the Floors layers' shapes); only those count for the
 plan's box, the walls and the black lines on the floor. Known gap: a whole plan inserted as one block (a bound xref) is one
 block, so the doors nested in it can't be left out on their own.
 
@@ -283,7 +275,7 @@ and the wall angle are for pictures only. The wall layers' size is measured when
 **Limits in `Generate`** (`BuildDrawingWalls`; pictures: `BuildPictureWalls`): the same as for pictures (2 km, 10000 walls, warnings
 over 2000 walls and the 300 m floor), with the wall layers' box as the plan size; also refused under 2 m (`MinDrawingSizeMetres`: a
 drawing in metres read as mm is 1000 times too small, and the panel shows the size in red), and when too dense. The messages say
-to check the units, a stray line on the wall layers, or which layers are ticked.
+to check the units, a stray line on the wall layers, or which layers have the Walls role.
 
 ## Filters: only walls come in
 
@@ -294,8 +286,8 @@ What isn't a wall (title block, tables, legend, doors, furniture, dimension line
 | Always | | Text, dimensions, hatching, arcs and circles (door swings), splines and paper space (most title blocks and tables) skipped |
 | Small things | *Ignore marks smaller than* (text, numbers, symbols) | *Ignore lines shorter than* |
 | Thin things | *Ignore lines thinner than* (door swings, table rules, dimension lines, frames; off by default) | |
-| By kind | | Wall layers ticked; blocks such as doors and furniture left out (not windows: their sills close the wall) |
-| By place | **Areas** (Choose areas: the import area) or the **keep area** | **Areas** (Choose areas: the import area; side views never) or the **keep area** |
+| By kind | | Layer roles (Walls / Floors / Ignore); blocks such as doors and furniture left out (not windows: their sills close the wall) |
+| By place | **Areas** (Choose areas: each top view a floor) or the **keep area** | **Areas** (Choose areas: each top view a floor; side views never) or the **keep area** |
 
 **Keep area:** *Or on the floor: Draw the area* in step 1, then two clicks on the floorplan (on its plane, `GetFloorPointUnderMouse`)
 set the opposite corners of a rectangle; only walls inside it are made, so a title block, tables or a legend beside the plan are
@@ -313,8 +305,9 @@ to 0.
 
 ## Areas: top views and side views (Phase 6a)
 
-A station drawing usually holds several views side by side in model space: plans of each level and sections. Only one
-plan should become walls; sections never should. The user marks them straight after opening the file.
+A station drawing usually holds several views side by side in model space: plans of each level and sections. Plans
+become walls (since 5a every plan is a floor, at its height: see [Floors (Phase 5a)](#floors-phase-5a)); sections never do.
+The user marks them straight after opening the file.
 
 **Choose areas** (step 1, open after a file is opened): the whole floorplan as a picture inside the panel
 (`USiteImportSubsystem::GetOverviewTexture`: for a drawing `RasterizeDxfOverview`, every layer, dark lines on white, at
@@ -323,8 +316,8 @@ the lines' midpoints, grown by a tenth); for a picture, the picture). Mouse whee
 drag pans, *Fit* shows it all.
 - Drag a box: an area of the kind chosen above the picture, **Top view** or **Side view**, named "Plan 1",
   "Section 1", ... (renamed in the list). Drag a corner to resize; click to select; ✕ in the list to remove.
-- The first top view is the **import area** (the radio button in the list picks another top view): walls come only from
-  it. A side view is never imported. Areas but no top view: Generate refuses, saying to mark one.
+- The first top view is the **import area**, the *Main* floor since 5a (the radio button in the list picks another top
+  view). A side view is never imported. Areas but no top view: Generate refuses, saying to mark one.
 - *Suggest areas* (drawings): `FindDxfViews` groups the lines (every layer) that are closer than 3 m to each other on a grid
   of half that (at most 1024 cells a side), merges overlapping groups, drops groups with under 2 % of the largest's lines
   or under 20, and gives each a title: from the texts under it (within a quarter of its height or 5 m below it, whichever is
@@ -349,10 +342,11 @@ both `Sanitize()`s) drops boxes that aren't areas (clips a picture's to it), at 
 first one if it wasn't) and sets **`KeepArea` to the import area's box**. So every existing keep-area rule (walls only
 inside it, the plan's size, the messages, saving) applies to the import area unchanged. Without areas `KeepArea` is left as
 it is: a keep area from before 6a still works.
-- A drawing with areas shows **only the import area on the floor** (`RasterizeDxf`). The rules of changing areas are all in
+- A drawing with areas shows **only the import area** in the main picture on the floor (`RasterizeDxf`; since 5a the
+  other floors get pictures of their own). The rules of changing areas are all in
   `USiteImportSubsystem::EditAreas`: an import area that doesn't contain the drawing's origin moves the origin to the middle
   of its **box** (walls move when generated again); one still round the origin (resized a little, say) keeps it, so the walls
-  don't shift against what was placed by hand; ticking layers never moves it (the box, not its wall lines). Removing the
+  don't shift against what was placed by hand; changing layer roles never moves it (the box, not its wall lines). Removing the
   last area clears the keep area and centres the drawing on its wall layers again, as when it was opened. A picture keeps
   its centre (as with a keep area). `SetArea` and `AddArea` check on a sanitised copy first (`KeepsEveryArea`), so a box
   wholly off a picture changes nothing.
@@ -385,6 +379,81 @@ the floor (*Show the preview*), and the count and summary, or the refusal (too m
   the camera moves (a known problem in CLAUDE.md).
 - Building is synchronous, as Generate was: a huge picture or drawing makes the panel stutter for a moment after a change (the
   time is logged at Verbose).
+
+## Floors (Phase 5a)
+
+A drawing holds one plan per storey, usually side by side (Punggol: PLATFORM LEVEL PLAN at 0 m, CONCOURSE LEVEL PLAN at
+6 m drawn 40 m to the right of its place). **Every Top area is a floor**; the import area is the **main floor** (the
+*Main* radio button in the areas table), which still drives everything 6a did with it: the origin rules (`EditAreas`),
+the keep area, the main picture on the floor, the clicks on the floor and step 2's sizes. No areas: the whole floorplan is
+one floor at 0 m, as before.
+- Each Top row of the areas table has **Height** (m, the floor's walking surface above the level's floor) and **Shift
+  right, up** (m, in the plan's own directions: a plan drawn 40 m right of the one below gets −40, 0). On `FImportArea`
+  (`FloorHeight`, `Shift`), clamped by `SanitizeImportAreas` (not a number → 0, ±500 m, ±2000 m); set with
+  `USiteImportSubsystem::SetFloorHeight` / `SetFloorShift` (through `SetArea`, so `EditAreas`' rules hold). The picker
+  labels a raised floor with its height.
+- **Building** (`USiteImportSubsystem::BuildWalls`, one floor at a time in `BuildFloor`): for each floor
+  (`SiteImport::GetFloorAreaIndices`, in area order) a copy of the settings with that floor as the import area, built by the
+  6a code (`BuildDrawingWalls` / `BuildPictureWalls`, same checks), then moved to the floor (`SiteImport::FloorToWorld`,
+  `GetFloorOffsetMetres`: drawing right → world +Y, up → +X, + height, the same swap as `ToWall`). Every floor shares the main floor's origin, so plans keep their places relative to each other
+  before their shifts. One failing floor refuses the whole Generate before anything changes, its name first ("Mezzanine:
+  No wall lines inside the import area ..."); so do more than `MaxWalls` walls in all, and a shift that puts a floor's
+  walls over 2 km out (a shifted floor's reach is where the shift puts it). Per floor: `FSiteImportFloor` (name and area
+  index, height, wall and slab counts, slabs from the drawing or not), one line each in step 4 and the message
+  (`USiteImportSubsystem::DescribeFloor`: "Concourse 6 m: 14 walls, 3 slabs (Floors layers)"; step 4 takes the area's name
+  now, as a rename doesn't rebuild the preview).
+- **Slabs** (Floor objects, 20 cm, top at the floor's height) under every floor at least 5 cm off 0 (the level has its own
+  300 × 300 m floor): from the closed shapes on **Floors** layers whose centre is in that floor's box, not drawn by an
+  excluded block (`SiteImport::BuildSlabsFromDxf`): a rectangle (4 corners, extra corners on a straight edge ignored,
+  right angles within 1°) → one Floor turned with it; any other shape → filled on a grid of 10 cm cells along its longest
+  side, row by row (each row crosses the outline's edges once: rows × corners, not cells × corners) and covered with
+  rectangles (`ExtractRects`). More than 500 slabs for one floor is refused (the wrong layer has the
+  Floors role). No Floors-layer shape in that floor (or a picture): one slab over the box of its walls, turned with its
+  longest wall (`SiteImport::MakeSlabUnderWalls`). Placed with `FindObjectType("Floor")` at the box's bottom
+  (`SpawnObject` stands it there), flagged generated like the walls: Clear, replace, undo, replay and saving treat them
+  the same. A layout without a Floor type gets the walls and a note. Slab helpers (`MakeSlabUnderWalls`,
+  `SlabThicknessMetres`, `MinSlabFloorHeightMetres`) are beside `FWallBox` and `FImportArea`, used by pictures too.
+- **The navmesh under upper floors.** Wall and Floor objects fill collision underneath for the navmesh
+  (`bFillCollisionUnderneathForNavmesh`, from their type's `bSolidUnderneath`): everything under them is solid, so under
+  an upper floor's wall or slab the floor below had no navmesh (checked in the game 2026-11-25 on PunggolCoast: none under
+  a Floor at 6 m, and a Wall at 6 m across the platform cut it in two). `FLayoutObjectState::SetFromFloorplan` (called
+  wherever a generated object is made: Generate, undo/redo and replay seeks through `ApplyTo`, loading) turns the fill
+  off for a generated block whose bottom is more than 35 cm (`MaxStepUpCm`) above Z = 0, and on again near it, updating
+  the navigation data of a registered component. Hand-placed objects keep their type's setting (see Known limits).
+- **Closed shapes** (`FDxfDrawing::Shapes`, `FDxfShape`): closed `LWPOLYLINE`/`POLYLINE`s (flagged closed, or ending where
+  they start), their corners with block transforms applied and curves as chords, the repeated first corner dropped; at
+  most 100000 (more give no slab; their lines stay). `FDxfLayer::NumShapes` counts them for step 2.
+- **Layer roles** (step 2's **Layers** list, replacing the wall-layer ticks): each layer is **Walls**, **Floors** or
+  **Ignore** (a combo per layer, `DrawLayerRoleList`, its lines and closed shapes beside it, *All walls* / *All ignored*).
+  `FDxfSettings::LayerRoles` with `bHasLayerRoles`; `SiteImport::GetLayerRole` / `SetLayerRole` / `GuessLayerRoles` /
+  `InitLayerRoles`; every role in `SiteImport::AllLayerRoles` (the combo's list; `Sanitize` turns any other value into Ignore).
+  - Guesses for a new drawing: floor outline layers → Floors (FLOOR or SLAB in the name, or FLOR as its last part or before
+    OTLN: `A-FLOR`, `A-FLOR-OTLN`; not the US National CAD Standard's other `A-FLOR-...` layers, casework, fixtures, toilet
+    partitions, stairs, whose outlines on a raised floor would all become slabs); otherwise `GuessWallLayers` as before
+    (WALL → Walls, barriers included; no WALL layer → every other layer); the rest Ignore. Punggol: `A-WALL`,
+    `A-WALL-BARRIER` Walls, `A-FLOR` Floors.
+  - `WallLayers` stays, made from the Walls roles (`SetLayerRole` keeps it in step at once, `Sanitize` too), so everything
+    that reads it is unchanged and an older build still finds the walls. Code that sets `WallLayers` straight (older code,
+    the tests from before roles) still works: `Sanitize` gives those layers the Walls role and the other Walls layers Ignore.
+  - A layout saved before roles (`bHasLayerRoles` false) gets them when it's opened (`SetDrawing` → `InitLayerRoles`): its
+    wall layers stay the Walls (not guessed again), Floors guessed from names for the others.
+  - 6c appends roles to `EDxfLayerRole` and `AllLayerRoles` (saved by name).
+- **Pictures on the floor**: the main floor's (`GetUnderlay`) at its shift and height; each other floor gets its own
+  (`GetFloorUnderlays`): a drawing's area drawn about its own box (`SiteImport::RasterizeDxfArea`, not doubled about a far
+  origin), a picture's area cut out (`CropGrayImage`), placed at the floor's height and shift. Drawn again when the floors'
+  boxes or their area indices, the main floor or a picture's scale change (`FFloorUnderlaysKey`), moved when heights and
+  shifts change. Floor clicks (*Draw the area*, *Measure*) land on the main floor's plane (`GetMainPictureZ`).
+- **Preview**: walls red and slabs blue (outlines), on the floor just above each floor and in the picker on the plan each
+  floor is drawn on (`FSiteImportWalls::WallAreaIndices` / `SlabAreaIndices`, the floor's shift taken off before mapping back).
+  `GetBuildKey` keeps every Top area's box, height and shift and the main floor (not names, not Side views): a height,
+  shift or role change rebuilds the preview, a rename doesn't.
+- The heatmap isn't touched: it finds the levels in the navmesh after every rebuild (0 / 6 m on Punggol).
+- Saved with the layout in the settings, no version bump: an older build drops roles, heights and shifts when it
+  re-saves (it keeps `WallLayers`, so the walls still come from the same layers; this build then guesses the Floors again).
+- Punggol: Platform (0 m) and Concourse (6 m, shift right −40, its box wide enough to take in the escalator landings drawn
+  left of the concourse rectangle, drawing x 38.7–51.6 m): `A-FLOR` gives the concourse and the landings, which leave the
+  escalator wells open. The 3 m landing inside the platform plan and the exit landings at 11 / 16 m aren't made until 6b
+  (or give them their own small top views).
 
 ## The picture on the floor (`AFloorplanUnderlay`)
 
@@ -442,11 +511,20 @@ something whose length you know (a platform, a gantry line) on the picture, type
   Fix them with the gizmo or delete them; or draw a keep area, set *Ignore lines thinner than*, raise *Ignore marks* / lower
   *Close gaps* and generate again. Furniture and hatching as thick as the walls can't be told from walls on a picture.
 - One wall angle per plan: a plan with walls in two directions that aren't at right angles gets straight walls in one and staircases in the other.
-- One storey per picture. For a second floor, move the walls up afterwards (multi-storey import is planned: 5a).
-- One top view is imported at a time (the levels phase 5a will make each top view a level). Suggested areas are only
-  suggestions: plans drawn touching each other come out as one. Paper-space layouts (viewports) are still skipped.
+- One height per floor (top view): landings at other heights inside a plan need their own small top views until 6b. Floors
+  shapes on a floor at 0 m are ignored (the level's floor is there). A box slab (a floor with no Floors-layer shape) covers
+  escalator wells until 5b. Shifts are typed (clicking matching points is 5c). Suggested areas are only suggestions: plans
+  drawn touching each other come out as one. Paper-space layouts (viewports) are still skipped.
+- A picture with several top areas still shows the whole picture for the main floor (the other floors get their parts).
 - Generating is synchronous: a very large picture freezes the app for a moment (the log has the time).
 - Ctrl+Z after Generate brings the old walls back but not the panel's settings or preview.
+- **Hand-placed** Floor, Wall, Box and Pillar objects above the floor still clear the navmesh under them (their type fills
+  collision underneath): on PunggolCoast the 3 m Floor over the platform's middle blocks it there, and the escalator
+  landings clear the platform under them. Only generated objects stop it (see Floors). A generated wall or slab moved up
+  or down with the gizmo keeps its setting until it's re-made (undo, a seek, reloading). A rule for every object is for the
+  team to decide (it would change existing layouts' navmesh).
+- A floor drawn more than 2 km from the drawing's origin is refused before its shift is applied, even if the shift brings
+  it back (choose the area's origin instead).
 - Partitions on WALL layers (A-WALL-BARRIER, glass, railings) come in as full-height walls: they block agents as they
   should, but look too tall until 6c gives such layers the Barrier role.
 - A replay saved before replay format 5 counts every wall as hand-placed once it's sought (live generated walls lose the
@@ -458,7 +536,7 @@ something whose length you know (a platform, a gantry line) on the picture, type
 - Flat wall tops over 20 m² in all, 2.5 m+ up (thick walls from a picture) might be found as a heatmap level: not yet
   checked.
 - DXF: walls drawn as `ARC`s or `SPLINE`s aren't made (only polyline bulges are curves); the layers' on/off and frozen state is
-  ignored (tick the layers instead); a wall drawn with its centre line on the wall layer too gets a half-thick wall plus a
+  ignored (give the layers roles instead); a wall drawn with its centre line on the wall layer too gets a half-thick wall plus a
   single-line one; two separate single-line walls closer than *Two lines closer than* are taken for one thick wall (lower it).
   Dynamic blocks are inserted under anonymous names (`*U123`), listed as such; a drawing with everything on one layer and no
   blocks can only be filtered by the keep area. Not yet tried on a real station drawing.
@@ -506,6 +584,22 @@ something whose length you know (a platform, a gantry line) on the picture, type
 - `ReplayKeepsGenerated`: walls re-made by a replay seek still generated (Generate again replaces, Clear removes them), a paste
   isn't, the flag in replay files from format 5 (older: hand-placed), putting a photo back sets it
 - `Dxf.GuessWallLayers`: every WALL layer guessed, partitions (A-WALL-BARRIER) too; no wall layer: all
+- `Dxf.Shapes`: closed polylines kept (flagged, or ending at their start; not open ones), the repeated corner dropped, a
+  block's moved with its insert and on its layer, counted per layer, their lines kept
+- `Dxf.LayerRoles`: guesses (Punggol's names; A-FLOR-OTLN a floor, A-FLOR-CASE not; no WALL layer), roles off (WallLayers say), turned on from an older
+  layout's wall layers (kept, not guessed), `SetLayerRole` keeping WallLayers in step, WallLayers set straight changing
+  the roles, one role per layer, an unknown role, JSON by name, an older file, the importer guessing for a new drawing and
+  keeping an older layout's walls
+- `Dxf.Slabs`: a turned rectangle one slab (size, yaw, place, 20 cm), an L covered by a few (its area), a round floor
+  filled row by row (its area), other layers and shapes outside the floor left out, the most, no Floors layer, one slab
+  under walls
+- `Floors`: two plans side by side both built, the upper one 6 m up and shifted −40 m onto the lower (walls at 0 / 6 m
+  over it, the drawn slab under it, its picture over the platform), previewed on their own plans, one line per floor, only
+  the lower floor's walls filling underneath for the navmesh (also after redo), one undo step for all, redo, replace,
+  removing a side view before a floor (its picture follows), a slab under the walls without a Floors layer, none at 0 m,
+  the main floor raised and shifted (its picture, floor clicks, area outline, preview), a floor with no walls refusing all
+  (named), Clear taking slabs, a height or shift dirtying the preview and a rename not, sanitised and saved heights and
+  shifts, a picture's two floors
 - `UnderlayAndScale`: the picture on the floor (size, texture, no collision, not a layout object, opacity, hide), measuring and setting the scale, removing
 - `SaveAndLoadWithLayout`: picture and settings saved and loaded, generated walls marked and replaced after loading, copied to another
   layout, folder removed when saved without, a layout without a picture takes it away, a missing picture
