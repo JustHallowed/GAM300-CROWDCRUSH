@@ -4,8 +4,8 @@
 A full UX review of the whole app: flow, intuitiveness and wording, from launch to the report. The review was done by reading the code (menu, ImGui editor, simulation bar, replay, report, station map, floorplan import, heatmap). The crowdcrush/unreal MCP servers were down, so nothing was clicked through live; items marked *(inferred)* need a quick PIE check. Paths are relative to `Plugins/LayoutEditor/Source/LayoutEditor/Private/` unless stated.
 
 **Overall:** the features are deep and the wording is mostly careful, and the per-feature empty states and error messages are good (report, floorplan import, replay load). The weak spots are cross-cutting:
-1. Safety: lost work without a prompt.
-2. Discoverability: hidden keys, no help, jargon.
+1. Safety: lost work without a prompt *(fixed)*.
+2. Discoverability: hidden keys, no help *(fixed)*, jargon.
 3. Controls that do nothing or say the wrong thing.
 4. No feedback during long or automatic operations.
 
@@ -13,30 +13,7 @@ A full UX review of the whole app: flow, intuitiveness and wording, from launch 
 
 ## Review findings (by severity)
 
-**Status (2026-11-24):** all P0 and P1 findings (#1–15) are fixed on branch `ux-p0-p1`: confirm prompts and unsaved-change tracking, the recording-cut notice, Crowd Settings without the dead sliders, Esc, Help → Controls, the gizmo mode chip, the panel focus fix, the placement ghost and Shift+click, renaming points, Edit → Duplicate / Delete / Select all, the multi-select note, and the start menu's texts. Not yet checked in PIE or the `.exe`. P2 and P3 are still open.
-
-### P0 — data loss / broken trust
-| # | Finding | Evidence |
-|---|---|---|
-| 1 | **Back to Menu discards the layout with no prompt**. Exit, Back to Map, New Project and Open Recent all ask first, and Getting Started points users at Back to Menu. | `ImGuiSystem.cpp:1085` ("Unsaved changes are lost, like Exit"), top bar `:808`, File `:906` |
-| 2 | **Revert to team layout** deletes the user's copy with no prompt. | `ImGuiSystem.cpp:897`, `ProjectSystem.cpp:246` |
-| 3 | **Restart Simulation** wipes the recording, heatmaps and gate counts in one click, with no prompt or tooltip. | `ImGuiSystem.cpp:2238`, `LayoutSimulation.cpp:10-33` |
-| 4 | **Editing during Run from Here / a guided run silently cuts the recording.** The warning is only in a tooltip, and the status quietly switches to "Recording". | `ImGuiSystem.cpp:2234, 2304`; `CrowdReplaySubsystem.cpp:528, 722` |
-| 5 | **Save/Load window: Load and Overwrite** (layouts and replays) act at once, with no prompt. | `ImGuiSystem.cpp:3091-3103`, `ImGuiReplay.cpp:343, 358` |
-| 6 | **Four of the five Crowd sliders do nothing**: Walking speed, Waiting time, Arrival spread, Lane spread. Only the disabled processors read them, yet their tooltips promise effects ("Applies from their next arrival"). | `ImGuiSystem.cpp:2394-2404`, `CrowdAgentProcessor.cpp:43`, `ControllerFloorProcessor.cpp:32` |
-| 7 | **No dirty tracking.** Every warning says "Unsaved changes will be lost", even right after a save, so users learn to click through it. No `*` on Save, no "Save and exit" button. | grep: no dirty flag in LayoutEditor |
-
-### P1 — discoverability and input
-| # | Finding | Evidence |
-|---|---|---|
-| 8 | **Cancel is the backtick key**; Esc is commented out. Right-click doesn't cancel either. | `ImGuiSystem.cpp:1209` |
-| 9 | **Shortcuts listed nowhere**: R (gizmo mode), 1, 3, `, Delete, M, Ctrl+Shift+Z, Ctrl+click. There is no Help menu and no keybinding card. The gizmo mode isn't shown on screen. | `ImGuiSystem.cpp:1169-1217`; BP_CCPawn |
-| 10 | **Camera focus trap**: after clicking any panel, WASD/R/arrows go to ImGui keyboard navigation and the camera stops until the 3D view is clicked. Nothing shows where focus is. Key-ups swallowed over a panel may leave the camera drifting *(inferred)*. | `ImGuiContext.cpp:334` NavEnableKeyboard + `SImGuiOverlay.cpp:124,146` |
-| 11 | **No placement preview.** No ghost, no rotate-before-place, placing ends after one click (3 repeats it, and only a grey hint says so). | `ImGuiSystem.cpp:1245-1257, 1407` |
-| 12 | **Point names can't be renamed.** They are auto names like `Waypoint_3`, yet spawner steps target points by name. | `WaypointHandlerSubsystem.cpp:164`, `ImGuiSystem.cpp:1912` |
-| 13 | **Edit menu lacks Delete / Duplicate / Select all**, and has no Ctrl+D / Ctrl+A. Copy gives no feedback on success. | `ImGuiSystem.cpp:945-961` |
-| 14 | **Multi-select hides the property sections with no message.** | `ImGuiSystem.cpp:1447, 1507` |
-| 15 | **Help/onboarding is thin**: Getting Started has 4 lines. It names a "Place panel" (the panel is "Place / Edit"), "waypoints and a crowd spawner" (the UI says Start/End Point) and "Press Play" (the button is "Run Simulation"). It never mentions the Station Map. "Watch Tutorial" leads nowhere. "Slogan for app" / "explanation of what…" placeholders are likely visible on Home *(check WBP_MainMenu)*. "Past Simulation Reports" is never filled. | `MainMenuWidget.cpp:57`, WBP_MainMenu |
+**Status (2026-11-25):** the P0 and P1 findings (#1–15: confirm prompts and unsaved-change tracking, the recording-cut notice, the dead Crowd sliders, Esc, Help → Controls, the gizmo mode chip, the panel focus trap, the placement ghost, renaming points, the Edit menu additions, the multi-select note, the start menu's texts) are fixed on branch `ux-p0-p1` and removed from this list; not yet checked in PIE or the `.exe` (see Verification). P2 and P3 are still open; their numbers are kept.
 
 ### P2 — wording, jargon, consistency
 | # | Finding | Evidence |
@@ -66,23 +43,7 @@ A full UX review of the whole app: flow, intuitiveness and wording, from launch 
 
 ---
 
-## Fix plan (phases A and B done 2026-11-24; C and D not started)
-
-**Phase A — safety (P0).** All in LayoutEditor, reusing the existing confirm popup pattern (the "Exit?" modal at `ImGuiSystem.cpp:2122-2131` and the Open Recent confirm at `:2184`):
-- Route Back to Menu and Revert through the same confirm modal.
-- Add confirm modals to Restart, Load, Overwrite and Reset counts. For replays, the modal says how much recording is lost.
-- Recording cut (#4): when `BranchRecordingAt` drops future samples, raise a status message, "Recording cut at m:ss (later part discarded)". Add the message in LayoutEditor where it already polls the guided run, so CrowdReplay stays UI-free.
-- Dirty tracking (#7): `ULayoutUndoRedoSystem` already sees every change, so add a "change count at last save" there and expose `HasUnsavedChanges()`. Show `*` on Save and skip the prompts when the layout is clean. Add a "Save and …" button to the modals.
-- Dead sliders (#6): remove Walking speed, Waiting time, Arrival spread and Lane spread from the panel (leave the settings in code for the disabled processors). Say on Personal space that it only applies to agents without a profile. Rename the panel "Crowd Settings".
-
-**Phase B — input and discoverability (P1).**
-- Esc cancels; keep backtick as an alias. Right-click cancels placing.
-- Add a Help menu with a "Controls" window listing every key, and a small gizmo-mode chip (Move/Rotate/Scale) next to World/Local.
-- Focus trap: clear ImGui focus when the mouse enters the 3D view or presses RMB/WASD with no text input active. Or drop `NavEnableKeyboard`, since keyboard panel navigation isn't needed.
-- Add a Name field for waypoints and spawners: it writes `WaypointName` through the subsystem and updates steps that target the old name, as an undoable `RecordChange`.
-- Edit menu: Delete, Duplicate (Ctrl+D, reusing the clipboard), Select all. Show a "Copied N objects" status.
-- Multi-select: show "Select one object to edit its settings" in the hidden sections.
-- Getting Started: fix the names, add the Station Map and the key controls. Fill or hide the Home placeholders and "Past Simulation Reports". Hide "Watch Tutorial" until a video exists.
+## Fix plan (phases A and B, for P0/P1, done 2026-11-24; C and D not started)
 
 **Phase C — wording (P2).** Pure label and tooltip pass:
 - Plain-language labels with the technical term in the tooltip ("Crowd comfort (Fruin LOS)").
