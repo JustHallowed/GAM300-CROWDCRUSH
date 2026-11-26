@@ -638,7 +638,7 @@ bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector
 		const FCrowdZone& Zone{ Pair.Value };
 		if (Pair.Key == HereId || Zone.bRemoved || Zone.BuiltSettings.MaxAgentsInside <= 0 || Avoided.Contains(Pair.Key)) continue;
 		// An agent doesn't move to a gantry it never goes through (its personality's BlockedZones)
-		if (EnumHasAnyFlags(KindsOf(Zone), BlockedZones)) continue;
+		if (BlockedZones != ECrowdZoneKind::None && EnumHasAnyFlags(KindsOf(Zone), BlockedZones)) continue;
 		int32 Way{};
 		FVector Mouth;
 		if (!CrowdLaneRouting::FindBankMouth(Zone.BuiltCentreLine, Offset.Inward, Offset.Mouth, Location, MinAlignment, Tuning.SwitchReach,

@@ -469,7 +469,7 @@ UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigat
 			|| CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, End, Tuning.Layout.FloorTolerance) };
 		// A kind of zone the agent never goes through (its personality's BlockedZones: a standard gantry, an escalator) is closed to it:
 		// round it, or nowhere. Not one it already stands in (pushed in: it walks out)
-		if (EnumHasAnyFlags(KindsOf(Zone), Agent.LanePreference.BlockedZones) && !bEndInIt) {
+		if (Agent.LanePreference.BlockedZones != ECrowdZoneKind::None && !bEndInIt && EnumHasAnyFlags(KindsOf(Zone), Agent.LanePreference.BlockedZones)) {
 			UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d is a kind this agent never goes through"), Hit.ZoneId);
 			CloseZone(Hit, false);
 			return Attempt;
