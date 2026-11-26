@@ -283,6 +283,9 @@ void USiteImportSubsystem::SetDrawing(FDxfDrawing&& InDrawing, const FString& Di
 		DrawingSettings.bHasOrigin = true;
 	}
 	DrawingSettings.Sanitize();
+	if (!Drawing.IsEmpty()) {
+		SiteImport::ApplySectionLevelHeights(DrawingSettings.Areas, GetDrawingMetresPerUnit());
+	}
 	RasterizeDrawing();
 	RebuildOverview();
 	MarkPreviewDirty();
@@ -292,6 +295,12 @@ void USiteImportSubsystem::SetDrawing(FDxfDrawing&& InDrawing, const FString& Di
 void USiteImportSubsystem::SetDrawingSettings(const FDxfSettings& NewSettings) {
 	FDxfSettings Sanitized = NewSettings;
 	Sanitized.Sanitize();
+	// Floors whose heights are from section levels follow them (also when the units changed): before comparing, so the
+	// preview does too. Not without the drawing (a layout's settings applied before its drawing is read, or one that
+	// can't be read): its file's units aren't known, and the heights as saved are kept
+	if (bIsDrawing && !Drawing.IsEmpty()) {
+		SiteImport::ApplySectionLevelHeights(Sanitized.Areas, SiteImport::GetMetresPerUnit(SiteImport::GetEffectiveUnits(Drawing, Sanitized)));
+	}
 	const bool bRedraw = SiteImport::ChangesDrawingPicture(DrawingSettings, Sanitized);
 	const bool bChanged = !(GetBuildKey(Sanitized) == GetBuildKey(DrawingSettings));
 	DrawingSettings = MoveTemp(Sanitized);
@@ -502,10 +511,7 @@ void USiteImportSubsystem::RemoveArea(int32 Index) {
 	if (!GetAreas().IsValidIndex(Index)) {
 		return;
 	}
-	EditAreas([Index](TArray<FImportArea>& Areas, int32& ImportArea) {
-		Areas.RemoveAt(Index);
-		ImportArea = ImportArea == Index ? INDEX_NONE : (ImportArea > Index ? ImportArea - 1 : ImportArea);
-	});
+	EditAreas([Index](TArray<FImportArea>& Areas, int32& ImportArea) { SiteImport::RemoveImportArea(Areas, Index, ImportArea); });
 }
 
 void USiteImportSubsystem::SetImportArea(int32 Index) {
@@ -520,6 +526,7 @@ bool USiteImportSubsystem::SetFloorHeight(int32 Index, double Metres) {
 	}
 	FImportArea Changed = GetAreas()[Index];
 	Changed.FloorHeight = Metres;
+	Changed.UnlinkFromLevel();	// typed: no longer a section level's
 	return SetArea(Index, Changed);
 }
 
@@ -530,6 +537,80 @@ bool USiteImportSubsystem::SetFloorShift(int32 Index, const FVector2D& Metres) {
 	FImportArea Changed = GetAreas()[Index];
 	Changed.Shift = Metres;
 	return SetArea(Index, Changed);
+}
+
+double USiteImportSubsystem::GetDrawingMetresPerUnit() const {
+	return bIsDrawing ? SiteImport::GetMetresPerUnit(SiteImport::GetEffectiveUnits(Drawing, DrawingSettings)) : 0.0;
+}
+
+TConstArrayView<FSectionLine> USiteImportSubsystem::GetSectionLines(int32 SideAreaIndex) const {
+	const TArray<FImportArea>& Areas = GetAreas();
+	if (!bIsDrawing || !Areas.IsValidIndex(SideAreaIndex) || Areas[SideAreaIndex].Kind != EImportAreaKind::Side) {
+		return TConstArrayView<FSectionLine>();
+	}
+	// Found again only when another side area is asked for, its box changed or the drawing was replaced: the panel asks every frame
+	const FBox2D& Box = Areas[SideAreaIndex].Box;
+	if (SectionLinesRevision != FloorplanRevision || !SiteImport::IsSameBox(SectionLinesBox, Box)) {
+		SectionLines = SiteImport::FindSectionLines(Drawing, Box);
+		SectionLinesBox = Box;
+		SectionLinesRevision = FloorplanRevision;
+	}
+	return SectionLines;
+}
+
+bool USiteImportSubsystem::SnapToSectionLine(int32 SideAreaIndex, const FVector2D& Point, double ToleranceUnits, double& OutY) const {
+	return SiteImport::SnapToSectionLine(GetSectionLines(SideAreaIndex), Point, ToleranceUnits, GetDrawingMetresPerUnit(), OutY);
+}
+
+int32 USiteImportSubsystem::AddSectionLevel(int32 SideAreaIndex, double Y) {
+	if (!bIsDrawing || !GetAreas().IsValidIndex(SideAreaIndex)) {
+		return INDEX_NONE;
+	}
+	FImportArea Changed = GetAreas()[SideAreaIndex];
+	const int32 LevelIndex = SiteImport::AddSectionLevel(Changed, Y, GetDrawingMetresPerUnit());
+	return LevelIndex != INDEX_NONE && SetArea(SideAreaIndex, Changed) ? LevelIndex : INDEX_NONE;
+}
+
+void USiteImportSubsystem::RemoveSectionLevel(int32 SideAreaIndex, int32 LevelIndex) {
+	if (GetAreas().IsValidIndex(SideAreaIndex) && GetAreas()[SideAreaIndex].SectionLevels.IsValidIndex(LevelIndex)) {
+		const double MetresPerUnit = GetDrawingMetresPerUnit();
+		EditAreas([SideAreaIndex, LevelIndex, MetresPerUnit](TArray<FImportArea>& Areas, int32&) {
+			SiteImport::RemoveSectionLevel(Areas, SideAreaIndex, LevelIndex, MetresPerUnit);
+		});
+	}
+}
+
+bool USiteImportSubsystem::SetSectionDatum(int32 SideAreaIndex, int32 LevelIndex, double Metres) {
+	if (!GetAreas().IsValidIndex(SideAreaIndex) || !GetAreas()[SideAreaIndex].SectionLevels.IsValidIndex(LevelIndex)) {
+		return false;
+	}
+	FImportArea Changed = GetAreas()[SideAreaIndex];
+	Changed.DatumLevelIndex = LevelIndex;
+	Changed.DatumHeight = Metres;
+	return SetArea(SideAreaIndex, Changed);
+}
+
+bool USiteImportSubsystem::SetFloorHeightFromLevel(int32 TopAreaIndex, int32 SideAreaIndex, int32 LevelIndex) {
+	const TArray<FImportArea>& Areas = GetAreas();
+	if (!Areas.IsValidIndex(TopAreaIndex) || Areas[TopAreaIndex].Kind != EImportAreaKind::Top) {
+		return false;
+	}
+	FImportArea Changed = Areas[TopAreaIndex];
+	if (SideAreaIndex == INDEX_NONE) {
+		Changed.UnlinkFromLevel();
+	} else if (bIsDrawing && Areas.IsValidIndex(SideAreaIndex) && Areas[SideAreaIndex].Kind == EImportAreaKind::Side
+		&& Areas[SideAreaIndex].SectionLevels.IsValidIndex(LevelIndex)) {
+		Changed.HeightFrom.SideAreaIndex = SideAreaIndex;
+		Changed.HeightFrom.LevelIndex = LevelIndex;
+	} else {
+		return false;
+	}
+	return SetArea(TopAreaIndex, Changed);
+}
+
+double USiteImportSubsystem::GetSectionLevelHeight(int32 SideAreaIndex, int32 LevelIndex) const {
+	const TArray<FImportArea>& Areas = GetAreas();
+	return Areas.IsValidIndex(SideAreaIndex) ? SiteImport::GetSectionLevelHeight(Areas[SideAreaIndex], LevelIndex, GetDrawingMetresPerUnit()) : 0.0;
 }
 
 FVector USiteImportSubsystem::GetFloorOffsetCm(int32 AreaIndex) const {

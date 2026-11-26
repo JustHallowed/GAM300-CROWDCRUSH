@@ -16,7 +16,8 @@ Built in phases, each pushed on its own:
 | 6a | **Choose areas** when a floorplan is opened: the whole drawing as a picture in the panel, boxes dragged round the plan to import (Top view) and sections (Side view); a **preview** of the walls before Generate; the panel in four steps | **Done** (2026-11-24), tried in PIE 2026-11-25 (Punggol platform: 6 walls, edit and one-step Ctrl+Z) |
 | 3c | Fixes after the replay, report and station-object features: generated walls stay generated through replay seeks and replay files, Generate/Clear off while viewing the past, the floor picture left out of replay and report pictures, `from_floorplan` for the layout agent | **Done** (2026-11-25) |
 | 5a | **Floors**: every Top area a floor at a typed height and shift (plans drawn side by side stacked), slabs (Floor objects) from floor-layer shapes; each layer gets a role (Walls / Floors / Ignore, more in 6c) | **Done** (2026-11-25), tried in PIE 2026-11-25 (Punggol: 28 walls and 3 slabs on 2 floors) |
-| 6b | Floor heights from the floor lines picked in side views (fill 5a's heights), and a height per floor-layer shape (landings at other heights inside a plan) | Next |
+| 6b-1 | **Levels**: floor lines picked in side views (a click on a section's line; a slab's bottom gives its top) fill 5a's heights; a datum level at a typed height | **Done** (2026-11-26), not yet tried in PIE |
+| 6b-2 | A height per Floors-layer shape (landings at other heights inside a plan), matched to the section's levels with the section's direction found by itself; floors' levels filled in from their shapes | Next |
 | 6c | **Objects from the drawing**: barriers, boxes, pillars, gantries and escalators placed as the layout editor's real objects, by layer role and block name | Planned |
 | 6d | **Labels**: `SPAWN <name>` texts → Spawners, other labels → Waypoints named by them | Planned |
 | UI-2 | A layer's lines highlighted in the overview while hovering it in step 2 | Planned |
@@ -28,7 +29,7 @@ lift layer or block names (block names are lost when a drawing is converted; 3D 
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b → 6c → 6d → UI-2 → 5b → 5c** (3c and 5a done).
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c → 6d → UI-2 → 5b → 5c** (3c, 5a and 6b-1 done).
 
 **Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
 layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
@@ -57,11 +58,18 @@ IFC (BIM) reading aren't planned.
 
 Each gets the two-reviewer feature review (CLAUDE.md) if it changes code, and its doc update, and can be pushed on its own.
 
-Phase 5a (floors) is done: see [Floors (Phase 5a)](#floors-phase-5a).
+Phase 5a (floors) is done: see [Floors (Phase 5a)](#floors-phase-5a). Phase 6b-1 (levels picked in side views) is done:
+see [Heights from side views (Phase 6b-1)](#heights-from-side-views-phase-6b-1).
 
-### Phase 6b: Heights from side views
-- Floor lines picked in a Side view fill the floors' heights (Punggol's SECTION A-A: 0 / 6 / 11 / 16 m, no level texts).
-- A height per Floors-layer shape when it lies over another floor line in the section (Punggol's exit landings).
+### Phase 6b-2: A height per Floors shape
+- `SiteImport::FitSectionDirection`: which plan direction a side view runs along (right, left, up, down, on the floors' true
+  places: shifts applied) and its offset, found by voting (a 5 cm histogram of shape span start − level line start) for the
+  one under which most Floors shapes' spans match a picked level's line at both ends (±0.3 m). Saved on the side area, with
+  a combo to override it (Auto / the four). Punggol: the plan's up, offset 0.
+- A Floors shape matched to one level gets its height (several: the floor's own level, else the nearest to it);
+  `BuildSlabsFromDxf` gives each slab its shape's height, and a shape off its floor's height gets a slab even on a 0 m floor
+  (Punggol's 3 m landing on the platform, 11 / 16 m exit landings on the concourse plan, today at 6 m).
+- A floor with no level filled from the level its largest Floors shape matches.
 
 ### Phase 6c: Objects from the drawing
 - Parser: keep each INSERT (block, position, rotation, scale), closed polylines as shapes, and each text's layer and
@@ -113,8 +121,11 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
   - `OccupancyGrid.h`: `FOccupancyGrid` (top-down solid/free cells, image order: X right, Y down), plus `SiteImport::RemoveSmallMarks`,
     `CloseGaps`, `Grow`, `TrimEdgeLayers`, `Downsample` and `ExtractRects` (solid cells → rectangles that don't overlap).
     Pictures go through this grid; DXF drawings don't (their lines become walls directly).
-  - `ImportArea.h`: `FImportArea` (name, box in the floorplan's own coordinates, `EImportAreaKind` Top / Side; a `USTRUCT`),
-    `SanitizeImportAreas` (the one rule tying areas to the keep area), `HasAreasButNoTop`.
+  - `ImportArea.h`: `FImportArea` (name, box in the floorplan's own coordinates, `EImportAreaKind` Top / Side, a floor's
+    height and shift, a side view's levels (`FSectionLevel`) and datum, a floor's link to a level; a `USTRUCT`),
+    `SanitizeImportAreas` (the one rule tying areas to the keep area, and keeping links to levels right), `HasAreasButNoTop`,
+    `RemoveImportArea` / `AddSectionLevel` / `RemoveSectionLevel` / `GetSectionHeightAtY` / `GetSectionLevelHeight` / `ApplySectionLevelHeights`.
+  - `SectionLines.h`: `FindSectionLines` (a side view's horizontal lines), `SnapToSectionLine` (the level a click picks).
   - `DxfViews.h`: `FindDxfViews` (the drawing's separate views with their titles, as suggestions), `GuessAreaKind`.
   - `DxfSource.h`: `LoadDxf`/`ParseDxf` → `FDxfDrawing` (`FDxfLayer`s, lines with block transforms applied, model-space texts, units), `FDxfSettings`
     (wall layers, units, origin, pair gap, single-line thickness, ...; a `USTRUCT` saved with the layout), `GuessWallLayers`,
@@ -452,8 +463,46 @@ one floor at 0 m, as before.
   re-saves (it keeps `WallLayers`, so the walls still come from the same layers; this build then guesses the Floors again).
 - Punggol: Platform (0 m) and Concourse (6 m, shift right −40, its box wide enough to take in the escalator landings drawn
   left of the concourse rectangle, drawing x 38.7–51.6 m): `A-FLOR` gives the concourse and the landings, which leave the
-  escalator wells open. The 3 m landing inside the platform plan and the exit landings at 11 / 16 m aren't made until 6b
-  (or give them their own small top views).
+  escalator wells open. The 3 m landing inside the platform plan and the exit landings at 11 / 16 m aren't made at their
+  heights until 6b-2 (or give them their own small top views).
+
+## Heights from side views (Phase 6b-1)
+
+A station drawing's section shows how high each floor is, so the floors' heights needn't be typed. The user picks the
+section's floor lines as **levels**, and gives each floor (Top view) one of them as its height.
+
+- **Picking** (step 1): select a Side view (click it in the picker), press **Pick levels**, and click a floor's line in it.
+  While pointing, the line a click would pick is drawn orange across the side view with the height it would get. Each
+  click adds a **level** (`USiteImportSubsystem::AddSectionLevel` → `SiteImport::AddSectionLevel`, `FImportArea::SectionLevels`; one within 1 cm of another is refused; at most 32 per
+  side view). Clicking another side view selects it; anywhere else, Esc or *Stop picking* stops. Picked levels are drawn as
+  dashed teal lines across their side view, labelled with their heights and the datum.
+- **Snapping** (`SiteImport::FindSectionLines`, `SnapToSectionLine`): the side view's horizontal lines (within 1°, at a
+  height inside its box and reaching into it, cut to it: a box round part of a long section keeps its floors' lines; every
+  layer and block: a section's lines are rarely on wall layers), cached per box (`GetSectionLines`). A click picks the nearest one within 8 px. Sections draw floors as slabs, so **a slab's bottom line
+  gives its top** (where people walk): a line at most 0.6 m above it with at least 80 % of both lines overlapping. A
+  wall's top (metres up) or a short line (a gantry) over a long slab isn't one.
+- **Heights** (`SiteImport::GetSectionLevelHeight`, `GetSectionHeightAtY`): each side view has a **datum** level
+  (`DatumLevelIndex`: its first, until another is chosen; the first picked after all were removed is again, at 0 m) at a
+  typed height (`DatumHeight`, 0 m by default); the other levels are as far from it as they're drawn (the drawing's
+  units: changing the units or *Read as metres* changes them). Under the areas table, **Levels of <side view>** lists them
+  highest first: the radio button makes one the datum (at the height it has, so nothing moves), the datum's height is
+  dragged there, ✕ removes one. The table's Side rows say how many levels they have.
+- **Floors**: a Top row's **Height** gets a button listing every side view's levels ("Section A-A: 6 m"); choosing one
+  links the floor to it (`SetFloorHeightFromLevel`; `FImportArea::HeightFrom`, an `FSectionLevelLink`), and the cell then shows the level, with
+  *Typed* to undo the link. Typing a height also undoes it. The floor's `FloorHeight` is worked out again whenever the
+  drawing settings change (`SiteImport::ApplySectionLevelHeights` in `SetDrawingSettings` and `SetDrawing`; not while the drawing isn't there, e.g. a layout's unreadable `.dxf`, whose saved heights are kept), so everything that
+  reads it (the build, its key, the preview, the pictures on the floor) is unchanged: a linked floor builds exactly like the
+  same height typed.
+- **Removing** a level or a side view: the floors given it keep their heights, typed (`RemoveSectionLevel`,
+  `RemoveImportArea`); the links to other levels and areas follow their indices. Removing the datum makes the first level
+  left the datum at the height it had. `SanitizeImportAreas` does the same when it drops an area or a level that isn't a
+  number, and undoes links to anything that isn't a side view's level.
+- Adding a level no floor uses doesn't rebuild the preview (the floors' heights didn't change).
+- Saved with the layout in the settings, no version bump: an older build drops levels and links but keeps each floor's
+  height as it was last worked out, so its walls come out the same.
+- Pictures have no lines to pick: a picture's floors keep typed heights.
+- Punggol: a Side view round SECTION A-A, levels 0 / 3 / 6 / 11 / 16 m (its floors are 0.2 m slab rectangles: clicking
+  either edge gives the top), the Concourse given 6 m.
 
 ## The picture on the floor (`AFloorplanUnderlay`)
 
@@ -511,7 +560,10 @@ something whose length you know (a platform, a gantry line) on the picture, type
   Fix them with the gizmo or delete them; or draw a keep area, set *Ignore lines thinner than*, raise *Ignore marks* / lower
   *Close gaps* and generate again. Furniture and hatching as thick as the walls can't be told from walls on a picture.
 - One wall angle per plan: a plan with walls in two directions that aren't at right angles gets straight walls in one and staircases in the other.
-- One height per floor (top view): landings at other heights inside a plan need their own small top views until 6b. Floors
+- Levels are picked by hand on drawings only (not found by themselves: a section's wall tops are lines too); a picture's
+  floors' heights are typed. A line 0.6 m above a slab's top with the same span (a balustrade drawn as a line) would be
+  taken for its top: pick the other line, or type the height.
+- One height per floor (top view): landings at other heights inside a plan need their own small top views until 6b-2. Floors
   shapes on a floor at 0 m are ignored (the level's floor is there). A box slab (a floor with no Floors-layer shape) covers
   escalator wells until 5b. Shifts are typed (clicking matching points is 5c). Suggested areas are only suggestions: plans
   drawn touching each other come out as one. Paper-space layouts (viewports) are still skipped.
@@ -600,6 +652,17 @@ something whose length you know (a platform, a gantry line) on the picture, type
   the main floor raised and shifted (its picture, floor clicks, area outline, preview), a floor with no walls refusing all
   (named), Clear taking slabs, a height or shift dirtying the preview and a rename not, sanitised and saved heights and
   shifts, a picture's two floors
+- `Dxf.SectionLevels`: a section's horizontal lines (not a slope, not a line outside the side view; a box round part of
+  it keeps the lines through it, cut to it), snapping (a slab's bottom to its top, a wall's top not pulled up, a short line
+  over a slab its own, nothing near or beyond a line's end), adding levels (not on a top view, not twice, not a NaN),
+  heights from the datum, a linked floor following a new datum, removing the datum (the next one at its height) and a level
+  before a floor's, every level removed and picked again (the datum at 0 m), removing an area before the section and the
+  section itself, sanitising (a dropped area and level before the linked ones, links to a top view with a level or from a
+  side view undone)
+- `SectionHeights`: the importer picking a slab's levels on a section, the datum at 0 m, a duplicate or a plan's level
+  refused, a floor linked to 6 m built as if typed (preview due), a level no floor uses not dirtying it, the datum's height
+  and another datum, the units, saved, typing / Typed / the section turned into a top view / removing its level or a level
+  before it / removing a plan before the section / removing the section, a picture's side view with no levels
 - `UnderlayAndScale`: the picture on the floor (size, texture, no collision, not a layout object, opacity, hide), measuring and setting the scale, removing
 - `SaveAndLoadWithLayout`: picture and settings saved and loaded, generated walls marked and replaced after loading, copied to another
   layout, folder removed when saved without, a layout without a picture takes it away, a missing picture

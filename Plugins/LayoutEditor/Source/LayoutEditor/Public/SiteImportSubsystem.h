@@ -4,6 +4,7 @@
 #include "DxfSource.h"
 #include "DxfViews.h"
 #include "FloorplanImage.h"
+#include "SectionLines.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "SiteImportSubsystem.generated.h"
 
@@ -207,9 +208,47 @@ public:
 	/**
 	 * A top area's floor height (metres, its walking surface) and shift (metres along the floorplan's right and up: plans
 	 * drawn side by side stacked). Clamped (SiteImport::SanitizeImportAreas). False, changing nothing, if there's no such area.
+	 * Typing a height undoes the floor's link to a section level.
 	 */
 	bool SetFloorHeight(int32 Index, double Metres);
 	bool SetFloorShift(int32 Index, const FVector2D& Metres);
+
+	// --- Section levels: floor heights picked on a drawing's side views (sections). A floor whose height is from a section
+	// level takes it whenever the settings change (SiteImport::ApplySectionLevelHeights), so moving the datum or changing
+	// the units moves it. Pictures have no lines to pick: their floors' heights are typed
+	/**
+	 * A drawing's side area's horizontal lines (SiteImport::FindSectionLines), to pick section levels on; none for anything
+	 * else. Kept until the area's box or the drawing changes.
+	 */
+	TConstArrayView<FSectionLine> GetSectionLines(int32 SideAreaIndex) const;
+
+	/** The height (drawing Y) a click at Point (drawing units) on a side area would pick (SiteImport::SnapToSectionLine). False if no line is within ToleranceUnits. */
+	bool SnapToSectionLine(int32 SideAreaIndex, const FVector2D& Point, double ToleranceUnits, double& OutY) const;
+
+	/**
+	 * Adds a section level drawn at Y (drawing units) to a drawing's side area (SiteImport::AddSectionLevel: its first is
+	 * its datum, at 0 m). Returns its index, or INDEX_NONE, changing nothing: not a drawing's side area, one within
+	 * SiteImport::SameSectionLevelMetres there already, or SiteImport::MaxSectionLevels of them.
+	 */
+	int32 AddSectionLevel(int32 SideAreaIndex, double Y);
+
+	/** Removes a side area's section level (SiteImport::RemoveSectionLevel: floors whose height it gave keep it, typed). */
+	void RemoveSectionLevel(int32 SideAreaIndex, int32 LevelIndex);
+
+	/** Makes a side area's section level its datum, Metres above 0 m: the others follow. False, changing nothing, if there's no such level. */
+	bool SetSectionDatum(int32 SideAreaIndex, int32 LevelIndex, double Metres);
+
+	/**
+	 * Takes a top area's height from a side area's section level (SideAreaIndex INDEX_NONE: typed again, at the height it
+	 * has). False, changing nothing, if TopAreaIndex isn't a top view or the level isn't a drawing's side view's.
+	 */
+	bool SetFloorHeightFromLevel(int32 TopAreaIndex, int32 SideAreaIndex, int32 LevelIndex);
+
+	/** A side area's section level's height above 0 m, metres (SiteImport::GetSectionLevelHeight in the drawing's units). */
+	double GetSectionLevelHeight(int32 SideAreaIndex, int32 LevelIndex) const;
+
+	/** Metres per drawing unit, at the units used now (0 for a picture). */
+	double GetDrawingMetresPerUnit() const;
 
 	/** Where a top area's floor is from where its plan is drawn (SiteImport::GetFloorOffsetMetres), in cm. Zero for anything else. */
 	FVector GetFloorOffsetCm(int32 AreaIndex) const;
@@ -492,6 +531,11 @@ private:
 
 	/** GetFloorplanRevision */
 	int32 FloorplanRevision = 0;
+
+	/** GetSectionLines' lines, and the side area box and floorplan revision they're for */
+	mutable TArray<FSectionLine> SectionLines;
+	mutable FBox2D SectionLinesBox = FBox2D(ForceInit);
+	mutable int32 SectionLinesRevision = INDEX_NONE;
 
 	bool bShowPicture = true;
 	float PictureOpacity = DefaultPictureOpacity;

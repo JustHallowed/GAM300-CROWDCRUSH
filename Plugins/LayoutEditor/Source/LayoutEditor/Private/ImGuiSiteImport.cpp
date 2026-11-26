@@ -5,6 +5,7 @@
 
 #include "ImGuiSystem.h"
 #include "ImGuiTheme.h"
+#include "Algo/Count.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/Texture2D.h"
@@ -52,6 +53,9 @@ struct FAreaPickerState {
 	int32 Selected = INDEX_NONE;
 	TArray<FDxfViewGuess> Suggestions;
 
+	/** Clicks pick the selected side view's levels (its horizontal lines) instead of drawing boxes */
+	bool bPickingLevels = false;
+
 	/** Step 1 is open (after opening a floorplan) or closed (after Continue); applied once when it changes */
 	bool bChoosingAreas = true;
 	bool bApplyOpenState = true;
@@ -90,9 +94,14 @@ namespace {
 	const ImU32 PreviewWallColour = IM_COL32(225, 50, 40, 230);
 	const ImU32 PreviewSlabColour = IM_COL32(40, 120, 235, 230);
 	const ImU32 OriginColour = IM_COL32(20, 160, 60, 255);
+	const ImU32 LevelColour = IM_COL32(0, 150, 170, 255);
+	const ImU32 LevelSnapColour = IM_COL32(255, 120, 0, 255);
 
 	/** Grab distance of an area's corner in the picker, pixels */
 	constexpr float CornerGrabPixels = 7.f;
+
+	/** How near the mouse (pixels) a section's line must be for a click to pick it as a level */
+	constexpr float LevelSnapPixels = 8.f;
 
 	/** Magnification of one wheel notch in the picker, and the most */
 	constexpr double PickerZoomStep = 1.25;
@@ -252,6 +261,228 @@ namespace {
 		}
 	};
 
+	/** The area selected in the picker, if it's a drawing's side view (where section levels are picked); else INDEX_NONE */
+	int32 GetSelectedSideArea(const FAreaPickerState& Picker, const USiteImportSubsystem& Importer) {
+		const TArray<FImportArea>& Areas = Importer.GetAreas();
+		return Importer.IsDrawing() && Areas.IsValidIndex(Picker.Selected) && Areas[Picker.Selected].Kind == EImportAreaKind::Side ? Picker.Selected : INDEX_NONE;
+	}
+
+	/** The topmost area (the last drawn) under Mouse (fractions of the overview picture) that Filter accepts, or INDEX_NONE */
+	int32 FindAreaAt(const USiteImportSubsystem& Importer, const FVector2D& Mouse, TFunctionRef<bool(const FImportArea&)> Filter) {
+		const TArray<FImportArea>& Areas = Importer.GetAreas();
+		for (int32 Index = Areas.Num() - 1; Index >= 0; --Index) {
+			if (Filter(Areas[Index]) && ToOverviewRect(Importer, Areas[Index].Box).IsInsideOrOn(Mouse)) {
+				return Index;
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	/** The height (drawing Y) a click at the mouse would pick on the selected side view, while picking section levels */
+	TOptional<double> GetSnapYUnderMouse(const FAreaPickerState& Picker, const FPickerView& View, const USiteImportSubsystem& Importer) {
+		const int32 SideArea = GetSelectedSideArea(Picker, Importer);
+		if (!Picker.bPickingLevels || SideArea == INDEX_NONE) {
+			return TOptional<double>();
+		}
+		const ImVec2 MousePos = ImGui::GetIO().MousePos;
+		const FVector2D Mouse = Importer.OverviewToSource(View.ToFraction(MousePos));
+		if (!Importer.GetAreas()[SideArea].Box.IsInsideOrOn(Mouse)) {
+			return TOptional<double>();
+		}
+		// LevelSnapPixels in drawing units at this zoom
+		const double ToleranceUnits = FVector2D::Distance(Mouse, Importer.OverviewToSource(View.ToFraction(ImVec2(MousePos.x + LevelSnapPixels, MousePos.y))));
+		double SnapY = 0.0;
+		return Importer.SnapToSectionLine(SideArea, Mouse, ToleranceUnits, SnapY) ? TOptional<double>(SnapY) : TOptional<double>();
+	}
+
+	/** How high a line of a side area drawn at Y is (metres above 0 m) */
+	double GetHeightAtY(const USiteImportSubsystem& Importer, int32 SideArea, double Y) {
+		return SiteImport::GetSectionHeightAtY(Importer.GetAreas()[SideArea], Y, Importer.GetDrawingMetresPerUnit());
+	}
+
+	/**
+	 * A horizontal line across a side area at drawing height Y, in the picker (dashed: a picked section level; solid: the
+	 * one under the mouse), only where the canvas shows it (zoomed in, a box is far wider than the canvas)
+	 */
+	void DrawLevelLine(ImDrawList* DrawList, const FPickerView& View, const USiteImportSubsystem& Importer, const FBox2D& Box, double Y, ImU32 Colour,
+		bool bDashed, const FString& Label) {
+		const ImVec2 From = View.ToScreen(Importer.SourceToOverview(FVector2D(Box.Min.X, Y)));
+		const ImVec2 To = View.ToScreen(Importer.SourceToOverview(FVector2D(Box.Max.X, Y)));
+		const float Left = FMath::Max(From.x, View.Min.x);
+		const float Right = FMath::Min(To.x, View.Max.x);
+		if (From.y < View.Min.y || From.y > View.Max.y || Left >= Right) {
+			return;
+		}
+		if (bDashed) {
+			// Dashes kept where they are on the line while panning: started from the first one on the canvas
+			constexpr float Dash = 6.f;
+			const float First = From.x + FMath::FloorToFloat((Left - From.x) / (Dash * 2.f)) * Dash * 2.f;
+			for (float X = First; X < Right; X += Dash * 2.f) {
+				DrawList->AddLine(ImVec2(FMath::Max(X, Left), From.y), ImVec2(FMath::Min(X + Dash, Right), From.y), Colour, 1.5f);
+			}
+		} else {
+			DrawList->AddLine(ImVec2(Left, From.y), ImVec2(Right, From.y), Colour, 2.f);
+		}
+		DrawList->AddText(ImVec2(FMath::Min(To.x, View.Max.x - 60.f) + 3.f, To.y - ImGui::GetTextLineHeight() * 0.5f), Colour, TCHAR_TO_UTF8(*Label));
+	}
+
+	/**
+	 * Picking section levels: a click on the selected side view adds the line under it (SnapY, from GetSnapYUnderMouse) as a
+	 * level; a click on another side view selects it, anywhere else stops picking
+	 */
+	void HandleLevelClicks(FAreaPickerState& Picker, const FPickerView& View, USiteImportSubsystem& Importer, bool bHovered, const TOptional<double>& SnapY,
+		TFunctionRef<void(const FString& Message, bool bFailed)> SetMessage) {
+		const ImGuiIO& IO = ImGui::GetIO();
+		if (bHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+			Picker.bPressed = true;
+			Picker.PressScreen = IO.MousePos;
+		}
+		if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && Picker.bPressed && !Picker.HasMovedSincePress(IO.MousePos)) {
+			const int32 SideArea = GetSelectedSideArea(Picker, Importer);
+			const FVector2D Mouse = View.ToFraction(IO.MousePos);
+			if (SnapY.IsSet() && SideArea != INDEX_NONE) {
+				const double Height = GetHeightAtY(Importer, SideArea, SnapY.GetValue());
+				const FString SideName = Importer.GetAreas()[SideArea].Name;	// adding the level replaces the areas
+				const int32 Added = Importer.AddSectionLevel(SideArea, SnapY.GetValue());
+				SetMessage(Added != INDEX_NONE ? FString::Printf(TEXT("Level %s added to %s: give floors it in their Height"), *SiteImport::FormatFloorHeight(Height), *SideName)
+					: FString::Printf(TEXT("That level is in %s already (or it has %d)"), *SideName, SiteImport::MaxSectionLevels), Added == INDEX_NONE);
+			} else if (SideArea != INDEX_NONE && ToOverviewRect(Importer, Importer.GetAreas()[SideArea].Box).IsInsideOrOn(Mouse)) {
+				SetMessage(TEXT("No line there: click on a floor's line (zoom in with the wheel)"), true);
+			} else {
+				Picker.Selected = FindAreaAt(Importer, Mouse, [](const FImportArea& Area) { return Area.Kind == EImportAreaKind::Side; });
+				Picker.bPickingLevels = Picker.Selected != INDEX_NONE;
+			}
+		}
+		if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+			Picker.StopDragging();
+		}
+	}
+
+	/** "Section 1: 6 m": a side area's section level as the Height combo lists it */
+	FString DescribeSectionLevel(const USiteImportSubsystem& Importer, int32 SideAreaIndex, int32 LevelIndex) {
+		const TArray<FImportArea>& Areas = Importer.GetAreas();
+		return Areas.IsValidIndex(SideAreaIndex) ? FString::Printf(TEXT("%s: %s"), *Areas[SideAreaIndex].Name,
+			*SiteImport::FormatFloorHeight(Importer.GetSectionLevelHeight(SideAreaIndex, LevelIndex))) : FString();
+	}
+
+	/**
+	 * A top area's Height cell (Floor: the row's area, as the table drew it): typed (a drag) with a button listing the side
+	 * views' section levels beside it, or from a section level (a combo showing it, where Typed undoes the link)
+	 */
+	void DrawFloorHeight(USiteImportSubsystem& Importer, int32 TopAreaIndex, const FImportArea& Floor) {
+		const TArray<FImportArea>& Areas = Importer.GetAreas();
+		const bool bHasLevels = Areas.ContainsByPredicate([](const FImportArea& Area) { return Area.Kind == EImportAreaKind::Side && !Area.SectionLevels.IsEmpty(); });
+		const bool bFromLevel = Floor.IsHeightFromLevel() && Areas.IsValidIndex(Floor.HeightFrom.SideAreaIndex);
+		const char* const Tooltip = "The floor's height above 0 m (its walking surface). Floors not at 0 m get slabs\n"
+			"under them: from the Floors layers' shapes, else one under the floor's walls.";
+		bool bOpen = false;
+		if (bFromLevel) {
+			ImGui::SetNextItemWidth(-FLT_MIN);
+			bOpen = ImGui::BeginCombo("##Level", TCHAR_TO_UTF8(*DescribeSectionLevel(Importer, Floor.HeightFrom.SideAreaIndex, Floor.HeightFrom.LevelIndex)));
+			ImGui::SetItemTooltip("%s\nFrom a side view's level: it moves with it. Typed: set it by hand.", Tooltip);
+		} else {
+			double Height = Floor.FloorHeight;
+			ImGui::SetNextItemWidth(bHasLevels ? -(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x) : -FLT_MIN);
+			if (DragMetres("##Height", Height, 0.05, -SiteImport::MaxFloorHeightMetres, SiteImport::MaxFloorHeightMetres, "%.2f m")) {
+				Importer.SetFloorHeight(TopAreaIndex, Height);
+			}
+			ImGui::SetItemTooltip("%s", Tooltip);
+			if (bHasLevels) {
+				ImGui::SameLine(0.f, ImGui::GetStyle().ItemInnerSpacing.x);
+				bOpen = ImGui::BeginCombo("##Level", nullptr, ImGuiComboFlags_NoPreview);
+				ImGui::SetItemTooltip("Take the height from a level picked in a side view");
+			}
+		}
+		if (!bOpen) {
+			return;
+		}
+		// Applied after the list: changing the areas replaces the array being listed
+		TOptional<FSectionLevelLink> Chosen;
+		if (ImGui::Selectable("Typed", !bFromLevel) && bFromLevel) {
+			Chosen = FSectionLevelLink();
+		}
+		for (int32 SideAreaIndex = 0; SideAreaIndex < Areas.Num(); ++SideAreaIndex) {
+			const FImportArea& Side = Areas[SideAreaIndex];
+			for (int32 LevelIndex = 0; LevelIndex < Side.SectionLevels.Num() && Side.Kind == EImportAreaKind::Side; ++LevelIndex) {
+				const bool bThis = bFromLevel && Floor.HeightFrom.SideAreaIndex == SideAreaIndex && Floor.HeightFrom.LevelIndex == LevelIndex;
+				ImGui::PushID(SideAreaIndex * SiteImport::MaxSectionLevels + LevelIndex);
+				if (ImGui::Selectable(TCHAR_TO_UTF8(*DescribeSectionLevel(Importer, SideAreaIndex, LevelIndex)), bThis) && !bThis) {
+					Chosen = FSectionLevelLink();
+					Chosen->SideAreaIndex = SideAreaIndex;
+					Chosen->LevelIndex = LevelIndex;
+				}
+				ImGui::PopID();
+			}
+		}
+		ImGui::EndCombo();
+		if (Chosen.IsSet()) {
+			Importer.SetFloorHeightFromLevel(TopAreaIndex, Chosen->SideAreaIndex, Chosen->LevelIndex);
+		}
+	}
+
+	/** Each side view's picked section levels: which is the datum and its height, the others' heights, removing one */
+	void DrawSectionLevels(USiteImportSubsystem& Importer) {
+		// A copy: the rows change the areas while the list is drawn. Removing a level moves the indices after it: the list
+		// stops there for this frame (changing the datum moves none, and stops nothing while its height is dragged)
+		const TArray<FImportArea> Areas = Importer.GetAreas();
+		bool bChanged = false;
+		for (int32 SideAreaIndex = 0; SideAreaIndex < Areas.Num() && !bChanged; ++SideAreaIndex) {
+			const FImportArea& Side = Areas[SideAreaIndex];
+			if (Side.Kind != EImportAreaKind::Side || Side.SectionLevels.IsEmpty()) {
+				continue;
+			}
+			ImGui::PushID(SideAreaIndex);
+			if (ImGui::TreeNodeEx("##Levels", ImGuiTreeNodeFlags_DefaultOpen, "Levels of %s", TCHAR_TO_UTF8(*Side.Name))) {
+				// Highest first, as a section is read
+				TArray<int32> Order;
+				for (int32 LevelIndex = 0; LevelIndex < Side.SectionLevels.Num(); ++LevelIndex) {
+					Order.Add(LevelIndex);
+				}
+				Order.Sort([&Side](int32 A, int32 B) { return Side.SectionLevels[A].Y > Side.SectionLevels[B].Y; });
+				for (const int32 LevelIndex : Order) {
+					if (bChanged) {
+						break;
+					}
+					ImGui::PushID(LevelIndex);
+					const double Height = Importer.GetSectionLevelHeight(SideAreaIndex, LevelIndex);
+					const bool bDatum = Side.DatumLevelIndex == LevelIndex;
+					if (ImGui::RadioButton("##Datum", bDatum) && !bDatum) {
+						Importer.SetSectionDatum(SideAreaIndex, LevelIndex, Height);	// at the height it has: nothing moves
+					}
+					ImGui::SetItemTooltip("The datum: its height is typed, the other levels are as far from it as drawn");
+					ImGui::SameLine();
+					if (bDatum) {
+						double DatumHeight = Side.DatumHeight;
+						ImGui::SetNextItemWidth(90.f);
+						if (DragMetres("##Height", DatumHeight, 0.05, -SiteImport::MaxFloorHeightMetres, SiteImport::MaxFloorHeightMetres, "%.2f m")) {
+							Importer.SetSectionDatum(SideAreaIndex, LevelIndex, DatumHeight);
+						}
+						ImGui::SetItemTooltip("The datum level's height above 0 m (usually 0 m: the lowest floor)");
+					} else {
+						ImGui::AlignTextToFramePadding();
+						ImGui::Text("%s", TCHAR_TO_UTF8(*SiteImport::FormatFloorHeight(Height)));
+					}
+					const int32 NumFloors = Algo::CountIf(Areas, [&](const FImportArea& Area) {
+						return Area.Kind == EImportAreaKind::Top && Area.HeightFrom.SideAreaIndex == SideAreaIndex && Area.HeightFrom.LevelIndex == LevelIndex;
+					});
+					if (NumFloors > 0) {
+						ImGui::SameLine();
+						ImGui::TextDisabled("(%s)", TCHAR_TO_UTF8(*USiteImportSubsystem::CountOf(NumFloors, TEXT("floor"), TEXT("floors"))));
+					}
+					ImGui::SameLine();
+					if (ImGui::SmallButton(ICON_FA_XMARK)) {
+						Importer.RemoveSectionLevel(SideAreaIndex, LevelIndex);
+						bChanged = true;
+					}
+					ImGui::SetItemTooltip("Remove this level (floors given it keep their height, typed)");
+					ImGui::PopID();
+				}
+				ImGui::TreePop();
+			}
+			ImGui::PopID();
+		}
+	}
+
 	/** Adds a suggestion as an area and takes it off the list (kept there if the area was refused). Returns the area's index or INDEX_NONE */
 	int32 AcceptSuggestion(FAreaPickerState& Picker, USiteImportSubsystem& Importer, int32 Index) {
 		const FDxfViewGuess& Guess = Picker.Suggestions[Index];
@@ -331,12 +562,7 @@ namespace {
 				}
 			} else {
 				// A click: select the area under the mouse; outside every area, add the suggestion there
-				Picker.Selected = INDEX_NONE;
-				for (int32 Index = Areas.Num() - 1; Index >= 0 && Picker.Selected == INDEX_NONE; --Index) {
-					if (ToOverviewRect(Importer, Areas[Index].Box).IsInsideOrOn(Mouse)) {
-						Picker.Selected = Index;
-					}
-				}
+				Picker.Selected = FindAreaAt(Importer, Mouse, [](const FImportArea&) { return true; });
 				if (Picker.Selected == INDEX_NONE) {
 					const int32 Hit = Picker.Suggestions.IndexOfByPredicate([&](const FDxfViewGuess& Guess) {
 						return ToOverviewRect(Importer, Guess.Box).IsInsideOrOn(Mouse);
@@ -353,8 +579,12 @@ namespace {
 		}
 	}
 
-	/** The picture, the previewed walls, the suggestions, the areas (one being resized as it will be) and the box being drawn */
-	void PaintPicker(const FAreaPickerState& Picker, const FPickerView& View, const USiteImportSubsystem& Importer, UTexture2D* Texture, bool bShowPreview) {
+	/**
+	 * The picture, the previewed walls, the suggestions, the areas (one being resized as it will be), the side views' levels
+	 * (and the one a click would pick, SnapY) and the box being drawn
+	 */
+	void PaintPicker(const FAreaPickerState& Picker, const FPickerView& View, const USiteImportSubsystem& Importer, UTexture2D* Texture, bool bShowPreview,
+		const TOptional<double>& SnapY) {
 		const ImGuiIO& IO = ImGui::GetIO();
 		const FVector2D Mouse = View.ToFraction(IO.MousePos);
 		const bool bMoved = Picker.bPressed && Picker.HasMovedSincePress(IO.MousePos);
@@ -403,6 +633,18 @@ namespace {
 			const FString Label = FString::Printf(TEXT("%s%s%s"), *Areas[Index].Name,
 				bOffLevelFloor ? *(TEXT("  ") + SiteImport::FormatFloorHeight(Areas[Index].FloorHeight)) : TEXT(""), bImport ? TEXT("  (main)") : TEXT(""));
 			DrawList->AddText(ImVec2(Min.x + 4.f, Min.y + 3.f), Colour, TCHAR_TO_UTF8(*Label));
+			// A side view's picked section levels, with their heights (the datum marked)
+			const FImportArea& Area = Areas[Index];
+			for (int32 LevelIndex = 0; LevelIndex < Area.SectionLevels.Num() && Area.Kind == EImportAreaKind::Side; ++LevelIndex) {
+				const FString LevelLabel = SiteImport::FormatFloorHeight(Importer.GetSectionLevelHeight(Index, LevelIndex))
+					+ (LevelIndex == Area.DatumLevelIndex ? TEXT(" (datum)") : TEXT(""));
+				DrawLevelLine(DrawList, View, Importer, Area.Box, Area.SectionLevels[LevelIndex].Y, LevelColour, true, LevelLabel);
+			}
+		}
+		const int32 SideArea = GetSelectedSideArea(Picker, Importer);
+		if (SnapY.IsSet() && SideArea != INDEX_NONE) {
+			DrawLevelLine(DrawList, View, Importer, Areas[SideArea].Box, SnapY.GetValue(), LevelSnapColour, false,
+				SiteImport::FormatFloorHeight(GetHeightAtY(Importer, SideArea, SnapY.GetValue())));
 		}
 		// Where the world centre is: the drawing point placed at the middle of the floor
 		if (Importer.IsDrawing()) {
@@ -664,6 +906,18 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 		}
 		ImGui::SetItemTooltip("Finds the separate views in the drawing (plans, sections) and their titles.\n"
 			"Only suggestions: plans drawn touching come out as one.");
+		ImGui::SameLine();
+		const bool bSideSelected = GetSelectedSideArea(Picker, Importer) != INDEX_NONE;
+		ImGui::BeginDisabled(!bSideSelected && !Picker.bPickingLevels);
+		if (ImGui::SmallButton(Picker.bPickingLevels ? ICON_FA_STOP " Stop picking" : ICON_FA_RULER_VERTICAL " Pick levels")) {
+			Picker.bPickingLevels = !Picker.bPickingLevels;
+			if (Picker.bPickingLevels) {
+				SetSiteImportMessage(TEXT("Click each floor's line in the side view (the first is the datum, 0 m), then give the floors their level in Height"), false);
+			}
+		}
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("Select a Side view (click it), then click its floors' lines: each becomes a level, its height\n"
+			"from how far it's drawn above the datum level. Floors take a level in their Height.");
 	}
 	ImGui::SameLine();
 	ImGui::BeginDisabled(!Importer.HasKeepArea() && Importer.GetAreas().IsEmpty());
@@ -715,7 +969,7 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 			ImGui::TableSetupColumn("Main", ImGuiTableColumnFlags_WidthFixed);
 			ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
 			ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, 100.f);
-			ImGui::TableSetupColumn("Height", ImGuiTableColumnFlags_WidthFixed, 70.f);
+			ImGui::TableSetupColumn("Height", ImGuiTableColumnFlags_WidthFixed, 120.f);
 			ImGui::TableSetupColumn("Shift right, up", ImGuiTableColumnFlags_WidthFixed, 140.f);
 			ImGui::TableSetupColumn("Remove", ImGuiTableColumnFlags_WidthFixed);
 			ImGui::TableHeadersRow();
@@ -761,13 +1015,7 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 				}
 				ImGui::TableNextColumn();
 				if (Area.Kind == EImportAreaKind::Top) {
-					double Height = Area.FloorHeight;
-					ImGui::SetNextItemWidth(-FLT_MIN);
-					if (DragMetres("##Height", Height, 0.05, -SiteImport::MaxFloorHeightMetres, SiteImport::MaxFloorHeightMetres, "%.2f m")) {
-						Importer.SetFloorHeight(Index, Height);
-					}
-					ImGui::SetItemTooltip("The floor's height above the level's floor (its walking surface). Floors not at 0 m get\n"
-						"slabs under them: from the Floors layers' shapes, else one under the floor's walls.");
+					DrawFloorHeight(Importer, Index, Area);
 					ImGui::TableNextColumn();
 					double Shift[2] = { Area.Shift.X, Area.Shift.Y };
 					const double MaxShift = SiteImport::MaxFloorShiftMetres;
@@ -779,18 +1027,27 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 					ImGui::SetItemTooltip("Where the plan really is from where it's drawn, in metres to the plan's right and up: a plan\n"
 						"drawn 40 m right of the one below it gets -40, 0. Plans drawn on top of each other: 0, 0.");
 				} else {
+					if (Importer.IsDrawing()) {
+						ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*USiteImportSubsystem::CountOf(Area.SectionLevels.Num(), TEXT("level"), TEXT("levels"))));
+					}
 					ImGui::TableNextColumn();
 				}
 				ImGui::TableNextColumn();
+				bool bRemoved = false;
 				if (ImGui::SmallButton(ICON_FA_XMARK)) {
 					Importer.RemoveArea(Index);
 					Picker.Selected = INDEX_NONE;
+					bRemoved = true;
 				}
 				ImGui::SetItemTooltip("Remove this area");
 				ImGui::PopID();
+				if (bRemoved) {
+					break;	// the rows after it are drawn from the areas as they are, next frame (their indices moved)
+				}
 			}
 			ImGui::EndTable();
 		}
+		DrawSectionLevels(Importer);
 		if (SiteImport::HasAreasButNoTop(Importer.GetAreas(), Importer.GetImportArea())) {
 			ImGui::TextColored(ImGuiTheme::FailureColor, "No Top view: mark the plan to make walls from as one");
 		}
@@ -872,11 +1129,27 @@ void UImGuiSystem::DrawAreaPicker(USiteImportSubsystem& Importer) {
 
 	const FPickerView View(Picker, CanvasMin, ImVec2(CanvasMin.x + Width, CanvasMin.y + Height), FVector2D(Texture->GetSizeX(), Texture->GetSizeY()));
 	HandlePickerZoomAndPan(Picker, View, bHovered, bActive);
-	HandlePickerClicks(Picker, View, Importer, bHovered, [this](const FString& Message, bool bFailed) { SetSiteImportMessage(Message, bFailed); });
-	PaintPicker(Picker, View, Importer, Texture, bShowWallPreview);
+	// Picking levels needs a drawing's side view selected (removed, or its kind changed: picking stops)
+	if (Picker.bPickingLevels && (GetSelectedSideArea(Picker, Importer) == INDEX_NONE || ImGui::IsKeyPressed(ImGuiKey_Escape))) {
+		Picker.bPickingLevels = false;
+	}
+	auto SetMessage = [this](const FString& Message, bool bFailed) { SetSiteImportMessage(Message, bFailed); };
+	// The line a click would pick, once a frame (painted as it was before this frame's click: a frame late after one)
+	const TOptional<double> SnapY = bHovered ? GetSnapYUnderMouse(Picker, View, Importer) : TOptional<double>();
+	if (Picker.bPickingLevels) {
+		HandleLevelClicks(Picker, View, Importer, bHovered, SnapY, SetMessage);
+	} else {
+		HandlePickerClicks(Picker, View, Importer, bHovered, SetMessage);
+	}
+	PaintPicker(Picker, View, Importer, Texture, bShowWallPreview, Picker.bPickingLevels ? SnapY : TOptional<double>());
 
 	if (bHovered && !Picker.bPressed) {
-		ImGui::SetTooltip("Drag: a %s box. Drag a corner: resize. Wheel: zoom. Right drag: pan.", TCHAR_TO_UTF8(SiteImport::GetAreaKindName(Picker.NewKind)));
+		if (Picker.bPickingLevels) {
+			ImGui::SetTooltip("%s", SnapY.IsSet() ? "Click: add this level (a slab's bottom line gives its top)"
+				: "Point at a floor's line in the side view. Wheel: zoom. Right drag: pan. Esc: stop picking.");
+		} else {
+			ImGui::SetTooltip("Drag: a %s box. Drag a corner: resize. Wheel: zoom. Right drag: pan.", TCHAR_TO_UTF8(SiteImport::GetAreaKindName(Picker.NewKind)));
+		}
 	}
 }
 

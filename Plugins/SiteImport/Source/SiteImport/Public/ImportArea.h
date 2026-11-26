@@ -15,10 +15,41 @@ enum class EImportAreaKind : uint8 {
 };
 
 /**
+ * A floor's height picked on a side area (a section): one of its horizontal lines, by where it's drawn (the drawing's Y, in
+ * its units, up). Its height comes from how far it's drawn from the side area's datum (SiteImport::GetSectionLevelHeight).
+ */
+USTRUCT()
+struct SITEIMPORT_API FSectionLevel {
+	GENERATED_BODY()
+
+	UPROPERTY()
+	double Y = 0.0;
+
+	bool operator==(const FSectionLevel& Other) const = default;
+};
+
+/** Which section level a top area takes its height from: a side area (index into the areas) and its level (into its SectionLevels). */
+USTRUCT()
+struct SITEIMPORT_API FSectionLevelLink {
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 SideAreaIndex = INDEX_NONE;
+
+	UPROPERTY()
+	int32 LevelIndex = INDEX_NONE;
+
+	bool IsSet() const { return SideAreaIndex != INDEX_NONE; }
+
+	bool operator==(const FSectionLevelLink& Other) const = default;
+};
+
+/**
  * An area of a floorplan marked by the user (or accepted from SiteImport::FindDxfViews), in the floorplan's own
  * coordinates: a picture's fractions (X right, Y down), a drawing's units. A drawing often holds several plans and
  * sections side by side. Every top area is a floor (SiteImport::GetFloorAreaIndices): its walls are made at its FloorHeight,
  * moved by its Shift; the import area (FDxfSettings::ImportArea) is the main floor, which places the drawing on the floor.
+ * A side area's section levels can give the floors their heights (HeightFrom, SiteImport::ApplySectionLevelHeights).
  */
 USTRUCT()
 struct SITEIMPORT_API FImportArea {
@@ -33,7 +64,7 @@ struct SITEIMPORT_API FImportArea {
 	UPROPERTY()
 	EImportAreaKind Kind = EImportAreaKind::Top;
 
-	/** A top area's floor: the height of its walking surface above the level's floor, in metres */
+	/** A top area's floor: the height of its walking surface above 0 m (the world's floor), in metres */
 	UPROPERTY()
 	double FloorHeight = 0.0;
 
@@ -43,6 +74,29 @@ struct SITEIMPORT_API FImportArea {
 	 */
 	UPROPERTY()
 	FVector2D Shift = FVector2D::ZeroVector;
+
+	/** A side area's section levels, picked on its lines (SiteImport::SnapToSectionLine), at most SiteImport::MaxSectionLevels */
+	UPROPERTY()
+	TArray<FSectionLevel> SectionLevels;
+
+	/** A side area's section level that is DatumHeight (metres) above 0 m: the others are as far from it as drawn */
+	UPROPERTY()
+	int32 DatumLevelIndex = 0;
+
+	UPROPERTY()
+	double DatumHeight = 0.0;
+
+	/**
+	 * A top area's height from a section level. Not set: typed, FloorHeight as it is. Set, FloorHeight is worked out again
+	 * whenever the settings change (SiteImport::ApplySectionLevelHeights)
+	 */
+	UPROPERTY()
+	FSectionLevelLink HeightFrom;
+
+	bool IsHeightFromLevel() const { return HeightFrom.IsSet(); }
+
+	/** Typed from now on, at the height it has */
+	void UnlinkFromLevel() { HeightFrom = FSectionLevelLink(); }
 
 	bool operator==(const FImportArea& Other) const;
 };
@@ -58,21 +112,66 @@ namespace SiteImport {
 	constexpr double MaxFloorHeightMetres = 500.0;
 	constexpr double MaxFloorShiftMetres = 2000.0;
 
-	/** A floor lower or higher than this (metres) stands on a slab of its own; nearer 0 it's on the level's floor. */
+	/** A floor lower or higher than this (metres) stands on a slab of its own; nearer 0 it's on the world's floor. */
 	constexpr double MinSlabFloorHeightMetres = 0.05;
 
 	/** Thickness of a slab made under a floor (metres): the layout editor's Floor's own. */
 	constexpr double SlabThicknessMetres = 0.2;
+
+	/** Most section levels one side area may have: a station has a handful of storeys. */
+	constexpr int32 MaxSectionLevels = 32;
+
+	/** Two section levels of a side area closer than this (metres) are one. */
+	constexpr double SameSectionLevelMetres = 0.01;
 
 	/**
 	 * Makes a floorplan's areas safe to use, and its keep area follow them: areas that aren't areas (SiteImport::IsUsableArea)
 	 * are dropped, boxes cut to Bounds if it's valid (a picture's (0, 0) - (1, 1)), at most MaxImportAreas; ImportArea
 	 * becomes a top area (the first one if it wasn't one, INDEX_NONE if there's none). With areas, KeepArea is the
 	 * import area's box (not valid without one). Without areas, KeepArea is left as it is (a keep area from an older
-	 * build, or none). Floor heights and shifts that aren't numbers become 0, others are clamped to MaxFloorHeightMetres
-	 * and MaxFloorShiftMetres.
+	 * build, or none). Floor heights, datum heights and shifts that aren't numbers become 0, others are clamped to
+	 * MaxFloorHeightMetres and MaxFloorShiftMetres. Section levels that aren't numbers are dropped, at most MaxSectionLevels
+	 * kept, the datum made one of them; floors' links to section levels follow the areas and levels kept, and a link to
+	 * anything else (an area dropped or not a side view, a level not there, from an area that isn't a top view) is undone,
+	 * leaving its height.
 	 */
 	SITEIMPORT_API void SanitizeImportAreas(TArray<FImportArea>& Areas, int32& ImportArea, FBox2D& KeepArea, const FBox2D& Bounds = FBox2D(ForceInit));
+
+	/**
+	 * Removes an area, keeping ImportArea and the floors' links to section levels on the areas that stay (a floor whose
+	 * height came from this area keeps its height, typed from then on).
+	 */
+	SITEIMPORT_API void RemoveImportArea(TArray<FImportArea>& Areas, int32 Index, int32& ImportArea);
+
+	/**
+	 * Adds a section level drawn at Y (drawing units) to a side area. Its first is its datum, at 0 m. Returns its index, or
+	 * INDEX_NONE, changing nothing: not a side area, Y not a number, one within SameSectionLevelMetres there already
+	 * (MetresPerUnit: the drawing's), or MaxSectionLevels of them.
+	 */
+	SITEIMPORT_API int32 AddSectionLevel(FImportArea& Side, double Y, double MetresPerUnit);
+
+	/**
+	 * Removes a side area's section level, keeping its datum and the floors linked to its other levels (a floor linked to
+	 * this one keeps its height, typed from then on). The datum removed: the first level left is the datum, at the height
+	 * it had (MetresPerUnit: the drawing's), so no other level moves.
+	 */
+	SITEIMPORT_API void RemoveSectionLevel(TArray<FImportArea>& Areas, int32 SideAreaIndex, int32 LevelIndex, double MetresPerUnit);
+
+	/**
+	 * How high (metres above 0 m) a line of a side area drawn at Y (drawing units) is: its datum level's height
+	 * (DatumHeight) plus how far above that level it's drawn (times MetresPerUnit); 0 m without levels (the first picked is
+	 * the datum at 0 m).
+	 */
+	SITEIMPORT_API double GetSectionHeightAtY(const FImportArea& Side, double Y, double MetresPerUnit);
+
+	/** A side area's section level's height above 0 m, in metres (GetSectionHeightAtY); 0 for a level that isn't there. */
+	SITEIMPORT_API double GetSectionLevelHeight(const FImportArea& Side, int32 LevelIndex, double MetresPerUnit);
+
+	/**
+	 * Gives every top area whose height is from a section level (sanitised: SanitizeImportAreas) that level's height,
+	 * clamped to MaxFloorHeightMetres. Called whenever a drawing's settings change, so the units or the datum moving moves them.
+	 */
+	SITEIMPORT_API void ApplySectionLevelHeights(TArray<FImportArea>& Areas, double MetresPerUnit);
 
 	/** True if areas are marked but none of them is a top view: there's nothing to make walls from. */
 	SITEIMPORT_API bool HasAreasButNoTop(const TArray<FImportArea>& Areas, int32 ImportArea);

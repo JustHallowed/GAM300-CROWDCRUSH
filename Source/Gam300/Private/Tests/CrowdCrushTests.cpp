@@ -103,6 +103,7 @@
 #include "ProceduralMeshComponent.h"
 #include "ProjectFiles.h"
 #include "Sound/SoundBase.h"
+#include "SectionLines.h"
 #include "SiteImportSubsystem.h"
 #include "SpawnerWaypoint.h"
 #include "StationMapSettings.h"
@@ -8097,6 +8098,217 @@ bool FCrowdCrushSiteImportFloors::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("...and its part shown for the other floor"), Importer->GetFloorUnderlays().Num(), 1);
 	Importer->ClearFloorplan();
 	TestEqual(TEXT("No floorplan: no floors' pictures"), Importer->GetFloorUnderlays().Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportSectionLevels, "CrowdCrush.SiteImport.Dxf.SectionLevels", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportSectionLevels::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	// A section in mm as PunggolCoast.dxf draws one: floors as 20 cm slabs, a wall's outline, a gantry's line on the upper
+	// floor, an escalator's slope, and a line outside the side view
+	const FString Section = DxfPolyline(TEXT("A-SECT"), { FVector(0, -200, 0), FVector(20000, -200, 0), FVector(20000, 0, 0), FVector(0, 0, 0) }, true)
+		+ DxfPolyline(TEXT("A-SECT"), { FVector(2000, 5800, 0), FVector(18000, 5800, 0), FVector(18000, 6000, 0), FVector(2000, 6000, 0) }, true)
+		+ DxfPolyline(TEXT("A-SECT"), { FVector(0, 0, 0), FVector(20000, 0, 0), FVector(20000, 3000, 0), FVector(0, 3000, 0) }, true)
+		+ DxfLine(TEXT("A-SECT"), 8000, 6100, 9000, 6100)
+		+ DxfLine(TEXT("A-SECT"), 0, 0, 10000, 6000)
+		+ DxfLine(TEXT("A-SECT"), 0, 20000, 10000, 20000);
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Section), Drawing, Error))) return false;
+	const FBox2D SideBox(FVector2D(-500, -1000), FVector2D(20500, 8000));
+	const TArray<FSectionLine> Lines = SiteImport::FindSectionLines(Drawing, SideBox);
+	TestEqual(TEXT("Horizontal lines inside the side view only (not the slope, not the line outside)"), Lines.Num(), 7);
+	TestTrue(TEXT("Nothing without a box"), SiteImport::FindSectionLines(Drawing, FBox2D(ForceInit)).IsEmpty());
+	// A box round part of the section: the floors' lines that run through it kept, cut to it
+	const TArray<FSectionLine> PartLines = SiteImport::FindSectionLines(Drawing, FBox2D(FVector2D(15000, -1000), FVector2D(17000, 8000)));
+	TestTrue(TEXT("A box round part of it keeps the lines through it, cut to it"), PartLines.Num() == 6
+		&& PartLines.ContainsByPredicate([](const FSectionLine& Line) { return Line.Y == 6000.0 && Line.MinX == 15000.0 && Line.MaxX == 17000.0; }));
+
+	constexpr double MetresPerUnit = 0.001;
+	auto Snap = [&](double X, double Y, double Tolerance = 100.0) {
+		double Snapped = -1.0;
+		return SiteImport::SnapToSectionLine(Lines, FVector2D(X, Y), Tolerance, MetresPerUnit, Snapped) ? Snapped : -1.0;
+	};
+	TestEqual(TEXT("A slab's bottom line gives its top"), Snap(10000, -190), 0.0);
+	TestEqual(TEXT("...the upper slab's too"), Snap(10000, 5810), 6000.0);
+	TestEqual(TEXT("Its top is its top"), Snap(10000, 6040), 6000.0);
+	TestEqual(TEXT("A wall's top isn't pulled up to anything"), Snap(10000, 3010), 3000.0);
+	TestEqual(TEXT("A short line over a long slab is a line of its own"), Snap(8500, 6090), 6100.0);
+	TestEqual(TEXT("Nothing near"), Snap(10000, 4500), -1.0);
+	TestEqual(TEXT("...or beyond a line's end"), Snap(19000, 6000), -1.0);
+
+	// Section levels: added, heights from the datum, links followed through removals and sanitising
+	TArray<FImportArea> Areas;
+	Areas.Add({ TEXT("Platform"), FBox2D(FVector2D(0, 0), FVector2D(10, 10)), EImportAreaKind::Top });
+	Areas.Add({ TEXT("Section"), FBox2D(FVector2D(20, 0), FVector2D(30, 10)), EImportAreaKind::Side });
+	Areas.Add({ TEXT("Concourse"), FBox2D(FVector2D(40, 0), FVector2D(50, 10)), EImportAreaKind::Top });
+	TestEqual(TEXT("Not on a top view"), SiteImport::AddSectionLevel(Areas[0], 0.0, MetresPerUnit), INDEX_NONE);
+	TestTrue(TEXT("Three levels"), SiteImport::AddSectionLevel(Areas[1], 0.0, MetresPerUnit) == 0 && SiteImport::AddSectionLevel(Areas[1], 6000.0, MetresPerUnit) == 1
+		&& SiteImport::AddSectionLevel(Areas[1], 11000.0, MetresPerUnit) == 2);
+	TestEqual(TEXT("Not one within a centimetre of another"), SiteImport::AddSectionLevel(Areas[1], 6005.0, MetresPerUnit), INDEX_NONE);
+	TestEqual(TEXT("Not one that isn't a number"), SiteImport::AddSectionLevel(Areas[1], FMath::Sqrt(-1.0), MetresPerUnit), INDEX_NONE);
+	Areas[2].HeightFrom.SideAreaIndex = 1;
+	Areas[2].HeightFrom.LevelIndex = 1;
+	TestEqual(TEXT("A level's height"), SiteImport::GetSectionLevelHeight(Areas[1], 2, MetresPerUnit), 11.0);
+	TestEqual(TEXT("...a line's at any height"), SiteImport::GetSectionHeightAtY(Areas[1], 3000.0, MetresPerUnit), 3.0);
+	SiteImport::ApplySectionLevelHeights(Areas, MetresPerUnit);
+	TestEqual(TEXT("A linked floor takes it"), Areas[2].FloorHeight, 6.0);
+	Areas[1].DatumLevelIndex = 1;
+	Areas[1].DatumHeight = 7.0;
+	SiteImport::ApplySectionLevelHeights(Areas, MetresPerUnit);
+	TestTrue(TEXT("Another datum: the others follow"), Areas[2].FloorHeight == 7.0 && SiteImport::GetSectionLevelHeight(Areas[1], 0, MetresPerUnit) == 1.0);
+	SiteImport::RemoveSectionLevel(Areas, 1, 1, MetresPerUnit);
+	TestTrue(TEXT("Removing the datum: the first level left is, at its height"), Areas[1].SectionLevels.Num() == 2 && Areas[1].DatumLevelIndex == 0
+		&& Areas[1].DatumHeight == 1.0 && SiteImport::GetSectionLevelHeight(Areas[1], 1, MetresPerUnit) == 12.0);
+	TestTrue(TEXT("...the floor given it keeps its height, typed"), !Areas[2].IsHeightFromLevel() && Areas[2].FloorHeight == 7.0);
+	Areas[2].HeightFrom.SideAreaIndex = 1;
+	Areas[2].HeightFrom.LevelIndex = 1;
+	SiteImport::RemoveSectionLevel(Areas, 1, 0, MetresPerUnit);
+	TestTrue(TEXT("Removing a level before a floor's: the link follows"), Areas[2].HeightFrom.LevelIndex == 0
+		&& SiteImport::GetSectionLevelHeight(Areas[1], 0, MetresPerUnit) == 12.0);
+	// Every level removed, then picked again: the first is the datum at 0 m, not at the height the last one had
+	SiteImport::RemoveSectionLevel(Areas, 1, 0, MetresPerUnit);
+	TestTrue(TEXT("No levels left"), Areas[1].SectionLevels.IsEmpty() && !Areas[2].IsHeightFromLevel());
+	TestEqual(TEXT("...a line pointed at would be 0 m, as it's added"), SiteImport::GetSectionHeightAtY(Areas[1], 6000.0, MetresPerUnit), 0.0);
+	TestEqual(TEXT("...picked again"), SiteImport::AddSectionLevel(Areas[1], 6000.0, MetresPerUnit), 0);
+	TestEqual(TEXT("...the first is the datum at 0 m"), SiteImport::GetSectionLevelHeight(Areas[1], 0, MetresPerUnit), 0.0);
+	Areas[2].HeightFrom.SideAreaIndex = 1;
+	Areas[2].HeightFrom.LevelIndex = 0;
+	int32 ImportArea = 0;
+	SiteImport::RemoveImportArea(Areas, 0, ImportArea);
+	TestTrue(TEXT("Removing an area before the section: the link follows"), Areas.Num() == 2 && Areas[1].HeightFrom.SideAreaIndex == 0 && ImportArea == INDEX_NONE);
+	SiteImport::RemoveImportArea(Areas, 0, ImportArea);
+	TestTrue(TEXT("Removing the section: the floor keeps its height, typed"), Areas.Num() == 1 && !Areas[0].IsHeightFromLevel() && Areas[0].FloorHeight == 7.0);
+
+	// Sanitising: a dropped area or level before the linked ones, links to what isn't a side view's level, levels that aren't numbers
+	TArray<FImportArea> Odd;
+	Odd.Add({ TEXT("Not an area"), FBox2D(ForceInit), EImportAreaKind::Top });
+	FImportArea& OddSection = Odd.Add_GetRef({ TEXT("Section"), FBox2D(FVector2D(20, 0), FVector2D(30, 10)), EImportAreaKind::Side });
+	OddSection.SectionLevels = { { FMath::Sqrt(-1.0) }, { 6000.0 } };
+	OddSection.DatumLevelIndex = 5;
+	FImportArea& Linked = Odd.Add_GetRef({ TEXT("Linked"), FBox2D(FVector2D(0, 0), FVector2D(10, 10)), EImportAreaKind::Top });
+	Linked.HeightFrom.SideAreaIndex = 1;
+	Linked.HeightFrom.LevelIndex = 1;
+	Linked.SectionLevels = { { 0.0 } };	// a top view with a level (left from when it was a side view): still not one to link to
+	FImportArea& ToTop = Odd.Add_GetRef({ TEXT("To a top view"), FBox2D(FVector2D(0, 0), FVector2D(10, 10)), EImportAreaKind::Top });
+	ToTop.HeightFrom.SideAreaIndex = 2;
+	ToTop.HeightFrom.LevelIndex = 0;
+	FImportArea& FromSide = Odd.Add_GetRef({ TEXT("A side view linked"), FBox2D(FVector2D(0, 0), FVector2D(10, 10)), EImportAreaKind::Side });
+	FromSide.HeightFrom.SideAreaIndex = 1;
+	FromSide.HeightFrom.LevelIndex = 1;
+	FBox2D Keep(ForceInit);
+	ImportArea = 2;
+	SiteImport::SanitizeImportAreas(Odd, ImportArea, Keep);
+	TestTrue(TEXT("The bad area and level dropped, the datum one of the levels"), Odd.Num() == 4 && Odd[0].SectionLevels.Num() == 1 && Odd[0].DatumLevelIndex == 0);
+	TestTrue(TEXT("...the link follows both"), Odd[1].HeightFrom.SideAreaIndex == 0 && Odd[1].HeightFrom.LevelIndex == 0);
+	TestTrue(TEXT("...links to a top view or from a side view undone"), !Odd[2].IsHeightFromLevel() && !Odd[3].IsHeightFromLevel());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportSectionHeights, "CrowdCrush.SiteImport.SectionHeights", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportSectionHeights::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Site import exists"), Importer)) return false;
+
+	// The Floors test's two plans, and a section beside them: slabs at 0 and 6 m (mm)
+	const FString UpperFloor = DxfPolyline(TEXT("A-FLOR"), { FVector(35000, -3000, 0), FVector(45000, -3000, 0), FVector(45000, 3000, 0), FVector(35000, 3000, 0) }, true);
+	const FString Section = DxfPolyline(TEXT("A-SECT"), { FVector(60000, -200, 0), FVector(70000, -200, 0), FVector(70000, 0, 0), FVector(60000, 0, 0) }, true)
+		+ DxfPolyline(TEXT("A-SECT"), { FVector(61000, 5800, 0), FVector(69000, 5800, 0), FVector(69000, 6000, 0), FVector(61000, 6000, 0) }, true);
+	FDxfDrawing Drawing;
+	FString Error;
+	SiteImport::ParseDxf(DxfDocument(DxfViewAt(-5000, -3000, 10000, 6000) + DxfViewAt(35000, -3000, 10000, 6000) + UpperFloor + Section), Drawing, Error);
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Levels.dxf"), FString());
+	Importer->SetUseDrawingOrigin(true);
+	int32 Platform = Importer->AddArea(FVector2D(-6000, -4000), FVector2D(6000, 4000), EImportAreaKind::Top, TEXT("Platform"));
+	int32 SectionArea = Importer->AddArea(FVector2D(59000, -1000), FVector2D(71000, 8000), EImportAreaKind::Side, TEXT("Section"));
+	int32 Concourse = Importer->AddArea(FVector2D(34000, -4000), FVector2D(46000, 4000), EImportAreaKind::Top, TEXT("Concourse"));
+	if (!TestTrue(TEXT("Areas"), Platform == 0 && SectionArea == 1 && Concourse == 2)) return false;
+	Importer->SetFloorShift(Concourse, FVector2D(-40.0, 0.0));
+
+	// Picking: the section's lines, a slab's bottom giving its top
+	TestEqual(TEXT("The section's horizontal lines"), Importer->GetSectionLines(SectionArea).Num(), 4);
+	TestTrue(TEXT("...none for a plan"), Importer->GetSectionLines(Platform).IsEmpty());
+	double Y = -1.0;
+	TestTrue(TEXT("A click near the lower slab's bottom"), Importer->SnapToSectionLine(SectionArea, FVector2D(65000, -180), 100.0, Y) && Y == 0.0);
+	TestEqual(TEXT("...is a level, the datum at 0 m"), Importer->AddSectionLevel(SectionArea, Y), 0);
+	TestTrue(TEXT("The upper slab"), Importer->SnapToSectionLine(SectionArea, FVector2D(65000, 5820), 100.0, Y) && Y == 6000.0);
+	TestEqual(TEXT("...is the second"), Importer->AddSectionLevel(SectionArea, Y), 1);
+	TestEqual(TEXT("...6 m up"), Importer->GetSectionLevelHeight(SectionArea, 1), 6.0);
+	TestEqual(TEXT("The same level twice: refused"), Importer->AddSectionLevel(SectionArea, 6005.0), INDEX_NONE);
+	TestEqual(TEXT("A level on a plan: refused"), Importer->AddSectionLevel(Platform, 0.0), INDEX_NONE);
+	TestFalse(TEXT("A floor's height from a plan's 'level': refused"), Importer->SetFloorHeightFromLevel(Concourse, Platform, 0));
+	TestFalse(TEXT("A section's height from a level: refused"), Importer->SetFloorHeightFromLevel(SectionArea, SectionArea, 1));
+
+	// The concourse's height from the 6 m level: built as if typed
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("From the level"), Importer->SetFloorHeightFromLevel(Concourse, SectionArea, 1));
+	TestTrue(TEXT("...its height the level's"), Importer->GetAreas()[Concourse].FloorHeight == 6.0 && Importer->GetAreas()[Concourse].IsHeightFromLevel());
+	TestTrue(TEXT("...the preview due"), Importer->IsPreviewPending());
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("...and built at 6 m on its slab"), Importer->IsPreviewOk() && Importer->GetPreviewFloors().Num() == 2
+		&& Importer->GetPreviewFloors()[1].FloorHeight == 6.0 && Importer->GetPreviewSlabCount() == 1);
+	TestTrue(TEXT("Adding a level no floor has: not due"), Importer->AddSectionLevel(SectionArea, 3000.0) == 2 && !Importer->IsPreviewPending());
+
+	// The datum and the units move it
+	TestTrue(TEXT("Datum at 1 m"), Importer->SetSectionDatum(SectionArea, 0, 1.0));
+	TestEqual(TEXT("...the concourse follows"), Importer->GetAreas()[Concourse].FloorHeight, 7.0);
+	TestTrue(TEXT("The 6 m line the datum at 6 m"), Importer->SetSectionDatum(SectionArea, 1, 6.0));
+	TestTrue(TEXT("...the concourse at 6, the bottom line at 0"), Importer->GetAreas()[Concourse].FloorHeight == 6.0 && Importer->GetSectionLevelHeight(SectionArea, 0) == 0.0);
+	FDxfSettings Settings = Importer->GetDrawingSettings();
+	Settings.Units = 5;	// cm
+	Importer->SetDrawingSettings(Settings);
+	TestEqual(TEXT("Read as cm: the concourse is the datum, still 6 m"), Importer->GetAreas()[Concourse].FloorHeight, 6.0);
+	TestTrue(TEXT("...the bottom line 60 m below it"), FMath::IsNearlyEqual(Importer->GetSectionLevelHeight(SectionArea, 0), -54.0, 1e-9));
+	Settings.Units = -1;
+	Importer->SetDrawingSettings(Settings);
+	Importer->SetSectionDatum(SectionArea, 0, 0.0);
+	TestEqual(TEXT("Back to mm, the datum at the bottom"), Importer->GetAreas()[Concourse].FloorHeight, 6.0);
+
+	// Saved with the settings
+	FString Json;
+	FJsonObjectConverter::UStructToJsonObjectString(Importer->GetDrawingSettings(), Json);
+	FDxfSettings Read;
+	TestTrue(TEXT("Reads back"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &Read));
+	TestTrue(TEXT("Levels and links kept"), Read.Areas.Num() == 3 && Read.Areas[SectionArea].SectionLevels.Num() == 3
+		&& Read.Areas[SectionArea].SectionLevels[1].Y == 6000.0 && Read.Areas[Concourse].HeightFrom.SideAreaIndex == SectionArea
+		&& Read.Areas[Concourse].HeightFrom.LevelIndex == 1 && Read.Areas[Concourse].FloorHeight == 6.0);
+
+	// Typing a height, choosing Typed, removing the level or the section: the floor keeps its height, typed
+	TestTrue(TEXT("Typed"), Importer->SetFloorHeight(Concourse, 5.0) && !Importer->GetAreas()[Concourse].IsHeightFromLevel());
+	Importer->SetFloorHeightFromLevel(Concourse, SectionArea, 1);
+	TestTrue(TEXT("Typed again (the combo)"), Importer->SetFloorHeightFromLevel(Concourse, INDEX_NONE, INDEX_NONE)
+		&& !Importer->GetAreas()[Concourse].IsHeightFromLevel() && Importer->GetAreas()[Concourse].FloorHeight == 6.0);
+	Importer->SetFloorHeightFromLevel(Concourse, SectionArea, 1);
+	// The section turned into a top view: no longer a section, so its floor is typed again at the height it had
+	FImportArea Turned = Importer->GetAreas()[SectionArea];
+	Turned.Kind = EImportAreaKind::Top;
+	Importer->SetArea(SectionArea, Turned);
+	TestTrue(TEXT("A section turned into a top view: the floor typed, 6 m"), !Importer->GetAreas()[Concourse].IsHeightFromLevel()
+		&& Importer->GetAreas()[Concourse].FloorHeight == 6.0);
+	Turned.Kind = EImportAreaKind::Side;
+	Importer->SetArea(SectionArea, Turned);
+	Importer->SetFloorHeightFromLevel(Concourse, SectionArea, 1);
+	Importer->RemoveSectionLevel(SectionArea, 0);
+	TestTrue(TEXT("A level before its own removed: still linked, still 6 m"), Importer->GetAreas()[Concourse].HeightFrom.LevelIndex == 0
+		&& Importer->GetAreas()[Concourse].FloorHeight == 6.0);
+	Importer->RemoveSectionLevel(SectionArea, 0);
+	TestTrue(TEXT("Its level removed: typed, 6 m"), !Importer->GetAreas()[Concourse].IsHeightFromLevel() && Importer->GetAreas()[Concourse].FloorHeight == 6.0);
+	const int32 Again = Importer->AddSectionLevel(SectionArea, 6000.0);
+	Importer->SetFloorHeightFromLevel(Concourse, SectionArea, Again);
+	Importer->RemoveArea(Platform);
+	SectionArea = 0;
+	Concourse = 1;
+	TestTrue(TEXT("A plan before the section removed: still linked"), Importer->GetAreas()[Concourse].HeightFrom.SideAreaIndex == SectionArea);
+	Importer->RemoveArea(SectionArea);
+	TestTrue(TEXT("The section removed: typed, at the height it had"), Importer->GetAreas().Num() == 1
+		&& !Importer->GetAreas()[0].IsHeightFromLevel() && Importer->GetAreas()[0].FloorHeight == 6.0);
+
+	// A picture has no lines: no levels
+	Importer->SetFloorplan(RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	const int32 PictureSide = Importer->AddArea(FVector2D(0, 0), FVector2D(1, 1), EImportAreaKind::Side);
+	TestTrue(TEXT("A picture's side view: no lines, no levels"), Importer->GetSectionLines(PictureSide).IsEmpty() && Importer->AddSectionLevel(PictureSide, 0.5) == INDEX_NONE);
 	return true;
 }
 
