@@ -15,6 +15,25 @@ enum class EImportAreaKind : uint8 {
 };
 
 /**
+ * Which way of a plan a side area (a section) runs along, left to right in the section: the plan's right (drawing +X),
+ * left, up (+Y) or down. Auto: found from the Floors shapes and the section's levels (SiteImport::FitSectionDirection).
+ * Saved by name: add new values at the end, and to SiteImport::AllSectionDirections.
+ */
+UENUM()
+enum class ESectionDirection : uint8 {
+	Auto,
+	Right,
+	Left,
+	Up,
+	Down,
+};
+
+namespace SiteImport {
+	/** The directions a section can run along (Auto isn't one), in the order a tie is settled (SiteImport::FitSectionDirection) and the panel lists them. */
+	inline constexpr ESectionDirection AllSectionDirections[] = { ESectionDirection::Right, ESectionDirection::Left, ESectionDirection::Up, ESectionDirection::Down };
+}
+
+/**
  * A floor's height picked on a side area (a section): one of its horizontal lines, by where it's drawn (the drawing's Y, in
  * its units, up). Its height comes from how far it's drawn from the side area's datum (SiteImport::GetSectionLevelHeight).
  */
@@ -86,6 +105,10 @@ struct SITEIMPORT_API FImportArea {
 	UPROPERTY()
 	double DatumHeight = 0.0;
 
+	/** Which way of the plans a side area runs along (Auto: found by itself), to match Floors shapes to its levels */
+	UPROPERTY()
+	ESectionDirection SectionDirection = ESectionDirection::Auto;
+
 	/**
 	 * A top area's height from a section level. Not set: typed, FloorHeight as it is. Set, FloorHeight is worked out again
 	 * whenever the settings change (SiteImport::ApplySectionLevelHeights)
@@ -124,13 +147,16 @@ namespace SiteImport {
 	/** Two section levels of a side area closer than this (metres) are one. */
 	constexpr double SameSectionLevelMetres = 0.01;
 
+	/** Two heights closer than this (metres) are the same: a slab at its floor's height, a level at another floor's. */
+	constexpr double SameHeightMetres = 0.01;
+
 	/**
 	 * Makes a floorplan's areas safe to use, and its keep area follow them: areas that aren't areas (SiteImport::IsUsableArea)
 	 * are dropped, boxes cut to Bounds if it's valid (a picture's (0, 0) - (1, 1)), at most MaxImportAreas; ImportArea
 	 * becomes a top area (the first one if it wasn't one, INDEX_NONE if there's none). With areas, KeepArea is the
 	 * import area's box (not valid without one). Without areas, KeepArea is left as it is (a keep area from an older
 	 * build, or none). Floor heights, datum heights and shifts that aren't numbers become 0, others are clamped to
-	 * MaxFloorHeightMetres and MaxFloorShiftMetres. Section levels that aren't numbers are dropped, at most MaxSectionLevels
+	 * MaxFloorHeightMetres and MaxFloorShiftMetres, an unknown section direction Auto. Section levels that aren't numbers are dropped, at most MaxSectionLevels
 	 * kept, the datum made one of them; floors' links to section levels follow the areas and levels kept, and a link to
 	 * anything else (an area dropped or not a side view, a level not there, from an area that isn't a top view) is undone,
 	 * leaving its height.
@@ -175,6 +201,9 @@ namespace SiteImport {
 
 	/** True if areas are marked but none of them is a top view: there's nothing to make walls from. */
 	SITEIMPORT_API bool HasAreasButNoTop(const TArray<FImportArea>& Areas, int32 ImportArea);
+
+	/** "Auto", "Right", "Left", "Up", "Down" */
+	SITEIMPORT_API const TCHAR* GetSectionDirectionName(ESectionDirection Direction);
 
 	/** "Top view" / "Side view" */
 	SITEIMPORT_API const TCHAR* GetAreaKindName(EImportAreaKind Kind);

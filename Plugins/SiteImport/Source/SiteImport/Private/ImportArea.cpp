@@ -5,12 +5,24 @@
 bool FImportArea::operator==(const FImportArea& Other) const {
 	return Name == Other.Name && Kind == Other.Kind && SiteImport::IsSameBox(Box, Other.Box) && FloorHeight == Other.FloorHeight
 		&& Shift == Other.Shift && SectionLevels == Other.SectionLevels && DatumLevelIndex == Other.DatumLevelIndex
-		&& DatumHeight == Other.DatumHeight && HeightFrom == Other.HeightFrom;
+		&& DatumHeight == Other.DatumHeight && SectionDirection == Other.SectionDirection && HeightFrom == Other.HeightFrom;
 }
 
 namespace {
 	double ClampFinite(double Value, double Most) {
 		return FMath::IsFinite(Value) ? FMath::Clamp(Value, -Most, Most) : 0.0;
+	}
+
+	bool IsKnownSectionDirection(ESectionDirection Direction) {
+		if (Direction == ESectionDirection::Auto) {
+			return true;
+		}
+		for (const ESectionDirection Known : SiteImport::AllSectionDirections) {
+			if (Known == Direction) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Index Old after removing index Removed: INDEX_NONE if it was the one removed */
@@ -46,6 +58,9 @@ namespace SiteImport {
 			Area.FloorHeight = ClampFinite(Area.FloorHeight, MaxFloorHeightMetres);
 			Area.Shift = FVector2D(ClampFinite(Area.Shift.X, MaxFloorShiftMetres), ClampFinite(Area.Shift.Y, MaxFloorShiftMetres));
 			Area.DatumHeight = ClampFinite(Area.DatumHeight, MaxFloorHeightMetres);
+			if (!IsKnownSectionDirection(Area.SectionDirection)) {
+				Area.SectionDirection = ESectionDirection::Auto;	// an unknown value read from a file
+			}
 			// Section levels: numbers only, at most MaxSectionLevels; the datum one of them (the first if it isn't)
 			TArray<FSectionLevel> KeptLevels;
 			TArray<int32>& NewLevels = NewLevelIndices[Index];
@@ -171,6 +186,16 @@ namespace SiteImport {
 
 	bool HasAreasButNoTop(const TArray<FImportArea>& Areas, int32 ImportArea) {
 		return !Areas.IsEmpty() && !Areas.IsValidIndex(ImportArea);
+	}
+
+	const TCHAR* GetSectionDirectionName(ESectionDirection Direction) {
+		switch (Direction) {
+		case ESectionDirection::Right: return TEXT("Right");
+		case ESectionDirection::Left: return TEXT("Left");
+		case ESectionDirection::Up: return TEXT("Up");
+		case ESectionDirection::Down: return TEXT("Down");
+		default: return TEXT("Auto");
+		}
 	}
 
 	const TCHAR* GetAreaKindName(EImportAreaKind Kind) {

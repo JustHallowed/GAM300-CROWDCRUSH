@@ -1946,25 +1946,44 @@ namespace SiteImport {
 		constexpr int32 MaxSlabGridCells = 4000;
 	}
 
-	TArray<FWallBox> BuildSlabsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& InSettings, int32 MaxSlabs, bool& OutTooMany) {
+	TArray<int32> GetFloorsShapeIndices(const FDxfDrawing& Drawing, const FDxfSettings& InSettings) {
+		FDxfSettings Settings = InSettings;
+		Settings.Sanitize();
+		TArray<int32> Indices;
+		if (!Settings.bHasLayerRoles) {
+			return Indices;	// no Floors layers
+		}
+		const FLayerFilter FloorFilter(Drawing, Settings, false, EDxfLayerRole::Floors);
+		if (!FloorFilter.HasAnyLayer()) {
+			return Indices;
+		}
+		for (int32 Index = 0; Index < Drawing.Shapes.Num(); ++Index) {
+			const FDxfShape& Shape = Drawing.Shapes[Index];
+			if (FloorFilter.IsKept(Shape.Layer, Shape.Block) && Shape.Points.Num() >= 3) {
+				Indices.Add(Index);
+			}
+		}
+		return Indices;
+	}
+
+	TArray<FWallBox> BuildSlabsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& InSettings, int32 MaxSlabs, bool& OutTooMany,
+		TArray<int32>* OutShapeIndices, TFunction<bool(int32 ShapeIndex)> IsShapeWanted) {
 		OutTooMany = false;
 		FDxfSettings Settings = InSettings;
 		Settings.Sanitize();
 		TArray<FWallBox> Slabs;
-		if (!Settings.bHasLayerRoles) {
-			return Slabs;	// no Floors layers
-		}
-		const FLayerFilter FloorFilter(Drawing, Settings, true, EDxfLayerRole::Floors);
-		if (!FloorFilter.HasAnyLayer()) {
-			return Slabs;
+		if (OutShapeIndices) {
+			OutShapeIndices->Reset();
 		}
 		const FVector2D Origin = GetDxfOrigin(Drawing, Settings);
 		const double MetresPerUnit = GetMetresPerUnit(GetEffectiveUnits(Drawing, Settings));
 
-		for (const FDxfShape& Shape : Drawing.Shapes) {
-			if (!FloorFilter.IsKept(Shape.Layer, Shape.Block) || Shape.Points.Num() < 3) {
+		for (const int32 ShapeIndex : GetFloorsShapeIndices(Drawing, Settings)) {
+			if (IsShapeWanted && !IsShapeWanted(ShapeIndex)) {
 				continue;
 			}
+			const FDxfShape& Shape = Drawing.Shapes[ShapeIndex];
+			const int32 SlabsBefore = Slabs.Num();
 			FBox2D Bounds(ForceInit);
 			for (const FVector2D& Point : Shape.Points) {
 				Bounds += Point;
@@ -2015,6 +2034,11 @@ namespace SiteImport {
 					const FVector2D RectMin(Min.X + Rect.X * Cell, Min.Y + Rect.Y * Cell);
 					const FVector2D RectSize(Rect.Width * Cell, Rect.Height * Cell);
 					Slabs.Add(MakeSlab(ToDrawingAxes(RectMin + RectSize * 0.5), U, RectSize));
+				}
+			}
+			if (OutShapeIndices) {
+				for (int32 Added = SlabsBefore; Added < Slabs.Num(); ++Added) {
+					OutShapeIndices->Add(ShapeIndex);
 				}
 			}
 			if (Slabs.Num() > MaxSlabs) {

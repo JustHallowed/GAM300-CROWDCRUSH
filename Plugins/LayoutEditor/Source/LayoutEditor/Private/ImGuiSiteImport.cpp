@@ -326,6 +326,18 @@ namespace {
 		DrawList->AddText(ImVec2(FMath::Min(To.x, View.Max.x - 60.f) + 3.f, To.y - ImGui::GetTextLineHeight() * 0.5f), Colour, TCHAR_TO_UTF8(*Label));
 	}
 
+	/** "Platform 0 m, Concourse 6 m": floors given levels from their Floors shapes (LinkFloorsToShapeLevels), with their heights now */
+	FString DescribeLinkedFloors(const USiteImportSubsystem& Importer, TConstArrayView<int32> Floors) {
+		TArray<FString> Parts;
+		for (const int32 Index : Floors) {
+			if (Importer.GetAreas().IsValidIndex(Index)) {
+				const FImportArea& Floor = Importer.GetAreas()[Index];
+				Parts.Add(FString::Printf(TEXT("%s %s"), *Floor.Name, *SiteImport::FormatFloorHeight(Floor.FloorHeight)));
+			}
+		}
+		return FString::Join(Parts, TEXT(", "));
+	}
+
 	/**
 	 * Picking section levels: a click on the selected side view adds the line under it (SnapY, from GetSnapYUnderMouse) as a
 	 * level; a click on another side view selects it, anywhere else stops picking
@@ -343,9 +355,16 @@ namespace {
 			if (SnapY.IsSet() && SideArea != INDEX_NONE) {
 				const double Height = GetHeightAtY(Importer, SideArea, SnapY.GetValue());
 				const FString SideName = Importer.GetAreas()[SideArea].Name;	// adding the level replaces the areas
-				const int32 Added = Importer.AddSectionLevel(SideArea, SnapY.GetValue());
-				SetMessage(Added != INDEX_NONE ? FString::Printf(TEXT("Level %s added to %s: give floors it in their Height"), *SiteImport::FormatFloorHeight(Height), *SideName)
-					: FString::Printf(TEXT("That level is in %s already (or it has %d)"), *SideName, SiteImport::MaxSectionLevels), Added == INDEX_NONE);
+				TArray<int32> Linked;
+				const int32 Added = Importer.AddSectionLevel(SideArea, SnapY.GetValue(), &Linked);
+				if (Added == INDEX_NONE) {
+					SetMessage(FString::Printf(TEXT("That level is in %s already (or it has %d)"), *SideName, SiteImport::MaxSectionLevels), true);
+				} else if (!Linked.IsEmpty()) {
+					SetMessage(FString::Printf(TEXT("Level %s added to %s; floors given levels from their Floors shapes: %s"), *SiteImport::FormatFloorHeight(Height),
+						*SideName, *DescribeLinkedFloors(Importer, Linked)), false);
+				} else {
+					SetMessage(FString::Printf(TEXT("Level %s added to %s: give floors it in their Height"), *SiteImport::FormatFloorHeight(Height), *SideName), false);
+				}
 			} else if (SideArea != INDEX_NONE && ToOverviewRect(Importer, Importer.GetAreas()[SideArea].Box).IsInsideOrOn(Mouse)) {
 				SetMessage(TEXT("No line there: click on a floor's line (zoom in with the wheel)"), true);
 			} else {
@@ -420,8 +439,57 @@ namespace {
 		}
 	}
 
+	/**
+	 * Which way of the plans a side view runs along (Auto: found by itself, saying what it found) and how many Floors shapes
+	 * meet its levels: those give their slabs the levels' heights. True if the direction was changed (the areas changed:
+	 * the caller's copy of them is out of date)
+	 */
+	bool DrawSectionDirection(USiteImportSubsystem& Importer, int32 SideAreaIndex, const FImportArea& Side,
+		TFunctionRef<void(const FString& Message, bool bFailed)> SetMessage) {
+		const FSectionFit Fit = Importer.GetSectionFit(SideAreaIndex);
+		auto DirectionWord = [](ESectionDirection Direction) { return FString(SiteImport::GetSectionDirectionName(Direction)).ToLower(); };
+		const FString AutoLabel = Side.SectionDirection == ESectionDirection::Auto && Fit.IsFound()
+			? FString::Printf(TEXT("Auto (%s)"), *DirectionWord(Fit.Direction)) : FString(TEXT("Auto"));
+		const FString Preview = Side.SectionDirection == ESectionDirection::Auto ? AutoLabel : FString(SiteImport::GetSectionDirectionName(Side.SectionDirection));
+		bool bChanged = false;
+		TArray<int32> Linked;
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted("Runs along");
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(130.f);
+		if (ImGui::BeginCombo("##Direction", TCHAR_TO_UTF8(*Preview))) {
+			if (ImGui::Selectable(TCHAR_TO_UTF8(*AutoLabel), Side.SectionDirection == ESectionDirection::Auto)) {
+				bChanged = Importer.SetSectionDirection(SideAreaIndex, ESectionDirection::Auto, &Linked);
+			}
+			for (const ESectionDirection Direction : SiteImport::AllSectionDirections) {
+				if (ImGui::Selectable(TCHAR_TO_UTF8(SiteImport::GetSectionDirectionName(Direction)), Side.SectionDirection == Direction)) {
+					bChanged = Importer.SetSectionDirection(SideAreaIndex, Direction, &Linked);
+				}
+			}
+			ImGui::EndCombo();
+		}
+		if (!Linked.IsEmpty()) {
+			SetMessage(FString::Printf(TEXT("Floors given levels from their Floors shapes: %s"), *DescribeLinkedFloors(Importer, Linked)), false);
+		}
+		ImGui::SetItemTooltip("Which way of the plans this section runs along, left to right (Auto: the way most Floors shapes\n"
+			"meet a level's line at both ends). Floors shapes meeting a level get its height as their slab's");
+		if (Fit.NumShapes == 0) {
+			ImGui::TextDisabled("No Floors shapes in the top views (give a layer the Floors role)");
+		} else if (Fit.bTooManyPairs) {
+			ImGui::TextColored(ImGuiTheme::WarningColor, "Too many Floors shapes and lines to compare: give the Floors role only to layers with floors' outlines");
+		} else if (Fit.NumMatched == 0) {
+			ImGui::TextColored(ImGuiTheme::WarningColor, "No Floors shape meets a level: pick more levels, or check the Floors layers or the direction");
+		} else if (Fit.bAmbiguous) {
+			ImGui::TextColored(ImGuiTheme::WarningColor, "%d of %d Floors shapes meet a level, but the direction isn't certain (another fits as well,\n"
+				"or only one shape meets): pick more levels, or choose it if the slabs' heights look wrong", Fit.NumMatched, Fit.NumShapes);
+		} else {
+			ImGui::TextDisabled("%d of %d Floors shapes meet a level", Fit.NumMatched, Fit.NumShapes);
+		}
+		return bChanged;
+	}
+
 	/** Each side view's picked section levels: which is the datum and its height, the others' heights, removing one */
-	void DrawSectionLevels(USiteImportSubsystem& Importer) {
+	void DrawSectionLevels(USiteImportSubsystem& Importer, TFunctionRef<void(const FString& Message, bool bFailed)> SetMessage) {
 		// A copy: the rows change the areas while the list is drawn. Removing a level moves the indices after it: the list
 		// stops there for this frame (changing the datum moves none, and stops nothing while its height is dragged)
 		const TArray<FImportArea> Areas = Importer.GetAreas();
@@ -433,6 +501,7 @@ namespace {
 			}
 			ImGui::PushID(SideAreaIndex);
 			if (ImGui::TreeNodeEx("##Levels", ImGuiTreeNodeFlags_DefaultOpen, "Levels of %s", TCHAR_TO_UTF8(*Side.Name))) {
+				bChanged = Importer.IsDrawing() && DrawSectionDirection(Importer, SideAreaIndex, Side, SetMessage);
 				// Highest first, as a section is read
 				TArray<int32> Order;
 				for (int32 LevelIndex = 0; LevelIndex < Side.SectionLevels.Num(); ++LevelIndex) {
@@ -441,7 +510,7 @@ namespace {
 				Order.Sort([&Side](int32 A, int32 B) { return Side.SectionLevels[A].Y > Side.SectionLevels[B].Y; });
 				for (const int32 LevelIndex : Order) {
 					if (bChanged) {
-						break;
+						break;	// the areas changed: the copy is out of date
 					}
 					ImGui::PushID(LevelIndex);
 					const double Height = Importer.GetSectionLevelHeight(SideAreaIndex, LevelIndex);
@@ -604,6 +673,13 @@ namespace {
 			for (int32 Index = 0; Index + 3 < Corners.Num(); Index += 4) {
 				DrawList->AddQuadFilled(View.ToScreen(Corners[Index]), View.ToScreen(Corners[Index + 1]), View.ToScreen(Corners[Index + 2]),
 					View.ToScreen(Corners[Index + 3]), PreviewWallColour);
+			}
+			// Slabs at another height than their floor's (landings), with that height
+			for (const FSiteImportSlabLabel& Label : Importer.GetPreviewSlabLabels()) {
+				const FTCHARToUTF8 Text(*Label.Text);
+				const ImVec2 Size = ImGui::CalcTextSize(Text.Get());
+				const ImVec2 Centre = View.ToScreen(Label.OverviewCentre);
+				DrawList->AddText(ImVec2(Centre.x - Size.x * 0.5f, Centre.y - Size.y * 0.5f), PreviewSlabColour, Text.Get());
 			}
 		}
 		for (const FDxfViewGuess& Guess : Picker.Suggestions) {
@@ -1047,7 +1123,7 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 			}
 			ImGui::EndTable();
 		}
-		DrawSectionLevels(Importer);
+		DrawSectionLevels(Importer, [this](const FString& Message, bool bFailed) { SetSiteImportMessage(Message, bFailed); });
 		if (SiteImport::HasAreasButNoTop(Importer.GetAreas(), Importer.GetImportArea())) {
 			ImGui::TextColored(ImGuiTheme::FailureColor, "No Top view: mark the plan to make walls from as one");
 		}

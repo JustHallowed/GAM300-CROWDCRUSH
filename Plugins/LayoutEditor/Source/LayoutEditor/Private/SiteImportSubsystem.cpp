@@ -14,9 +14,10 @@ DEFINE_LOG_CATEGORY_STATIC(LogSiteImport, Log, All);
 namespace {
 	/**
 	 * What a settings struct's walls depend on, for telling a change that the preview must follow from one it needn't (an
-	 * area renamed, a side view added or moved): the settings with the areas reduced to the floors (top areas: box,
-	 * height, shift and area index, no name) and which is the main one, and whether there are areas without a top view
-	 * (Generate refuses then). The index because the preview's floors are shown by it (FSiteImportFloor::AreaIndex):
+	 * area renamed, a side view without levels added or moved): the settings with the areas reduced to the floors (top
+	 * areas: box, height, shift and area index, no name), the side views with section levels (box, levels, datum,
+	 * direction: their fits give the Floors shapes' heights), which is the main one, and whether there are areas without a
+	 * top view (Generate refuses then). The index because the preview's floors are shown by it (FSiteImportFloor::AreaIndex):
 	 * removing an area before a floor rebuilds it
 	 */
 	template <typename SettingsType>
@@ -27,6 +28,18 @@ namespace {
 		Key.ImportArea = Settings.Areas.IsEmpty() ? INDEX_NONE : AreasButNoTop;
 		for (int32 Index = 0; Index < Settings.Areas.Num(); ++Index) {
 			const FImportArea& Area = Settings.Areas[Index];
+			if (Area.Kind == EImportAreaKind::Side && !Area.SectionLevels.IsEmpty()) {
+				FImportArea Side;
+				Side.Name = FString::FromInt(Index);
+				Side.Kind = EImportAreaKind::Side;
+				Side.Box = Area.Box;
+				Side.SectionLevels = Area.SectionLevels;
+				Side.DatumLevelIndex = Area.DatumLevelIndex;
+				Side.DatumHeight = Area.DatumHeight;
+				Side.SectionDirection = Area.SectionDirection;
+				Key.Areas.Add(Side);
+				continue;
+			}
 			if (Area.Kind != EImportAreaKind::Top) {
 				continue;
 			}
@@ -41,6 +54,42 @@ namespace {
 			Key.Areas.Add(Floor);
 		}
 		return Key;
+	}
+
+	/**
+	 * What a drawing's side areas' fits (SiteImport::FitSectionDirection) read, for keeping them while nothing else changes:
+	 * the settings without the floors' heights and links, the datum, the names, and the wall and placing settings (dragging
+	 * a height or the datum doesn't fit every side view again every frame)
+	 */
+	FDxfSettings GetSectionFitKey(const FDxfSettings& Settings) {
+		FDxfSettings Key = Settings;
+		const FDxfSettings Defaults;
+		Key.MaxPairGap = Defaults.MaxPairGap;
+		Key.SingleLineThickness = Defaults.SingleLineThickness;
+		Key.MinSegmentLength = Defaults.MinSegmentLength;
+		Key.WallHeight = Defaults.WallHeight;
+		Key.Origin = Defaults.Origin;
+		Key.bHasOrigin = Defaults.bHasOrigin;
+		Key.bUseDrawingOrigin = Defaults.bUseDrawingOrigin;
+		Key.KeepArea = Defaults.KeepArea;
+		Key.ImportArea = Defaults.ImportArea;
+		for (FImportArea& Area : Key.Areas) {
+			Area.Name.Reset();
+			Area.FloorHeight = 0.0;
+			Area.UnlinkFromLevel();
+			Area.DatumLevelIndex = 0;
+			Area.DatumHeight = 0.0;
+		}
+		return Key;
+	}
+
+	/** "11 m / 16 m" */
+	FString JoinHeights(TConstArrayView<double> Heights) {
+		TArray<FString> Texts;
+		for (const double Height : Heights) {
+			Texts.Add(SiteImport::FormatFloorHeight(Height));
+		}
+		return FString::Join(Texts, TEXT(" / "));
 	}
 
 	/** Most distance (metres) from the world centre to a corner of any of the walls */
@@ -548,8 +597,11 @@ TConstArrayView<FSectionLine> USiteImportSubsystem::GetSectionLines(int32 SideAr
 	if (!bIsDrawing || !Areas.IsValidIndex(SideAreaIndex) || Areas[SideAreaIndex].Kind != EImportAreaKind::Side) {
 		return TConstArrayView<FSectionLine>();
 	}
+	return GetSectionLinesInBox(Areas[SideAreaIndex].Box);
+}
+
+TConstArrayView<FSectionLine> USiteImportSubsystem::GetSectionLinesInBox(const FBox2D& Box) const {
 	// Found again only when another side area is asked for, its box changed or the drawing was replaced: the panel asks every frame
-	const FBox2D& Box = Areas[SideAreaIndex].Box;
 	if (SectionLinesRevision != FloorplanRevision || !SiteImport::IsSameBox(SectionLinesBox, Box)) {
 		SectionLines = SiteImport::FindSectionLines(Drawing, Box);
 		SectionLinesBox = Box;
@@ -562,13 +614,20 @@ bool USiteImportSubsystem::SnapToSectionLine(int32 SideAreaIndex, const FVector2
 	return SiteImport::SnapToSectionLine(GetSectionLines(SideAreaIndex), Point, ToleranceUnits, GetDrawingMetresPerUnit(), OutY);
 }
 
-int32 USiteImportSubsystem::AddSectionLevel(int32 SideAreaIndex, double Y) {
+int32 USiteImportSubsystem::AddSectionLevel(int32 SideAreaIndex, double Y, TArray<int32>* OutLinkedFloors) {
 	if (!bIsDrawing || !GetAreas().IsValidIndex(SideAreaIndex)) {
 		return INDEX_NONE;
 	}
 	FImportArea Changed = GetAreas()[SideAreaIndex];
 	const int32 LevelIndex = SiteImport::AddSectionLevel(Changed, Y, GetDrawingMetresPerUnit());
-	return LevelIndex != INDEX_NONE && SetArea(SideAreaIndex, Changed) ? LevelIndex : INDEX_NONE;
+	if (LevelIndex == INDEX_NONE || !SetArea(SideAreaIndex, Changed)) {
+		return INDEX_NONE;
+	}
+	const TArray<int32> Linked = LinkFloorsToShapeLevels();
+	if (OutLinkedFloors) {
+		*OutLinkedFloors = Linked;
+	}
+	return LevelIndex;
 }
 
 void USiteImportSubsystem::RemoveSectionLevel(int32 SideAreaIndex, int32 LevelIndex) {
@@ -613,6 +672,98 @@ double USiteImportSubsystem::GetSectionLevelHeight(int32 SideAreaIndex, int32 Le
 	return Areas.IsValidIndex(SideAreaIndex) ? SiteImport::GetSectionLevelHeight(Areas[SideAreaIndex], LevelIndex, GetDrawingMetresPerUnit()) : 0.0;
 }
 
+FSectionFit USiteImportSubsystem::GetSectionFit(int32 SideAreaIndex) const {
+	const TArray<FImportArea>& Areas = GetAreas();
+	if (!bIsDrawing || Drawing.IsEmpty() || !Areas.IsValidIndex(SideAreaIndex) || Areas[SideAreaIndex].Kind != EImportAreaKind::Side) {
+		return FSectionFit();
+	}
+	// Worked out again only when what the fits read or the drawing changed: the panel asks every frame
+	FDxfSettings Key = GetSectionFitKey(DrawingSettings);
+	if (SectionFitsRevision != FloorplanRevision || !(SectionFitsKey == Key)) {
+		SectionFits.Reset();
+		SectionFits.SetNum(Areas.Num());
+		SectionFitsKey = MoveTemp(Key);
+		SectionFitsRevision = FloorplanRevision;
+	}
+	TOptional<FSectionFit>& Fit = SectionFits[SideAreaIndex];
+	if (!Fit.IsSet()) {
+		Fit = SiteImport::FitSectionDirection(Drawing, DrawingSettings, SideAreaIndex, GetSectionLines(SideAreaIndex));
+	}
+	return Fit.GetValue();
+}
+
+bool USiteImportSubsystem::SetSectionDirection(int32 SideAreaIndex, ESectionDirection Direction, TArray<int32>* OutLinkedFloors) {
+	const TArray<FImportArea>& Areas = GetAreas();
+	if (!bIsDrawing || !Areas.IsValidIndex(SideAreaIndex) || Areas[SideAreaIndex].Kind != EImportAreaKind::Side) {
+		return false;
+	}
+	FImportArea Changed = Areas[SideAreaIndex];
+	Changed.SectionDirection = Direction;
+	if (!SetArea(SideAreaIndex, Changed)) {
+		return false;
+	}
+	const TArray<int32> Linked = LinkFloorsToShapeLevels();
+	if (OutLinkedFloors) {
+		*OutLinkedFloors = Linked;
+	}
+	return true;
+}
+
+FShapeLevelMatches USiteImportSubsystem::MatchShapesToLevels() const {
+	if (!bIsDrawing || Drawing.IsEmpty()) {
+		return FShapeLevelMatches();
+	}
+	const TArray<FImportArea>& Areas = DrawingSettings.Areas;
+	return SiteImport::MatchShapesToLevels(Drawing, DrawingSettings, [this, &Areas](int32 SideAreaIndex) { return GetSectionLinesInBox(Areas[SideAreaIndex].Box); });
+}
+
+TArray<int32> USiteImportSubsystem::LinkFloorsToShapeLevels() {
+	TArray<int32> LinkedFloors;
+	if (!bIsDrawing || Drawing.IsEmpty()) {
+		return LinkedFloors;
+	}
+	const FShapeLevelMatches ShapeLevelMatches = MatchShapesToLevels();
+	if (ShapeLevelMatches.IsEmpty()) {
+		return LinkedFloors;
+	}
+	const TArray<FImportArea>& Areas = DrawingSettings.Areas;
+	auto HasNoHeightYet = [](const FImportArea& Area) {
+		return !Area.IsHeightFromLevel() && FMath::Abs(Area.FloorHeight) < SiteImport::MinSlabFloorHeightMetres;
+	};
+	// The levels other floors have, linked or at their heights: never given to another floor
+	TArray<FSectionLevelLink> TakenLevels;
+	TArray<double> TakenHeights;
+	for (const FImportArea& Area : Areas) {
+		if (Area.Kind == EImportAreaKind::Top && !HasNoHeightYet(Area)) {
+			TakenHeights.Add(Area.FloorHeight);
+			if (Area.IsHeightFromLevel()) {
+				TakenLevels.Add(Area.HeightFrom);
+			}
+		}
+	}
+	TArray<TPair<int32, FSectionLevelLink>> Links;
+	for (int32 Index = 0; Index < Areas.Num(); ++Index) {
+		if (Areas[Index].Kind != EImportAreaKind::Top || !HasNoHeightYet(Areas[Index])) {
+			continue;
+		}
+		const FSectionLevelLink Level = SiteImport::FindLargestShapeLevel(Drawing, DrawingSettings, ShapeLevelMatches, Index, TakenLevels, TakenHeights);
+		if (Level.IsSet()) {
+			Links.Emplace(Index, Level);
+			TakenLevels.Add(Level);
+			TakenHeights.Add(GetSectionLevelHeight(Level.SideAreaIndex, Level.LevelIndex));
+			LinkedFloors.Add(Index);
+		}
+	}
+	if (!Links.IsEmpty()) {
+		EditAreas([&Links](TArray<FImportArea>& Edited, int32&) {
+			for (const TPair<int32, FSectionLevelLink>& Link : Links) {
+				Edited[Link.Key].HeightFrom = Link.Value;
+			}
+		});
+	}
+	return LinkedFloors;
+}
+
 FVector USiteImportSubsystem::GetFloorOffsetCm(int32 AreaIndex) const {
 	const TArray<FImportArea>& Areas = GetAreas();
 	return Areas.IsValidIndex(AreaIndex) ? SiteImport::GetFloorOffsetMetres(Areas[AreaIndex]) * 100.0 : FVector::ZeroVector;
@@ -627,8 +778,14 @@ FString USiteImportSubsystem::CountOf(int32 Count, const TCHAR* One, const TCHAR
 }
 
 FString USiteImportSubsystem::DescribeFloor(const FSiteImportFloor& Floor) {
-	const FString SlabsText = Floor.SlabCount == 0 ? FString() : FString::Printf(TEXT(", %s (%s)"), *CountOf(Floor.SlabCount, TEXT("slab"), TEXT("slabs")),
-		Floor.bSlabsFromDrawing ? TEXT("Floors layers") : TEXT("under its walls"));
+	FString OtherHeights;
+	if (Floor.OtherHeightSlabCount > 0) {
+		OtherHeights = FString::Printf(TEXT(", %d at %s"), Floor.OtherHeightSlabCount, *JoinHeights(Floor.OtherSlabHeights));
+	}
+	const TCHAR* Source = Floor.bSlabsFromDrawing && Floor.bSlabUnderWalls ? TEXT("Floors layers and under its walls")
+		: Floor.bSlabsFromDrawing ? TEXT("Floors layers") : TEXT("under its walls");
+	const FString SlabsText = Floor.SlabCount == 0 ? FString()
+		: FString::Printf(TEXT(", %s (%s%s)"), *CountOf(Floor.SlabCount, TEXT("slab"), TEXT("slabs")), Source, *OtherHeights);
 	return FString::Printf(TEXT("%s%s%s: %s%s"), *Floor.Name, Floor.Name.IsEmpty() ? TEXT("") : TEXT(" "), *SiteImport::FormatFloorHeight(Floor.FloorHeight),
 		*CountOf(Floor.WallCount, TEXT("wall"), TEXT("walls")), *SlabsText);
 }
@@ -707,6 +864,7 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 	PreviewOverviewCorners.Reset();
 	PreviewSlabCorners.Reset();
 	PreviewSlabOverviewCorners.Reset();
+	PreviewSlabLabels.Reset();
 	PreviewMessage.Reset();
 	bPreviewOk = false;
 	if (!HasFloorplan()) {
@@ -738,14 +896,35 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 	};
 	ToOverview(PreviewCorners, Preview.WallAreaIndices, PreviewOverviewCorners);
 	ToOverview(PreviewSlabCorners, Preview.SlabAreaIndices, PreviewSlabOverviewCorners);
+	// Slabs at another height than their floor's (landings): labelled with it in the picker
+	for (int32 SlabIndex = 0; SlabIndex < Preview.Slabs.Num() && SlabIndex * 4 + 3 < PreviewSlabOverviewCorners.Num(); ++SlabIndex) {
+		if (Preview.SlabAtOtherHeightFlags.IsValidIndex(SlabIndex) && Preview.SlabAtOtherHeightFlags[SlabIndex]) {
+			const FWallBox& Slab = Preview.Slabs[SlabIndex];
+			FVector2D Centre = FVector2D::ZeroVector;
+			for (int32 Corner = 0; Corner < 4; ++Corner) {
+				Centre += PreviewSlabOverviewCorners[SlabIndex * 4 + Corner] * 0.25;
+			}
+			PreviewSlabLabels.Add({ Centre, SiteImport::FormatFloorHeight(Slab.BottomCentre.Z + Slab.Size.Z) });
+		}
+	}
 	UE_LOG(LogSiteImport, Verbose, TEXT("Preview: %s (%.0f ms)"), *PreviewMessage, (FPlatformTime::Seconds() - StartTime) * 1000.0);
 }
 
-bool USiteImportSubsystem::BuildFloor(int32 AreaIndex, FSiteImportWalls& OutFloorBuild, TArray<FWallBox>& OutSlabs, bool& bOutSlabsFromDrawing,
-	FString& OutFloorMessage) const {
-	const FImportArea* FloorArea = GetAreas().IsValidIndex(AreaIndex) ? &GetAreas()[AreaIndex] : nullptr;
-	const bool bNeedsSlabs = FloorArea && FMath::Abs(FloorArea->FloorHeight) >= SiteImport::MinSlabFloorHeightMetres;
+bool USiteImportSubsystem::BuildFloor(int32 AreaIndex, const FShapeLevelMatches& ShapeLevelMatches, FSiteImportWalls& OutFloorBuild,
+	TArray<FWallBox>& OutSlabs, TArray<bool>& OutSlabAtOtherHeightFlags, FSiteImportFloor& OutFloor, FString& OutFloorMessage) const {
+	const TArray<FImportArea>& Areas = GetAreas();
+	const FImportArea* FloorArea = Areas.IsValidIndex(AreaIndex) ? &Areas[AreaIndex] : nullptr;
+	const double FloorHeight = FloorArea ? FloorArea->FloorHeight : 0.0;
+	const bool bRaised = FMath::Abs(FloorHeight) >= SiteImport::MinSlabFloorHeightMetres;
+	OutFloor = FSiteImportFloor();
+	OutFloor.Name = FloorArea ? FloorArea->Name : FString();
+	OutFloor.AreaIndex = AreaIndex;
+	OutFloor.FloorHeight = FloorHeight;
 	OutSlabs.Reset();
+	OutSlabAtOtherHeightFlags.Reset();
+	// Each slab's top, from the floor's: its shape's level in a section, else the floor's
+	TArray<double> SlabRises;
+	bool bSlabAtFloorHeight = false;
 	// The floor as the import area of a copy of the settings: walls only from its box, about the same origin as the others
 	if (bIsDrawing) {
 		FDxfSettings FloorSettings = DrawingSettings;
@@ -756,15 +935,45 @@ bool USiteImportSubsystem::BuildFloor(int32 AreaIndex, FSiteImportWalls& OutFloo
 		if (!BuildDrawingWalls(Drawing, FloorSettings, OutFloorMessage, OutFloorBuild)) {
 			return false;
 		}
-		if (bNeedsSlabs) {
-			bool bTooMany = false;
-			OutSlabs = SiteImport::BuildSlabsFromDxf(Drawing, FloorSettings, SiteImport::MaxSlabsPerFloor, bTooMany);
-			if (bTooMany) {
-				OutFloorMessage = FString::Printf(TEXT("more than %d slabs from its Floors layers: give the Floors role only to layers with floors' outlines"),
-					SiteImport::MaxSlabsPerFloor);
-				return false;
+		// A shape never takes another floor's level: that's the other floor's outline meeting the same walls
+		TArray<double> OtherFloorHeights;
+		for (int32 Index = 0; Index < Areas.Num(); ++Index) {
+			if (Index != AreaIndex && Areas[Index].Kind == EImportAreaKind::Top) {
+				OtherFloorHeights.Add(Areas[Index].FloorHeight);
 			}
 		}
+		auto GetShapeHeight = [&ShapeLevelMatches, &OtherFloorHeights, FloorHeight](int32 DrawingShapeIndex) {
+			const TArray<FShapeLevelMatch>* Matches = ShapeLevelMatches.Find(DrawingShapeIndex);
+			const FShapeLevelMatch* Level = Matches ? SiteImport::PickShapeLevel(*Matches, FloorHeight, OtherFloorHeights) : nullptr;
+			return Level ? Level->Height : FloorHeight;
+		};
+		// Every floor's own shapes (SiteImport::FindShapeFloor), a floor at 0 m too: a landing on it may be at another
+		// height. Not those at 0 m (the level's floor is there)
+		auto IsShapeWanted = [&](int32 DrawingShapeIndex) {
+			return (!FloorArea || SiteImport::FindShapeFloor(Drawing.Shapes[DrawingShapeIndex], Areas) == AreaIndex)
+				&& FMath::Abs(GetShapeHeight(DrawingShapeIndex)) >= SiteImport::MinSlabFloorHeightMetres;
+		};
+		bool bTooMany = false;
+		TArray<int32> SlabShapeIndices;
+		TArray<FWallBox> ShapeSlabs = SiteImport::BuildSlabsFromDxf(Drawing, FloorSettings, SiteImport::MaxSlabsPerFloor, bTooMany, &SlabShapeIndices, IsShapeWanted);
+		if (bTooMany) {
+			OutFloorMessage = FString::Printf(TEXT("more than %d slabs from its Floors layers: give the Floors role only to layers with floors' outlines"),
+				SiteImport::MaxSlabsPerFloor);
+			return false;
+		}
+		for (int32 SlabIndex = 0; SlabIndex < ShapeSlabs.Num(); ++SlabIndex) {
+			const double Rise = GetShapeHeight(SlabShapeIndices[SlabIndex]) - FloorHeight;
+			const bool bAtOtherHeight = FMath::Abs(Rise) >= SiteImport::SameHeightMetres;
+			bSlabAtFloorHeight |= !bAtOtherHeight;
+			if (bAtOtherHeight) {
+				++OutFloor.OtherHeightSlabCount;
+				OutFloor.OtherSlabHeights.AddUnique(FloorHeight + Rise);
+			}
+			SlabRises.Add(Rise);
+			OutSlabAtOtherHeightFlags.Add(bAtOtherHeight);
+		}
+		OutFloor.OtherSlabHeights.Sort();
+		OutSlabs = MoveTemp(ShapeSlabs);
 	} else {
 		FFloorplanSettings FloorSettings = Settings;
 		if (FloorArea) {
@@ -775,13 +984,18 @@ bool USiteImportSubsystem::BuildFloor(int32 AreaIndex, FSiteImportWalls& OutFloo
 			return false;
 		}
 	}
-	bOutSlabsFromDrawing = !OutSlabs.IsEmpty();
-	if (bNeedsSlabs && OutSlabs.IsEmpty()) {
-		OutSlabs.Add(SiteImport::MakeSlabUnderWalls(OutFloorBuild.Walls));	// no floor drawn: one under its walls
+	OutFloor.bSlabsFromDrawing = !OutSlabs.IsEmpty();
+	if (bRaised && !bSlabAtFloorHeight) {
+		OutSlabs.Add(SiteImport::MakeSlabUnderWalls(OutFloorBuild.Walls));	// no floor drawn at its height: one under its walls
+		SlabRises.Add(0.0);
+		OutSlabAtOtherHeightFlags.Add(false);
+		OutFloor.bSlabUnderWalls = true;
 	}
-	// A slab's top at the floor; then up to the floor, and along its shift
-	for (FWallBox& Slab : OutSlabs) {
-		Slab.BottomCentre.Z -= SiteImport::SlabThicknessMetres;
+	OutFloor.WallCount = OutFloorBuild.Walls.Num();
+	OutFloor.SlabCount = OutSlabs.Num();
+	// A slab's top at its height from the floor; then up to the floor, and along its shift
+	for (int32 SlabIndex = 0; SlabIndex < OutSlabs.Num(); ++SlabIndex) {
+		OutSlabs[SlabIndex].BottomCentre.Z += SlabRises[SlabIndex] - SiteImport::SlabThicknessMetres;
 	}
 	if (!FloorArea) {
 		return true;
@@ -814,23 +1028,20 @@ bool USiteImportSubsystem::BuildWalls(FString& OutMessage, FSiteImportWalls& Out
 	}
 	const bool bManyFloors = FloorAreaIndices.Num() > 1;
 	FSiteImportWalls FloorBuild;
+	const FShapeLevelMatches ShapeLevelMatches = MatchShapesToLevels();	// the same for every floor
 	for (const int32 AreaIndex : FloorAreaIndices) {
 		FloorBuild = FSiteImportWalls();
 		TArray<FWallBox> Slabs;
-		bool bSlabsFromDrawing = false;
+		TArray<bool> SlabAtOtherHeightFlags;
+		FSiteImportFloor FloorSummary;
 		FString FloorMessage;
-		if (!BuildFloor(AreaIndex, FloorBuild, Slabs, bSlabsFromDrawing, FloorMessage)) {
+		if (!BuildFloor(AreaIndex, ShapeLevelMatches, FloorBuild, Slabs, SlabAtOtherHeightFlags, FloorSummary, FloorMessage)) {
 			// One floor that can't be placed refuses them all, naming it
 			OutMessage = bManyFloors ? FString::Printf(TEXT("%s: %s"), *Areas[AreaIndex].Name, *FloorMessage) : FloorMessage;
 			return false;
 		}
-		FSiteImportFloor& FloorSummary = Out.Floors.AddDefaulted_GetRef();
-		FloorSummary.Name = Areas.IsValidIndex(AreaIndex) ? Areas[AreaIndex].Name : FString();
-		FloorSummary.AreaIndex = AreaIndex;
-		FloorSummary.FloorHeight = Areas.IsValidIndex(AreaIndex) ? Areas[AreaIndex].FloorHeight : 0.0;
-		FloorSummary.WallCount = FloorBuild.Walls.Num();
-		FloorSummary.SlabCount = Slabs.Num();
-		FloorSummary.bSlabsFromDrawing = bSlabsFromDrawing;
+		Out.Floors.Add(FloorSummary);
+		Out.SlabAtOtherHeightFlags.Append(SlabAtOtherHeightFlags);
 
 		TArray<int32> WallAreaIndices;
 		WallAreaIndices.Init(AreaIndex, FloorBuild.Walls.Num());
@@ -858,8 +1069,12 @@ bool USiteImportSubsystem::BuildWalls(FString& OutMessage, FSiteImportWalls& Out
 		Out.Summary = FString::Printf(TEXT("on %d floors (%s)"), Out.Floors.Num(), *FString::Join(FloorLines, TEXT("; ")));
 	} else {
 		Out.Summary = FloorBuild.Summary;
-		if (!Out.Slabs.IsEmpty() || !FMath::IsNearlyZero(Out.Floors[0].FloorHeight)) {
-			Out.Summary += FString::Printf(TEXT(", at %s"), *SiteImport::FormatFloorHeight(Out.Floors[0].FloorHeight));
+		const FSiteImportFloor& Floor = Out.Floors[0];
+		if (!Out.Slabs.IsEmpty() || !FMath::IsNearlyZero(Floor.FloorHeight)) {
+			Out.Summary += FString::Printf(TEXT(", at %s"), *SiteImport::FormatFloorHeight(Floor.FloorHeight));
+		}
+		if (Floor.OtherHeightSlabCount > 0) {
+			Out.Summary += FString::Printf(TEXT(" (%s at %s)"), *CountOf(Floor.OtherHeightSlabCount, TEXT("slab"), TEXT("slabs")), *JoinHeights(Floor.OtherSlabHeights));
 		}
 	}
 	return true;

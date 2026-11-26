@@ -380,9 +380,19 @@ namespace SiteImport {
 	 * (the floor's box; everywhere if it isn't valid), not drawn by an excluded block: a rectangle (four corners, right
 	 * angles within a degree) one turned slab; any other shape filled on a grid of 10 cm cells along its longest side
 	 * and covered with a few rectangles. SlabThicknessMetres thick, standing on Z = 0 (lowered and lifted to the floor by the caller),
-	 * placed as BuildWallsFromDxf places walls. Stops over MaxSlabs, with OutTooMany set.
+	 * placed as BuildWallsFromDxf places walls. Stops over MaxSlabs, with OutTooMany set. OutShapeIndices, if given, gets
+	 * the index into Drawing.Shapes each slab was made from (a shape covered with several rectangles gives each its index).
+	 * IsShapeWanted, if given, leaves out the shapes (indices into Drawing.Shapes) it says no to, before they count towards MaxSlabs.
 	 */
-	SITEIMPORT_API TArray<FWallBox> BuildSlabsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSlabs, bool& OutTooMany);
+	SITEIMPORT_API TArray<FWallBox> BuildSlabsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSlabs, bool& OutTooMany,
+		TArray<int32>* OutShapeIndices = nullptr, TFunction<bool(int32 ShapeIndex)> IsShapeWanted = nullptr);
+
+	/**
+	 * The closed shapes slabs are made from, wherever they are (the keep area isn't looked at): indices into Drawing.Shapes
+	 * of those on Floors layers (GetLayerRole) with at least three corners, not drawn by an excluded block. None without
+	 * layer roles.
+	 */
+	SITEIMPORT_API TArray<int32> GetFloorsShapeIndices(const FDxfDrawing& Drawing, const FDxfSettings& Settings);
 
 	/**
 	 * The drawing as a picture to show on the floor: the wall lines' box (without the keep area, so the rest can still be

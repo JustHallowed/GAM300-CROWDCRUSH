@@ -4,6 +4,7 @@
 #include "DxfSource.h"
 #include "DxfViews.h"
 #include "FloorplanImage.h"
+#include "SectionFit.h"
 #include "SectionLines.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "SiteImportSubsystem.generated.h"
@@ -22,8 +23,22 @@ struct FSiteImportFloor {
 	int32 WallCount = 0;
 	int32 SlabCount = 0;
 
-	/** Its slabs came from Floors-layer shapes (else one box under its walls, or none) */
+	/** Some of its slabs came from Floors-layer shapes */
 	bool bSlabsFromDrawing = false;
+
+	/** One of its slabs is a box under its walls (a raised floor with no slab drawn at its own height) */
+	bool bSlabUnderWalls = false;
+
+	/** How many of its slabs are at another height than the floor's (their shapes' levels in a section), and those heights, lowest first */
+	int32 OtherHeightSlabCount = 0;
+	TArray<double> OtherSlabHeights;
+};
+
+/** A preview slab at another height than its floor's, labelled with it in the picker. */
+struct FSiteImportSlabLabel {
+	/** Its middle in the overview picture (0 - 1) */
+	FVector2D OverviewCentre = FVector2D::ZeroVector;
+	FString Text;
 };
 
 /** Walls built from a floorplan, ready to place (Generate) or to show (the preview), and what the message says about them. */
@@ -37,6 +52,9 @@ struct FSiteImportWalls {
 	/** Index into the areas of the floor each wall and slab is on (INDEX_NONE without areas): the picker shows them on its plan */
 	TArray<int32> WallAreaIndices;
 	TArray<int32> SlabAreaIndices;
+
+	/** Per slab: at another height than its floor's (a landing at its shape's level), labelled in the picker */
+	TArray<bool> SlabAtOtherHeightFlags;
 
 	/** One per floor, in area order (one without areas) */
 	TArray<FSiteImportFloor> Floors;
@@ -228,9 +246,10 @@ public:
 	/**
 	 * Adds a section level drawn at Y (drawing units) to a drawing's side area (SiteImport::AddSectionLevel: its first is
 	 * its datum, at 0 m). Returns its index, or INDEX_NONE, changing nothing: not a drawing's side area, one within
-	 * SiteImport::SameSectionLevelMetres there already, or SiteImport::MaxSectionLevels of them.
+	 * SiteImport::SameSectionLevelMetres there already, or SiteImport::MaxSectionLevels of them. Floors with no height then
+	 * get their levels (LinkFloorsToShapeLevels): OutLinkedFloors, if given, gets their area indices.
 	 */
-	int32 AddSectionLevel(int32 SideAreaIndex, double Y);
+	int32 AddSectionLevel(int32 SideAreaIndex, double Y, TArray<int32>* OutLinkedFloors = nullptr);
 
 	/** Removes a side area's section level (SiteImport::RemoveSectionLevel: floors whose height it gave keep it, typed). */
 	void RemoveSectionLevel(int32 SideAreaIndex, int32 LevelIndex);
@@ -246,6 +265,21 @@ public:
 
 	/** A side area's section level's height above 0 m, metres (SiteImport::GetSectionLevelHeight in the drawing's units). */
 	double GetSectionLevelHeight(int32 SideAreaIndex, int32 LevelIndex) const;
+
+	// --- Heights per Floors shape (6b-2): each side view is fitted to the plans (SiteImport::FitSectionDirection), and a
+	// Floors shape whose ends meet a level's line gets that level's height as its slab's
+	/**
+	 * How a drawing's side area lies against the plans (not found for anything else). Kept until what the fit reads
+	 * changes (GetSectionFitKey: not floors' heights or the datum) or the drawing does.
+	 */
+	FSectionFit GetSectionFit(int32 SideAreaIndex) const;
+
+	/**
+	 * Which way of the plans a side area runs along (Auto: found by itself). False, changing nothing, if it isn't a
+	 * drawing's side area. Floors with no height then get their levels (LinkFloorsToShapeLevels): OutLinkedFloors, if
+	 * given, gets their area indices.
+	 */
+	bool SetSectionDirection(int32 SideAreaIndex, ESectionDirection Direction, TArray<int32>* OutLinkedFloors = nullptr);
 
 	/** Metres per drawing unit, at the units used now (0 for a picture). */
 	double GetDrawingMetresPerUnit() const;
@@ -298,7 +332,7 @@ public:
 
 	/**
 	 * The floorplan or what its walls depend on changed since the preview was built (renaming an area or changing a
-	 * side view doesn't count).
+	 * side view without section levels doesn't count).
 	 */
 	bool IsPreviewPending() const { return bPreviewDirty; }
 
@@ -320,6 +354,9 @@ public:
 	/** The previewed slabs' outlines, as the walls' (world, cm, at their tops), and in the overview picture. */
 	const TArray<FVector>& GetPreviewSlabCorners() const { return PreviewSlabCorners; }
 	const TArray<FVector2D>& GetPreviewSlabOverviewCorners() const { return PreviewSlabOverviewCorners; }
+
+	/** The preview's slabs at other heights than their floors', with those heights, to label in the picker */
+	const TArray<FSiteImportSlabLabel>& GetPreviewSlabLabels() const { return PreviewSlabLabels; }
 
 	/** How long after the last change the preview waits: dragging a setting doesn't rebuild it every frame. */
 	static constexpr double PreviewDelaySeconds = 0.3;
@@ -478,7 +515,22 @@ private:
 	 * One floor (an area index; INDEX_NONE: the whole floorplan) built as the import area of a copy of the settings, its
 	 * walls and slabs moved to where the floor is. False, with OutFloorMessage, if it can't be placed
 	 */
-	bool BuildFloor(int32 AreaIndex, FSiteImportWalls& OutFloorBuild, TArray<FWallBox>& OutSlabs, bool& bOutSlabsFromDrawing, FString& OutFloorMessage) const;
+	bool BuildFloor(int32 AreaIndex, const FShapeLevelMatches& ShapeLevelMatches, FSiteImportWalls& OutFloorBuild, TArray<FWallBox>& OutSlabs,
+		TArray<bool>& OutSlabAtOtherHeightFlags, FSiteImportFloor& OutFloor, FString& OutFloorMessage) const;
+
+	/** The levels each Floors shape meets, under every side area's fit (SiteImport::MatchShapesToLevels); none for a picture */
+	FShapeLevelMatches MatchShapesToLevels() const;
+
+	/**
+	 * Gives every floor with no height yet (not from a level, within SiteImport::MinSlabFloorHeightMetres of 0 m: on the
+	 * level's floor) the level its largest Floors shape meets (SiteImport::FindLargestShapeLevel), as if chosen in its
+	 * Height; never a level another floor has (linked, or at its height). Called when a level is picked or a side area's
+	 * direction changes: a typed height other than 0 m is never replaced. Returns the floors linked (area indices)
+	 */
+	TArray<int32> LinkFloorsToShapeLevels();
+
+	/** The section lines inside a box of the drawing (SiteImport::FindSectionLines), kept for the last box asked for */
+	TConstArrayView<FSectionLine> GetSectionLinesInBox(const FBox2D& Box) const;
 
 	/** The floorplan or its settings changed: the preview is out of date */
 	void MarkPreviewDirty();
@@ -528,11 +580,17 @@ private:
 	TArray<FVector2D> PreviewOverviewCorners;
 	TArray<FVector> PreviewSlabCorners;
 	TArray<FVector2D> PreviewSlabOverviewCorners;
+	TArray<FSiteImportSlabLabel> PreviewSlabLabels;
 
 	/** GetFloorplanRevision */
 	int32 FloorplanRevision = 0;
 
-	/** GetSectionLines' lines, and the side area box and floorplan revision they're for */
+	/** GetSectionFit's fits (by area index; unset: not worked out yet), and the fit key (GetSectionFitKey) and floorplan revision they're for */
+	mutable TArray<TOptional<FSectionFit>> SectionFits;
+	mutable FDxfSettings SectionFitsKey;
+	mutable int32 SectionFitsRevision = INDEX_NONE;
+
+	/** GetSectionLinesInBox's lines, and the box and floorplan revision they're for */
 	mutable TArray<FSectionLine> SectionLines;
 	mutable FBox2D SectionLinesBox = FBox2D(ForceInit);
 	mutable int32 SectionLinesRevision = INDEX_NONE;
