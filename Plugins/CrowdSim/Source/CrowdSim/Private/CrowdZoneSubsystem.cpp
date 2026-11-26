@@ -106,6 +106,7 @@ TStatId UCrowdZoneSubsystem::GetStatId() const {
 
 void UCrowdZoneSubsystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
+	DrawCostDebug();
 	// The agents waiting for zones keep asking (so a hold lasts while they wait, and an emptied zone turns for them),
 	// whatever their own retries are doing
 	const double Now{ GetWorld()->GetTimeSeconds() };

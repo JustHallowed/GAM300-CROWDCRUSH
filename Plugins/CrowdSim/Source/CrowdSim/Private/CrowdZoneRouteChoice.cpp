@@ -118,7 +118,7 @@ bool UCrowdZoneSubsystem::GetRouteWaitSeconds(FMassEntityHandle Agent, const FVe
 	TArray<int32, TInlineAllocator<4>> RouteZones;
 	for (const FCrowdLaneKey& Lane : LaneClaims.LanesOf(Agent)) RouteZones.AddUnique(Lane.ZoneId);
 	if (RouteZones.IsEmpty()) return false;
-	// A look only reads: the snapshot as it is, not made again for the claims since
+	// A look only reads: the snapshot as it is, not made again for the claims since (it still comes with the normal refresh)
 	const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot{ GetZoneCostSnapshot(true) };
 	double Seconds{};
 	for (const int32 ZoneId : RouteZones) {
@@ -128,10 +128,7 @@ bool UCrowdZoneSubsystem::GetRouteWaitSeconds(FMassEntityHandle Agent, const FVe
 		// Near it (or in it) the agent has committed: it queues there, its place is its own. Near any one zone of its route, the
 		// whole route is committed (a route through two escalators is one choice)
 		if (Zone.Bounds.ExpandBy(double(Choice.ReconsiderCommitCm)).IsInsideOrOn(Location)) return false;
-		// The way it goes: the one that is open if only one is (a one-way zone: it can't be the other, wherever the approach
-		// bends), else along the line if it is nearer the start (the filter finds it by the step's direction)
-		int32 Way{ Zone.CentreLine.Num() >= 2 && FVector::DistSquared2D(Location, Zone.CentreLine.Last()) < FVector::DistSquared2D(Location, Zone.CentreLine[0]) ? 1 : 0 };
-		if (Zone.Ways[0].bOpen != Zone.Ways[1].bOpen) Way = Zone.Ways[0].bOpen ? 0 : 1;
+		const int32 Way{ CrowdRouteChoice::WayInto(Zone, Location) };
 		const double Seen{ CrowdRouteChoice::Visibility(FMath::Sqrt(Zone.Bounds.ComputeSquaredDistanceToPoint(Location)), Choice) };
 		Seconds += CrowdRouteChoice::ExpectedEntrySeconds(Zone, Way, true, Preference, Choice, Seen);
 	}

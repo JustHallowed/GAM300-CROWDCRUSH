@@ -169,6 +169,12 @@ namespace CrowdRouteChoice {
 		return Out;
 	}
 
+	int32 WayInto(const FCrowdZoneCost& Zone, const FVector& Location) {
+		if (Zone.Ways[0].bOpen != Zone.Ways[1].bOpen) return Zone.Ways[0].bOpen ? 0 : 1;
+		const bool bNearerEnd{ Zone.CentreLine.Num() >= 2 && FVector::DistSquared2D(Location, Zone.CentreLine.Last()) < FVector::DistSquared2D(Location, Zone.CentreLine[0]) };
+		return bNearerEnd ? 1 : 0;
+	}
+
 	double ExpectedEntrySeconds(const FCrowdZoneCost& Zone, int32 Way, bool bOwn, const FCrowdRoutePreference& Preference, const FCrowdRouteChoiceTuning& Tuning, double Seen) {
 		return JudgeZoneWay(Zone, Way, bOwn, Preference, Tuning, 1., Seen).WaitSeconds;
 	}

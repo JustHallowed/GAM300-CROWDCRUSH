@@ -755,6 +755,18 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 					ImGui::EndMenu();
 				}
 			}
+			// The same for the route cost view, a console variable of CrowdSim's UCrowdZoneSubsystem
+			if (IConsoleVariable* CostDebug{ IConsoleManager::Get().FindConsoleVariable(TEXT("crowd.debug.costs")) }) {
+				if (ImGui::BeginMenu("Route cost debug")) {
+					const int32 Mode{ CostDebug->GetInt() };
+					if (ImGui::MenuItem("Off", nullptr, Mode == 0)) CostDebug->Set(0, ECVF_SetByConsole);
+					if (ImGui::MenuItem("Zones", nullptr, Mode == 1)) CostDebug->Set(1, ECVF_SetByConsole);
+					ImGui::SetItemTooltip("Each zone coloured by the wait getting in (green none, red long), with its loads, gate wait and belt");
+					if (ImGui::MenuItem("Zones + agents", nullptr, Mode == 2)) CostDebug->Set(2, ECVF_SetByConsole);
+					ImGui::SetItemTooltip("Also labels agents near the camera with their weights and the waits they expect at the zones on their routes");
+					ImGui::EndMenu();
+				}
+			}
 #endif
 			ImGui::Separator();
 			if (ImGui::MenuItem("Reset Layout")) {

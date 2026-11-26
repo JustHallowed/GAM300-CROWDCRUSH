@@ -393,6 +393,14 @@ public:
 	// Public for the tests (ShouldReconsiderRoute is what uses it). Committed to the route as a whole: close to any one of its zones
 	bool GetRouteWaitSeconds(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference, double& OutSeconds);
 
+	// The debug view of the costs (CrowdCostDebug, console crowd.debug.costs), drawn every tick it is on: each zone's line coloured by
+	// the wait getting in and a label of what the path search sees there. Nothing in Shipping
+	void DrawCostDebug();
+
+	// A line for Agent's label in that view, standing at Location: its weights and the wait it expects at each zone its route goes
+	// through (the way GetRouteWaitSeconds judges it)
+	FString DescribeRouteCosts(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference);
+
 	// Whether a look at Agent's route is due at Now (enabled, and its next look has come or it has none yet and heads into a zone):
 	// cheap, so Walk To Destination asks it before it builds the preference ShouldReconsiderRoute needs
 	bool IsReconsiderLookDue(FMassEntityHandle Agent, double Now) const;

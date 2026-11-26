@@ -130,6 +130,11 @@ namespace CrowdRouteChoice {
 	CROWDSIM_API FWayJudgement JudgeZoneWay(const FCrowdZoneCost& Zone, int32 Way, bool bOwn, const FCrowdRoutePreference& Preference,
 		const FCrowdRouteChoiceTuning& Tuning, double Noise, double Seen);
 
+	// The way (0 along the zone's line, 1 against it) an agent at Location that heads into the zone goes: the one that is open if only
+	// one is (a one-way zone: it can't be the other, wherever the approach bends), else along the line if it is nearer the start (the
+	// path search finds it by each step's direction). What reconsidering a route and the debug view both use
+	CROWDSIM_API int32 WayInto(const FCrowdZoneCost& Zone, const FVector& Location);
+
 	// The seconds the agent expects to wait getting into a zone by Way as it is now, as far as it sees it: real seconds, not weighted
 	// (so a margin in seconds can be compared with it), and not misjudged (the same at two moments): JudgeZoneWay's WaitSeconds with
 	// Noise 1. For reconsidering a route
