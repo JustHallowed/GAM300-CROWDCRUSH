@@ -45,6 +45,17 @@ namespace CameraFraming {
 	constexpr double MaxFreeSpaceShift = 200.0;
 	constexpr int32 FreeSpaceDirections = 8;
 
+	/** Focusing on objects: the camera's distance for their radius, and its limits for small objects and whole floors (cm) */
+	constexpr double DistancePerRadius = 3.0;
+	constexpr double MinObjectDistance = 400.0;
+	constexpr double MaxObjectDistance = 30000.0;
+
+	/** The closest useful view of objects, as a share of the distance asked for (if closer than the request's own) */
+	constexpr double MinDistanceShare = 0.5;
+
+	/** Focusing on objects: the preferred angle down at them, degrees */
+	constexpr double ObjectPitch = 35.0;
+
 	bool IsClear(const UWorld& World, const FVector& From, const FVector& To, const FCollisionQueryParams& Params) {
 		FHitResult Hit;
 		return !World.LineTraceSingleByChannel(Hit, From, To, ECC_Camera, Params) || FVector::Dist(Hit.Location, To) <= ReachTolerance;
@@ -194,5 +205,36 @@ FCameraFramingRequest MakePlayerFramingRequest(const UWorld& World, const FVecto
 		Request.Yaw = Controller->GetControlRotation().Yaw;
 	}
 	UCrowdSimulationSubsystem::ForEachPlayerTool(World, [&Request](AActor& Actor) { Request.IgnoredActors.Add(&Actor); });
+	return Request;
+}
+
+TOptional<FCameraFramingRequest> MakeObjectFramingRequest(const UWorld& World, TConstArrayView<AActor*> Objects) {
+	using namespace CameraFraming;
+
+	FBox Bounds(ForceInit);
+	for (const AActor* Object : Objects) {
+		if (!IsValid(Object)) {
+			continue;
+		}
+		const FBox ObjectBounds = Object->GetComponentsBoundingBox(true);
+		// Without any component to measure: its place
+		Bounds += ObjectBounds.IsValid ? ObjectBounds : FBox(Object->GetActorLocation(), Object->GetActorLocation());
+	}
+	if (!Bounds.IsValid) {
+		return {};
+	}
+
+	const double Radius = Bounds.GetExtent().Size();
+	FCameraFramingRequest Request = MakePlayerFramingRequest(World, Bounds.GetCenter());
+	Request.TargetHeight = 0.0;
+	Request.Pitch = ObjectPitch;
+	Request.Distance = FMath::Clamp(Radius * DistancePerRadius, MinObjectDistance, MaxObjectDistance);
+	Request.MinDistance = FMath::Min(Request.MinDistance, Request.Distance * MinDistanceShare);
+	Request.FocusRadius = FMath::Min(Radius, Request.FocusRadius);
+	for (const AActor* Object : Objects) {
+		if (IsValid(Object)) {
+			Request.IgnoredActors.Add(Object);
+		}
+	}
 	return Request;
 }

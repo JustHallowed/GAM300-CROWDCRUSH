@@ -74,6 +74,7 @@ namespace {
 	const char* const EditPopupName = "EditMenu";
 	const char* const CreatePopupName = "CreateMenu";
 	const char* const ViewPopupName = "ViewMenu";
+	const char* const SnapPopupName = "SnapMenu";
 	const char* const NewProjectPopupName = "New Project";
 	const char* const ConfirmOpenProjectPopupName = "Open Project?";
 
@@ -158,9 +159,10 @@ namespace {
 		return ImGuiTheme::TextButton(Label);
 	}
 
-	/** True if File, Edit, Create or View is open. Call inside the top bar, where they are opened. */
+	/** True if File, Edit, Create, View or Snap is open. Call inside the top bar, where they are opened. */
 	bool IsTopBarMenuOpen() {
-		return ImGui::IsPopupOpen(FilePopupName) || ImGui::IsPopupOpen(EditPopupName) || ImGui::IsPopupOpen(CreatePopupName) || ImGui::IsPopupOpen(ViewPopupName);
+		return ImGui::IsPopupOpen(FilePopupName) || ImGui::IsPopupOpen(EditPopupName) || ImGui::IsPopupOpen(CreatePopupName) || ImGui::IsPopupOpen(ViewPopupName)
+			|| ImGui::IsPopupOpen(SnapPopupName);
 	}
 
 	/**
@@ -220,6 +222,10 @@ namespace {
 	const FName GizmoAlignSpaceVariable(TEXT("AlignSpace"));
 	const FName GizmoTransformModeVariable(TEXT("ActiveTransformMode"));
 	const FName GizmoSetAlignSpaceFunction(TEXT("SetAlignSpace"));
+	const FName GizmoMoveSnapVariable(TEXT("bEnableLocationSnap"));
+	const FName GizmoMoveStepVariable(TEXT("LocationGridSize"));
+	const FName GizmoRotateSnapVariable(TEXT("bEnableRotationSnap"));
+	const FName GizmoRotateStepVariable(TEXT("RotationGridSize"));
 	const TCHAR* const GizmoWorldSpace = TEXT("World");
 	const TCHAR* const GizmoLocalSpace = TEXT("Local");
 	const TCHAR* const GizmoScaleMode = TEXT("Scale");
@@ -374,6 +380,18 @@ namespace {
 		FMemory::Memzero(Params, Function->ParmsSize);
 		Param->SetPropertyValue_InContainer(Params, static_cast<uint8>(Value));
 		Gizmo.ProcessEvent(Function, Params);
+		return true;
+	}
+
+	/** Sets a pair of the gizmo's snap variables: snapping on or off, and its step. False if they don't exist (any more). */
+	bool SetGizmoSnap(UObject& Gizmo, FName SnapVariable, bool bSnap, FName StepVariable, double Step) {
+		const FBoolProperty* SnapProperty = FindFProperty<FBoolProperty>(Gizmo.GetClass(), SnapVariable);
+		const FNumericProperty* StepProperty = FindFProperty<FNumericProperty>(Gizmo.GetClass(), StepVariable);
+		if (!SnapProperty || !StepProperty || !StepProperty->IsFloatingPoint()) {
+			return false;
+		}
+		SnapProperty->SetPropertyValue_InContainer(&Gizmo, bSnap);
+		StepProperty->SetFloatingPointPropertyValue(StepProperty->ContainerPtrToValuePtr<void>(&Gizmo), Step);
 		return true;
 	}
 
@@ -686,9 +704,10 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	HandleWorldInput(*Layout);
 	DrawSelectionHighlight(*Layout);
 	DrawArrivalAreas(*Layout);
-	// Not mid-drag: changing the gizmo's axes under the mouse would break the drag
+	// Not mid-drag: changing the gizmo's axes or steps under the mouse would break the drag
 	if (!IsUserEditing()) {
 		ApplyGizmoSpace();
+		ApplyGizmoSnap();
 	}
 
 	// After everything this frame that can change the layout: records finished moves and edits of the selection for Ctrl+Z
@@ -783,6 +802,11 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 		} else {
 			ImGui::SetItemTooltip(bLocalGizmoSpace ? "Gizmo moves and rotates along the object's own axes (1)"
 				: "Gizmo moves and rotates along the world's axes (1)");
+		}
+
+		if (BeginTopBarMenu(TCHAR_TO_UTF8(*GetSnapLabel()), SnapPopupName, ButtonY)) {
+			DrawSnapMenu();
+			ImGui::EndPopup();
 		}
 
 		// Result of the last save or load, for a few seconds
@@ -978,6 +1002,17 @@ void UImGuiSystem::DrawEditMenu() {
 		PasteCopied();
 	}
 	ImGui::Separator();
+	if (ImGui::MenuItem(ICON_FA_CROSSHAIRS "  Focus", "F", false, !SelectedActors.IsEmpty())) {
+		FocusCameraOnSelection();
+	}
+	const bool bCanRotate = PlacingTypeIndex != INDEX_NONE || !SelectedActors.IsEmpty();
+	if (ImGui::MenuItem(ICON_FA_ROTATE_RIGHT "  Rotate", "T", false, bCanRotate)) {
+		RotateSelectionOrPlacement(RotateStepDegrees);
+	}
+	if (ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Rotate back", "Shift+T", false, bCanRotate)) {
+		RotateSelectionOrPlacement(-RotateStepDegrees);
+	}
+	ImGui::Separator();
 	if (ImGui::MenuItem(ICON_FA_USERS "  Personalities...")) {
 		OpenPersonalitiesWindow(nullptr);
 	}
@@ -988,13 +1023,7 @@ void UImGuiSystem::CopySelection() {
 	if (!Clipboard) {
 		return;
 	}
-	TArray<AActor*> ToCopy;
-	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
-		AActor* Actor = Selected.Get();
-		if (Actor) {
-			ToCopy.Add(Actor);
-		}
-	}
+	const TArray<AActor*> ToCopy = GetSelectedActors();
 	// Only level objects selected: nothing is copied and the last copy stays, so say why Ctrl+V won't paste these
 	const int32 NumCopied = Clipboard->Copy(ToCopy);
 	if (NumCopied == 0 && !ToCopy.IsEmpty()) {
@@ -1055,6 +1084,19 @@ void UImGuiSystem::ApplyGizmoSpace() {
 	if (!SetGizmoAlignSpace(*Gizmo, Wanted) && !bWarnedGizmoSpace) {
 		UE_LOG(LogImGuiSystem, Warning, TEXT("%s::SetAlignSpace can't be called with \"%s\": World / Local doesn't work"), *Gizmo->GetClass()->GetName(), Wanted);
 		bWarnedGizmoSpace = true;
+	}
+}
+
+void UImGuiSystem::ApplyGizmoSnap() {
+	UObject* Gizmo = GetGizmo(GetEditorPawn(GetWorld()));
+	if (!Gizmo) {
+		return;
+	}
+	const bool bMoveSet = SetGizmoSnap(*Gizmo, GizmoMoveSnapVariable, bSnapEnabled, GizmoMoveStepVariable, MoveStepMetres * 100.0);
+	const bool bRotateSet = SetGizmoSnap(*Gizmo, GizmoRotateSnapVariable, bSnapEnabled, GizmoRotateStepVariable, RotateStepDegrees);
+	if ((!bMoveSet || !bRotateSet) && !bWarnedGizmoSnap) {
+		UE_LOG(LogImGuiSystem, Warning, TEXT("%s has no bEnableLocationSnap / LocationGridSize / bEnableRotationSnap / RotationGridSize variables any more: snapping doesn't work"), *Gizmo->GetClass()->GetName());
+		bWarnedGizmoSnap = true;
 	}
 }
 
@@ -1192,13 +1234,15 @@ void UImGuiSystem::SetGameViewRect(const FVector2f& Origin, const FVector2f& Siz
 void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	const ImGuiIO& IO = ImGui::GetIO();
 
-	// Delete key removes the selected objects, unless the user is typing into an ImGui text field
-	if (!IO.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+	const bool bShortcutsBlocked = AreShortcutsBlocked();
+
+	// Delete key removes the selected objects
+	if (!bShortcutsBlocked && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
 		DeleteSelectedWithGizmo(Layout);
 	}
 
 	// Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes. Not while typing (a text box has its own undo) or in the middle of a drag.
-	if (!IO.WantTextInput && IO.KeyCtrl && !IsUserEditing()) {
+	if (!bShortcutsBlocked && IO.KeyCtrl && !IsUserEditing()) {
 		const bool bUndo = ImGui::IsKeyPressed(ImGuiKey_Z, false) && !IO.KeyShift;
 		const bool bRedo = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (ImGui::IsKeyPressed(ImGuiKey_Z, false) && IO.KeyShift);
 		if (bUndo || bRedo) {
@@ -1213,23 +1257,21 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		}
 	}
 
-	// Key 1 switches the gizmo between World and Local (not while scaling: scale is always Local)
-	if (!IO.WantTextInput && !IO.KeyCtrl && !IsUserEditing() && !bGizmoScaling && ImGui::IsKeyPressed(ImGuiKey_1, false)) {
-		bLocalGizmoSpace = !bLocalGizmoSpace;
-	}
+	HandleEditKeys();
 	if (FPlatformTime::Seconds() - NothingCopiedTime < NothingCopiedSeconds) {
 		ImGui::SetTooltip("Level objects can't be copied");
 	}
 
-	// Key 3 places the last placed type again at its last size
-	if (!IO.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_3, false) && Layout.IsPlaceableType(LastPlacedTypeIndex) && PlacingTypeIndex != LastPlacedTypeIndex) {
+	// Key 3 places the last placed type again at its last size and turn
+	if (!bShortcutsBlocked && ImGui::IsKeyPressed(ImGuiKey_3, false) && Layout.IsPlaceableType(LastPlacedTypeIndex) && PlacingTypeIndex != LastPlacedTypeIndex) {
 		StartPlacing(Layout, LastPlacedTypeIndex);
 		if (Layout.IsMeshType(LastPlacedTypeIndex)) {
 			PlacementSize = LastPlacedSize;
 		}
+		PlacementYaw = LastPlacedYaw;
 	}
 
-	if (!IO.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+	if (!IsTyping() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
 		if (IsTakingFloorplanClicks()) {
 			StopFloorplanClicks();
 		} else if (PlacingTypeIndex != INDEX_NONE) {
@@ -1265,11 +1307,11 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	if (PlacingTypeIndex != INDEX_NONE) {
 		const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 		if (Types.IsValidIndex(PlacingTypeIndex)) {
-			ImGui::SetTooltip("Click to place %s", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
+			ImGui::SetTooltip("Click to place %s\nT: rotate (%.0f\xC2\xB0)", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name), PlacementYaw);
 		}
 
 		if (bHit && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-			AActor* Placed = Layout.SpawnObject(PlacingTypeIndex, Location, 0.f, GetPlacementSizeMultiplier(Layout));
+			AActor* Placed = Layout.SpawnObject(PlacingTypeIndex, SnapPlacement(Location), PlacementYaw, GetPlacementSizeMultiplier(Layout));
 			if (ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem()) {
 				UndoRedoSystem->RecordPlaced(Placed);
 			}
@@ -1277,6 +1319,7 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 			SelectWithGizmo(Placed);
 			LastPlacedTypeIndex = PlacingTypeIndex; // Remember it for the 3 key, before StartPlacing clears it
 			LastPlacedSize = PlacementSize;
+			LastPlacedYaw = PlacementYaw;
 			StartPlacing(Layout, INDEX_NONE); // Stop placing after one click
 		}
 	} else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -1686,6 +1729,7 @@ void UImGuiSystem::DrawBlockSizeEditor(AStaticMeshActor& Block) {
 
 void UImGuiSystem::StartPlacing(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
 	PlacingTypeIndex = TypeIndex;
+	PlacementYaw = 0.f;
 	// New blocks start at the type's own size; Width / Length / Height change it
 	if (Layout.IsMeshType(TypeIndex)) {
 		PlacementSize = Layout.GetDefaultSize(TypeIndex);
@@ -1741,7 +1785,7 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 
 	ImGui::SameLine();
 	ImGui::TextDisabled("(?)");
-	ImGui::SetItemTooltip("Click an object in the world or in this list to select it.\nCtrl+click (in the world or the list) to select several.\nThe Delete key removes the selected objects.\nThe selected object is edited in the Place / Edit panel.");
+	ImGui::SetItemTooltip("Click an object in the world or in this list to select it.\nCtrl+click (in the world or the list) to select several.\nDouble-click here, or F, moves the camera to the selected objects.\nThe Delete key removes the selected objects.\nThe selected object is edited in the Place / Edit panel.");
 
 	// The table fills the rest of the panel, so it grows when the panel is made taller
 	const float TableHeight = FMath::Max(ImGui::GetContentRegionAvail().y, 5.f * ImGui::GetTextLineHeightWithSpacing());
@@ -1766,6 +1810,9 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 				ImGui::TableNextColumn();
 				if (ImGui::Selectable(TCHAR_TO_UTF8(*Layout.GetObjectName(Object)), IsSelected(Actor), ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
 					SelectFromList(Actor);
+				}
+				if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+					FocusCameraOnSelection();
 				}
 
 				ImGui::TableNextColumn();
@@ -2852,6 +2899,17 @@ void UImGuiSystem::MoveGizmoTo(AActor* Actor) {
 	}
 }
 
+TArray<AActor*> UImGuiSystem::GetSelectedActors() const {
+	TArray<AActor*> Actors;
+	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
+		AActor* Actor = Selected.Get();
+		if (Actor) {
+			Actors.Add(Actor);
+		}
+	}
+	return Actors;
+}
+
 AActor* UImGuiSystem::GetPrimarySelection() const {
 	return SelectedActors.IsEmpty() ? nullptr : SelectedActors.Last().Get();
 }
@@ -2913,12 +2971,7 @@ void UImGuiSystem::MoveSelectionWithGizmoObject() {
 
 void UImGuiSystem::DeleteSelectedWithGizmo(ULayoutEditorSystem& Layout) {
 	// Copied first: deleting clears the weak pointers in the selection
-	TArray<AActor*> ToDelete;
-	for (const TWeakObjectPtr<AActor>& Actor : SelectedActors) {
-		if (AActor* Selected = Actor.Get()) {
-			ToDelete.Add(Selected);
-		}
-	}
+	const TArray<AActor*> ToDelete = GetSelectedActors();
 	SelectedActors.Reset();
 	DeleteObjectsWithGizmo(Layout, ToDelete);
 }

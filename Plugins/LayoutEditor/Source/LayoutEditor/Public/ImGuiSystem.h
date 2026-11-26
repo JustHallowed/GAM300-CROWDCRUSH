@@ -18,6 +18,7 @@ class ADensityArea;
 class UCrowdPersonalityLibrary;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
+struct FCameraFramingRequest;
 struct FCameraFramingResult;
 struct FReplayTimelineMarker;
 class UCrowdSimulationSubsystem;
@@ -87,14 +88,46 @@ private:
 	/** "Throughput" section of the Objects panel: count and flow rate of every throughput gate in the layout, and a button to reset them. */
 	void DrawThroughputSection(const ULayoutEditorSystem& Layout);
 
-	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
+	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View menu, World / Local, Snap menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
 	void DrawTopBar(ULayoutEditorSystem& Layout);
 
 	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Revert to team layout, Back to Menu, Exit. */
 	void DrawFileMenu(ULayoutEditorSystem& Layout);
 
-	/** Edit menu's items: Undo, Redo, Copy and Paste. */
+	/** Edit menu's items: Undo, Redo, Copy, Paste, Focus, Rotate and Personalities. */
 	void DrawEditMenu();
+
+	// Focus, rotate and snapping, and which keys work when: down to SnapPlacement, in ImGuiEditTools.cpp
+
+	/** True while typing in an ImGui text box or in Unreal's console. */
+	bool IsTyping() const;
+
+	/** True while the editor's shortcut keys mustn't work: typing, or a menu or popup is open. */
+	bool AreShortcutsBlocked() const;
+
+	/** F: focus, T / Shift+T: rotate, 1: gizmo World / Local, 2: snapping on / off. */
+	void HandleEditKeys();
+
+	/** Moves the camera pawn to the view FrameCameraOn finds for Request. Unset if there's no pawn to move. */
+	TOptional<FCameraFramingResult> MoveCameraTo(const FCameraFramingRequest& Request);
+
+	/** Moves the camera to see the selected objects (F, Edit > Focus, a double-click in the Objects list). */
+	void FocusCameraOnSelection();
+
+	/** Turns the object being placed, or else the selection (T, Edit > Rotate). */
+	void RotateSelectionOrPlacement(double Degrees);
+
+	/** Turns the selected objects about the vertical through the gizmo's object. One undo step. */
+	void RotateSelection(double Degrees);
+
+	/** Snap dropdown's items: on / off, and the steps. */
+	void DrawSnapMenu();
+
+	/** The Snap button's label, with the steps while snapping is on. */
+	FString GetSnapLabel() const;
+
+	/** Where an object placed at Location goes: on the snap grid while snapping is on, its height unchanged. */
+	FVector SnapPlacement(const FVector& Location) const;
 
 	/** Create menu's items: every type that can be placed, and Stop placing. */
 	void DrawCreateMenu(ULayoutEditorSystem& Layout);
@@ -178,7 +211,7 @@ private:
 	/** Width / Length / Height boxes for a block, in metres (ULayoutEditorSystem::SetBlockSize). Applied when a box is left. */
 	void DrawBlockSizeEditor(AStaticMeshActor& Block);
 
-	/** Starts placing TypeIndex (or stops, with INDEX_NONE). A block type's size boxes go back to its own size. */
+	/** Starts placing TypeIndex (or stops, with INDEX_NONE). Its turn goes back to 0, a block type's size boxes to its own size. */
 	void StartPlacing(const ULayoutEditorSystem& Layout, int32 TypeIndex);
 
 	/** Multiplier of the placing type's own size (ULayoutEditorSystem::SpawnObject) that gives the size typed in the panel. */
@@ -364,8 +397,14 @@ private:
 	/** Keeps the gizmo's move and rotate in World or Local space (bLocalGizmoSpace), and scale always Local. */
 	void ApplyGizmoSpace();
 
+	/** Gives the gizmo the snapping chosen in the top bar. */
+	void ApplyGizmoSnap();
+
 	/** Puts the transform gizmo on Actor (or hides it when Actor is null) without changing the selection. */
 	void MoveGizmoTo(AActor* Actor);
+
+	/** The selected objects that still exist. */
+	TArray<AActor*> GetSelectedActors() const;
 
 	/** The last selected object: the one the gizmo is on. Null when nothing is selected. */
 	AActor* GetPrimarySelection() const;
@@ -461,6 +500,12 @@ private:
 	/** PlacementSize the last object was placed at, given back by the 3 key. */
 	FVector LastPlacedSize = FVector::OneVector;
 
+	/** Turn given to the object about to be placed (T), degrees. Reset when a type is picked. */
+	float PlacementYaw = 0.f;
+
+	/** PlacementYaw the last object was placed at, given back by the 3 key. */
+	float LastPlacedYaw = 0.f;
+
 	/** Imported model the "Remove model?" popup is asking about, or INDEX_NONE. */
 	int32 RemovingTypeIndex = INDEX_NONE;
 
@@ -492,6 +537,16 @@ private:
 
 	/** The gizmo shows its scale handles, which are always Local, so the World / Local button is greyed out. */
 	bool bGizmoScaling = false;
+
+	/** Gizmo moves and rotates in steps, and objects are placed on the grid. Key 2 or the top bar's Snap menu. */
+	bool bSnapEnabled = true;
+	double MoveStepMetres = 0.5;
+
+	/** Also how far T turns, with snapping on or off. */
+	double RotateStepDegrees = 10.0;
+
+	/** True once the "snapping doesn't work" warning has been logged. */
+	bool bWarnedGizmoSnap = false;
 
 	/** True once the "World / Local doesn't work" warning has been logged, so it's only logged once, not every frame. */
 	bool bWarnedGizmoSpace = false;

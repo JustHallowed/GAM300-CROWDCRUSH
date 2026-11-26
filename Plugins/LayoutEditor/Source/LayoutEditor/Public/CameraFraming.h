@@ -57,7 +57,7 @@ struct FCameraFramingResult {
  *
  * Traces the ECC_Camera channel: layout walls, floors, pillars and boxes block it; click-only volumes (throughput gates,
  * lane zones, spawner markers) and the crowd don't. Imported models without collision aren't seen. Meant for the
- * replay's congestion jumps and for screenshots (e.g. a scene capture placed with the result).
+ * replay's congestion jumps, focusing on objects and screenshots (e.g. a scene capture placed with the result).
  */
 LAYOUTEDITOR_API FCameraFramingResult FrameCameraOn(const UWorld& World, const FCameraFramingRequest& Request);
 
@@ -67,3 +67,10 @@ LAYOUTEDITOR_API FCameraFramingResult FrameCameraOn(const UWorld& World, const F
  * count as blocking (UCrowdSimulationSubsystem::ForEachPlayerTool). The rest is the request's defaults.
  */
 LAYOUTEDITOR_API FCameraFramingRequest MakePlayerFramingRequest(const UWorld& World, const FVector& Focus);
+
+/**
+ * A request to show Objects from the player's point of view, as far back as their size needs (up to 300 m; only their
+ * middle is checked to be in sight). The objects themselves don't count as blocking, so next to a wall the camera can
+ * end up inside a large one. Unset if there's nothing to show.
+ */
+LAYOUTEDITOR_API TOptional<FCameraFramingRequest> MakeObjectFramingRequest(const UWorld& World, TConstArrayView<AActor*> Objects);
