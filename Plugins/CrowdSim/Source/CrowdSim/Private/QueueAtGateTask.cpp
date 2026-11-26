@@ -158,7 +158,7 @@ EStateTreeRunStatus FQueueAtGateTask::Tick(FStateTreeExecutionContext& Context, 
 			Zones->ReportStuck(Agent, Location);
 			return EStateTreeRunStatus::Failed;
 		}
-		if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context))) return EStateTreeRunStatus::Succeeded;
+		if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context), Crowd.Personality.bDisabled)) return EStateTreeRunStatus::Succeeded;
 	}
 
 	// Its place moved: does it step up (or give way)?

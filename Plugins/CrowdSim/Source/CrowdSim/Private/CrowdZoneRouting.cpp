@@ -467,6 +467,13 @@ UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigat
 		const bool bEndInIt{ (CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Start, Tuning.Layout.FloorTolerance)
 				&& CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Start, Hit.Run.Direction) > CrowdZones::EntranceDepthOf(Zone.BuiltCentreLine))
 			|| CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, End, Tuning.Layout.FloorTolerance) };
+		// A zone shut to a disabled agent (a standard gantry, an escalator) is closed to it: round it, or nowhere. Not one it already
+		// stands in (pushed in: it walks out)
+		if (Agent.LanePreference.bDisabled && !bEndInIt && IsClosedToDisabled(Zone)) {
+			UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d is shut to a disabled agent"), Hit.ZoneId);
+			CloseZone(Hit, false);
+			return Attempt;
+		}
 		// Going against its flow (BuildRoute chose to): through it on the navmesh, as no lane goes its way. An agent that
 		// might go against it only asks: if it does go against it, it waits for nothing and mustn't hold the zone up
 		const bool bOnlyAsk{ !Zone.BuiltSettings.bFlowMandatory && Agent.LanePreference.MayGoAgainstFlow() };

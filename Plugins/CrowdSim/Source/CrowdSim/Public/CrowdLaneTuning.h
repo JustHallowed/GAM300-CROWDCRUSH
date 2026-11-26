@@ -631,6 +631,11 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 
 	static constexpr float MaxPerceptionNoise{ 0.9f };
 
+	// A belt that climbs more than this (cm) from end to end is an escalator, shut to a disabled agent (FCrowdPersonality::bDisabled);
+	// a flatter one (a travelator) is open to it
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float DisabledMinBeltRiseCm{ 40.f };
+
 	// How long (s) an alternating zone (an accessible gantry) is expected to take to turn to an agent's way when it faces the
 	// other way now: its hold, and the time to empty. A path through it for then costs this much waiting at its way in (a way that
 	// stays closed, a one-way zone the other way, is AgainstFlowChanceByDefiance's and AgainstFlowSeconds')

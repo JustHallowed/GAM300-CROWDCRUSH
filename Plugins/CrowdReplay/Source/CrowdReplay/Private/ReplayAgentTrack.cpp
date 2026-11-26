@@ -4,12 +4,16 @@
 
 namespace {
 	constexpr int32 LaneZonesVersion = 3;	// First FReplayAgentTrack::Version with Defiance and bLastWalkFailed
+	constexpr int32 DisabledVersion = 4;	// First FReplayAgentTrack::Version with the personality's bDisabled
 
 	FArchive& SerializePersonality(FArchive& Ar, FCrowdPersonality& Personality, int32 FileVersion) {
 		Ar << Personality.Pace << Personality.Curiosity << Personality.Sociability << Personality.Patience
 			<< Personality.Nervousness << Personality.WalkSpeed << Personality.PersonalSpace;
 		if (FileVersion >= LaneZonesVersion) {
 			Ar << Personality.Defiance;
+		}
+		if (FileVersion >= DisabledVersion) {
+			Ar << Personality.bDisabled;
 		}
 		return Ar;
 	}

@@ -68,6 +68,11 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Traits")
 	FCrowdFloatRange Defiance{ 0.f, 0.f };
 
+	// The chance (0..1) that an agent of this profile is disabled (FCrowdPersonality::bDisabled): it then only uses accessible
+	// gantries and lifts. 0: none are (and no random number is drawn, so existing profiles roll as before)
+	UPROPERTY(EditAnywhere, Category = "Traits", meta = (ClampMin = "0", ClampMax = "1"))
+	float DisabledChance{ 0.f };
+
 	// Walking speed, m/s (Set Walk Speed; capped by the agent config's MaxSpeed). Measured adult averages are about
 	// 1.3 m/s, older people around 1 m/s, hurrying commuters 1.5+. At least 0.3 m/s: slower than that, Walk To Destination
 	// would take a freely walking agent for stuck (FWalkToDestinationTask::MinProgress)

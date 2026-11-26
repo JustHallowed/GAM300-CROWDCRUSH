@@ -23,6 +23,9 @@ struct FCrowdZoneCost {
 	// How fast its belt carries along its lanes (cm/s); 0 without one
 	float BeltCmPerSecond{};
 
+	// Shut to a disabled agent (CrowdZoneFlow::IsClosedToDisabled): a standard gantry or an escalator
+	bool bClosedToDisabled{ false };
+
 	// Going through it one way: 0 along its centre line, 1 against it
 	struct FWay {
 		// Not closed to that way for now. If it is closed: bClosedForNow says it will open (an alternating zone facing the other

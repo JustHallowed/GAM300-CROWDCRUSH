@@ -58,6 +58,11 @@ struct FCrowdZoneSettings {
 	UPROPERTY()
 	int32 MaxAgentsInside{ 0 };
 
+	// Built for everyone, wheelchairs included (the accessible gantry, the lift): the only zones with a Max inside or a climbing belt a
+	// disabled agent may use (CrowdZoneFlow::IsClosedToDisabled). From the zone's class (ACrowdLaneZone::IsAccessible), not saved
+	UPROPERTY()
+	bool bAccessible{ false };
+
 	// With a Max inside: how deep (cm) an agent let in goes before it makes room for the next one (FCrowdZoneGate::Update),
 	// the zone's own (ACrowdLaneZone::GetPassDepth: an object such as a gantry knows where its paddles are). 0: once it's out
 	UPROPERTY()

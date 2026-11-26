@@ -277,7 +277,7 @@ public:
 	// this queue once its new route doesn't come through here (ClaimLanes), and keeps its place if it does (the way round
 	// too long). False straight away for a zone it already left. Walk To Destination asks at its progress checks (once a
 	// second) while it queues: no path is searched unless it goes
-	bool ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed);
+	bool ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed, bool bDisabled = false);
 
 	// Whether Agent's route has to be planned again because a zone it goes through changed (an alternating zone turned),
 	// and forgets it (FWalkToDestinationTask asks while walking)
@@ -411,6 +411,10 @@ public:
 	// search; yes forgets what it compared with, the new plan starts afresh. No for an agent that has committed to a zone
 	// Now is the world's time (a parameter so a test can move it). Game thread only, like the state it keeps
 	bool ShouldReconsiderRoute(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference, float Patience, double Now);
+
+	// Whether a built zone is shut to a disabled agent: a standard gantry or an escalator (CrowdZoneFlow::IsClosedToDisabled, with its
+	// climb from its line and the Route Choice's DisabledMinBeltRiseCm)
+	bool IsClosedToDisabled(const FCrowdZone& Zone) const;
 
 	// Whether Agent queues at, or was let into, a zone with a Max inside (a gantry): its route stays as it is, which planning again
 	// mustn't change by costs that shift (ChooseOtherGate moves it when that is worth it to it)

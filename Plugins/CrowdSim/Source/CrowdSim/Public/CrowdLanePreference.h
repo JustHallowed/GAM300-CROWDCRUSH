@@ -37,6 +37,10 @@ struct CROWDSIM_API FCrowdLanePreference {
 		return bOnRouteLane && bGoingItsWay && !bAtEnd && (bStandingLane || !bWalksOnBelts);
 	}
 
+	// Whether it is disabled (FCrowdPersonality::bDisabled): zones shut to it (CrowdZoneFlow::IsClosedToDisabled) are closed to its
+	// routes, and it queues only at gates it may use
+	bool bDisabled{ false };
+
 	// Whether it ever goes against a zone's flow
 	bool MayGoAgainstFlow() const { return AgainstFlowDetour >= 0.f; }
 

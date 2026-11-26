@@ -36,6 +36,10 @@ struct CROWDSIM_API FCrowdRoutePreference {
 	// it (FCrowdRouteChoiceTuning::AgainstFlowChanceByDefiance). 0: never
 	float Defiance{ 0.f };
 
+	// Whether it is disabled (its personality's): zones shut to a disabled agent are not a way at all for it
+	// (CrowdRouteChoice::JudgeZoneWay)
+	bool bDisabled{ false };
+
 	// What its factors come from: its decision seed (FCrowdAgentFragment::DecisionSeed), the same all walk to a waypoint
 	int32 Seed{ 0 };
 

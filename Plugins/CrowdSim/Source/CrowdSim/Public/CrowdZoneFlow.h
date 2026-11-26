@@ -68,6 +68,16 @@ namespace CrowdZoneFlow {
 	// claims keep it from turning while agents are on their way, so they mustn't run out before a slowed agent gets there
 	constexpr bool ClaimsAtCrowdPace(ECrowdLaneFlow Flow) { return CanTurn(Flow); }
 
+	/**
+	 * Whether a zone is shut to a disabled agent (FCrowdPersonality::bDisabled), whatever it costs it to go round: a gate (a Max
+	 * inside) that is not accessible, a standard gantry, and a belt climbing more than RiseCm (an escalator; a flat travelator is
+	 * fine). Accessible zones (a wide gantry, a lift) are open to everyone. RiseCm: the zone's climb along its line (cm)
+	 */
+	inline bool IsClosedToDisabled(const FCrowdZoneSettings& Settings, double RiseCm, double MinBeltRiseCm) {
+		if (Settings.bAccessible) return false;
+		return Settings.MaxAgentsInside > 0 || (Settings.BeltCmPerSecond > 0.f && FMath::Abs(RiseCm) > MinBeltRiseCm);
+	}
+
 	// ---- Deciding ----
 
 	/**

@@ -30,6 +30,12 @@ struct CROWDSIM_API FCrowdPersonality {
 	UPROPERTY()
 	float Defiance{ 0.f };
 
+	// A disabled agent (a wheelchair user, someone who can't use stairs or a narrow gate): it only goes through accessible zones
+	// (the accessible gantry, the lift), never a standard gantry or an escalator, whatever it costs it to go round
+	// (CrowdZoneFlow::IsClosedToDisabled). Rolled from UCrowdPersonalityProfile::DisabledChance
+	UPROPERTY()
+	bool bDisabled{ false };
+
 	// Stats in real units, rolled from UCrowdPersonalityProfile. 0 = not set (no profile): Set Walk Speed then uses the
 	// movement default, UCrowdCollisionProcessor the Crowd & Ambient Settings personal space
 	UPROPERTY()

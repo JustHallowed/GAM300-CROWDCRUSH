@@ -596,7 +596,12 @@ bool UCrowdZoneSubsystem::IsAtGate(FMassEntityHandle Agent) const {
 	return false;
 }
 
-bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed) {
+bool UCrowdZoneSubsystem::IsClosedToDisabled(const FCrowdZone& Zone) const {
+	const double Rise{ Zone.BuiltCentreLine.Num() >= 2 ? Zone.BuiltCentreLine.Last().Z - Zone.BuiltCentreLine[0].Z : 0. };
+	return CrowdZoneFlow::IsClosedToDisabled(Zone.BuiltSettings, Rise, double(UCrowdLaneSettings::Get().RouteChoice.DisabledMinBeltRiseCm));
+}
+
+bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed, bool bDisabled) {
 	if (NumGatedZones < 2) return false;
 	FScopeLock Lock(&FlowLock);
 	const UCrowdLaneSettings& Settings{ UCrowdLaneSettings::Get() };
@@ -632,6 +637,8 @@ bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector
 	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
 		const FCrowdZone& Zone{ Pair.Value };
 		if (Pair.Key == HereId || Zone.bRemoved || Zone.BuiltSettings.MaxAgentsInside <= 0 || Avoided.Contains(Pair.Key)) continue;
+		// A disabled agent doesn't move to a gantry it may not go through
+		if (bDisabled && IsClosedToDisabled(Zone)) continue;
 		int32 Way{};
 		FVector Mouth;
 		if (!CrowdLaneRouting::FindBankMouth(Zone.BuiltCentreLine, Offset.Inward, Offset.Mouth, Location, MinAlignment, Tuning.SwitchReach,

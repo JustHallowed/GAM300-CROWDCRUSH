@@ -96,8 +96,9 @@ public:
 	 * Format of Serialize; a file with a newer one is refused. Bump it when the saved fields change.
 	 * 2: random seeds (FReplayAgentState::DecisionSeed, FReplaySpawnerTimer::RandomSeed). Version 1 files still load.
 	 * 3: the personality's Defiance and FReplayAgentState::bLastWalkFailed (lane zones). Version 1 and 2 files still load.
+	 * 4: the personality's bDisabled. Older files still load (nobody disabled).
 	 */
-	static constexpr int32 Version = 3;
+	static constexpr int32 Version = 4;
 
 	void Reset();
 

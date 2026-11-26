@@ -6,6 +6,7 @@ FCrowdLanePreference FCrowdLanePreference::FromPersonality(const FCrowdPersonali
 	const FCrowdBeltTuning& Belts) {
 	FCrowdLanePreference Preference{ Default() };
 	Preference.bWalksOnBelts = Belts.WalksOnBelts(Personality.Pace, Personality.Patience);
+	Preference.bDisabled = Personality.bDisabled;
 	if (Personality.Defiance > 0.f) {
 		Preference.AgainstFlowDetour = (1.f - FMath::Min(Personality.Defiance, 1.f)) * Flow.MaxAgainstFlowDetour;
 	}
