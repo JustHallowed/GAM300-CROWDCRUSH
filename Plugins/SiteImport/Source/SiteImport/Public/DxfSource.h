@@ -78,6 +78,12 @@ struct SITEIMPORT_API FDxfInsert {
 	 * block drawn on S-COLS but inserted on layer 0 is a column by that layer
 	 */
 	int32 LineLayer = 0;
+
+	/**
+	 * Mirrored (flipped by a negative scale): its block's Y axis points along RotationDegrees - 90, not + 90 (a
+	 * gantry block's way through may be its Y axis)
+	 */
+	bool bMirrored = false;
 };
 
 /** A block inserted in model space (a door, a window, furniture, ...): how often, and the lines it drew in all. */
@@ -97,6 +103,12 @@ struct SITEIMPORT_API FDxfText {
 
 	/** The text, MTEXT formatting codes removed */
 	FString Text;
+
+	/** Its layer's name (a text's layer may have no lines, so it isn't an index into FDxfDrawing::Layers): for 6d's labels */
+	FString Layer;
+
+	/** Which way it reads, counter-clockwise from the drawing's +X, degrees: for 6d's labels */
+	double RotationDegrees = 0.0;
 };
 
 /** What a DXF file holds that walls can be made from: its lines by layer and block, and its units. */
@@ -134,7 +146,7 @@ enum class EDxfLayerRole : uint8 {
 	Ignore,
 	/** Its lines become walls */
 	Walls,
-	/** Its closed shapes become the slabs under floors off the level's floor (above or below it) */
+	/** Its closed shapes become the slabs (Floor objects) under the floors, at 0 m too */
 	Floors,
 	/** Its lines become Barriers (railings, partitions, screen doors): made as walls are, FDxfSettings::BarrierHeight high */
 	Barriers,
@@ -142,16 +154,20 @@ enum class EDxfLayerRole : uint8 {
 	Boxes,
 	/** Its inserts and closed shapes become Pillars (round) or Boxes (square), up to the floor above */
 	Pillars,
+	/** Its inserts (a gantry block: two cabinets) become Gantries, accessible ones when their passage is wide */
+	Gantries,
+	/** Its rectangles and inserts (an escalator's outline with its landings) become Escalators, between the floors at their ends */
+	Escalators,
 };
 
 namespace SiteImport {
 	/**
 	 * Every role, in the order the panel offers them. Sanitize turns any other value in memory into Ignore; a layout file
 	 * with a role name a build doesn't know can't be read at all (the JSON reader refuses it), so a new role needs the
-	 * layout version raised (FLayoutSaveFile::Version 14 for Barriers, Boxes, Pillars).
+	 * layout version raised (FLayoutSaveFile::Version 14 for Barriers, Boxes, Pillars; 15 for Gantries, Escalators).
 	 */
 	inline constexpr EDxfLayerRole AllLayerRoles[] = { EDxfLayerRole::Walls, EDxfLayerRole::Floors, EDxfLayerRole::Barriers, EDxfLayerRole::Boxes,
-		EDxfLayerRole::Pillars, EDxfLayerRole::Ignore };
+		EDxfLayerRole::Pillars, EDxfLayerRole::Gantries, EDxfLayerRole::Escalators, EDxfLayerRole::Ignore };
 }
 
 /** A layer's role (FDxfSettings::LayerRoles). */
@@ -270,6 +286,13 @@ struct SITEIMPORT_API FDxfSettings {
 	double TopFloorPillarHeight = 4.5;
 
 	/**
+	 * How far up an escalator goes when its ends don't meet another floor and there's no floor above (the top floor, or no
+	 * floors marked): SiteImport::ResolveEscalators
+	 */
+	UPROPERTY()
+	double TopFloorEscalatorRise = 4.5;
+
+	/**
 	 * Clamps every field: units a supported code or -1, gaps and thickness 0 - 10 m, heights 0.05 - 100 m; an origin that
 	 * isn't a number is none, and so is a keep area that isn't an area (SiteImport::IsUsableArea); the keep area follows
 	 * the import area (SiteImport::SanitizeImportAreas). With bHasLayerRoles: roles without a layer name dropped, one per
@@ -298,15 +321,36 @@ struct SITEIMPORT_API FDxfResult {
 	FVector2D PlanSizeMetres = FVector2D::ZeroVector;
 };
 
-/** An object made from a layer with an object role (SiteImport::BuildObjectsFromDxf), placed as walls are. */
+/**
+ * An object made from a layer with an object role (SiteImport::BuildObjectsFromDxf), placed as walls are. Box is on world
+ * axes, metres, as a wall's; for gantries and escalators its Yaw has a way (their own X points it), not only a line:
+ * - a gantry's: its passage between the cabinets, its X the way through, Size.Z 0 (the gantry's own height);
+ * - an escalator's: its whole outline with both landings, BottomCentre.Z its foot's height, Size.Z its rise, its X from its
+ *   foot to its top (SiteImport::ResolveEscalators settles which end that is; SiteImport::GetEscalatorPlacement where it stands).
+ */
 struct SITEIMPORT_API FDxfObject {
-	/** Barriers, Boxes or Pillars */
+	/** Barriers, Boxes, Pillars, Gantries or Escalators */
 	EDxfLayerRole Role = EDxfLayerRole::Ignore;
 
 	FWallBox Box;
 
 	/** A round pillar (a Pillar object; Box.Size.X = Y its diameter). False for a square pillar (a box) and every other object */
 	bool bRound = false;
+
+	/** A gantry whose passage is at least MinAccessibleGantryWidthMetres wide: a Gantry (accessible) */
+	bool bAccessible = false;
+
+	/** An escalator its text (beside or on it) says runs down (DN, DOWN) */
+	bool bRunsDown = false;
+
+	/** An escalator whose way (bRunsDown) a text gave, not the default: kept when a copy of it is left out */
+	bool bRunsDownFromText = false;
+
+	/** An escalator whose ends didn't tell which is its top: its direction (and rise) is a guess, to check */
+	bool bDirectionUnknown = false;
+
+	/** A gantry or an escalator: Box.Yaw has a way (through, up), and it's placed as its actor, not a block */
+	bool HasDirection() const { return Role == EDxfLayerRole::Gantries || Role == EDxfLayerRole::Escalators; }
 };
 
 /** What BuildObjectsFromDxf made. */
@@ -353,6 +397,18 @@ namespace SiteImport {
 	 * a thing. The layout editor's smallest block (ULayoutEditorSystem::MinBlockSize) is the same
 	 */
 	constexpr double MinObjectSizeMetres = 0.05;
+
+	/** A gantry's passage at least this wide (metres) is an accessible one (wheelchairs, prams). */
+	constexpr double MinAccessibleGantryWidthMetres = 1.2;
+
+	/** A gantry's passage narrower than this (metres) isn't one (a card reader, a ticket machine on a fare layer): no agent fits. */
+	constexpr double MinGantryPassageMetres = 0.5;
+
+	/**
+	 * A gantry block's cabinets' width (metres), for a block whose cabinets aren't closed shapes: the layout editor's gantry's
+	 * (ACrowdGantry::CabinetWidth; CrowdCrush.SiteImport.Contracts checks they agree)
+	 */
+	constexpr double GantryCabinetWidthMetres = 0.45;
 
 	/** Most slabs one floor may get (BuildSlabsFromDxf): more refuses the Generate (a layer that isn't floors has the Floors role). */
 	constexpr int32 MaxSlabsPerFloor = 500;
@@ -405,10 +461,12 @@ namespace SiteImport {
 	/**
 	 * The roles a new drawing's layers likely have, one entry per layer, the first that fits:
 	 * - object layers by name: BARRIER, HANDRAIL, RAILING, FENCE or a PSD part → Barriers (so A-WALL-BARRIER isn't a wall
-	 *   layer); COLUMN, PILLAR or a COLS / COL part → Pillars; EQPM or EQUIP → Boxes;
+	 *   layer); COLUMN, PILLAR or a COLS / COL part → Pillars; GANTRY, FARE, TURNSTILE → Gantries; ESCALATOR, or an ESCL /
+	 *   ESC part → Escalators; EQPM or EQUIP → Boxes;
 	 * - floors' outline layers → Floors: FLOOR or SLAB in the name, or FLOR as its last part or before OTLN (A-FLOR,
 	 *   A-FLOR-OTLN, not A-FLOR-CASE);
-	 * - a layer four in five of whose lines are drawn by blocks named COLUMN or PILLAR → Pillars;
+	 * - a layer four in five of whose lines are drawn by blocks named COLUMN or PILLAR → Pillars, GANTRY, FARE or TURNSTILE
+	 *   → Gantries, ESCALATOR or ESCL → Escalators;
 	 * - the rest as GuessWallLayers says → Walls; every other layer Ignore.
 	 */
 	SITEIMPORT_API TArray<FDxfLayerRole> GuessLayerRoles(const FDxfDrawing& Drawing);
@@ -420,7 +478,7 @@ namespace SiteImport {
 	 */
 	SITEIMPORT_API void InitLayerRoles(const FDxfDrawing& Drawing, FDxfSettings& Settings);
 
-	/** "Walls" / "Floors" / "Barriers" / "Boxes" / "Pillars" / "Ignore" */
+	/** "Walls" / "Floors" / "Barriers" / "Boxes" / "Pillars" / "Gantries" / "Escalators" / "Ignore" */
 	SITEIMPORT_API const TCHAR* GetLayerRoleName(EDxfLayerRole Role);
 
 	/** Whether the block is one of Settings.ExcludedBlocks (case ignored). */
@@ -487,11 +545,21 @@ namespace SiteImport {
 	 *   lie apart from its largest: two columns in one block, a column grid): then its shapes count one by one, as loose ones.
 	 * - Boxes and pillars from closed shapes on those layers that no such insert drew: a Boxes shape made as a slab is
 	 *   (BuildSlabsFromDxf), a Pillars shape its box.
+	 * - Gantries: each insert whose own layer, or else the layer most of its lines are on, has the Gantries role: its
+	 *   cabinets (its closed shapes at least a third the size of its largest) side by side, a passage between each two
+	 *   beside each other (a bank drawn as one block gives one gantry per passage); without two: the insert's box less two
+	 *   cabinets of GantryCabinetWidthMetres across its X. The way through is the block's own axis along the passage, its
+	 *   positive way. A passage under MinGantryPassageMetres isn't one.
+	 * - Escalators: each rectangle on an Escalators layer that no insert with an object role drew, and each insert on such
+	 *   a layer that isn't a group of things (its box): its outline, X along its length (from its first corner's end;
+	 *   ResolveEscalators turns it), at least 2 x EscalatorLandingMetres + MinEscalatorRunMetres long; runs down when its text says DN or DOWN: texts
+	 *   saying UP, DN or DOWN within EscalatorTextReachMetres, one per escalator and each for one only, paired as near as
+	 *   can be in all (SiteImport::MatchByLeastCost: a label between two escalators side by side is often nearer the other one).
 	 * Boxes are BoxHeight high, pillars PillarHeightMetres. A pillar is round (at least 8 corners all within 10 % of their
 	 * mean distance from its middle; an insert: its largest shape) is a Pillar of that circle's diameter (2 x the mean
-	 * distance), otherwise a box of its size. A box or pillar is this floor's when IsOnFloor says so of its centre (drawing
-	 * units), or without it when its centre is in Settings.KeepArea (everywhere if that isn't valid). Nothing under
-	 * MinObjectSize (metres) a side. Stops over MaxObjects (bTooMany).
+	 * distance), otherwise a box of its size. A box, pillar, gantry or escalator is this floor's when IsOnFloor says so of
+	 * its centre (drawing units), or without it when its centre is in Settings.KeepArea (everywhere if that isn't valid).
+	 * Nothing under MinObjectSize (metres) a side. Stops over MaxObjects (bTooMany).
 	 */
 	SITEIMPORT_API FDxfObjectsResult BuildObjectsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, double PillarHeightMetres,
 		int32 MaxObjects = MaxObjectsPerFloor, double MinObjectSize = MinObjectSizeMetres, TFunction<bool(const FVector2D& Centre)> IsOnFloor = nullptr);

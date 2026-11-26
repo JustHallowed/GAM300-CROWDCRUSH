@@ -1,5 +1,8 @@
 #include "DxfSource.h"
 
+#include "Escalators.h"
+#include "Matching.h"
+
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -430,19 +433,29 @@ namespace {
 	}
 
 	/** A TEXT or MTEXT in model space, kept for views' titles (up to MaxDxfTexts), decoded (SiteImport::DecodeDxfText) */
-	void ParseText(const TArray<FGroup>& Groups, bool bMText, FRawDrawing& Drawing) {
+	void ParseText(const TArray<FGroup>& Groups, const FEntityBase& Base, bool bMText, FRawDrawing& Drawing) {
 		FDxfText Text;
 		FString Raw;
+		// MTEXT gives its way as an angle (50) or a direction (11, 21), the later one winning
+		FVector2D Direction = FVector2D::ZeroVector;
 		for (const FGroup& Group : Groups) {
 			switch (Group.Code) {
 			case 10: Text.Position.X = ToDouble(Group.Value); break;
 			case 20: Text.Position.Y = ToDouble(Group.Value); break;
 			case 40: Text.Height = ToDouble(Group.Value); break;
+			case 50: Text.RotationDegrees = ToDouble(Group.Value); Direction = FVector2D::ZeroVector; break;
+			case 11: if (bMText) { Direction.X = ToDouble(Group.Value); } break;	// TEXT: its second alignment point
+			case 21: if (bMText) { Direction.Y = ToDouble(Group.Value); } break;
 			case 1: case 3: Raw += FString(Group.Value); break;	// MTEXT: 3 the first chunks, 1 the last
 			default: break;
 			}
 		}
 		Text.Text = SiteImport::DecodeDxfText(Raw, bMText);
+		Text.Layer = Base.Layer.IsEmpty() ? FString(TEXT("0")) : FString(Base.Layer);
+		if (FMath::IsFinite(Direction.X) && FMath::IsFinite(Direction.Y) && !Direction.IsNearlyZero()) {
+			Text.RotationDegrees = FMath::RadiansToDegrees(FMath::Atan2(Direction.Y, Direction.X));
+		}
+		Text.RotationDegrees = FMath::IsFinite(Text.RotationDegrees) ? FRotator::NormalizeAxis(Text.RotationDegrees) : 0.0;
 		if (!Text.Text.IsEmpty() && FMath::IsFinite(Text.Position.X) && FMath::IsFinite(Text.Position.Y) && Drawing.Texts.Num() < SiteImport::MaxDxfTexts) {
 			Text.Height = FMath::IsFinite(Text.Height) ? FMath::Max(Text.Height, 0.0) : 0.0;
 			Drawing.Texts.Add(MoveTemp(Text));
@@ -468,7 +481,7 @@ namespace {
 		} else if (Is(Type, TEXT("TEXT")) || Is(Type, TEXT("MTEXT"))) {
 			// Not walls (counted as skipped, as before), but kept as titles when drawn in model space itself
 			if (&Block == &Drawing.Model) {
-				ParseText(Groups, Is(Type, TEXT("MTEXT")), Drawing);
+				ParseText(Groups, Base, Is(Type, TEXT("MTEXT")), Drawing);
 			}
 			++Drawing.EntitiesSkipped;
 		} else if (!Is(Type, TEXT("SEQEND")) && !Is(Type, TEXT("ATTRIB")) && !Is(Type, TEXT("VERTEX"))) {
@@ -718,6 +731,8 @@ namespace {
 			Insert.Centre = U * Middle.X + V * Middle.Y;
 			Insert.Size = Max - Min;
 			Insert.RotationDegrees = FMath::RadiansToDegrees(FMath::Atan2(U.Y, U.X));
+			// The block's Y axis turned the other way from its X than V is
+			Insert.bMirrored = Transform.XX * Transform.YY - Transform.XY * Transform.YX < 0.0;
 			++Out.Layers[Insert.Layer].NumInserts;
 			const int32 InsertIndex = Out.Inserts.Num() - 1;
 			for (int32 Index = ShapesBefore; Index < Out.Shapes.Num(); ++Index) {
@@ -1569,6 +1584,7 @@ void FDxfSettings::Sanitize() {
 	BarrierHeight = FMath::Clamp(BarrierHeight, 0.05, 100.0);
 	BoxHeight = FMath::Clamp(BoxHeight, 0.05, 100.0);
 	TopFloorPillarHeight = FMath::Clamp(TopFloorPillarHeight, 0.05, 100.0);
+	TopFloorEscalatorRise = FMath::Clamp(TopFloorEscalatorRise, 0.05, 100.0);
 }
 
 namespace SiteImport {
@@ -1739,8 +1755,31 @@ namespace SiteImport {
 		}
 
 		/**
+		 * A fare gantry's block or layer: GANTRY, FAREGATE, FARE-GATE or TURNSTILE in its name, or FARE as a part of it between
+		 * dashes, underscores or spaces (A-FARE, FARE_GATE_A; not WELFARE nor FARECARD)
+		 */
+		bool IsGantryName(const FString& Name) {
+			if (ContainsAny(Name, { TEXT("GANTRY"), TEXT("FAREGATE"), TEXT("FARE-GATE"), TEXT("TURNSTILE") })) {
+				return true;
+			}
+			for (const FString& Part : GetNameParts(Name)) {
+				TArray<FString> Words;
+				Part.Replace(TEXT("_"), TEXT(" ")).ParseIntoArrayWS(Words);
+				if (Words.Contains(TEXT("FARE"))) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		/** An escalator's block or layer: ESCALATOR or ESCL in its name */
+		bool IsEscalatorName(const FString& Name) {
+			return ContainsAny(Name, { TEXT("ESCALATOR"), TEXT("ESCL") });
+		}
+
+		/**
 		 * An object layer's role by its name, or Ignore. Barriers first: A-WALL-BARRIER is a barrier layer, not a wall layer.
-		 * Not RAIL alone (a track's rails), nor COL inside a word (COLOUR)
+		 * Not RAIL alone (a track's rails), nor COL or ESC inside a word (COLOUR, ESCAPE)
 		 */
 		EDxfLayerRole GuessObjectRoleByName(const FString& Name) {
 			const TArray<FString> Parts = GetNameParts(Name);
@@ -1750,42 +1789,51 @@ namespace SiteImport {
 			if (IsColumnName(Name) || Parts.Contains(TEXT("COLS")) || Parts.Contains(TEXT("COL"))) {
 				return EDxfLayerRole::Pillars;
 			}
+			// Equipment before gantries: A-EQPM-FARE is ticket machines
 			if (ContainsAny(Name, { TEXT("EQPM"), TEXT("EQUIP") })) {
 				return EDxfLayerRole::Boxes;
+			}
+			if (IsGantryName(Name)) {
+				return EDxfLayerRole::Gantries;
+			}
+			if (IsEscalatorName(Name) || Parts.Contains(TEXT("ESC"))) {
+				return EDxfLayerRole::Escalators;
 			}
 			return EDxfLayerRole::Ignore;
 		}
 
 		/**
-		 * Per layer (FDxfDrawing::Layers), whether most of its lines (four in five) are drawn by blocks named as columns. The
-		 * build looks at an insert's own layer and then the one most of its lines are on (FDxfInsert::LineLayer), so a layer
-		 * guessed this way gives the pillars
+		 * Per layer (FDxfDrawing::Layers), whether most of its lines (four in five) are drawn by blocks IsBlockName says yes
+		 * to (columns, gantries, ...). The build looks at an insert's own layer and then the one most of its lines are on
+		 * (FDxfInsert::LineLayer), so a layer guessed this way gives those objects
 		 */
-		TArray<bool> FindColumnLayerFlags(const FDxfDrawing& Drawing) {
-			TArray<bool> ColumnBlockFlags;
-			ColumnBlockFlags.SetNumZeroed(Drawing.Blocks.Num());
+		TArray<bool> FindBlockLayerFlags(const FDxfDrawing& Drawing, TFunctionRef<bool(const FString&)> IsBlockName) {
+			TArray<bool> BlockFlags;
+			BlockFlags.SetNumZeroed(Drawing.Blocks.Num());
 			for (int32 Block = 0; Block < Drawing.Blocks.Num(); ++Block) {
-				ColumnBlockFlags[Block] = IsColumnName(Drawing.Blocks[Block].Name);
+				BlockFlags[Block] = IsBlockName(Drawing.Blocks[Block].Name);
 			}
-			TArray<int32> ColumnLineCounts;
-			ColumnLineCounts.SetNumZeroed(Drawing.Layers.Num());
+			TArray<int32> BlockLineCounts;
+			BlockLineCounts.SetNumZeroed(Drawing.Layers.Num());
 			for (const FDxfSegment& Segment : Drawing.Segments) {
-				if (ColumnBlockFlags.IsValidIndex(Segment.Block) && ColumnBlockFlags[Segment.Block] && ColumnLineCounts.IsValidIndex(Segment.Layer)) {
-					++ColumnLineCounts[Segment.Layer];
+				if (BlockFlags.IsValidIndex(Segment.Block) && BlockFlags[Segment.Block] && BlockLineCounts.IsValidIndex(Segment.Layer)) {
+					++BlockLineCounts[Segment.Layer];
 				}
 			}
-			TArray<bool> ColumnLayerFlags;
-			ColumnLayerFlags.SetNumZeroed(Drawing.Layers.Num());
+			TArray<bool> LayerFlags;
+			LayerFlags.SetNumZeroed(Drawing.Layers.Num());
 			for (int32 Layer = 0; Layer < Drawing.Layers.Num(); ++Layer) {
-				ColumnLayerFlags[Layer] = ColumnLineCounts[Layer] > 0 && ColumnLineCounts[Layer] * 5 >= Drawing.Layers[Layer].NumSegments * 4;
+				LayerFlags[Layer] = BlockLineCounts[Layer] > 0 && BlockLineCounts[Layer] * 5 >= Drawing.Layers[Layer].NumSegments * 4;
 			}
-			return ColumnLayerFlags;
+			return LayerFlags;
 		}
 	}
 
 	TArray<FDxfLayerRole> GuessLayerRoles(const FDxfDrawing& Drawing) {
 		// Object layers first, then floors; walls guessed among the layers left (a drawing with no WALL layer: all of them)
-		const TArray<bool> ColumnLayerFlags = FindColumnLayerFlags(Drawing);
+		const TArray<bool> ColumnLayerFlags = FindBlockLayerFlags(Drawing, IsColumnName);
+		const TArray<bool> GantryLayerFlags = FindBlockLayerFlags(Drawing, IsGantryName);
+		const TArray<bool> EscalatorLayerFlags = FindBlockLayerFlags(Drawing, IsEscalatorName);
 		TArray<EDxfLayerRole> RolesBeforeWalls;
 		FDxfDrawing UnclaimedLayers;	// only its Layers, for GuessWallLayers
 		for (int32 Index = 0; Index < Drawing.Layers.Num(); ++Index) {
@@ -1794,8 +1842,9 @@ namespace SiteImport {
 			if (Role == EDxfLayerRole::Ignore && IsFloorLayerName(Layer.Name)) {
 				Role = EDxfLayerRole::Floors;
 			}
-			if (Role == EDxfLayerRole::Ignore && ColumnLayerFlags[Index]) {
-				Role = EDxfLayerRole::Pillars;
+			if (Role == EDxfLayerRole::Ignore) {
+				Role = ColumnLayerFlags[Index] ? EDxfLayerRole::Pillars : GantryLayerFlags[Index] ? EDxfLayerRole::Gantries
+					: EscalatorLayerFlags[Index] ? EDxfLayerRole::Escalators : EDxfLayerRole::Ignore;
 			}
 			if (Role == EDxfLayerRole::Ignore) {
 				UnclaimedLayers.Layers.Add(Layer);
@@ -1845,6 +1894,8 @@ namespace SiteImport {
 		case EDxfLayerRole::Barriers: return TEXT("Barriers");
 		case EDxfLayerRole::Boxes: return TEXT("Boxes");
 		case EDxfLayerRole::Pillars: return TEXT("Pillars");
+		case EDxfLayerRole::Gantries: return TEXT("Gantries");
+		case EDxfLayerRole::Escalators: return TEXT("Escalators");
 		}
 		return TEXT("Ignore");
 	}
@@ -2248,11 +2299,19 @@ namespace SiteImport {
 			return true;
 		}
 
-		/** The insert's box (drawing units) as a wall box, Height high, about Origin (at least 1 cm a side: callers skip smaller inserts) */
-		FWallBox MakeInsertBox(const FDxfInsert& Insert, const FVector2D& Origin, double MetresPerUnit, double Height) {
+		/** The insert's block's X and Y axes in the drawing (unit length; Y the other way when it's mirrored) */
+		void GetInsertAxes(const FDxfInsert& Insert, FVector2D& OutX, FVector2D& OutY) {
 			double Sin, Cos;
 			FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Insert.RotationDegrees));
-			return MakeTurnedBox((Insert.Centre - Origin) * MetresPerUnit, FVector2D(Cos, Sin), Insert.Size * MetresPerUnit, Height);
+			OutX = FVector2D(Cos, Sin);
+			OutY = Insert.bMirrored ? FVector2D(Sin, -Cos) : FVector2D(-Sin, Cos);
+		}
+
+		/** The insert's box (drawing units) as a wall box, Height high, about Origin (at least 1 cm a side: callers skip smaller inserts) */
+		FWallBox MakeInsertBox(const FDxfInsert& Insert, const FVector2D& Origin, double MetresPerUnit, double Height) {
+			FVector2D BlockX, BlockY;
+			GetInsertAxes(Insert, BlockX, BlockY);
+			return MakeTurnedBox((Insert.Centre - Origin) * MetresPerUnit, BlockX, Insert.Size * MetresPerUnit, Height);
 		}
 
 		/** Per insert (FDxfDrawing::Inserts), the indices into Drawing.Shapes of the shapes it drew */
@@ -2295,9 +2354,52 @@ namespace SiteImport {
 		}
 
 		/**
-		 * Builds the objects of a drawing's object layers (BuildObjectsFromDxf): barriers, then the inserts that are one box
-		 * or pillar each, then the closed shapes no such insert drew. Each Append... returns false once over MaxObjects (or
-		 * the barriers' lines are too dense): building stops there
+		 * A box with a way (a gantry's passage, an escalator's outline): MakeTurnedBox, its X along U itself (a wall's yaw is
+		 * only a line, either way)
+		 */
+		FWallBox MakeDirectedBox(const FVector2D& Centre, const FVector2D& U, const FVector2D& Size, double Height) {
+			FWallBox Box = MakeTurnedBox(Centre, U, Size, Height);
+			// On world axes the direction is (X = U.Y, Y = U.X), as ToWall's
+			Box.Yaw = FMath::RadiansToDegrees(FMath::Atan2(U.X, U.Y));
+			return Box;
+		}
+
+		/** A text saying which way an escalator beside it runs: where (metres about the origin, drawing axes) and whether down */
+		struct FDirectionText {
+			FVector2D Position = FVector2D::ZeroVector;
+			bool bDown = false;
+		};
+
+		/** The texts with UP, DN or DOWN among their words (not both ways: such a text tells nothing) */
+		TArray<FDirectionText> FindDirectionTexts(const FDxfDrawing& Drawing, const FVector2D& Origin, double MetresPerUnit) {
+			TArray<FDirectionText> Out;
+			TArray<FString> Words;
+			for (const FDxfText& Text : Drawing.Texts) {
+				Words.Reset();
+				FString Upper = Text.Text.ToUpper();
+				for (TCHAR& Char : Upper) {
+					if (!FChar::IsAlnum(Char)) {
+						Char = TEXT(' ');
+					}
+				}
+				Upper.ParseIntoArrayWS(Words);
+				const bool bUp = Words.Contains(TEXT("UP"));
+				const bool bDown = Words.Contains(TEXT("DN")) || Words.Contains(TEXT("DOWN"));
+				if (bUp != bDown) {
+					Out.Add({ (Text.Position - Origin) * MetresPerUnit, bDown });
+				}
+			}
+			return Out;
+		}
+
+		/** A gantry block's shapes at least this fraction of its largest's box are its cabinets (not the paddles or a ticket slot) */
+		constexpr double MinCabinetAreaFraction = 1.0 / 3.0;
+
+		/**
+		 * Builds the objects of a drawing's object layers (BuildObjectsFromDxf), in this order: barriers, then the inserts
+		 * that are one object each (a box, pillar or escalator) or a bank of gantries, then the closed shapes no such insert
+		 * drew (boxes, pillars, escalators' rectangles), then which way each escalator runs. Each Append... returns false once
+		 * over MaxObjects (or the barriers' lines are too dense): building stops there
 		 */
 		class FObjectBuilder {
 		public:
@@ -2306,7 +2408,12 @@ namespace SiteImport {
 				: Drawing(InDrawing), Settings(InSettings), Origin(GetDxfOrigin(InDrawing, InSettings)),
 				MetresPerUnit(GetMetresPerUnit(GetEffectiveUnits(InDrawing, InSettings))), PillarHeight(InPillarHeight), MaxObjects(InMaxObjects),
 				MinSize(InMinSize), IsOnFloor(MoveTemp(InIsOnFloor)), BoxFilter(InDrawing, InSettings, false, EDxfLayerRole::Boxes),
-				PillarFilter(InDrawing, InSettings, false, EDxfLayerRole::Pillars), Result(OutResult) {}
+				PillarFilter(InDrawing, InSettings, false, EDxfLayerRole::Pillars), GantryFilter(InDrawing, InSettings, false, EDxfLayerRole::Gantries),
+				EscalatorFilter(InDrawing, InSettings, false, EDxfLayerRole::Escalators), Result(OutResult) {
+				if (EscalatorFilter.HasAnyLayer()) {
+					DirectionTexts = FindDirectionTexts(Drawing, Origin, MetresPerUnit);
+				}
+			}
 
 			/** The Barriers layers' lines made into walls, at their own height */
 			bool AppendBarriers() {
@@ -2321,7 +2428,7 @@ namespace SiteImport {
 					return false;
 				}
 				for (const FWallBox& Barrier : Barriers.Walls) {
-					if (!AddObject(EDxfLayerRole::Barriers, Barrier, false)) {
+					if (!AddObject(MakeObject(EDxfLayerRole::Barriers, Barrier))) {
 						return false;
 					}
 				}
@@ -2329,13 +2436,14 @@ namespace SiteImport {
 			}
 
 			/**
-			 * Each insert on a Boxes or Pillars layer (its own, or the one most of its lines are on) that isn't a group of
-			 * things (IsGroupOfShapes): one box or pillar. OutMadeObject: per insert, whether it made one (its shapes are then
-			 * done; a group's, or an insert's on no object layer, are left to AppendShapeObjects)
+			 * Each insert on a Boxes, Pillars, Gantries or Escalators layer (its own, or the one most of its lines are on):
+			 * one object, unless it's a group of things (IsGroupOfShapes); a gantry block is its passages (its cabinets lie
+			 * apart by design). OutMadeObject: per insert, whether it made them (its shapes are then done; a group's, or an
+			 * insert's on no object layer, are left to AppendShapeObjects)
 			 */
 			bool AppendInsertObjects(TArray<bool>& OutMadeObject) {
 				OutMadeObject.Init(false, Drawing.Inserts.Num());
-				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer()) {
+				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer() && !GantryFilter.HasAnyLayer() && !EscalatorFilter.HasAnyLayer()) {
 					return true;
 				}
 				const TArray<TArray<int32>> InsertShapeIndices = GetInsertShapeIndices(Drawing);
@@ -2343,33 +2451,53 @@ namespace SiteImport {
 					const FDxfInsert& Insert = Drawing.Inserts[Index];
 					const EDxfLayerRole Role = GetInsertRole(Insert);
 					const int32 LargestShapeIndex = FindLargestShapeIndex(Drawing, InsertShapeIndices[Index]);
-					if (Role == EDxfLayerRole::Ignore || IsGroupOfShapes(Drawing, InsertShapeIndices[Index], LargestShapeIndex)) {
+					if (Role == EDxfLayerRole::Ignore
+						|| (Role != EDxfLayerRole::Gantries && IsGroupOfShapes(Drawing, InsertShapeIndices[Index], LargestShapeIndex))) {
 						continue;
 					}
 					OutMadeObject[Index] = true;	// done, even when it's too small or on another floor: its shapes are part of it
 					if (!IsOnThisFloor(Insert.Centre) || Insert.Size.GetMin() * MetresPerUnit < MinSize) {
 						continue;
 					}
-					if (Role == EDxfLayerRole::Boxes) {
-						if (!AddObject(EDxfLayerRole::Boxes, MakeInsertBox(Insert, Origin, MetresPerUnit, Settings.BoxHeight), false)) {
-							return false;
+					bool bUnderMax = true;
+					switch (Role) {
+					case EDxfLayerRole::Gantries:
+						bUnderMax = AddGantries(Insert, InsertShapeIndices[Index]);
+						break;
+					case EDxfLayerRole::Escalators: {
+						// Its box along its longer side
+						FVector2D BlockX, BlockY;
+						GetInsertAxes(Insert, BlockX, BlockY);
+						const bool bAlongY = Insert.Size.Y > Insert.Size.X;
+						const FVector2D Size = (bAlongY ? FVector2D(Insert.Size.Y, Insert.Size.X) : Insert.Size) * MetresPerUnit;
+						bUnderMax = AddEscalator((Insert.Centre - Origin) * MetresPerUnit, bAlongY ? BlockY : BlockX, Size);
+						break;
+					}
+					case EDxfLayerRole::Boxes:
+						bUnderMax = AddObject(MakeObject(EDxfLayerRole::Boxes, MakeInsertBox(Insert, Origin, MetresPerUnit, Settings.BoxHeight)));
+						break;
+					default: {
+						double RadiusUnits = 0.0;
+						if (LargestShapeIndex != INDEX_NONE) {
+							IsRoundShape(Drawing.Shapes[LargestShapeIndex].Points, RadiusUnits);
 						}
-						continue;
+						bUnderMax = AddPillar(MakeInsertBox(Insert, Origin, MetresPerUnit, PillarHeight), RadiusUnits);
+						break;
 					}
-					double RadiusUnits = 0.0;
-					if (LargestShapeIndex != INDEX_NONE) {
-						IsRoundShape(Drawing.Shapes[LargestShapeIndex].Points, RadiusUnits);
 					}
-					if (!AddPillar(MakeInsertBox(Insert, Origin, MetresPerUnit, PillarHeight), RadiusUnits)) {
+					if (!bUnderMax) {
 						return false;
 					}
 				}
 				return true;
 			}
 
-			/** Each closed shape on a Boxes or Pillars layer that no object-making insert drew (InsertMadeObject) */
+			/**
+			 * Each closed shape on a Boxes, Pillars or Escalators layer that no object-making insert drew (InsertMadeObject):
+			 * boxes, pillars, and escalators from rectangles
+			 */
 			bool AppendShapeObjects(const TArray<bool>& InsertMadeObject) {
-				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer()) {
+				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer() && !EscalatorFilter.HasAnyLayer()) {
 					return true;
 				}
 				TArray<FWallBox> ShapeBoxes;
@@ -2382,9 +2510,16 @@ namespace SiteImport {
 						ShapeBoxes.Reset();
 						AppendShapeBoxes(Shape.Points, Origin, MetresPerUnit, Settings.BoxHeight, MaxObjects, MinSize, ShapeBoxes);
 						for (const FWallBox& Box : ShapeBoxes) {
-							if (!AddObject(EDxfLayerRole::Boxes, Box, false)) {
+							if (!AddObject(MakeObject(EDxfLayerRole::Boxes, Box))) {
 								return false;
 							}
+						}
+					} else if (EscalatorFilter.IsKept(Shape.Layer, Shape.Block)) {
+						// Its outline: a rectangle (anything else isn't read as one)
+						FShapeFrame Frame;
+						if (GetShapeFrame(Shape.Points, Origin, MetresPerUnit, Frame) && IsRectangle(Frame.PointsMetres)
+							&& !AddEscalator(Frame.ToDrawingAxes((Frame.Min + Frame.Max) * 0.5), Frame.U, Frame.GetSize())) {
+							return false;
 						}
 					} else if (PillarFilter.IsKept(Shape.Layer, Shape.Block)) {
 						FShapeFrame Frame;
@@ -2402,42 +2537,202 @@ namespace SiteImport {
 				return true;
 			}
 
-		private:
-			/** Boxes or Pillars by the insert's own layer, or else by the layer most of its lines are on; Ignore if neither */
-			EDxfLayerRole GetInsertRole(const FDxfInsert& Insert) const {
-				for (const int32 Layer : { Insert.Layer, Insert.LineLayer }) {
-					if (BoxFilter.IsKept(Layer, Insert.Block)) {
-						return EDxfLayerRole::Boxes;
+			/**
+			 * Which way each escalator made runs: one UP / DN text each, a text for one escalator only, within
+			 * EscalatorTextReachMetres of its outline, the pairs as near as can be in all (SiteImport::MatchByLeastCost). A
+			 * label between two escalators beside each other is often nearer the one it isn't for: the other's own label
+			 * settles it. An escalator without one runs up
+			 */
+			void AssignEscalatorDirections() {
+				if (EscalatorOutlines.IsEmpty() || DirectionTexts.IsEmpty()) {
+					return;
+				}
+				// The texts within reach of some escalator, and each one's distance from each outline (zero inside it; -1 out of reach)
+				TArray<int32> ReachableTextIndices;
+				TArray<TArray<double>> TextDistances;
+				TextDistances.SetNum(EscalatorOutlines.Num());
+				TArray<double> DistancesToEscalators;
+				for (int32 TextIndex = 0; TextIndex < DirectionTexts.Num(); ++TextIndex) {
+					DistancesToEscalators.Reset();
+					bool bInReach = false;
+					for (const FEscalatorOutline& Outline : EscalatorOutlines) {
+						const FVector2D Offset = DirectionTexts[TextIndex].Position - Outline.Centre;
+						const FVector2D Local(FVector2D::DotProduct(Offset, Outline.U), FVector2D::DotProduct(Offset, Perp(Outline.U)));
+						const double Distance = FVector2D(FMath::Max(FMath::Abs(Local.X) - Outline.Size.X * 0.5, 0.0),
+							FMath::Max(FMath::Abs(Local.Y) - Outline.Size.Y * 0.5, 0.0)).Size();
+						DistancesToEscalators.Add(Distance <= EscalatorTextReachMetres ? Distance : -1.0);
+						bInReach |= Distance <= EscalatorTextReachMetres;
 					}
-					if (PillarFilter.IsKept(Layer, Insert.Block)) {
-						return EDxfLayerRole::Pillars;
+					if (bInReach) {
+						ReachableTextIndices.Add(TextIndex);
+						for (int32 EscalatorIndex = 0; EscalatorIndex < EscalatorOutlines.Num(); ++EscalatorIndex) {
+							TextDistances[EscalatorIndex].Add(DistancesToEscalators[EscalatorIndex]);
+						}
+					}
+				}
+				const TArray<int32> MatchedTextColumns = MatchByLeastCost(TextDistances);
+				for (int32 EscalatorIndex = 0; EscalatorIndex < EscalatorOutlines.Num(); ++EscalatorIndex) {
+					const int32 Column = MatchedTextColumns.IsValidIndex(EscalatorIndex) ? MatchedTextColumns[EscalatorIndex] : INDEX_NONE;
+					if (ReachableTextIndices.IsValidIndex(Column)) {
+						FDxfObject& Escalator = Result.Objects[EscalatorOutlines[EscalatorIndex].ObjectIndex];
+						Escalator.bRunsDown = DirectionTexts[ReachableTextIndices[Column]].bDown;
+						Escalator.bRunsDownFromText = true;
+					}
+				}
+			}
+
+		private:
+			/** An escalator made, for AssignEscalatorDirections: its index in the result, its outline (metres about the origin, drawing axes) */
+			struct FEscalatorOutline {
+				int32 ObjectIndex = INDEX_NONE;
+				FVector2D Centre = FVector2D::ZeroVector;
+				FVector2D U = FVector2D(1.0, 0.0);
+				FVector2D Size = FVector2D::ZeroVector;
+			};
+
+			/** The object role by the insert's own layer, or else by the layer most of its lines are on; Ignore if neither has one */
+			EDxfLayerRole GetInsertRole(const FDxfInsert& Insert) const {
+				const TPair<const FLayerFilter*, EDxfLayerRole> RoleFilters[] = { { &BoxFilter, EDxfLayerRole::Boxes }, { &PillarFilter, EDxfLayerRole::Pillars },
+					{ &GantryFilter, EDxfLayerRole::Gantries }, { &EscalatorFilter, EDxfLayerRole::Escalators } };
+				for (const int32 Layer : { Insert.Layer, Insert.LineLayer }) {
+					for (const TPair<const FLayerFilter*, EDxfLayerRole>& RoleFilter : RoleFilters) {
+						if (RoleFilter.Key->IsKept(Layer, Insert.Block)) {
+							return RoleFilter.Value;
+						}
 					}
 				}
 				return EDxfLayerRole::Ignore;
 			}
 
-			/** Whether a box or pillar centred there (drawing units) is this floor's: IsOnFloor, or else in the keep area */
+			/** Whether an object centred there (drawing units) is this floor's: IsOnFloor, or else in the keep area */
 			bool IsOnThisFloor(const FVector2D& Centre) const {
 				return IsOnFloor ? IsOnFloor(Centre) : IsInKeepArea(Settings.KeepArea, Centre);
 			}
 
+			static FDxfObject MakeObject(EDxfLayerRole Role, const FWallBox& Box) {
+				FDxfObject Object;
+				Object.Role = Role;
+				Object.Box = Box;
+				return Object;
+			}
+
 			/** False once over MaxObjects */
-			bool AddObject(EDxfLayerRole Role, const FWallBox& Box, bool bRound) {
-				Result.Objects.Add({ Role, Box, bRound });
+			bool AddObject(const FDxfObject& Object) {
+				Result.Objects.Add(Object);
 				Result.bTooMany = Result.Objects.Num() > MaxObjects;
 				return !Result.bTooMany;
 			}
 
 			/** A pillar as tall as the floor allows: round (RadiusUnits > 0, drawing units) a Pillar as wide as its circle, else a box of its footprint */
 			bool AddPillar(const FWallBox& Footprint, double RadiusUnits) {
-				FWallBox Pillar = Footprint;
-				Pillar.Size.Z = PillarHeight;
-				const bool bRound = RadiusUnits > 0.0;
-				if (bRound) {
-					Pillar.Size.X = 2.0 * RadiusUnits * MetresPerUnit;
-					Pillar.Size.Y = Pillar.Size.X;
+				FDxfObject Pillar = MakeObject(EDxfLayerRole::Pillars, Footprint);
+				Pillar.Box.Size.Z = PillarHeight;
+				Pillar.bRound = RadiusUnits > 0.0;
+				if (Pillar.bRound) {
+					Pillar.Box.Size.X = 2.0 * RadiusUnits * MetresPerUnit;
+					Pillar.Box.Size.Y = Pillar.Box.Size.X;
 				}
-				return AddObject(EDxfLayerRole::Pillars, Pillar, bRound);
+				return AddObject(Pillar);
+			}
+
+			/**
+			 * A gantry (metres about the origin, drawing axes): its passage's middle, its way through (unit), its length along
+			 * that and its width; none if the passage is narrower than MinGantryPassageMetres. False once over MaxObjects
+			 */
+			bool AddGantry(const FVector2D& Centre, const FVector2D& Through, double Length, double Width) {
+				if (Width < MinGantryPassageMetres || Length < MinSize) {
+					return true;	// no passage: not a gantry (a card reader, a ticket machine)
+				}
+				FDxfObject Gantry = MakeObject(EDxfLayerRole::Gantries, MakeDirectedBox(Centre, Through, FVector2D(Length, Width), 0.0));
+				Gantry.bAccessible = Width >= MinAccessibleGantryWidthMetres - 1e-3;
+				return AddObject(Gantry);
+			}
+
+			/**
+			 * The gantries of a gantry block: its cabinets (shapes at least MinCabinetAreaFraction of its largest, not lying
+			 * inside another: a panel drawn in a cabinet) side by side across the passages, a gantry between each two beside
+			 * each other (one for a single gantry, more for a bank); the way through the block's own axis along the passages,
+			 * its positive way. Without two cabinets, or no passage between them: the insert's box less two
+			 * GantryCabinetWidthMetres cabinets across its X, through along its Y
+			 */
+			bool AddGantries(const FDxfInsert& Insert, TConstArrayView<int32> ShapeIndices) {
+				FVector2D BlockX, BlockY;
+				GetInsertAxes(Insert, BlockX, BlockY);
+				auto AddFromInsertBox = [&]() {
+					return AddGantry((Insert.Centre - Origin) * MetresPerUnit, BlockY, Insert.Size.Y * MetresPerUnit,
+						Insert.Size.X * MetresPerUnit - 2.0 * GantryCabinetWidthMetres);
+				};
+				const int32 LargestShapeIndex = FindLargestShapeIndex(Drawing, ShapeIndices);
+				const double LargestArea = LargestShapeIndex != INDEX_NONE ? FBox2D(Drawing.Shapes[LargestShapeIndex].Points).GetArea() : 0.0;
+				TArray<int32> CabinetShapeIndices;
+				for (const int32 ShapeIndex : ShapeIndices) {
+					const FBox2D Box(Drawing.Shapes[ShapeIndex].Points);
+					const bool bInsideAnother = ShapeIndices.ContainsByPredicate([&](int32 Other) {
+						const FBox2D OtherBox(Drawing.Shapes[Other].Points);
+						return Other != ShapeIndex && OtherBox.GetArea() > Box.GetArea() && OtherBox.IsInsideOrOn(Box.Min) && OtherBox.IsInsideOrOn(Box.Max);
+					});
+					if (Box.GetArea() >= LargestArea * MinCabinetAreaFraction && !bInsideAnother) {
+						CabinetShapeIndices.Add(ShapeIndex);
+					}
+				}
+				if (CabinetShapeIndices.Num() < 2) {
+					return AddFromInsertBox();
+				}
+				// Metres about the origin from here on. The cabinets lie along the block's axis their middles spread along
+				// most, the passages across that
+				TArray<FVector2D> CabinetMiddles;
+				for (const int32 ShapeIndex : CabinetShapeIndices) {
+					CabinetMiddles.Add((FBox2D(Drawing.Shapes[ShapeIndex].Points).GetCenter() - Origin) * MetresPerUnit);
+				}
+				auto SpreadAlong = [&CabinetMiddles](const FVector2D& Axis) {
+					TInterval<double> Spread;
+					for (const FVector2D& Middle : CabinetMiddles) {
+						Spread.Include(FVector2D::DotProduct(Middle, Axis));
+					}
+					return Spread.Size();
+				};
+				const FVector2D Across = SpreadAlong(BlockX) >= SpreadAlong(BlockY) ? BlockX : BlockY;
+				const FVector2D& ThroughAxis = Across == BlockX ? BlockY : BlockX;
+				TArray<int32> CabinetsAcross;
+				for (int32 CabinetIndex = 0; CabinetIndex < CabinetShapeIndices.Num(); ++CabinetIndex) {
+					CabinetsAcross.Add(CabinetIndex);
+				}
+				CabinetsAcross.Sort([&](int32 A, int32 B) {
+					return FVector2D::DotProduct(CabinetMiddles[A], Across) < FVector2D::DotProduct(CabinetMiddles[B], Across);
+				});
+				// Each cabinet's extent across and along
+				auto Measure = [&](int32 CabinetIndex, TInterval<double>& OutAcross, TInterval<double>& OutAlong) {
+					for (const FVector2D& Point : Drawing.Shapes[CabinetShapeIndices[CabinetIndex]].Points) {
+						const FVector2D Metres = (Point - Origin) * MetresPerUnit;
+						OutAcross.Include(FVector2D::DotProduct(Metres, Across));
+						OutAlong.Include(FVector2D::DotProduct(Metres, ThroughAxis));
+					}
+				};
+				const int32 ObjectsBefore = Result.Objects.Num();
+				for (int32 Pair = 0; Pair + 1 < CabinetsAcross.Num(); ++Pair) {
+					TInterval<double> LeftAcross, RightAcross, Along;
+					Measure(CabinetsAcross[Pair], LeftAcross, Along);
+					Measure(CabinetsAcross[Pair + 1], RightAcross, Along);
+					const double Width = RightAcross.Min - LeftAcross.Max;
+					const FVector2D Centre = Across * ((LeftAcross.Max + RightAcross.Min) * 0.5) + ThroughAxis * ((Along.Min + Along.Max) * 0.5);
+					if (!AddGantry(Centre, ThroughAxis, Along.Size(), Width)) {
+						return false;
+					}
+				}
+				// No passage between its shapes (paddles drawn closed, cabinets drawn as lines): as one without cabinets
+				return Result.Objects.Num() > ObjectsBefore || AddFromInsertBox();
+			}
+
+			/**
+			 * An escalator from its outline (metres about the origin, drawing axes; U along its length): long enough for its
+			 * landings and a run. Which way it runs is settled once they're all made (AssignEscalatorDirections)
+			 */
+			bool AddEscalator(const FVector2D& Centre, const FVector2D& U, const FVector2D& Size) {
+				if (Size.X < 2.0 * EscalatorLandingMetres + MinEscalatorRunMetres || Size.Y < MinSize) {
+					return true;
+				}
+				EscalatorOutlines.Add({ Result.Objects.Num(), Centre, U, Size });
+				return AddObject(MakeObject(EDxfLayerRole::Escalators, MakeDirectedBox(Centre, U, Size, 0.0)));
 			}
 
 			const FDxfDrawing& Drawing;
@@ -2450,6 +2745,10 @@ namespace SiteImport {
 			const TFunction<bool(const FVector2D&)> IsOnFloor;
 			const FLayerFilter BoxFilter;
 			const FLayerFilter PillarFilter;
+			const FLayerFilter GantryFilter;
+			const FLayerFilter EscalatorFilter;
+			TArray<FDirectionText> DirectionTexts;
+			TArray<FEscalatorOutline> EscalatorOutlines;
 			FDxfObjectsResult& Result;
 		};
 	}
@@ -2511,6 +2810,7 @@ namespace SiteImport {
 		if (Builder.AppendBarriers() && Builder.AppendInsertObjects(InsertMadeObject)) {
 			Builder.AppendShapeObjects(InsertMadeObject);
 		}
+		Builder.AssignEscalatorDirections();
 		return Result;
 	}
 

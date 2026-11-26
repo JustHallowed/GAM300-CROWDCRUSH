@@ -82,6 +82,20 @@ void FFloorplanSettings::Sanitize() {
 	SiteImport::SanitizeImportAreas(Areas, ImportArea, KeepArea, FBox2D(FVector2D(0.0, 0.0), FVector2D(1.0, 1.0)));
 }
 
+FVector2D FWallBox::GetDirection() const {
+	double Sin, Cos;
+	FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Yaw));
+	return FVector2D(Cos, Sin);
+}
+
+TArray<FVector2D> FWallBox::GetFootprintCorners() const {
+	const FVector2D Direction = GetDirection();
+	const FVector2D Along = Direction * (Size.X * 0.5);
+	const FVector2D Across = FVector2D(-Direction.Y, Direction.X) * (Size.Y * 0.5);
+	const FVector2D Centre(BottomCentre.X, BottomCentre.Y);
+	return { Centre - Along - Across, Centre + Along - Across, Centre + Along + Across, Centre - Along + Across };
+}
+
 namespace SiteImport {
 	bool IsUsableArea(const FBox2D& Box) {
 		return Box.bIsValid && FMath::IsFinite(Box.Min.X) && FMath::IsFinite(Box.Min.Y) && FMath::IsFinite(Box.Max.X) && FMath::IsFinite(Box.Max.Y)

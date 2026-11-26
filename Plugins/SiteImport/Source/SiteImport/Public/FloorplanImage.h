@@ -110,6 +110,15 @@ struct SITEIMPORT_API FWallBox {
 
 	/** Turn about Z, in degrees (FFloorplanSettings::WallAngle): its own X is the world X turned by this */
 	double Yaw = 0.0;
+
+	/** Its own X on world axes (unit length) */
+	FVector2D GetDirection() const;
+
+	/**
+	 * Its footprint's four corners (metres, world X and Y), counter-clockwise: 0 and 3 its back edge (along its own -X), 1
+	 * and 2 its front, so a gantry's or escalator's way runs from the middle of 0-3 to the middle of 1-2
+	 */
+	TArray<FVector2D> GetFootprintCorners() const;
 };
 
 /** What BuildWallsFromImage made, and figures for the UI. */

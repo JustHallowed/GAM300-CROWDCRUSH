@@ -118,6 +118,13 @@ public:
 	AActor* SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw = 0.f, const FVector& SizeMultiplier = FVector::OneVector);
 
 	/**
+	 * SpawnObject for an actor-class type (null for a mesh type) at the actor's own scale (a gantry's or an escalator's is
+	 * its size in metres; SpawnObject ignores the size for them): standing on Location at that scale, a Z of 0 keeping
+	 * its class's own. BeforeBeginPlay as SpawnObjectAt's.
+	 */
+	AActor* SpawnObjectScaled(int32 TypeIndex, const FVector& Location, float Yaw, const FVector& ActorScale, TFunction<void(AActor&)> BeforeBeginPlay = nullptr);
+
+	/**
 	 * Spawns an object with an exact transform, e.g. when loading a layout. Returns the new actor, or null on failure.
 	 * BeforeBeginPlay sets up any object before its BeginPlay runs (e.g. the name a waypoint registers under, or a wall's
 	 * FLayoutObjectState::FromFloorplanTag).

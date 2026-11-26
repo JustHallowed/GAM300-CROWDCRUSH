@@ -97,6 +97,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "ModelImportSubsystem.h"
+#include "Matching.h"
 #include "Modules/ModuleManager.h"
 #include "OccupancyGrid.h"
 #include "OsmMapActor.h"
@@ -853,7 +854,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 14);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 15);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -7740,7 +7741,7 @@ bool FCrowdCrushSiteImportLayerRoles::RunTest(const FString& Parameters) {
 
 	// Guesses: PunggolCoast.dxf's names (objects' roles: CrowdCrush.SiteImport.Dxf.ObjectRoles)
 	FDxfDrawing Drawing;
-	for (const TCHAR* Name : { TEXT("A-WALL"), TEXT("A-WALL-BARRIER"), TEXT("A-FLOR"), TEXT("A-ESCL"), TEXT("S-SLAB"), TEXT("A-FLOR-OTLN"), TEXT("A-FLOR-CASE") }) {
+	for (const TCHAR* Name : { TEXT("A-WALL"), TEXT("A-WALL-BARRIER"), TEXT("A-FLOR"), TEXT("A-STAIR"), TEXT("S-SLAB"), TEXT("A-FLOR-OTLN"), TEXT("A-FLOR-CASE") }) {
 		Drawing.Layers.Add({ Name, 1, 0 });
 	}
 	TArray<FDxfLayerRole> Guessed = SiteImport::GuessLayerRoles(Drawing);
@@ -7750,23 +7751,23 @@ bool FCrowdCrushSiteImportLayerRoles::RunTest(const FString& Parameters) {
 		&& RoleOf(Guessed, TEXT("A-FLOR-CASE")) == EDxfLayerRole::Ignore);
 	TestTrue(TEXT("Walls"), RoleOf(Guessed, TEXT("A-WALL")) == EDxfLayerRole::Walls && RoleOf(Guessed, TEXT("A-WALL-BARRIER")) == EDxfLayerRole::Barriers);
 	TestTrue(TEXT("Floors"), RoleOf(Guessed, TEXT("A-FLOR")) == EDxfLayerRole::Floors && RoleOf(Guessed, TEXT("S-SLAB")) == EDxfLayerRole::Floors);
-	TestTrue(TEXT("The rest ignored"), RoleOf(Guessed, TEXT("A-ESCL")) == EDxfLayerRole::Ignore);
+	TestTrue(TEXT("The rest ignored"), RoleOf(Guessed, TEXT("A-STAIR")) == EDxfLayerRole::Ignore);
 	// No WALL layer: every layer but the floors' is a wall layer, as before
 	FDxfDrawing NoWalls;
-	NoWalls.Layers = { { TEXT("0"), 1, 0 }, { TEXT("A-ESCL"), 1, 0 }, { TEXT("A-FLOR"), 1, 0 } };
+	NoWalls.Layers = { { TEXT("0"), 1, 0 }, { TEXT("A-STAIR"), 1, 0 }, { TEXT("A-FLOR"), 1, 0 } };
 	Guessed = SiteImport::GuessLayerRoles(NoWalls);
 	TestTrue(TEXT("No WALL layer: the others are walls"), RoleOf(Guessed, TEXT("0")) == EDxfLayerRole::Walls
-		&& RoleOf(Guessed, TEXT("A-ESCL")) == EDxfLayerRole::Walls && RoleOf(Guessed, TEXT("A-FLOR")) == EDxfLayerRole::Floors);
+		&& RoleOf(Guessed, TEXT("A-STAIR")) == EDxfLayerRole::Walls && RoleOf(Guessed, TEXT("A-FLOR")) == EDxfLayerRole::Floors);
 
 	// Without roles (an older layout, or code that sets WallLayers): WallLayers say what's a wall, nothing is a floor
 	FDxfSettings Old;
-	Old.WallLayers = { TEXT("A-ESCL") };
-	TestTrue(TEXT("Old: its wall layer"), SiteImport::GetLayerRole(Old, TEXT("a-escl")) == EDxfLayerRole::Walls);
+	Old.WallLayers = { TEXT("A-STAIR") };
+	TestTrue(TEXT("Old: its wall layer"), SiteImport::GetLayerRole(Old, TEXT("a-stair")) == EDxfLayerRole::Walls);
 	TestTrue(TEXT("Old: no floors"), SiteImport::GetLayerRole(Old, TEXT("A-FLOR")) == EDxfLayerRole::Ignore);
 	// Turned on: the old wall layers stay the walls (not the guessed ones), floors guessed, nothing else changed
 	SiteImport::InitLayerRoles(Drawing, Old);
 	TestTrue(TEXT("Roles on"), Old.bHasLayerRoles);
-	TestTrue(TEXT("The old wall layer is still the only wall layer"), Old.WallLayers == TArray<FString>{ TEXT("A-ESCL") }
+	TestTrue(TEXT("The old wall layer is still the only wall layer"), Old.WallLayers == TArray<FString>{ TEXT("A-STAIR") }
 		&& SiteImport::GetLayerRole(Old, TEXT("A-WALL")) == EDxfLayerRole::Ignore);
 	TestTrue(TEXT("Floors guessed"), SiteImport::GetLayerRole(Old, TEXT("A-FLOR")) == EDxfLayerRole::Floors);
 	const FDxfSettings Before = Old;
@@ -7775,7 +7776,7 @@ bool FCrowdCrushSiteImportLayerRoles::RunTest(const FString& Parameters) {
 
 	// Setting a role keeps WallLayers in step straight away
 	SiteImport::SetLayerRole(Old, TEXT("A-WALL"), EDxfLayerRole::Walls);
-	SiteImport::SetLayerRole(Old, TEXT("A-ESCL"), EDxfLayerRole::Ignore);
+	SiteImport::SetLayerRole(Old, TEXT("A-STAIR"), EDxfLayerRole::Ignore);
 	TestTrue(TEXT("Walls follow the roles"), Old.WallLayers == TArray<FString>{ TEXT("A-WALL") });
 	// ...and WallLayers set straight (code from before roles) change the roles
 	Old.WallLayers = { TEXT("A-FLOR") };
@@ -7800,11 +7801,15 @@ bool FCrowdCrushSiteImportLayerRoles::RunTest(const FString& Parameters) {
 	FDxfSettings NewerFile;
 	AddExpectedError(TEXT("Unable to import"), EAutomationExpectedErrorFlags::Contains, 0);	// the engine logs each level of the failure
 	TestFalse(TEXT("An unknown role name in a file: the file isn't read"), FJsonObjectConverter::JsonObjectStringToUStruct(
-		TEXT("{\"bHasLayerRoles\":true,\"layerRoles\":[{\"layer\":\"A-X\",\"role\":\"Escalators\"}]}"), &NewerFile));
+		TEXT("{\"bHasLayerRoles\":true,\"layerRoles\":[{\"layer\":\"A-X\",\"role\":\"Lifts\"}]}"), &NewerFile));
 	FDxfSettings Barriers;
 	TestTrue(TEXT("...a new role written by name reads back"), FJsonObjectConverter::JsonObjectStringToUStruct(
 		TEXT("{\"bHasLayerRoles\":true,\"layerRoles\":[{\"layer\":\"A-X\",\"role\":\"Barriers\"}]}"), &Barriers)
 		&& Barriers.LayerRoles.Num() == 1 && Barriers.LayerRoles[0].Role == EDxfLayerRole::Barriers);
+	FDxfSettings NewRoles;
+	TestTrue(TEXT("...and 6c-2's"), FJsonObjectConverter::JsonObjectStringToUStruct(
+		TEXT("{\"bHasLayerRoles\":true,\"layerRoles\":[{\"layer\":\"A-X\",\"role\":\"Escalators\"},{\"layer\":\"A-Y\",\"role\":\"Gantries\"}]}"), &NewRoles)
+		&& NewRoles.LayerRoles.Num() == 2 && NewRoles.LayerRoles[0].Role == EDxfLayerRole::Escalators && NewRoles.LayerRoles[1].Role == EDxfLayerRole::Gantries);
 
 	// Saved and read back as JSON (the layout file); a file from before roles has none
 	FString Json;
@@ -8214,6 +8219,343 @@ bool FCrowdCrushSiteImportPlaceObjects::RunTest(const FString& Parameters) {
 	return true;
 }
 
+namespace CrowdCrushTests {
+	/** A TEXT on a layer, turned RotationDegrees */
+	FString DxfLayerText(const TCHAR* Layer, double X, double Y, const TCHAR* Text, double RotationDegrees = 0.0) {
+		return FString::Printf(TEXT("0\nTEXT\n8\n%s\n10\n%.3f\n20\n%.3f\n40\n300\n50\n%.3f\n1\n%s\n"), Layer, X, Y, RotationDegrees, Text);
+	}
+
+	/** PunggolCoast.dxf's gantry blocks (mm): two 0.45 x 1.5 m cabinets either side of a 1 m (1.5 m) passage along the block's Y */
+	FString PunggolGantryBlocks() {
+		return DxfBlock(TEXT("GANTRY_1500x1000"), DxfRectangle(TEXT("0"), -950, -750, -500, 750) + DxfRectangle(TEXT("0"), 500, -750, 950, 750)
+				+ DxfLine(TEXT("0"), 0, -750, 0, 750) + DxfLine(TEXT("0"), -500, -200, 500, -200))
+			+ DxfBlock(TEXT("GANTRY_1500x1500"), DxfRectangle(TEXT("0"), -1200, -750, -750, 750) + DxfRectangle(TEXT("0"), 750, -750, 1200, 750)
+				+ DxfLine(TEXT("0"), 0, -750, 0, 750) + DxfLine(TEXT("0"), -750, -200, 750, -200));
+	}
+
+	/** Its own X points Yaw (degrees), a way and not only a line */
+	bool HasDirectedYaw(const FWallBox& Box, double Yaw) {
+		return FMath::IsNearlyZero(FRotator::NormalizeAxis(Box.Yaw - Yaw), 0.01);
+	}
+
+	/** A box on world axes (metres) */
+	FWallBox MakeWorldBox(const FVector& BottomCentre, const FVector& Size, double Yaw = 0.0) {
+		FWallBox Box;
+		Box.BottomCentre = BottomCentre;
+		Box.Size = Size;
+		Box.Yaw = Yaw;
+		return Box;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportGantriesEscalators, "CrowdCrush.SiteImport.Dxf.GantriesAndEscalators", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportGantriesEscalators::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	auto RoleOf = [](const TArray<FDxfLayerRole>& Roles, const TCHAR* Layer) {
+		const FDxfLayerRole* Found = Roles.FindByPredicate([Layer](const FDxfLayerRole& Role) { return Role.Layer == Layer; });
+		return Found ? Found->Role : EDxfLayerRole::Ignore;
+	};
+	// Roles: by layer name, and a layer drawn by gantry blocks
+	{
+		FDxfDrawing Names;
+		for (const TCHAR* Name : { TEXT("A-WALL"), TEXT("A-GANTRY"), TEXT("A-FARE"), TEXT("A-ESCL"), TEXT("A-ESC"), TEXT("ESCALATOR-1"), TEXT("A-ESCAPE"),
+			TEXT("DESC-NOTES"), TEXT("A-EQPM-FARE"), TEXT("WELFARE-RM"), TEXT("X-GATES") }) {
+			Names.Layers.Add({ Name, 10, 0, 0 });
+		}
+		Names.Blocks.Add({ TEXT("FAREGATE_A"), 2, 10 });
+		for (int32 Index = 0; Index < 10; ++Index) {
+			Names.Segments.Add({ FVector2D(Index, 0), FVector2D(Index, 1), Names.Layers.Num() - 1, 1.0, 0 });
+		}
+		const TArray<FDxfLayerRole> Guessed = SiteImport::GuessLayerRoles(Names);
+		TestTrue(TEXT("Gantry and fare layers: gantries"), RoleOf(Guessed, TEXT("A-GANTRY")) == EDxfLayerRole::Gantries && RoleOf(Guessed, TEXT("A-FARE")) == EDxfLayerRole::Gantries);
+		TestTrue(TEXT("Escalator layers: escalators"), RoleOf(Guessed, TEXT("A-ESCL")) == EDxfLayerRole::Escalators && RoleOf(Guessed, TEXT("A-ESC")) == EDxfLayerRole::Escalators
+			&& RoleOf(Guessed, TEXT("ESCALATOR-1")) == EDxfLayerRole::Escalators);
+		TestTrue(TEXT("Not ESC inside a word"), RoleOf(Guessed, TEXT("A-ESCAPE")) == EDxfLayerRole::Ignore && RoleOf(Guessed, TEXT("DESC-NOTES")) == EDxfLayerRole::Ignore);
+		TestTrue(TEXT("Equipment named for fares: boxes; FARE inside a word: not gantries"), RoleOf(Guessed, TEXT("A-EQPM-FARE")) == EDxfLayerRole::Boxes
+			&& RoleOf(Guessed, TEXT("WELFARE-RM")) == EDxfLayerRole::Ignore);
+		TestTrue(TEXT("A layer drawn by fare gate blocks: gantries"), RoleOf(Guessed, TEXT("X-GATES")) == EDxfLayerRole::Gantries);
+		TestEqual(TEXT("Names"), FString(SiteImport::GetLayerRoleName(EDxfLayerRole::Escalators)), FString(TEXT("Escalators")));
+	}
+
+	// Texts keep their layer and their way
+	const FString MText = TEXT("0\nMTEXT\n8\nA-ANNO\n10\n0\n20\n0\n40\n300\n11\n0\n21\n1\n1\nUP\n");
+	// Gantries as PunggolCoast.dxf has them, one mirrored; escalators: a rectangle with ESC DN beside it, a narrow one
+	// with UP beside it (a DN text too far away), one too short, and a block
+	const FString Blocks = PunggolGantryBlocks() + DxfBlock(TEXT("ESC_BLK"), DxfRectangle(TEXT("0"), 0, 0, 10500, 2000))
+		+ DxfBlock(TEXT("BANK3"), DxfRectangle(TEXT("0"), -1925, -750, -1475, 750) + DxfRectangle(TEXT("0"), -475, -750, -25, 750)
+			+ DxfRectangle(TEXT("0"), 975, -750, 1425, 750))
+		+ DxfBlock(TEXT("READER"), DxfRectangle(TEXT("0"), -150, -150, 150, 150))
+		// Cabinets with a panel drawn inside each; cabinets drawn as lines, only the paddles closed shapes
+		+ DxfBlock(TEXT("PANELLED"), DxfRectangle(TEXT("0"), -950, -750, -500, 750) + DxfRectangle(TEXT("0"), 500, -750, 950, 750)
+			+ DxfRectangle(TEXT("0"), -900, -700, -550, 700) + DxfRectangle(TEXT("0"), 550, -700, 900, 700))
+		+ DxfBlock(TEXT("PADDLES"), DxfLine(TEXT("0"), -950, -750, -950, 750) + DxfLine(TEXT("0"), 950, -750, 950, 750)
+			+ DxfRectangle(TEXT("0"), -450, -225, -50, -175) + DxfRectangle(TEXT("0"), 50, -225, 450, -175));
+	const FString Entities = DxfInsert(TEXT("A-GANTRY"), TEXT("GANTRY_1500x1000"), 61848.628, 32213.593, 89.601)
+		+ DxfInsert(TEXT("A-GANTRY"), TEXT("GANTRY_1500x1500"), 61815.040, 34550.835, -90.820)
+		+ DxfInsert(TEXT("A-GANTRY"), TEXT("GANTRY_1500x1000"), 70000, 0, 90.0, TEXT("41\n-1\n"))
+		+ DxfInsert(TEXT("A-GANTRY"), TEXT("BANK3"), 80000, 0) + DxfInsert(TEXT("A-GANTRY"), TEXT("READER"), 90000, 0)
+		+ DxfInsert(TEXT("A-GANTRY"), TEXT("PANELLED"), 100000, 0) + DxfInsert(TEXT("A-GANTRY"), TEXT("PADDLES"), 110000, 0)
+		+ DxfRectangle(TEXT("A-ESCL"), -1000, 40000, 1000, 50500) + DxfLayerText(TEXT("A-ANNO"), 1400, 45000, TEXT("ESC DN"), 30.0)
+		+ DxfRectangle(TEXT("A-ESCL"), 10000, 40000, 11200, 50500) + DxfLayerText(TEXT("A-ANNO"), 11600, 45000, TEXT("ESC UP"))
+		+ DxfLayerText(TEXT("A-ANNO"), 14300, 45000, TEXT("DN"))
+		+ DxfRectangle(TEXT("A-ESCL"), 20000, 40000, 21000, 42000)
+		+ DxfInsert(TEXT("A-ESCL"), TEXT("ESC_BLK"), 30000, 40000, 90.0)
+		// Two side by side as PunggolCoast.dxf has them: each labelled 0.4 m to its right, so the first's label is 8.5 cm
+		// from the second
+		+ DxfRectangle(TEXT("A-ESCL"), -1086, 60000, 913, 70500) + DxfLayerText(TEXT("A-ANNO"), 1313, 65250, TEXT("ESC UP"))
+		+ DxfRectangle(TEXT("A-ESCL"), 1398, 60000, 3398, 70500) + DxfLayerText(TEXT("A-ANNO"), 3798, 65250, TEXT("ESC DN"))
+		+ MText;
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, Blocks), Drawing, Error))) return false;
+	const FDxfText* Down = Drawing.Texts.FindByPredicate([](const FDxfText& Text) { return Text.Text == TEXT("ESC DN"); });
+	TestTrue(TEXT("A text's layer and way"), Down && Down->Layer == TEXT("A-ANNO") && FMath::IsNearlyEqual(Down->RotationDegrees, 30.0, 1e-6));
+	const FDxfText* Up = Drawing.Texts.FindByPredicate([](const FDxfText& Text) { return Text.Text == TEXT("UP"); });
+	TestTrue(TEXT("An MTEXT's way from its direction"), Up && FMath::IsNearlyEqual(Up->RotationDegrees, 90.0, 1e-6));
+
+	FDxfSettings Settings;
+	Settings.bUseDrawingOrigin = true;
+	SiteImport::InitLayerRoles(Drawing, Settings);
+	const FDxfObjectsResult Built = SiteImport::BuildObjectsFromDxf(Drawing, Settings, 4.5);
+	auto Find = [&Built](EDxfLayerRole Role, const FVector2D& WorldXY) {
+		return Built.Objects.FindByPredicate([Role, WorldXY](const FDxfObject& Object) {
+			return Object.Role == Role && FVector2D(Object.Box.BottomCentre.X, Object.Box.BottomCentre.Y).Equals(WorldXY, 0.01);
+		});
+	};
+	TestEqual(TEXT("7 gantries and 5 escalators"), Built.Objects.Num(), 12);
+	// The world's X is the drawing's up, its Y the drawing's right: PunggolCoast.json's gantries
+	const FDxfObject* Gantry = Find(EDxfLayerRole::Gantries, FVector2D(32.213593, 61.848628));
+	TestTrue(TEXT("A gantry: its passage, 1.5 m long and 1 m wide"), Gantry && Gantry->Box.Size.Equals(FVector(1.5, 1.0, 0.0), 1e-3) && !Gantry->bAccessible);
+	TestTrue(TEXT("...through the way the block's Y points (as the station's: -89.6)"), Gantry && HasDirectedYaw(Gantry->Box, -89.601));
+	const FDxfObject* Accessible = Find(EDxfLayerRole::Gantries, FVector2D(34.550835, 61.81504));
+	TestTrue(TEXT("A 1.5 m passage: accessible, through at 90.8"), Accessible && Accessible->bAccessible
+		&& Accessible->Box.Size.Equals(FVector(1.5, 1.5, 0.0), 1e-3) && HasDirectedYaw(Accessible->Box, 90.82));
+	TestEqual(TEXT("...placed as one"), FString(Accessible ? USiteImportSubsystem::GetObjectTypeName(USiteImportSubsystem::GetObjectKind(*Accessible)) : TEXT("")),
+		FString(TEXT("Gantry (accessible)")));
+	// Mirrored and turned a quarter: its Y (through) points along the drawing's -X, the world's -Y
+	const FDxfObject* Mirrored = Find(EDxfLayerRole::Gantries, FVector2D(0.0, 70.0));
+	TestTrue(TEXT("A mirrored gantry: through its own Y"), Mirrored && HasDirectedYaw(Mirrored->Box, -90.0));
+	// A bank of three cabinets drawn as one block: a gantry per passage, each 1 m wide between its two cabinets
+	const FDxfObject* BankFirst = Find(EDxfLayerRole::Gantries, FVector2D(0.0, 79.025));
+	const FDxfObject* BankSecond = Find(EDxfLayerRole::Gantries, FVector2D(0.0, 80.475));
+	TestTrue(TEXT("A bank block: a gantry per passage"), BankFirst && BankSecond && BankFirst->Box.Size.Equals(FVector(1.5, 1.0, 0.0), 1e-3)
+		&& HasDirectedYaw(BankFirst->Box, 0.0));
+	TestFalse(TEXT("A card reader on the gantry layer: no passage, no gantry"), Built.Objects.ContainsByPredicate([](const FDxfObject& Object) {
+		return Object.Role == EDxfLayerRole::Gantries && Object.Box.BottomCentre.Y > 85.0 && Object.Box.BottomCentre.Y < 95.0;
+	}));
+	const FDxfObject* Panelled = Find(EDxfLayerRole::Gantries, FVector2D(0.0, 100.0));
+	TestTrue(TEXT("Panels inside the cabinets: the passage between the cabinets, not the panels"), Panelled
+		&& FMath::IsNearlyEqual(Panelled->Box.Size.Y, 1.0, 1e-3) && !Panelled->bAccessible);
+	const FDxfObject* Paddles = Find(EDxfLayerRole::Gantries, FVector2D(0.0, 110.0));
+	TestTrue(TEXT("No passage between its shapes: its box less two cabinets"), Paddles && FMath::IsNearlyEqual(Paddles->Box.Size.Y, 1.0, 1e-3)
+		&& FMath::IsNearlyEqual(Paddles->Box.Size.X, 1.5, 1e-3));
+
+	const FDxfObject* Escalator = Find(EDxfLayerRole::Escalators, FVector2D(45.25, 0.0));
+	TestTrue(TEXT("An escalator: its whole outline, along its length"), Escalator && Escalator->Box.Size.Equals(FVector(10.5, 2.0, 0.0), 1e-3)
+		&& SameWallYaw(Escalator->Box.Yaw, 0.0));
+	TestTrue(TEXT("...runs down: ESC DN beside it, read from it"), Escalator && Escalator->bRunsDown && Escalator->bRunsDownFromText);
+	TestEqual(TEXT("...2 m: two lanes"), FString(Escalator ? USiteImportSubsystem::GetObjectTypeName(USiteImportSubsystem::GetObjectKind(*Escalator)) : TEXT("")),
+		FString(TEXT("Escalator (2 lanes)")));
+	const FDxfObject* Narrow = Find(EDxfLayerRole::Escalators, FVector2D(45.25, 10.6));
+	TestTrue(TEXT("1.2 m wide: up (the DN text is too far)"), Narrow && !Narrow->bRunsDown);
+	TestEqual(TEXT("...placed as one"), FString(Narrow ? USiteImportSubsystem::GetObjectTypeName(USiteImportSubsystem::GetObjectKind(*Narrow)) : TEXT("")),
+		FString(TEXT("Escalator (1 lane)")));
+	TestFalse(TEXT("Too short for landings and a run: none"), Find(EDxfLayerRole::Escalators, FVector2D(41.0, 20.5)) != nullptr);
+	const FDxfObject* Left = Find(EDxfLayerRole::Escalators, FVector2D(65.25, -0.0865));
+	const FDxfObject* Right = Find(EDxfLayerRole::Escalators, FVector2D(65.25, 2.398));
+	TestTrue(TEXT("Side by side: each its own label, not the nearer one"), Left && Right && !Left->bRunsDown && Right->bRunsDown);
+	const FDxfObject* FromBlock = Find(EDxfLayerRole::Escalators, FVector2D(45.25, 29.0));
+	TestTrue(TEXT("An escalator block: its box"), FromBlock && FromBlock->Box.Size.Equals(FVector(10.5, 2.0, 0.0), 1e-3));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportResolveEscalators, "CrowdCrush.SiteImport.Escalators", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportResolveEscalators::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	auto MakeEscalator = [](const FVector& Centre) {
+		FDxfObject Escalator;
+		Escalator.Role = EDxfLayerRole::Escalators;
+		Escalator.Box = MakeWorldBox(Centre, FVector(10.5, 2.0, 0.0));
+		return Escalator;
+	};
+	// World metres. A platform escalator (0 m) along +X from 40.25 to 50.75 whose top end meets another floor's 6 m landing
+	// (x 50 - 53), as Punggol's; the same, its landing at its first end; one drawn only on the 6 m floor's plan, over its
+	// well (its floor's slab ends at x 12); the first drawn on the 6 m floor's plan too; and one meeting nothing
+	TArray<FDxfObject> Objects = { MakeEscalator(FVector(45.5, 0.0, 0.0)), MakeEscalator(FVector(45.5, 20.0, 0.0)), MakeEscalator(FVector(10.0, 20.0, 6.0)),
+		MakeEscalator(FVector(45.6, 0.0, 6.0)), MakeEscalator(FVector(-80.0, 0.0, 0.0)) };
+	FDxfObject Pillar;
+	Pillar.Role = EDxfLayerRole::Pillars;
+	Objects.Insert(Pillar, 2);	// not an escalator: left alone
+	TArray<int32> AreaIndices = { 0, 0, 0, 1, 1, 0 };
+	const TArray<FWallBox> Slabs = { MakeWorldBox(FVector(51.5, 0.0, 5.8), FVector(3.0, 12.9, 0.2)), MakeWorldBox(FVector(39.5, 20.0, 5.8), FVector(3.0, 12.9, 0.2)),
+		MakeWorldBox(FVector(-1.75, 20.0, 5.8), FVector(27.5, 10.0, 0.2)) };
+	const FEscalatorResolveCounts Counts = SiteImport::ResolveEscalators(Objects, AreaIndices, Slabs, { 0.0, 6.0 }, 4.5);
+	TestTrue(TEXT("The copy on the upper plan left out"), Counts.CopiesLeftOut == 1 && Objects.Num() == 5 && AreaIndices.Num() == 5);
+	TestEqual(TEXT("One with nothing at its ends"), Counts.DirectionGuesses, 1);
+	if (Objects.Num() != 5) return false;
+	TestTrue(TEXT("The pillar kept, in its place"), Objects[2].Role == EDxfLayerRole::Pillars && AreaIndices[2] == 0);
+	const FWallBox& Up = Objects[0].Box;
+	TestTrue(TEXT("Up to the landing at its second end: 6 m, the way its X pointed"), HasDirectedYaw(Up, 0.0) && FMath::IsNearlyEqual(Up.Size.Z, 6.0, 1e-6)
+		&& FMath::IsNearlyZero(Up.BottomCentre.Z) && !Objects[0].bDirectionUnknown);
+	const FEscalatorPlacement Placement = SiteImport::GetEscalatorPlacement(Up);
+	TestTrue(TEXT("...its foot past the bottom landing, an 8.5 m run (as Punggol's: 41.25 m)"), Placement.FootMetres.Equals(FVector(41.25, 0.0, 0.0), 1e-6)
+		&& FMath::IsNearlyEqual(Placement.RunMetres, 8.5, 1e-6));
+	TestTrue(TEXT("Its landing at the first end: turned round"), HasDirectedYaw(Objects[1].Box, 180.0) && FMath::IsNearlyEqual(Objects[1].Box.Size.Z, 6.0, 1e-6));
+	// Its own floor's edge at its first end, its well at the other: down there, to the platform
+	const FWallBox& FromAbove = Objects[3].Box;
+	TestTrue(TEXT("Drawn on the upper plan: its foot below, in the well"), HasDirectedYaw(FromAbove, 180.0) && FMath::IsNearlyZero(FromAbove.BottomCentre.Z)
+		&& FMath::IsNearlyEqual(FromAbove.Size.Z, 6.0, 1e-6) && AreaIndices[3] == 1 && !Objects[3].bDirectionUnknown);
+	TestTrue(TEXT("Nothing at its ends: up to the floor above, a guess"), Objects[4].bDirectionUnknown && HasDirectedYaw(Objects[4].Box, 0.0)
+		&& FMath::IsNearlyEqual(Objects[4].Box.Size.Z, 6.0, 1e-6));
+
+	// The top floor (no floor above): by the rise given
+	TArray<FDxfObject> Alone = { MakeEscalator(FVector(0.0, 0.0, 0.0)) };
+	TArray<int32> NoAreas = { INDEX_NONE };
+	SiteImport::ResolveEscalators(Alone, NoAreas, {}, { 0.0 }, 4.5);
+	TestTrue(TEXT("Top floor: the rise given"), Alone[0].bDirectionUnknown && FMath::IsNearlyEqual(Alone[0].Box.Size.Z, 4.5, 1e-6));
+
+	// Stacked flights overlapping in plan, 0 -> 6 and 6 -> 12 m: two escalators, not one drawn twice
+	{
+		TArray<FDxfObject> Stacked = { MakeEscalator(FVector(45.5, 0.0, 0.0)), MakeEscalator(FVector(45.0, 0.0, 6.0)) };
+		TArray<int32> StackedAreas = { 0, 1 };
+		const TArray<FWallBox> StackedSlabs = { MakeWorldBox(FVector(51.5, 0.0, 5.8), FVector(3.0, 12.9, 0.2)),
+			MakeWorldBox(FVector(30.0, 0.0, 5.8), FVector(20.0, 12.9, 0.2)), MakeWorldBox(FVector(51.0, 0.0, 11.8), FVector(3.0, 12.9, 0.2)) };
+		const FEscalatorResolveCounts StackedCounts = SiteImport::ResolveEscalators(Stacked, StackedAreas, StackedSlabs, { 0.0, 6.0, 12.0 }, 4.5);
+		TestTrue(TEXT("Stacked flights: both kept"), StackedCounts.CopiesLeftOut == 0 && Stacked.Num() == 2
+			&& FMath::IsNearlyEqual(Stacked[1].Box.BottomCentre.Z, 6.0, 1e-6) && FMath::IsNearlyEqual(Stacked[1].Box.Size.Z, 6.0, 1e-6));
+	}
+	// A step band drawn inside the outline on the same floor: left out; a copy's label kept on the one kept
+	{
+		FDxfObject Band = MakeEscalator(FVector(45.5, 0.0, 0.0));
+		Band.Box.Size = FVector(8.5, 1.2, 0.0);
+		FDxfObject Copy = MakeEscalator(FVector(45.6, 0.0, 6.0));
+		Copy.bRunsDown = Copy.bRunsDownFromText = true;
+		TArray<FDxfObject> Drawn = { MakeEscalator(FVector(45.5, 0.0, 0.0)), Band, Copy };
+		TArray<int32> DrawnAreas = { 0, 0, 1 };
+		const TArray<FWallBox> Landing = { MakeWorldBox(FVector(51.5, 0.0, 5.8), FVector(3.0, 12.9, 0.2)) };
+		const FEscalatorResolveCounts DrawnCounts = SiteImport::ResolveEscalators(Drawn, DrawnAreas, Landing, { 0.0, 6.0 }, 4.5);
+		TestTrue(TEXT("The band inside left out, the copy too"), DrawnCounts.InnerOutlinesLeftOut == 1 && DrawnCounts.CopiesLeftOut == 1 && Drawn.Num() == 1);
+		TestTrue(TEXT("...the copy's DN kept"), Drawn.Num() == 1 && Drawn[0].bRunsDown && Drawn[0].bRunsDownFromText);
+	}
+	// The upper floor over the foot too (its opening over the run only): the top is the end at the opening's edge
+	{
+		TArray<FDxfObject> UnderSlab = { MakeEscalator(FVector(45.5, 0.0, 0.0)) };
+		TArray<int32> UnderSlabAreas = { 0 };
+		const TArray<FWallBox> AroundOpening = { MakeWorldBox(FVector(36.0, 0.0, 5.8), FVector(12.0, 12.9, 0.2)),
+			MakeWorldBox(FVector(55.0, 0.0, 5.8), FVector(10.0, 12.9, 0.2)) };
+		const FEscalatorResolveCounts UnderCounts = SiteImport::ResolveEscalators(UnderSlab, UnderSlabAreas, AroundOpening, { 0.0, 6.0 }, 4.5);
+		TestTrue(TEXT("Slab over the foot: up to the opening's far edge, known"), UnderCounts.DirectionGuesses == 0 && HasDirectedYaw(UnderSlab[0].Box, 0.0)
+			&& FMath::IsNearlyEqual(UnderSlab[0].Box.Size.Z, 6.0, 1e-6));
+	}
+	// A floor below the level's: the level's floor isn't above both its ends
+	{
+		TArray<FDxfObject> Basement = { MakeEscalator(FVector(45.5, 0.0, -6.0)) };
+		TArray<int32> BasementAreas = { 0 };
+		const TArray<FWallBox> GroundLanding = { MakeWorldBox(FVector(51.5, 0.0, -0.2), FVector(3.0, 12.9, 0.2)) };
+		SiteImport::ResolveEscalators(Basement, BasementAreas, GroundLanding, { -6.0, 0.0 }, 4.5);
+		TestTrue(TEXT("From a basement: up to the landing at 0 m"), !Basement[0].bDirectionUnknown && HasDirectedYaw(Basement[0].Box, 0.0)
+			&& FMath::IsNearlyEqual(Basement[0].Box.Size.Z, 6.0, 1e-6));
+	}
+	// Lanes by width: one while two don't fit (UCrowdZoneSubsystem::MinWidthFor(2)), not widened past what's drawn
+	auto KindAtWidth = [&](double Width) {
+		FDxfObject Escalator = MakeEscalator(FVector::ZeroVector);
+		Escalator.Box.Size.Y = Width;
+		return FString(USiteImportSubsystem::GetObjectTypeName(USiteImportSubsystem::GetObjectKind(Escalator)));
+	};
+	TestEqual(TEXT("1.3 m (the 1-lane type's own): one lane"), KindAtWidth(1.3), FString(TEXT("Escalator (1 lane)")));
+	TestEqual(TEXT("1.7 m: still one"), KindAtWidth(1.7), FString(TEXT("Escalator (1 lane)")));
+	TestEqual(TEXT("2 m: two"), KindAtWidth(2.0), FString(TEXT("Escalator (2 lanes)")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportContracts, "CrowdCrush.SiteImport.Contracts", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportContracts::RunTest(const FString& Parameters) {
+	// SiteImport can't see CrowdSim: its copies of the actors' sizes must agree with them
+	TestEqual(TEXT("An escalator's landing as SiteImport takes it"), double(GetDefault<ACrowdEscalator>()->LandingLength), SiteImport::EscalatorLandingMetres * 100.0, 1e-3);
+	TestEqual(TEXT("A gantry's cabinet as SiteImport takes it"), double(GetDefault<ACrowdGantry>()->CabinetWidth), SiteImport::GantryCabinetWidthMetres * 100.0, 1e-3);
+	TestTrue(TEXT("A narrow passage is narrower than an accessible one"), SiteImport::MinGantryPassageMetres < SiteImport::MinAccessibleGantryWidthMetres);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportMatching, "CrowdCrush.SiteImport.Matching", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportMatching::RunTest(const FString& Parameters) {
+	auto Matched = [](const TArray<TArray<double>>& Costs) { return SiteImport::MatchByLeastCost(Costs); };
+	TestEqual(TEXT("Nothing"), Matched({}).Num(), 0);
+	TestTrue(TEXT("Least in all, not the cheapest first"), Matched({ { 1.0, 2.0 }, { 1.0, 100.0 } }) == TArray<int32>{ 1, 0 });
+	TestTrue(TEXT("The most pairs before the least cost"), Matched({ { 0.1, 5.0 }, { 0.2, -1.0 } }) == TArray<int32>{ 1, 0 });
+	TestTrue(TEXT("More rows than columns: one unpaired"), Matched({ { 1.0 }, { 2.0 } }) == TArray<int32>{ 0, INDEX_NONE });
+	TestTrue(TEXT("More columns than rows"), Matched({ { 3.0, 1.0, 2.0 } }) == TArray<int32>{ 1 });
+	TestTrue(TEXT("A row that can't be paired"), Matched({ { -1.0, -1.0 }, { 0.5, -1.0 } }) == TArray<int32>{ INDEX_NONE, 0 });
+	// Over the most matched exactly: each row its cheapest
+	TArray<TArray<double>> Large;
+	Large.Init({ 1.0, 0.5 }, SiteImport::MaxExactMatchSize + 1);
+	const TArray<int32> LargeMatched = Matched(Large);
+	TestTrue(TEXT("Over the most: each row its cheapest"), LargeMatched.Num() == Large.Num() && !LargeMatched.ContainsByPredicate([](int32 Column) { return Column != 1; }));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportPlaceGantriesEscalators, "CrowdCrush.SiteImport.GantriesAndEscalators", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportPlaceGantriesEscalators::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	SettleUndo(*UndoRedoSystem);
+
+	// A 10 x 6 m room round the drawing's (0, 0), a gantry in it turned a quarter, and an escalator beside it with ESC DN:
+	// one floor, so the escalator's direction is a guess
+	const FString Entities = DxfViewAt(-5000, -3000, 10000, 6000) + DxfInsert(TEXT("A-GANTRY"), TEXT("GANTRY_1500x1000"), -2000, 0, 90.0)
+		+ DxfRectangle(TEXT("A-ESCL"), 6000, -5250, 8000, 5250) + DxfLayerText(TEXT("A-ANNO"), 8400, 0, TEXT("ESC DN"));
+	FDxfDrawing Drawing;
+	FString Error, Message;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, PunggolGantryBlocks()), Drawing, Error))) return false;
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Gantries.dxf"), FString());
+	Importer->SetUseDrawingOrigin(true);
+	Importer->UpdatePreview(true);
+	if (!TestTrue(TEXT("Builds"), Importer->IsPreviewOk())) return false;
+	TestEqual(TEXT("Counted by kind"), Importer->GetPreviewCountsText(), FString(TEXT("4 walls, 1 gantry and 1 escalator")));
+	TestTrue(TEXT("The guess said, and labelled"), Importer->GetPreviewMessage().Contains(TEXT("direction?")) && Importer->GetPreviewObjectLabels().Num() == 1);
+
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestTrue(TEXT("...saying so"), Message.StartsWith(TEXT("Placed 4 walls, 1 gantry and 1 escalator ")) && Message.Contains(TEXT("direction?")));
+	TestEqual(TEXT("All generated"), Importer->GetGeneratedCount(), 6);
+	auto FindGenerated = [&](UClass* Class) -> AActor* {
+		for (AActor* Actor : Importer->GetGeneratedActors()) {
+			if (Actor->IsA(Class)) {
+				return Actor;
+			}
+		}
+		return nullptr;
+	};
+	auto CheckPlaced = [&](const TCHAR* When) {
+		ACrowdGantry* Gantry = Cast<ACrowdGantry>(FindGenerated(ACrowdGantry::StaticClass()));
+		TestTrue(FString::Printf(TEXT("%s: a Gantry, not an accessible one"), When), Gantry && !Gantry->IsA<ACrowdAccessibleGantry>()
+			&& Layout->GetObjects()[Layout->FindObject(Gantry)].TypeIndex == Layout->FindObjectType(TEXT("Gantry")));
+		TestTrue(FString::Printf(TEXT("%s: ...its passage as its scale, through to the world's -Y"), When), Gantry
+			&& Gantry->GetActorScale3D().Equals(FVector(1.5, 1.0, 0.2), 1e-3) && FMath::IsNearlyEqual(FRotator::NormalizeAxis(Gantry->GetActorRotation().Yaw), -90.0, 0.01)
+			&& FVector2D(Gantry->GetActorLocation()).Equals(FVector2D(0.0, -200.0), 0.1));
+		const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(FindGenerated(ACrowdEscalator::StaticClass()));
+		TestTrue(FString::Printf(TEXT("%s: an Escalator (2 lanes) running down"), When), Escalator && !Escalator->IsA<ACrowdSingleLaneEscalator>() && Escalator->bRunsDown);
+		TestTrue(FString::Printf(TEXT("%s: ...its run, width and rise as its scale, its foot past the landing"), When), Escalator
+			&& Escalator->GetActorScale3D().Equals(FVector(8.5, 2.0, 4.5), 1e-3) && Escalator->GetActorLocation().Equals(FVector(-425.0, 700.0, 0.0), 0.1)
+			&& FMath::IsNearlyZero(FRotator::NormalizeAxis(Escalator->GetActorRotation().Yaw), 0.01));
+	};
+	CheckPlaced(TEXT("Placed"));
+
+	// One Ctrl+Z; redo makes them again as they were (scale, running down, generated)
+	SettleUndo(*UndoRedoSystem);
+	TestTrue(TEXT("Undone"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("...all gone"), Layout->GetPlacedObjectCount(), 0);
+	TestTrue(TEXT("Redone"), UndoRedoSystem->Redo().bApplied);
+	TestEqual(TEXT("...back, generated"), Importer->GetGeneratedCount(), 6);
+	CheckPlaced(TEXT("Redone"));
+	TestEqual(TEXT("Cleared"), Importer->ClearGenerated(), 6);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportFloors, "CrowdCrush.SiteImport.Floors", CC_TEST_FLAGS)
 bool FCrowdCrushSiteImportFloors::RunTest(const FString& Parameters) {
 	using namespace CrowdCrushTests;
@@ -8244,9 +8586,10 @@ bool FCrowdCrushSiteImportFloors::RunTest(const FString& Parameters) {
 	if (!TestTrue(TEXT("Two floors and a section, the platform the main floor"), PlatformAreaIndex == 0 && SectionAreaIndex == 1
 		&& ConcourseAreaIndex == 2 && Importer->GetImportArea() == PlatformAreaIndex)) return false;
 
-	// Both at 0 m, unshifted: walls from both plans, where they're drawn, no slabs
+	// Both at 0 m, unshifted: walls from both plans, where they're drawn, and the upper one's drawn floor at 0 m (the
+	// level's own floor may carry no navmesh)
 	Importer->UpdatePreview(true);
-	TestTrue(TEXT("Both plans build"), Importer->IsPreviewOk() && Importer->GetPreviewWallCount() == 8 && Importer->GetPreviewSlabCount() == 0);
+	TestTrue(TEXT("Both plans build"), Importer->IsPreviewOk() && Importer->GetPreviewWallCount() == 8 && Importer->GetPreviewSlabCount() == 1);
 	TestEqual(TEXT("Two floors"), Importer->GetPreviewFloors().Num(), 2);
 	TestEqual(TEXT("A picture for the other floor"), Importer->GetFloorUnderlays().Num(), 1);
 
@@ -8773,13 +9116,13 @@ bool FCrowdCrushSiteImportShapeHeights::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Along the plans' up, 4 of 5 shapes"), Fit.Direction == ESectionDirection::Up && FMath::IsNearlyEqual(Fit.Offset, 0.0, 1.0)
 		&& Fit.NumShapes == 5 && Fit.NumMatched == 4);
 
-	// The slabs at their shapes' heights: the platform's landing at 3 m (its floor at 0 m is the world's), the concourse at
+	// The slabs at their shapes' heights: the platform's floor at 0 m and landing at 3 m, the concourse at
 	// 6 m with its exit landing at 11 m, the shape no line meets at the concourse's
 	Importer->UpdatePreview(true);
 	if (!TestTrue(TEXT("Builds"), Importer->IsPreviewOk() && Importer->GetPreviewFloors().Num() == 2)) return false;
 	const FSiteImportFloor& PlatformFloor = Importer->GetPreviewFloors()[0];
 	const FSiteImportFloor& ConcourseFloor = Importer->GetPreviewFloors()[1];
-	TestTrue(TEXT("The platform: one slab, at 3 m"), PlatformFloor.SlabCount == 1 && PlatformFloor.OtherHeightSlabCount == 1
+	TestTrue(TEXT("The platform: its floor at 0 m and one at 3 m"), PlatformFloor.SlabCount == 2 && PlatformFloor.OtherHeightSlabCount == 1
 		&& PlatformFloor.OtherSlabHeights.Num() == 1 && FMath::IsNearlyEqual(PlatformFloor.OtherSlabHeights[0], 3.0, 1e-6));
 	TestTrue(TEXT("The concourse: three, one at 11 m"), ConcourseFloor.SlabCount == 3 && ConcourseFloor.OtherHeightSlabCount == 1 && !ConcourseFloor.bSlabUnderWalls
 		&& ConcourseFloor.OtherSlabHeights.Num() == 1 && FMath::IsNearlyEqual(ConcourseFloor.OtherSlabHeights[0], 11.0, 1e-6));
@@ -8864,7 +9207,7 @@ bool FCrowdCrushSiteImportShapeHeightsOtherFloors::RunTest(const FString& Parame
 	const FSiteImportFloor& PlatformFloor = Importer->GetPreviewFloors()[0];
 	const FSiteImportFloor& ConcourseFloor = Importer->GetPreviewFloors()[1];
 	const FSiteImportFloor& MezzanineFloor = Importer->GetPreviewFloors()[2];
-	TestEqual(TEXT("The platform at 0 m: no slab"), PlatformFloor.SlabCount, 0);
+	TestTrue(TEXT("The platform at 0 m: its drawn outline, at its height"), PlatformFloor.SlabCount == 1 && PlatformFloor.OtherHeightSlabCount == 0);
 	// Its outline meets only the platform's level: it stays at its own floor's 6 m, drawn (not a box under its walls)
 	TestTrue(TEXT("The concourse's outline kept at 6 m"), ConcourseFloor.SlabCount == 1 && ConcourseFloor.OtherHeightSlabCount == 0
 		&& ConcourseFloor.bSlabsFromDrawing && !ConcourseFloor.bSlabUnderWalls);

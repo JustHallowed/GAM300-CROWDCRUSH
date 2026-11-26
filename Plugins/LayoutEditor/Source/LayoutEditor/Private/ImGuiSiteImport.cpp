@@ -96,6 +96,8 @@ namespace {
 	const ImU32 PreviewBarrierColour = IM_COL32(240, 140, 20, 230);
 	const ImU32 PreviewPillarColour = IM_COL32(30, 165, 75, 230);
 	const ImU32 PreviewBoxColour = IM_COL32(105, 105, 115, 230);
+	const ImU32 PreviewGantryColour = IM_COL32(0, 170, 200, 230);
+	const ImU32 PreviewEscalatorColour = IM_COL32(215, 175, 0, 230);
 	const ImU32 OriginColour = IM_COL32(20, 160, 60, 255);
 	const ImU32 LevelColour = IM_COL32(0, 150, 170, 255);
 	const ImU32 LevelSnapColour = IM_COL32(255, 120, 0, 255);
@@ -120,8 +122,31 @@ namespace {
 		case ESiteImportObjectKind::Barrier: return PreviewBarrierColour;
 		case ESiteImportObjectKind::Pillar: return PreviewPillarColour;
 		case ESiteImportObjectKind::Box: return PreviewBoxColour;
+		case ESiteImportObjectKind::Gantry: case ESiteImportObjectKind::AccessibleGantry: return PreviewGantryColour;
+		case ESiteImportObjectKind::Escalator: case ESiteImportObjectKind::SingleLaneEscalator: return PreviewEscalatorColour;
 		}
 		return PreviewBoxColour;
+	}
+
+	/**
+	 * An arrow across a previewed gantry or escalator, from the middle of its back edge (corners 0 and 3) to its front
+	 * (corners 1 and 2), on screen
+	 */
+	void DrawDirectionArrow(ImDrawList& DrawList, const ImVec2 (&Quad)[4], ImU32 Colour, float Thickness) {
+		const ImVec2 Back((Quad[0].x + Quad[3].x) * 0.5f, (Quad[0].y + Quad[3].y) * 0.5f);
+		const ImVec2 Front((Quad[1].x + Quad[2].x) * 0.5f, (Quad[1].y + Quad[2].y) * 0.5f);
+		const FVector2D Way(Front.x - Back.x, Front.y - Back.y);
+		const double Length = Way.Size();
+		if (Length < 4.0) {
+			return;	// too small to see
+		}
+		const FVector2D Along = Way / Length;
+		const FVector2D Across(-Along.Y, Along.X);
+		const double Head = FMath::Min(Length * 0.35, 10.0);
+		auto At = [&Front](const FVector2D& Offset) { return ImVec2(Front.x + float(Offset.X), Front.y + float(Offset.Y)); };
+		DrawList.AddLine(Back, Front, Colour, Thickness);
+		DrawList.AddLine(Front, At(-Along * Head + Across * Head * 0.6), Colour, Thickness);
+		DrawList.AddLine(Front, At(-Along * Head - Across * Head * 0.6), Colour, Thickness);
 	}
 
 	ImU32 WithAlpha(ImU32 Colour, uint8 Alpha) {
@@ -197,12 +222,16 @@ namespace {
 			}
 		}
 		ImGui::SameLine();
-		ImGui::TextDisabled("Walls: its lines are walls (A-WALL). Floors: slabs under upper floors. Barriers, Boxes, Pillars: those objects (hover)");
+		ImGui::TextDisabled("Walls: its lines are walls (A-WALL). Floors: slabs under floors. Barriers ... Escalators: those objects (hover)");
 		ImGui::SetItemTooltip("Walls: its lines become walls (e.g. A-WALL).\n"
-			"Floors: its closed shapes become the slabs under upper floors and landings.\n"
+			"Floors: its closed shapes become the slabs under floors (at 0 m too) and landings.\n"
 			"Barriers: its lines become barriers (railings, partitions), made as walls are.\n"
 			"Boxes: its closed shapes and blocks become boxes (equipment, kiosks).\n"
-			"Pillars: its blocks and closed shapes become pillars (round) or boxes (square), up to the floor above.");
+			"Pillars: its blocks and closed shapes become pillars (round) or boxes (square), up to the floor above.\n"
+			"%s", TCHAR_TO_UTF8(*FString::Printf(TEXT("Gantries: its blocks (cabinets side by side) become fare gantries, one per passage, through along\n"
+			"    the block's own axis; accessible ones when the passage is %.1f m or wider.\n"
+			"Escalators: its rectangles and blocks (the escalator with a %.0f m landing at each end) become escalators,\n"
+			"    up to the floor at one end; down when a text beside it says DN."), SiteImport::MinAccessibleGantryWidthMetres, SiteImport::EscalatorLandingMetres)));
 		if (ImGui::BeginChild("##List", ImVec2(0.f, GetListHeight(Drawing.Layers.Num(), 8)), ImGuiChildFlags_Borders)) {
 			for (int32 Index = 0; Index < Drawing.Layers.Num(); ++Index) {
 				const FDxfLayer& Layer = Drawing.Layers[Index];
@@ -247,7 +276,8 @@ namespace {
 		const bool bBarriers = HasRole(EDxfLayerRole::Barriers);
 		const bool bBoxes = HasRole(EDxfLayerRole::Boxes);
 		const bool bPillars = HasRole(EDxfLayerRole::Pillars);
-		if (!bBarriers && !bBoxes && !bPillars) {
+		const bool bEscalators = HasRole(EDxfLayerRole::Escalators);
+		if (!bBarriers && !bBoxes && !bPillars && !bEscalators) {
 			return;
 		}
 		ImGui::TextDisabled("A drawing has no heights: its objects get these (each can be changed after Generate)");
@@ -261,6 +291,11 @@ namespace {
 			DragMetres("Pillar height on the top floor", Settings.TopFloorPillarHeight, 0.05, 0.05, 50.0);
 			ImGui::SetItemTooltip("Pillars on a floor with another above it reach up to that floor's slab; on the top floor\n"
 				"(or with no floors marked) they are this tall.");
+		}
+		if (bEscalators) {
+			DragMetres("Escalator rise on the top floor", Settings.TopFloorEscalatorRise, 0.05, 0.05, 50.0);
+			ImGui::SetItemTooltip("An escalator rises to the floor (or landing) at one of its ends. When neither end meets another\n"
+				"floor, it rises to the floor above, or by this much on the top floor (or with no floors marked).");
 		}
 	}
 
@@ -444,8 +479,8 @@ namespace {
 		const TArray<FImportArea>& Areas = Importer.GetAreas();
 		const bool bHasLevels = Areas.ContainsByPredicate([](const FImportArea& Area) { return Area.Kind == EImportAreaKind::Side && !Area.SectionLevels.IsEmpty(); });
 		const bool bFromLevel = Floor.IsHeightFromLevel() && Areas.IsValidIndex(Floor.HeightFrom.SideAreaIndex);
-		const char* const Tooltip = "The floor's height above 0 m (its walking surface). Floors not at 0 m get slabs\n"
-			"under them: from the Floors layers' shapes, else one under the floor's walls.";
+		const char* const Tooltip = "The floor's height above 0 m (its walking surface). Floors get slabs under them\n"
+			"from the Floors layers' shapes (at 0 m too); a floor not at 0 m without any, one under its walls.";
 		bool bOpen = false;
 		if (bFromLevel) {
 			ImGui::SetNextItemWidth(-FLT_MIN);
@@ -730,17 +765,30 @@ namespace {
 			const TArray<FDxfObject>& Objects = Importer.GetPreviewObjects();
 			const TArray<FVector2D>& ObjectCorners = Importer.GetPreviewObjectOverviewCorners();
 			for (int32 Index = 0; Index < Objects.Num() && Index * 4 + 3 < ObjectCorners.Num(); ++Index) {
-				const FVector2D* Quad = &ObjectCorners[Index * 4];
-				DrawList->AddQuadFilled(View.ToScreen(Quad[0]), View.ToScreen(Quad[1]), View.ToScreen(Quad[2]), View.ToScreen(Quad[3]),
-					PreviewObjectColour(Objects[Index]));
+				const FVector2D* BoxCorners = &ObjectCorners[Index * 4];
+				const ImVec2 Quad[4] = { View.ToScreen(BoxCorners[0]), View.ToScreen(BoxCorners[1]), View.ToScreen(BoxCorners[2]), View.ToScreen(BoxCorners[3]) };
+				const ImU32 Colour = PreviewObjectColour(Objects[Index]);
+				if (Objects[Index].HasDirection()) {
+					// An outline with its way, so what's under it still shows
+					DrawList->AddQuadFilled(Quad[0], Quad[1], Quad[2], Quad[3], WithAlpha(Colour, 70));
+					DrawList->AddQuad(Quad[0], Quad[1], Quad[2], Quad[3], Colour, 1.5f);
+					DrawDirectionArrow(*DrawList, Quad, Colour, 1.5f);
+				} else {
+					DrawList->AddQuadFilled(Quad[0], Quad[1], Quad[2], Quad[3], Colour);
+				}
 			}
 			// Slabs at another height than their floor's (landings), with that height
-			for (const FSiteImportSlabLabel& Label : Importer.GetPreviewSlabLabels()) {
-				const FTCHARToUTF8 Text(*Label.Text);
-				const ImVec2 Size = ImGui::CalcTextSize(Text.Get());
-				const ImVec2 Centre = View.ToScreen(Label.OverviewCentre);
-				DrawList->AddText(ImVec2(Centre.x - Size.x * 0.5f, Centre.y - Size.y * 0.5f), PreviewSlabColour, Text.Get());
-			}
+			// and escalators whose direction is a guess
+			auto DrawLabels = [&](const TArray<FSiteImportPreviewLabel>& Labels, ImU32 Colour) {
+				for (const FSiteImportPreviewLabel& Label : Labels) {
+					const FTCHARToUTF8 Text(*Label.Text);
+					const ImVec2 Size = ImGui::CalcTextSize(Text.Get());
+					const ImVec2 Centre = View.ToScreen(Label.OverviewCentre);
+					DrawList->AddText(ImVec2(Centre.x - Size.x * 0.5f, Centre.y - Size.y * 0.5f), Colour, Text.Get());
+				}
+			};
+			DrawLabels(Importer.GetPreviewSlabLabels(), PreviewSlabColour);
+			DrawLabels(Importer.GetPreviewObjectLabels(), ImGui::GetColorU32(ImGuiTheme::FailureColor));
 		}
 		for (const FDxfViewGuess& Guess : Picker.Suggestions) {
 			const FBox2D Rect = ToOverviewRect(Importer, Guess.Box);
@@ -1523,7 +1571,7 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 			ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Importer.GetPreviewMessage()));
 			ImGui::PopStyleColor();
 		}
-		ImGui::Checkbox("Show the preview (walls red, slabs blue, barriers orange, pillars green, boxes grey)", &bShowWallPreview);
+		ImGui::Checkbox("Show the preview (walls red, slabs blue, barriers orange, pillars green, boxes grey, gantries cyan, escalators yellow)", &bShowWallPreview);
 		ImGui::SetItemTooltip("The walls, slabs and objects Generate would place, drawn in the picture above and on the floor.\n"
 			"Nothing is placed until you press Generate walls.");
 	}
@@ -1555,7 +1603,7 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 	ImGui::BeginDisabled(NumGenerated == 0 || bShowingPast);
 	if (ImGui::Button(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s  Clear generated (%d)###ClearGenerated"), UTF8_TO_TCHAR(ICON_FA_TRASH), NumGenerated)))) {
 		HideGizmoIfOnGeneratedWall();
-		SetSiteImportMessage(FString::Printf(TEXT("Removed %d generated walls and slabs"), Importer.ClearGenerated()), false);
+		SetSiteImportMessage(FString::Printf(TEXT("Removed %d generated walls, slabs and objects"), Importer.ClearGenerated()), false);
 	}
 	ImGui::EndDisabled();
 	if (bShowingPast) {
@@ -1644,8 +1692,9 @@ void UImGuiSystem::DrawFloorplanOverlay() const {
 		const ImGuiViewport* MainViewport = ImGui::GetMainViewport();
 		const FBox2D Screen(FVector2D(MainViewport->Pos.x, MainViewport->Pos.y),
 			FVector2D(MainViewport->Pos.x + MainViewport->Size.x, MainViewport->Pos.y + MainViewport->Size.y));
-		// Box N (corners 4N to 4N + 3) in ColourOf(N)
-		auto DrawBoxes = [&](const TArray<FVector>& Corners, TFunctionRef<ImU32(int32)> ColourOf, float Thickness) {
+		// Box N (corners 4N to 4N + 3) in ColourOf(N), with an arrow across it where HasArrow(N)
+		auto DrawBoxes = [&](const TArray<FVector>& Corners, TFunctionRef<ImU32(int32)> ColourOf, float Thickness,
+			TFunctionRef<bool(int32)> HasArrow) {
 			ImVec2 Points[4];
 			for (int32 Index = 0; Index + 3 < Corners.Num(); Index += 4) {
 				const ImU32 Colour = ColourOf(Index / 4);
@@ -1657,15 +1706,19 @@ void UImGuiSystem::DrawFloorplanOverlay() const {
 				}
 				if (bInFront && Extent.Intersect(Screen)) {
 					DrawList->AddPolyline(Points, 4, Colour, Thickness, ImDrawFlags_Closed);
+					if (HasArrow(Index / 4)) {
+						DrawDirectionArrow(*DrawList, Points, Colour, Thickness);
+					}
 				}
 			}
 		};
-		DrawBoxes(Importer->GetPreviewSlabCorners(), [](int32) { return PreviewSlabColour; }, 2.f);
-		DrawBoxes(Importer->GetPreviewCorners(), [](int32) { return PreviewWallColour; }, 1.5f);
+		auto NoArrow = [](int32) { return false; };
+		DrawBoxes(Importer->GetPreviewSlabCorners(), [](int32) { return PreviewSlabColour; }, 2.f, NoArrow);
+		DrawBoxes(Importer->GetPreviewCorners(), [](int32) { return PreviewWallColour; }, 1.5f, NoArrow);
 		const TArray<FDxfObject>& Objects = Importer->GetPreviewObjects();
-		DrawBoxes(Importer->GetPreviewObjectCorners(), [&Objects](int32 Box) {
-			return Objects.IsValidIndex(Box) ? PreviewObjectColour(Objects[Box]) : PreviewBoxColour;
-		}, 1.5f);
+		DrawBoxes(Importer->GetPreviewObjectCorners(), [&Objects](int32 BoxIndex) {
+			return Objects.IsValidIndex(BoxIndex) ? PreviewObjectColour(Objects[BoxIndex]) : PreviewBoxColour;
+		}, 1.5f, [&Objects](int32 BoxIndex) { return Objects.IsValidIndex(BoxIndex) && Objects[BoxIndex].HasDirection(); });
 	}
 
 	// The keep area (with areas, the import area): the one being drawn (to the mouse), or the one set

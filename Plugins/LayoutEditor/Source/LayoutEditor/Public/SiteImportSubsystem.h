@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "DxfSource.h"
 #include "DxfViews.h"
+#include "Escalators.h"
 #include "FloorplanImage.h"
 #include "SectionFit.h"
 #include "SectionLines.h"
@@ -14,24 +15,39 @@ class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
 class UTexture2D;
 
-/** What a drawing's object (FDxfObject) is placed as: the layout editor's Barrier, Pillar (round pillars) or Box (boxes, square pillars). */
+/**
+ * What a drawing's object (FDxfObject) is placed as: the layout editor's Barrier, Pillar (round pillars), Box (boxes,
+ * square pillars), Gantry / Gantry (accessible) or Escalator (2 lanes) / Escalator (1 lane).
+ */
 enum class ESiteImportObjectKind : uint8 {
 	Barrier,
 	Pillar,
 	Box,
+	Gantry,
+	AccessibleGantry,
+	Escalator,
+	SingleLaneEscalator,
 };
 
-/** How many objects of each kind (ESiteImportObjectKind). */
+/** How many objects of each kind (ESiteImportObjectKind): gantries and escalators of both kinds together. */
 struct FSiteImportObjectCounts {
 	int32 Barriers = 0;
 	int32 Pillars = 0;
 	int32 Boxes = 0;
+	int32 Gantries = 0;
+	int32 Escalators = 0;
 
 	void Add(ESiteImportObjectKind Kind) {
-		++(Kind == ESiteImportObjectKind::Barrier ? Barriers : Kind == ESiteImportObjectKind::Pillar ? Pillars : Boxes);
+		switch (Kind) {
+		case ESiteImportObjectKind::Barrier: ++Barriers; break;
+		case ESiteImportObjectKind::Pillar: ++Pillars; break;
+		case ESiteImportObjectKind::Box: ++Boxes; break;
+		case ESiteImportObjectKind::Gantry: case ESiteImportObjectKind::AccessibleGantry: ++Gantries; break;
+		case ESiteImportObjectKind::Escalator: case ESiteImportObjectKind::SingleLaneEscalator: ++Escalators; break;
+		}
 	}
 
-	int32 GetTotal() const { return Barriers + Pillars + Boxes; }
+	int32 GetTotal() const { return Barriers + Pillars + Boxes + Gantries + Escalators; }
 };
 
 /** What one floor of a floorplan gave (USiteImportSubsystem::BuildFloors), for the panel's step 4. */
@@ -57,8 +73,8 @@ struct FSiteImportFloor {
 	TArray<double> OtherSlabHeights;
 };
 
-/** A preview slab at another height than its floor's, labelled with it in the picker. */
-struct FSiteImportSlabLabel {
+/** Text over the preview in the picker: a slab at another height than its floor's (that height), an escalator whose direction is a guess. */
+struct FSiteImportPreviewLabel {
 	/** Its middle in the overview picture (0 - 1) */
 	FVector2D OverviewCentre = FVector2D::ZeroVector;
 	FString Text;
@@ -69,11 +85,17 @@ struct FSiteImportBuild {
 	/** Every floor's walls, at their heights and shifts (world axes, metres) */
 	TArray<FWallBox> Walls;
 
-	/** The slabs under floors above (or below) the level's floor (Floor objects), placed as the walls */
+	/** The slabs under the floors (Floor objects): their Floors-layer shapes (at 0 m too), or one under a raised floor's walls */
 	TArray<FWallBox> Slabs;
 
-	/** Barriers, boxes and pillars from the drawing's object layers (FDxfObject), placed as the walls; none for a picture */
+	/**
+	 * Barriers, boxes, pillars, gantries and escalators from the drawing's object layers (FDxfObject), placed as the walls
+	 * (gantries and escalators as their actors); none for a picture
+	 */
 	TArray<FDxfObject> Objects;
+
+	/** What settling the escalators across the floors (SiteImport::ResolveEscalators) left out or guessed */
+	FEscalatorResolveCounts EscalatorResolveCounts;
 
 	/** Index into the areas of the floor each wall, slab and object is on (INDEX_NONE without areas): the picker shows them on its plan */
 	TArray<int32> WallAreaIndices;
@@ -323,10 +345,13 @@ public:
 	/** "1 slab", "3 slabs": a count with the word for it, as the panel and messages put it. */
 	static FString CountOf(int32 Count, const TCHAR* One, const TCHAR* Many);
 
-	/** What an object is placed as: a Barrier, a Pillar (a round pillar) or a Box (a box, a square pillar) */
+	/**
+	 * What an object is placed as: a Barrier, a Pillar (a round pillar), a Box (a box, a square pillar), a Gantry (an
+	 * accessible one when its passage is wide) or an Escalator (one lane when narrow)
+	 */
 	static ESiteImportObjectKind GetObjectKind(const FDxfObject& Object);
 
-	/** The layout editor type of a kind: "Barrier", "Pillar", "Box" */
+	/** The layout editor type of a kind: "Barrier", "Pillar", "Box", "Gantry", "Gantry (accessible)", "Escalator (2 lanes)", "Escalator (1 lane)" */
 	static const TCHAR* GetObjectTypeName(ESiteImportObjectKind Kind);
 
 	/** How many of the objects are of each kind */
@@ -378,10 +403,10 @@ public:
 	int32 GetPreviewSlabCount() const { return Preview.Slabs.Num(); }
 	int32 GetPreviewObjectCount() const { return Preview.Objects.Num(); }
 
-	/** "13 walls, 7 barriers, 13 pillars, 14 boxes and 6 slabs": what the preview would place (kinds with none left out) */
+	/** "13 walls, 7 barriers, 13 pillars, 14 boxes, 12 gantries, 8 escalators and 6 slabs": what the preview would place (kinds with none left out) */
 	FString GetPreviewCountsText() const;
 
-	/** Most objects (barriers, boxes, pillars) all the floors may make together: more refuses the Generate. */
+	/** Most objects (barriers, boxes, pillars, gantries, escalators) all the floors may make together: more refuses the Generate. */
 	static constexpr int32 MaxObjects = 10000;
 	const FString& GetPreviewMessage() const { return PreviewMessage; }
 
@@ -398,13 +423,20 @@ public:
 	const TArray<FVector>& GetPreviewSlabCorners() const { return PreviewSlabCorners; }
 	const TArray<FVector2D>& GetPreviewSlabOverviewCorners() const { return PreviewSlabOverviewCorners; }
 
-	/** The previewed objects (barriers, boxes, pillars), and their outlines as the walls' (world, cm, just above their floors), and in the overview picture */
+	/**
+	 * The previewed objects (barriers, boxes, pillars, gantries, escalators), and their outlines as the walls' (world, cm,
+	 * just above their floors; an escalator's at its foot), and in the overview picture. A gantry's and an escalator's
+	 * corners 0 and 3 are its back edge, 1 and 2 its front (the way through, the way up)
+	 */
 	const TArray<FDxfObject>& GetPreviewObjects() const { return Preview.Objects; }
 	const TArray<FVector>& GetPreviewObjectCorners() const { return PreviewObjectCorners; }
 	const TArray<FVector2D>& GetPreviewObjectOverviewCorners() const { return PreviewObjectOverviewCorners; }
 
 	/** The preview's slabs at other heights than their floors', with those heights, to label in the picker */
-	const TArray<FSiteImportSlabLabel>& GetPreviewSlabLabels() const { return PreviewSlabLabels; }
+	const TArray<FSiteImportPreviewLabel>& GetPreviewSlabLabels() const { return PreviewSlabLabels; }
+
+	/** The preview's escalators whose direction is a guess, to label in the picker */
+	const TArray<FSiteImportPreviewLabel>& GetPreviewObjectLabels() const { return PreviewObjectLabels; }
 
 	/** How long after the last change the preview waits: dragging a setting doesn't rebuild it every frame. */
 	static constexpr double PreviewDelaySeconds = 0.3;
@@ -467,8 +499,8 @@ public:
 	// --- Walls
 	/**
 	 * Makes walls from the loaded floorplan (picture or drawing) and places them, replacing the generated walls still in
-	 * the layout: one undo step either way. Every top area is a floor: its walls at its height and shift, and under a floor
-	 * not at 0 m slabs (Floor objects) from its Floors-layer shapes, or one under its walls. Refuses, changing nothing, if
+	 * the layout: one undo step either way. Every top area is a floor: its walls at its height and shift, and under it slabs
+	 * (Floor objects) from its Floors-layer shapes (at 0 m too), or, a floor not at 0 m without them, one under its walls. Refuses, changing nothing, if
 	 * there's no floorplan, a floor gives no wall, a plan is over MaxPlanSizeMetres, or it would make more than MaxWalls
 	 * walls in all. OutMessage describes the result for the UI.
 	 */
@@ -614,7 +646,8 @@ private:
 
 	/**
 	 * Replaces the generated walls, slabs and objects with Built's in one undo step (checks done: there are walls, no more
-	 * than MaxWalls). Slabs need a Floor type, objects a Barrier, Box or Pillar type.
+	 * than MaxWalls). Slabs need a Floor type, objects their kind's type (GetObjectTypeName). Gantries and escalators are
+	 * their actors, at their sizes (their scale) and an escalator running down already when it begins play.
 	 */
 	FPlacedCounts PlaceGenerated(const FSiteImportBuild& Built, int32 WallType, const FVector& WallDefaultSize);
 
@@ -653,7 +686,8 @@ private:
 	TArray<FVector2D> PreviewOverviewCorners;
 	TArray<FVector> PreviewSlabCorners;
 	TArray<FVector2D> PreviewSlabOverviewCorners;
-	TArray<FSiteImportSlabLabel> PreviewSlabLabels;
+	TArray<FSiteImportPreviewLabel> PreviewSlabLabels;
+	TArray<FSiteImportPreviewLabel> PreviewObjectLabels;
 	TArray<FVector> PreviewObjectCorners;
 	TArray<FVector2D> PreviewObjectOverviewCorners;
 

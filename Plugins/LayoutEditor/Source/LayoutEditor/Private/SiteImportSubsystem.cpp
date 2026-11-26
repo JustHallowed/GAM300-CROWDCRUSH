@@ -1,5 +1,7 @@
 #include "SiteImportSubsystem.h"
 
+#include "CrowdEscalator.h"
+#include "CrowdZoneSubsystem.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "FileDialogs.h"
@@ -71,6 +73,7 @@ namespace {
 		Key.BarrierHeight = Defaults.BarrierHeight;
 		Key.BoxHeight = Defaults.BoxHeight;
 		Key.TopFloorPillarHeight = Defaults.TopFloorPillarHeight;
+		Key.TopFloorEscalatorRise = Defaults.TopFloorEscalatorRise;
 		Key.Origin = Defaults.Origin;
 		Key.bHasOrigin = Defaults.bHasOrigin;
 		Key.bUseDrawingOrigin = Defaults.bUseDrawingOrigin;
@@ -103,24 +106,25 @@ namespace {
 		return FString::Printf(TEXT("%s and %s"), *FString::Join(TArrayView<const FString>(Parts.GetData(), Parts.Num() - 1), TEXT(", ")), *Parts.Last());
 	}
 
-	/** "7 barriers", "13 pillars", "14 boxes" (kinds with none left out), in that order */
+	/** "7 barriers", "13 pillars", "14 boxes", "12 gantries", "8 escalators" (kinds with none left out), in that order */
 	TArray<FString> FormatObjectCounts(const FSiteImportObjectCounts& Counts) {
 		TArray<FString> Parts;
-		if (Counts.Barriers > 0) {
-			Parts.Add(USiteImportSubsystem::CountOf(Counts.Barriers, TEXT("barrier"), TEXT("barriers")));
-		}
-		if (Counts.Pillars > 0) {
-			Parts.Add(USiteImportSubsystem::CountOf(Counts.Pillars, TEXT("pillar"), TEXT("pillars")));
-		}
-		if (Counts.Boxes > 0) {
-			Parts.Add(USiteImportSubsystem::CountOf(Counts.Boxes, TEXT("box"), TEXT("boxes")));
-		}
+		auto AddCount = [&Parts](int32 Count, const TCHAR* One, const TCHAR* Many) {
+			if (Count > 0) {
+				Parts.Add(USiteImportSubsystem::CountOf(Count, One, Many));
+			}
+		};
+		AddCount(Counts.Barriers, TEXT("barrier"), TEXT("barriers"));
+		AddCount(Counts.Pillars, TEXT("pillar"), TEXT("pillars"));
+		AddCount(Counts.Boxes, TEXT("box"), TEXT("boxes"));
+		AddCount(Counts.Gantries, TEXT("gantry"), TEXT("gantries"));
+		AddCount(Counts.Escalators, TEXT("escalator"), TEXT("escalators"));
 		return Parts;
 	}
 
 	/**
-	 * "13 walls, 7 barriers, 13 pillars, 14 boxes and 6 slabs": kinds with none left out, walls too unless there are
-	 * objects ("0 walls" when there's nothing at all)
+	 * "13 walls, 7 barriers, 13 pillars, 14 boxes, 12 gantries, 8 escalators and 6 slabs": kinds with none left out, walls
+	 * too unless there are objects ("0 walls" when there's nothing at all)
 	 */
 	FString DescribeCounts(int32 Walls, const FSiteImportObjectCounts& Objects, int32 Slabs) {
 		TArray<FString> Parts;
@@ -139,6 +143,24 @@ namespace {
 		return DescribeCounts(Built.Walls.Num(), USiteImportSubsystem::CountObjectsByKind(Built.Objects), Built.Slabs.Num());
 	}
 
+	/** What settling the escalators left out or guessed (SiteImport::ResolveEscalators), or empty */
+	FString DescribeEscalatorNotes(const FEscalatorResolveCounts& Counts) {
+		TArray<FString> Notes;
+		if (Counts.CopiesLeftOut > 0) {
+			Notes.Add(FString::Printf(TEXT("%s drawn on two floors' plans: the upper plan's left out"),
+				*USiteImportSubsystem::CountOf(Counts.CopiesLeftOut, TEXT("escalator"), TEXT("escalators"))));
+		}
+		if (Counts.InnerOutlinesLeftOut > 0) {
+			Notes.Add(FString::Printf(TEXT("%s inside another escalator's left out"),
+				*USiteImportSubsystem::CountOf(Counts.InnerOutlinesLeftOut, TEXT("outline"), TEXT("outlines"))));
+		}
+		if (Counts.DirectionGuesses > 0) {
+			Notes.Add(FString::Printf(TEXT("%s with no other floor at either end: placed going up from one end, check %s after Generate (\"direction?\" in the picture)"),
+				*USiteImportSubsystem::CountOf(Counts.DirectionGuesses, TEXT("escalator"), TEXT("escalators")), Counts.DirectionGuesses == 1 ? TEXT("it") : TEXT("them")));
+		}
+		return FString::Join(Notes, TEXT("; "));
+	}
+
 	/** Most distance (metres) from the world centre to a corner of any of the walls */
 	double GetReachMetres(TConstArrayView<FWallBox> Walls) {
 		double Reach = 0.0;
@@ -151,13 +173,9 @@ namespace {
 
 	/** The four corners of a box's footprint (cm), turned by its yaw about its centre, at height Z (cm) */
 	void AddFootprint(const FWallBox& Box, double Z, TArray<FVector>& OutCorners) {
-		const FVector Centre(Box.BottomCentre.X * 100.0, Box.BottomCentre.Y * 100.0, Z);
-		const FVector Along = FRotator(0.0, Box.Yaw, 0.0).RotateVector(FVector(Box.Size.X * 50.0, 0.0, 0.0));
-		const FVector Across = FRotator(0.0, Box.Yaw, 0.0).RotateVector(FVector(0.0, Box.Size.Y * 50.0, 0.0));
-		OutCorners.Add(Centre - Along - Across);
-		OutCorners.Add(Centre + Along - Across);
-		OutCorners.Add(Centre + Along + Across);
-		OutCorners.Add(Centre - Along + Across);
+		for (const FVector2D& Corner : Box.GetFootprintCorners()) {
+			OutCorners.Add(FVector(Corner * 100.0, Z));
+		}
 	}
 
 	/** The refusal when areas are marked but none is a top view, or empty */
@@ -849,10 +867,15 @@ FString USiteImportSubsystem::GetPreviewCountsText() const {
 	return DescribeBuildCounts(Preview);
 }
 
+
 ESiteImportObjectKind USiteImportSubsystem::GetObjectKind(const FDxfObject& Object) {
 	switch (Object.Role) {
 	case EDxfLayerRole::Barriers: return ESiteImportObjectKind::Barrier;
 	case EDxfLayerRole::Pillars: return Object.bRound ? ESiteImportObjectKind::Pillar : ESiteImportObjectKind::Box;
+	case EDxfLayerRole::Gantries: return Object.bAccessible ? ESiteImportObjectKind::AccessibleGantry : ESiteImportObjectKind::Gantry;
+	case EDxfLayerRole::Escalators:
+		// Narrower than two lanes fit: one (a two-lane escalator would be widened to fit them, past what's drawn)
+		return Object.Box.Size.Y * 100.0 < UCrowdZoneSubsystem::MinWidthFor(2) ? ESiteImportObjectKind::SingleLaneEscalator : ESiteImportObjectKind::Escalator;
 	default: return ESiteImportObjectKind::Box;
 	}
 }
@@ -862,6 +885,10 @@ const TCHAR* USiteImportSubsystem::GetObjectTypeName(ESiteImportObjectKind Kind)
 	case ESiteImportObjectKind::Barrier: return TEXT("Barrier");
 	case ESiteImportObjectKind::Pillar: return TEXT("Pillar");
 	case ESiteImportObjectKind::Box: return TEXT("Box");
+	case ESiteImportObjectKind::Gantry: return TEXT("Gantry");
+	case ESiteImportObjectKind::AccessibleGantry: return TEXT("Gantry (accessible)");
+	case ESiteImportObjectKind::Escalator: return TEXT("Escalator (2 lanes)");
+	case ESiteImportObjectKind::SingleLaneEscalator: return TEXT("Escalator (1 lane)");
 	}
 	return TEXT("Box");
 }
@@ -949,6 +976,7 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 	PreviewSlabCorners.Reset();
 	PreviewSlabOverviewCorners.Reset();
 	PreviewSlabLabels.Reset();
+	PreviewObjectLabels.Reset();
 	PreviewObjectCorners.Reset();
 	PreviewObjectOverviewCorners.Reset();
 	PreviewMessage.Reset();
@@ -963,6 +991,10 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 		return;
 	}
 	PreviewMessage = FString::Printf(TEXT("%s %s"), *DescribeBuildCounts(Preview), *Preview.Summary);
+	const FString EscalatorNotes = DescribeEscalatorNotes(Preview.EscalatorResolveCounts);
+	if (!EscalatorNotes.IsEmpty()) {
+		PreviewMessage += FString::Printf(TEXT(". %s"), *EscalatorNotes);
+	}
 	// Footprints just above each floor (slabs: at their tops), and in the picker on the plan each floor is drawn on
 	PreviewCorners.Reserve(Preview.Walls.Num() * 4);
 	for (const FWallBox& Wall : Preview.Walls) {
@@ -984,15 +1016,25 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 	ToOverview(PreviewCorners, Preview.WallAreaIndices, PreviewOverviewCorners);
 	ToOverview(PreviewSlabCorners, Preview.SlabAreaIndices, PreviewSlabOverviewCorners);
 	ToOverview(PreviewObjectCorners, Preview.ObjectAreaIndices, PreviewObjectOverviewCorners);
+	// The middle of box N's corners in the overview picture
+	auto OverviewCentre = [](const TArray<FVector2D>& Corners, int32 BoxIndex) {
+		FVector2D Centre = FVector2D::ZeroVector;
+		for (int32 Corner = 0; Corner < 4; ++Corner) {
+			Centre += Corners[BoxIndex * 4 + Corner] * 0.25;
+		}
+		return Centre;
+	};
 	// Slabs at another height than their floor's (landings): labelled with it in the picker
 	for (int32 SlabIndex = 0; SlabIndex < Preview.Slabs.Num() && SlabIndex * 4 + 3 < PreviewSlabOverviewCorners.Num(); ++SlabIndex) {
 		if (Preview.SlabAtOtherHeightFlags.IsValidIndex(SlabIndex) && Preview.SlabAtOtherHeightFlags[SlabIndex]) {
 			const FWallBox& Slab = Preview.Slabs[SlabIndex];
-			FVector2D Centre = FVector2D::ZeroVector;
-			for (int32 Corner = 0; Corner < 4; ++Corner) {
-				Centre += PreviewSlabOverviewCorners[SlabIndex * 4 + Corner] * 0.25;
-			}
-			PreviewSlabLabels.Add({ Centre, SiteImport::FormatFloorHeight(Slab.BottomCentre.Z + Slab.Size.Z) });
+			PreviewSlabLabels.Add({ OverviewCentre(PreviewSlabOverviewCorners, SlabIndex), SiteImport::FormatFloorHeight(Slab.BottomCentre.Z + Slab.Size.Z) });
+		}
+	}
+	// Escalators whose top end is a guess
+	for (int32 ObjectIndex = 0; ObjectIndex < Preview.Objects.Num() && ObjectIndex * 4 + 3 < PreviewObjectOverviewCorners.Num(); ++ObjectIndex) {
+		if (Preview.Objects[ObjectIndex].bDirectionUnknown) {
+			PreviewObjectLabels.Add({ OverviewCentre(PreviewObjectOverviewCorners, ObjectIndex), TEXT("direction?") });
 		}
 	}
 	UE_LOG(LogSiteImport, Verbose, TEXT("Preview: %s (%.0f ms)"), *PreviewMessage, (FPlatformTime::Seconds() - StartTime) * 1000.0);
@@ -1113,11 +1155,10 @@ bool USiteImportSubsystem::BuildDrawingSlabs(int32 AreaIndex, const FDxfSettings
 		const FShapeLevelMatch* Level = Matches ? SiteImport::PickShapeLevel(*Matches, FloorHeight, OtherFloorHeights) : nullptr;
 		return Level ? Level->Height : FloorHeight;
 	};
-	// Every floor's own shapes (SiteImport::FindShapeFloor), a floor at 0 m too: a landing on it may be at another
-	// height. Not those at 0 m (the level's floor is there)
+	// Every floor's own shapes (SiteImport::FindShapeFloor), those at 0 m too: the level's own floor may carry no navmesh
+	// (the empty station level's doesn't: a platform drawn at 0 m needs its Floor, as PunggolCoast's has)
 	auto IsShapeWanted = [&](int32 DrawingShapeIndex) {
-		return (!bHasFloorArea || SiteImport::FindShapeFloor(Drawing.Shapes[DrawingShapeIndex], Areas) == AreaIndex)
-			&& FMath::Abs(GetShapeHeight(DrawingShapeIndex)) >= SiteImport::MinSlabFloorHeightMetres;
+		return !bHasFloorArea || SiteImport::FindShapeFloor(Drawing.Shapes[DrawingShapeIndex], Areas) == AreaIndex;
 	};
 	bool bTooMany = false;
 	TArray<int32> SlabShapeIndices;
@@ -1158,7 +1199,7 @@ bool USiteImportSubsystem::BuildDrawingObjects(int32 AreaIndex, const FDxfSettin
 		return false;
 	}
 	if (ObjectBuild.bTooMany) {
-		OutFloorMessage = FString::Printf(TEXT("more than %d objects from its Barriers, Boxes and Pillars layers: give those roles only to layers of such objects"),
+		OutFloorMessage = FString::Printf(TEXT("more than %d objects from its object layers (Barriers, Boxes, Pillars, Gantries, Escalators): give those roles only to layers of such objects"),
 			SiteImport::MaxObjectsPerFloor);
 		return false;
 	}
@@ -1207,9 +1248,25 @@ bool USiteImportSubsystem::BuildFloors(FString& OutMessage, FSiteImportBuild& Ou
 			return false;
 		}
 		if (Out.Objects.Num() > MaxObjects) {
-			OutMessage = FString::Printf(TEXT("The floors would make more than %d barriers, boxes and pillars in all: give those roles only to layers of such objects"),
+			OutMessage = FString::Printf(TEXT("The floors would make more than %d objects (barriers, boxes, pillars, gantries, escalators) in all: give those roles only to layers of such objects"),
 				MaxObjects);
 			return false;
+		}
+	}
+	// Which end of each escalator is its top, by every floor's slabs (a platform's escalators meet the concourse's
+	// landings); one drawn twice is made once, so the floors are counted again
+	TArray<double> FloorHeights;
+	for (const FSiteImportFloor& Floor : Out.Floors) {
+		FloorHeights.Add(Floor.FloorHeight);
+	}
+	Out.EscalatorResolveCounts = SiteImport::ResolveEscalators(Out.Objects, Out.ObjectAreaIndices, Out.Slabs, FloorHeights,
+		DrawingSettings.TopFloorEscalatorRise);
+	for (FSiteImportFloor& Floor : Out.Floors) {
+		Floor.ObjectCounts = FSiteImportObjectCounts();
+		for (int32 Index = 0; Index < Out.Objects.Num(); ++Index) {
+			if (Out.ObjectAreaIndices.IsValidIndex(Index) && Out.ObjectAreaIndices[Index] == Floor.AreaIndex) {
+				Floor.ObjectCounts.Add(GetObjectKind(Out.Objects[Index]));
+			}
 		}
 	}
 	// Every floor gives the same hints (the source's own settings)
@@ -1518,12 +1575,16 @@ bool USiteImportSubsystem::Generate(FString& OutMessage) {
 	const FPlacedCounts Placed = PlaceGenerated(Built, WallType, WallDefaultSize);
 	OutMessage = FString::Printf(TEXT("Placed %s %s"), *DescribeCounts(Placed.Walls, Placed.Objects, Placed.Slabs), *Built.Summary);
 	AppendPlacementNotes(OutMessage, Built, Placed.Walls, Placed.Removed);
+	const FString EscalatorNotes = DescribeEscalatorNotes(Built.EscalatorResolveCounts);
+	if (!EscalatorNotes.IsEmpty()) {
+		OutMessage += FString::Printf(TEXT(". %s"), *EscalatorNotes);
+	}
 	if (Placed.Slabs < Built.Slabs.Num()) {
 		OutMessage += Layout->FindObjectType(TEXT("Floor")) == INDEX_NONE ? FString(TEXT(". The layout has no Floor type: no slabs placed"))
 			: FString::Printf(TEXT(". %s couldn't be placed"), *CountOf(Built.Slabs.Num() - Placed.Slabs, TEXT("slab"), TEXT("slabs")));
 	}
 	if (Placed.Objects.GetTotal() < Built.Objects.Num()) {
-		OutMessage += FString::Printf(TEXT(". %s couldn't be placed (the layout needs Barrier, Box and Pillar types)"),
+		OutMessage += FString::Printf(TEXT(". %s couldn't be placed (the layout needs their types: Barrier, Box, Pillar, Gantry, Escalator)"),
 			*CountOf(Built.Objects.Num() - Placed.Objects.GetTotal(), TEXT("object"), TEXT("objects")));
 	}
 	UE_LOG(LogSiteImport, Log, TEXT("%s (%.0f ms)"), *OutMessage, (FPlatformTime::Seconds() - StartTime) * 1000.0);
@@ -1563,9 +1624,36 @@ USiteImportSubsystem::FPlacedCounts USiteImportSubsystem::PlaceGenerated(const F
 	for (const FWallBox& Slab : Built.Slabs) {
 		Counts.Slabs += PlaceAs(TEXT("Floor"), Slab) ? 1 : 0;
 	}
+	// A gantry or an escalator: its actor at its own size (its scale, metres), an escalator running down already when it
+	// begins play (its lanes are built once, and RecordPlaced's photo has it)
+	auto PlaceActor = [&](int32 Type, const FDxfObject& Object) {
+		const TArray<FLayoutObjectType>& Types = Layout->GetObjectTypes();
+		if (!Types.IsValidIndex(Type) || !Types[Type].ActorClass) {
+			return false;
+		}
+		// A gantry keeps its class's height (Z 0); an escalator stands at its foot, its run, width and rise
+		FVector Location = Object.Box.BottomCentre;
+		FVector Scale(Object.Box.Size.X, Object.Box.Size.Y, 0.0);
+		if (Object.Role == EDxfLayerRole::Escalators) {
+			const FEscalatorPlacement Placement = SiteImport::GetEscalatorPlacement(Object.Box);
+			Location = Placement.FootMetres;
+			Scale = FVector(Placement.RunMetres, Object.Box.Size.Y, Object.Box.Size.Z);
+		}
+		const bool bRunsDown = Object.bRunsDown;
+		AActor* Actor = Layout->SpawnObjectScaled(Type, Location * 100.0, float(Object.Box.Yaw), Scale, [bRunsDown](AActor& New) {
+			if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&New)) {
+				Escalator->SetRunsDown(bRunsDown);
+			}
+			FLayoutObjectState::SetFromFloorplan(New, true);
+		});
+		if (Actor) {
+			Placed.Add(Actor);
+		}
+		return Actor != nullptr;
+	};
 	for (const FDxfObject& Object : Built.Objects) {
 		const ESiteImportObjectKind Kind = GetObjectKind(Object);
-		if (PlaceAs(GetObjectTypeName(Kind), Object.Box)) {
+		if (Object.HasDirection() ? PlaceActor(Layout->FindObjectType(GetObjectTypeName(Kind)), Object) : PlaceAs(GetObjectTypeName(Kind), Object.Box)) {
 			Counts.Objects.Add(Kind);
 		}
 	}

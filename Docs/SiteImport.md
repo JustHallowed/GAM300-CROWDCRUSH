@@ -19,7 +19,7 @@ Built in phases, each pushed on its own:
 | 6b-1 | **Levels**: floor lines picked in side views (a click on a section's line; a slab's bottom gives its top) fill 5a's heights; a datum level at a typed height | **Done** (2026-11-26), tried in PIE 2026-11-26 |
 | 6b-2 | **A height per Floors shape** (landings at other heights inside a plan), matched to the section's levels with the section's direction found by itself (a combo to choose it); floors with no height given their largest shape's level | **Done** (2026-11-26), checked headless on PunggolCoast.dxf; not yet tried in PIE |
 | 6c-1 | **Barriers, boxes and pillars from the drawing**: layer roles Barriers / Boxes / Pillars (guessed from layer names, columns also from block names), block inserts and circles read, object heights from settings and the floor above | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (7 barriers, 13 pillars, 14 boxes, each within 0.03 cm of the station's); not yet tried in PIE |
-| 6c-2 | **Gantries and escalators from the drawing**, placed as the layout editor's Gantry and Escalator objects | Planned |
+| 6c-2 | **Gantries and escalators from the drawing**: layer roles Gantries / Escalators, gantry blocks (way through from the block), escalator outlines settled against every floor's slabs (foot, rise, copies on two plans), UP / DN labels | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (12 gantries, 8 escalators as the station's); not yet tried in PIE |
 | 6d | **Labels**: `SPAWN <name>` texts → Spawners, other labels → Waypoints named by them | Planned |
 | UI-2 | A layer's lines highlighted in the overview while hovering it in step 2 | Planned |
 | 5b | Linking floors (what 6c leaves): holes in box-fallback slabs over escalator wells, escalator ends snapped to floor heights | Planned |
@@ -30,7 +30,7 @@ lift layer or block names (block names are lost when a drawing is converted; 3D 
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2 and 6c-1 done).
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2, 6c-1 and 6c-2 done).
 
 **Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
 layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
@@ -62,25 +62,15 @@ Each gets the two-reviewer feature review (CLAUDE.md) if it changes code, and it
 Phase 5a (floors) is done: see [Floors (Phase 5a)](#floors-phase-5a). Phase 6b-1 (levels picked in side views) is done:
 see [Heights from side views (Phase 6b-1)](#heights-from-side-views-phase-6b-1). Phase 6b-2 (a height per Floors shape) is
 done: see [Heights per Floors shape (Phase 6b-2)](#heights-per-floors-shape-phase-6b-2). Phase 6c-1 (barriers, boxes,
-pillars) is done: see [Objects (Phase 6c-1)](#objects-phase-6c-1).
-
-### Phase 6c-2: Gantries and escalators
-Built on 6c-1's inserts, roles and `BuildObjectsFromDxf` / `PlaceGenerated`:
-- Parser: each text's layer and rotation (for ESC UP / DN, and 6d's labels).
-- More layer roles, with guesses (GANTRY / FARE, ESCL / ESCALATOR) and block names:
-  - **Gantries**: INSERT → Gantry at the block's centre, through = its rotation; accessible when the passage is ≥ 1.2 m
-    (`…x1500`, or the gap between its cabinets).
-  - **Escalators**: closed rectangle → Escalator: run = length − 2 m of landings, foot at the end away from the upper floor's
-    slab, rise = upper floor − this floor (5a/6b), down when the nearest text says DN/DOWN, 1-lane when under 1.3 m wide.
-- Actor classes (escalator, gantry) are sized after spawning (`SpawnObject` ignores the size multiplier for them), and their
-  settings applied before `RecordPlaced` (redo re-makes objects from that photo).
-- Step 4's preview colours and counts them too ("... 12 gantries, 8 escalators").
-- Later: drawn symbols with no names (treads, a box with an X, a sample the user marks).
+pillars) is done: see [Objects (Phase 6c-1)](#objects-phase-6c-1). Phase 6c-2 (gantries, escalators) is done: see
+[Gantries and escalators (Phase 6c-2)](#gantries-and-escalators-phase-6c-2). Later: gantries and escalators drawn as plain
+symbols with no layer or block (treads, a box with an X, a sample the user marks).
 
 ### Phase 6d: Labels
 - A Labels role: `SPAWN <name>` → Spawner named `<name>` with the rectangle beside it as its spawn area; any other text → a
   Waypoint named by it. Names are set before BeginPlay (`SpawnObjectAt`'s callback, as loading does).
 - Spawners come with no steps (they spawn nothing until given some): the panel says so.
+- Texts that told an escalator its way (6c-2's UP / DN labels) aren't waypoints.
 
 ### UI-2: Layer highlight
 Hovering a layer in step 2 highlights its lines in the overview picture.
@@ -115,12 +105,18 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
     `SanitizeImportAreas` (the one rule tying areas to the keep area, and keeping links to levels right), `HasAreasButNoTop`,
     `RemoveImportArea` / `AddSectionLevel` / `RemoveSectionLevel` / `GetSectionHeightAtY` / `GetSectionLevelHeight` / `ApplySectionLevelHeights`,
     `GetPillarHeight` (a floor's pillars up to the floor above: 6c-1).
+  - `Escalators.h`: `ResolveEscalators` (which end of each escalator is its top, by every floor's slabs; copies on two
+    plans and outlines inside others left out; `FEscalatorResolveCounts`), `GetEscalatorPlacement` (where its actor stands),
+    the escalator constants (6c-2).
+  - `Matching.h`: `MatchByLeastCost` (rows paired with columns, the most pairs at the least cost: each escalator its own
+    UP / DN label; 6c-2).
   - `SectionLines.h`: `FindSectionLines` (a side view's horizontal lines), `SnapToSectionLine` (the level a click picks).
   - `SectionFit.h`: `FSectionFit` (how a side view lies against the plans), `FitSectionDirection`, `MatchShapesToLevels`
     (`FShapeLevelMatches`: the levels each Floors shape meets), `PickShapeLevel`, `FindLargestShapeLevel` (6b-2).
   - `DxfViews.h`: `FindDxfViews` (the drawing's separate views with their titles, as suggestions), `GuessAreaKind`.
   - `DxfSource.h`: `LoadDxf`/`ParseDxf` → `FDxfDrawing` (`FDxfLayer`s, lines with block transforms applied, closed shapes, model-space
-    inserts (`FDxfInsert`) and texts, units), `BuildObjectsFromDxf` → `FDxfObjectsResult` (barriers, boxes, pillars: 6c-1), `FDxfSettings`
+    inserts (`FDxfInsert`) and texts (with their layer and way), units), `BuildObjectsFromDxf` → `FDxfObjectsResult` (barriers, boxes,
+    pillars: 6c-1; gantries, escalators: 6c-2), `FDxfSettings`
     (wall layers, units, origin, pair gap, single-line thickness, ...; a `USTRUCT` saved with the layout), `GuessWallLayers`,
     `BuildWallsFromDxf` → `FWallBox`es, `RasterizeDxf` (the drawing as a picture for the floor), `GetDxfPlanBounds`/`GetDxfOrigin`/
     `GetDxfPlanSizeMetres`, `GetSupportedUnits`/`GetMetresPerUnit`/`GetUnitsName`, `GetDxfOverviewBounds`/`RasterizeDxfOverview`
@@ -408,8 +404,9 @@ one floor at 0 m, as before.
   index, height, wall and slab counts, slabs from the drawing or not), one line each in step 4 and the message
   (`USiteImportSubsystem::DescribeFloor`: "Concourse 6 m: 14 walls, 3 slabs (Floors layers)"; step 4 takes the area's name
   now, as a rename doesn't rebuild the preview).
-- **Slabs** (Floor objects, 20 cm, top at the floor's height) under every floor at least 5 cm off 0 (the level has its own
-  300 × 300 m floor): from the closed shapes on **Floors** layers whose centre is in that floor's box, not drawn by an
+- **Slabs** (Floor objects, 20 cm, top at the floor's height) under every floor, a 0 m one too (since 2026-11-26: the
+  empty station level's own floor carries no navmesh, so a platform drawn at 0 m needs its Floor, as PunggolCoast's
+  hand-built one has): from the closed shapes on **Floors** layers whose centre is in that floor's box, not drawn by an
   excluded block (`SiteImport::BuildSlabsFromDxf`): a rectangle (4 corners, extra corners on a straight edge ignored,
   right angles within 1°) → one Floor turned with it; any other shape → filled on a grid of 10 cm cells along its longest
   side, row by row (each row crosses the outline's edges once: rows × corners, not cells × corners) and covered with
@@ -534,9 +531,9 @@ landing's span in the plan, so each Floors shape takes the height of the picked 
   floors often span the same walls, so a floor's outline may meet the line of the floor above or below (its own line
   broken by a void, say); it then stays at its floor's height. A landing drawn on one plan at another floor's height is
   therefore made at its own floor's (draw it on that floor's plan). Slabs are now made on
-  **every** floor, a 0 m floor too, but none whose top would be within 5 cm of 0 m (the level's floor is there). So a 0 m
-  floor gets only its landings at other heights. `BuildSlabsFromDxf`'s `IsShapeWanted` leaves those out before they
-  count towards `MaxSlabsPerFloor`, and `OutShapeIndices` tells which shape each slab came from (a shape covered with
+  **every** floor, a 0 m floor too (at first not those at 0 m, as the level's floor was taken to carry agents there;
+  since 2026-11-26 those too). `BuildSlabsFromDxf`'s `IsShapeWanted` leaves out other floors' shapes before they count
+  towards `MaxSlabsPerFloor`, and `OutShapeIndices` tells which shape each slab came from (a shape covered with
   several rectangles gives each its height). A raised floor with no slab at its own height still gets one under its walls
   (`FSiteImportFloor::bSlabUnderWalls`; the summary then says "Floors layers and under its walls"). `BuildFloor` fills
   the floor's summary and a per-slab flag (`FSiteImportBuild::SlabAtOtherHeightFlags`) the picker's labels read.
@@ -580,7 +577,7 @@ instead of walls (or nothing), placed with the walls and slabs by Generate.
     layer); COLUMN, PILLAR or a COLS / COL part → Pillars (not COL inside a word, COLOUR); EQPM or EQUIP → Boxes. Not RAIL
     alone (a track's rails).
   - floors' outline layers → Floors (as in 5a);
-  - a layer four in five of whose lines are drawn by blocks named COLUMN or PILLAR → Pillars (`FindColumnLayerFlags`);
+  - a layer four in five of whose lines are drawn by blocks named COLUMN or PILLAR → Pillars (`FindBlockLayerFlags`, which also guesses Gantries and Escalators from block names since 6c-2);
   - then walls as before.
   An older layout's wall layers stay walls (`InitLayerRoles`), `A-WALL-BARRIER` too; the other layers get the new guesses.
 - **Building** (`SiteImport::BuildObjectsFromDxf`, per floor with the floor's settings copy; `FObjectBuilder`):
@@ -624,6 +621,81 @@ instead of walls (or nothing), placed with the walls and slabs by Generate.
   pillars (2 × Ø0.9 × 5.8 m on the platform, 11 × Ø1.6 × 4.5 m on the concourse), 14 boxes, each within 0.03 cm of
   `StationLayouts/PunggolCoast.json`'s and at its size, except three ramps drawn as boxes (their footprint, 5.59 m for
   6.4 m tilted) and heights (boxes at 1 m, the 2.2 m platform screen doors at 1.2 m). 17 walls from `A-WALL`.
+
+## Gantries and escalators (Phase 6c-2)
+
+A drawing's fare gantries and escalators become the layout editor's **Gantry** / **Gantry (accessible)** and **Escalator
+(2 lanes)** / **Escalator (1 lane)** objects (their actors: `ACrowdGantry`, `ACrowdEscalator`, ...), placed with the rest by
+Generate.
+
+- **Roles** (appended to `EDxfLayerRole`): **Gantries**, **Escalators**. Guessed by name: GANTRY, FAREGATE, FARE-GATE,
+  TURNSTILE, or FARE as a name part (`A-FARE`, `FARE_GATE`; not WELFARE) → Gantries; ESCALATOR, or an ESCL / ESC name part
+  (`A-ESCL`, `A-ESC`; not ESCAPE, DESC) → Escalators; equipment (EQPM / EQUIP) is tested first, so `A-EQPM-FARE` (ticket
+  machines) is Boxes. Also a layer four in five of whose lines are drawn by blocks so named (`FindBlockLayerFlags`, which
+  6c-1's column guess now shares).
+- **Gantries** (`FObjectBuilder::AddGantries`): each insert whose own layer, or else `LineLayer`, has the Gantries role.
+  Its cabinets are its closed shapes at least a third the size of its largest (not paddles or slots), not lying inside
+  another (a panel drawn in a cabinet); they lie along the
+  block's axis their middles spread along most, and there is a gantry in each passage between two cabinets beside each
+  other: one for a single gantry, one per passage for a bank drawn as one block (the 6c-1 group test isn't used for
+  gantries). A passage is as wide as between the two cabinets' facing sides and as long as they are along it. Its way
+  through is the block's other axis, its positive way (`GetInsertAxes`: `FDxfInsert::bMirrored`, new, flips the block's
+  Y). PunggolCoast.dxf's blocks have the cabinets at ±X and the way through along +Y, as the station's gantries face.
+  Without two cabinets, or no passage between them: the insert's box, through along its Y, less two 0.45 m cabinets
+  (`GantryCabinetWidthMetres`) across its X. A passage under 0.5 m (`MinGantryPassageMetres`: a card reader, a ticket machine) isn't a gantry;
+  1.2 m or wider (`MinAccessibleGantryWidthMetres`) is an accessible one. Placed at the passage's centre, its scale
+  (length, width, the class's own height), with the type's own flow (one-way; the accessible one alternating).
+- **Escalators** (`AddEscalator`): each rectangle on an Escalators layer no object-making insert drew, and each insert on
+  such a layer that isn't a group of things (its box along its longer side), is an escalator's outline with a 1 m landing
+  at each end (`EscalatorLandingMetres`, the actor's `LandingLength`); one shorter than 2.5 m isn't one. **Lanes**: one
+  while two lanes don't fit (`GetObjectKind`: narrower than `UCrowdZoneSubsystem::MinWidthFor(2)`, 1.71 m by default),
+  else two: a two-lane escalator is widened to fit its lanes (`KeepMinWidth`), past what's drawn.
+  - **Which way it runs** (`AssignEscalatorDirections`, the builder's last step): texts (any layer) whose words include
+    UP, DN or DOWN (not both) within 2 m of an outline (`EscalatorTextReachMetres`), one per escalator and each for one
+    escalator only, paired as near as can be in all (`SiteImport::MatchByLeastCost`, `Matching.h`: the Hungarian method,
+    as many pairs as can be, then the least distance; over 300 of either, each escalator its nearest).
+    PunggolCoast.dxf labels each escalator 0.4 m to its right, which is 4 – 9 cm from the next one's edge:
+    nearest-text-wins gave 3 of 8 the other's way. DN / DOWN: `bRunsDown` (and `bRunsDownFromText`); none: up.
+  - The parser now keeps each text's layer (`FDxfText::Layer`, a name) and way (`RotationDegrees`: TEXT's 50, MTEXT's 50
+    or its 11 / 21 direction), for 6d's labels.
+- **Which end is the top** (`SiteImport::ResolveEscalators`, `Escalators.h`): only once every floor is built
+  (`BuildFloors`), as an escalator drawn on one floor's plan often ends at another floor's slab (Punggol's platform
+  escalators at the concourse's 6 m landings, drawn on the concourse plan). The surfaces at a point are every slab (any
+  floor's, world, its footprint grown 25 cm) holding it, and the level's floor at 0 m (not for a floor below 0 m). They're
+  looked at in the middle of each end's landing, and on the run 0.5 m past it (`EscalatorRunSampleMetres`). F is the
+  escalator's floor's height. `SettleByEnds`:
+  - Up: one end's landing meets a surface more than 0.5 m above F (`MinEscalatorRiseMetres`); or both do, and only one is
+    that floor's edge (the run beside it doesn't meet it: the opening; the upper floor often runs over the foot too). That
+    end is its top, rise up to the lowest such surface.
+  - Down, drawn on the upper plan: on a raised floor, no end higher, one end meets its own floor's slab (at F) and the
+    other doesn't (the well): it goes down to the highest surface below F at the other end (its foot there).
+  - Left out (`LeaveOutDuplicates`): of two escalators on different floors whose outlines overlap by more than half the
+    smaller's (`EscalatorCopyOverlap`; far-apart pairs skipped before clipping), the higher floor's when it's the same
+    flight (`IsSameFlight`: its ends told nothing, or it has the same foot and top): a flight going on up from that floor
+    (0 → 6 m under 6 → 12 m) stays. Of two on the same floor, the smaller (a step band drawn inside the outline). The
+    escalator kept takes a copy's UP / DN label if it had none. Counted in `FEscalatorResolveCounts` (`CopiesLeftOut`,
+    `InnerOutlinesLeftOut`).
+  - The rest: `bDirectionUnknown` (`DirectionGuesses`), up from its first end (both ends higher: to the lower), to the
+    next floor above F, or by `FDxfSettings::TopFloorEscalatorRise` (4.5 m, step 2, shown when a layer has the role) on the
+    top floor or with no floors marked. Labelled "direction?" in the picker and said in the preview and Generate's message.
+  - The outline becomes the escalator's: its X from foot to top, `BottomCentre.Z` the foot's height, `Size.Z` the rise.
+    Placed (`GetEscalatorPlacement`) at the end of its foot landing inside the outline, scale (run = length − 2 m, width,
+    rise).
+- **Placing** (`PlaceGenerated`): actors take their own scale (`ULayoutEditorSystem::SpawnObjectScaled`, new: `SpawnObject`
+  ignores the size for actor classes; both share `MakeStandingActorTransform`; a Z of 0 keeps the class's own height). Before
+  BeginPlay an escalator is set running down and every one flagged generated, so its lanes are built once at its size and
+  `RecordPlaced`'s photo (redo, replay, Clear) has it.
+- **Preview**: gantries cyan, escalators yellow, as outlines with an arrow for the way (through, up) in the picker and on
+  the floor (corners from `FWallBox::GetFootprintCorners`: 0 and 3 the back edge); counted ("12 gantries, 8 escalators").
+  An escalator's outline is drawn at its foot's height.
+- **Layout version 15** (new role names, as 6c-1's 14). `TopFloorEscalatorRise` is saved in the settings.
+- `CrowdCrush.SiteImport.Contracts` checks SiteImport's copies of CrowdSim's sizes (landing length, cabinet width) agree.
+- Reviewed (two reviewers, 2026-11-26; all agreed findings fixed). Checked headless on PunggolCoast.dxf (2026-11-26,
+  before and after the review's fixes; drawing's own (0, 0), Concourse 6 m shift −40, SECTION A-A's levels
+  0 / 3 / 6 / 11 / 16 m): all 12 gantries (8 + 4 accessible) at the station's places and yaws (within 1 cm), sizes 1.5 ×
+  1.0 / 1.5 m; all 8 escalators at their feet (within 1 cm), yaws, runs (8.5, 8.8, 17.84 m), widths and up / down as
+  `StationLayouts/PunggolCoast.json`'s; rises 6 / 5 / 10 m (the station's hand-placed 5.98 / 4.99 / 9.78); no copies, no
+  guesses.
 
 ## The picture on the floor (`AFloorplanUnderlay`)
 
@@ -685,7 +757,7 @@ something whose length you know (a platform, a gantry line) on the picture, type
   floors' heights are typed. A line 0.6 m above a slab's top with the same span (a balustrade drawn as a line) would be
   taken for its top: pick the other line, or type the height.
 - Landings get their own heights only from a section (6b-2): without a side view with levels, a floor's slabs are all at
-  its height, and a 0 m floor gets none. **Walls** on a raised landing stay at their floor's height (none on Punggol's).
+  its height. **Walls** on a raised landing stay at their floor's height (none on Punggol's).
   The fit needs a landing's span in the plan to match its line in the section (±0.3 m at each end): a section at another
   scale than the plans, or not along a plan's axis, isn't matched (choose the levels' heights by hand). A station
   symmetric along the section may be fitted mirrored, which gives the same heights (the panel still calls the fit
@@ -709,6 +781,14 @@ something whose length you know (a platform, a gantry line) on the picture, type
   closed shape, comes in too large); a block of separate shapes is split into them, so a column grid's bubbles (circles)
   on a Pillars layer become pillars too. Partitions on layers not named as barriers (glass, `A-GLAZ`) still need the
   Barriers role by hand, or come in as full-height walls.
+- Gantries and escalators (6c-2): a gantry's way through is its block's axis, not read from arrows or paddles (turn it
+  after Generate if the block faces the other way); a layer named for paid areas (`A-FARE-PAID`) is still guessed
+  Gantries (its blocks without a passage make none). An escalator's landings are taken as 1 m each; its rise is from
+  slabs, so a floor without Floors-layer shapes (one box slab under its walls, which also roofs its escalators and
+  covers their wells until 5b) can't tell its escalators' tops: those are copies or guesses. Its ends aren't snapped to
+  the floors (5b). A text saying UP or DN near an escalator it isn't for (a stair's) can take its place if nearer; texts
+  inside blocks aren't read, so an escalator block's own label isn't used. A TEXT's place is its insertion point (one
+  end of a long label).
 - `CIRCLE`s are read since 6c-1 (those under 5 cm across in the file's units skipped; a block's scale isn't looked at): a
   circle on a Walls layer gives 24 short walls, as a round polyline always did; on a Floors layer a round slab, and it
   takes part in the section fit like any Floors shape.
@@ -774,7 +854,7 @@ something whose length you know (a platform, a gantry line) on the picture, type
 - `Dxf.LayerRoles`: guesses (Punggol's names, A-WALL-BARRIER a barrier layer; A-FLOR-OTLN a floor, A-FLOR-CASE not; no WALL layer), roles off (WallLayers say), turned on from an older
   layout's wall layers (kept, not guessed), `SetLayerRole` keeping WallLayers in step, WallLayers set straight changing
   the roles, one role per layer, an unknown role (in memory ignored; by name in a file, the file unreadable: why new roles
-  raise the layout version), JSON by name, an older file, the importer guessing for a new drawing and
+  raise the layout version), JSON by name (6c-1's and 6c-2's roles), an older file, the importer guessing for a new drawing and
   keeping an older layout's walls
 - `Dxf.Inserts`: model-space inserts kept (block, layer, box along their turned axes, a turned one's middle), a cell per
   array cell, a nested block one insert round both, counted per layer; shapes pointing to their insert; a circle a
@@ -789,13 +869,30 @@ something whose length you know (a platform, a gantry line) on the picture, type
   roles; `GetPillarHeight` (to the next floor's slab, top floor, no areas)
 - `Objects`: in the importer: previewed (counts, outlines, the floor's line), placed as Barrier / Pillar / Box at their sizes,
   generated, one Ctrl+Z, redo, Clear; a floor with a column and no wall lines built and placed, one with neither refused
+- `Dxf.GantriesAndEscalators` (6c-2): guesses (A-GANTRY, A-FARE, a layer drawn by FAREGATE blocks gantries; A-ESCL, A-ESC,
+  ESCALATOR-1 escalators; not ESCAPE nor DESC); a TEXT's layer and way, an MTEXT's way from its direction; PunggolCoast.dxf's
+  two gantry blocks (passage, place, yaw as the station's, accessible), a mirrored one through its own Y, a bank of three
+  cabinets in one block (a gantry per passage), a card reader (none); A-EQPM-FARE boxes, WELFARE not gantries; an
+  escalator outline (size, along its length, ESC DN beside it, two lanes), a 1.2 m one (a DN text too far), one too
+  short, an escalator block; two side by side each with its own label, not the nearer one
+- `Escalators` (6c-2, no world): up to another floor's landing at either end, the foot past the landing (Punggol's 41.25 m),
+  drawn only on the upper plan going down into its well, a copy on the upper plan left out, nothing at the ends (to the
+  floor above, a guess; the top floor: the rise given), other objects left alone; stacked flights (0 → 6 and 6 → 12 m)
+  both kept, a step band inside the outline left out and a copy's DN kept, the upper floor over the foot (the top at the
+  opening's edge), from a basement up to 0 m; one lane at 1.3 and 1.7 m, two at 2 m
+- `GantriesAndEscalators` (6c-2): in the importer: counted, the guess said and labelled, placed as Gantry and Escalator (2
+  lanes) actors at their scales (passage; run, width, rise), yaws and places, running down, generated, one Ctrl+Z, redo
+  the same, Clear
+- `Contracts` (6c-2): SiteImport's copies of the actors' sizes (escalator landing, gantry cabinet) agree with CrowdSim's
+- `Matching` (6c-2): `MatchByLeastCost`: none, the least in all (not the cheapest first), the most pairs before the least
+  cost, more rows or more columns, a row that can't be paired, each row its cheapest over the most
 - `Dxf.Slabs`: a turned rectangle one slab (size, yaw, place, 20 cm), an L covered by a few (its area), a round floor
   filled row by row (its area), other layers and shapes outside the floor left out, the most, no Floors layer, one slab
   under walls
 - `Floors`: two plans side by side both built, the upper one 6 m up and shifted −40 m onto the lower (walls at 0 / 6 m
   over it, the drawn slab under it, its picture over the platform), previewed on their own plans, one line per floor, only
   the lower floor's walls filling underneath for the navmesh (also after redo), one undo step for all, redo, replace,
-  removing a side view before a floor (its picture follows), a slab under the walls without a Floors layer, none at 0 m,
+  removing a side view before a floor (its picture follows), a slab under the walls without a Floors layer, none under a 0 m floor's walls,
   the main floor raised and shifted (its picture, floor clicks, area outline, preview), a floor with no walls refusing all
   (named), Clear taking slabs, a height or shift dirtying the preview and a rename not, sanitised and saved heights and
   shifts, a picture's two floors
@@ -818,7 +915,7 @@ something whose length you know (a platform, a gantry line) on the picture, type
   not found; an unknown direction read back as Auto
 - `ShapeHeights`: a platform and a shifted concourse plan with landings and a section, through the importer. Picking levels
   links the platform (0 m) and later the concourse (6 m), but not while the concourse's height is typed. The fit is up,
-  4 of 5. Slabs: the platform's landing at 3 m (none at 0 m), the concourse at 6 m, its exit landing at 11 m, an unmatched
+  4 of 5. Slabs: the platform's floor at 0 m and its landing at 3 m, the concourse at 6 m, its exit landing at 11 m, an unmatched
   shape at 6 m; labels and the summary. A level added rebuilds the preview. Right chosen: fewer shapes; refused for a
   plan. Saved and read back
 - `OtherFloorLevels`: stacked floors spanning the same walls. The platform is given 0 m, and the concourse (whose outline

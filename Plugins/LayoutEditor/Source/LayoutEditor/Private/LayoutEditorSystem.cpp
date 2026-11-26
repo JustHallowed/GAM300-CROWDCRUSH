@@ -47,6 +47,26 @@ namespace {
 		return Gate ? Gate->GetPlaneHalfHeight() : 0.0;
 	}
 
+	/** An actor class's root's own transform (its default scale: a Lane Zone's box is 10 m by 3 m by it) */
+	FTransform GetDefaultRootTransform(TSubclassOf<AActor> ActorClass) {
+		const USceneComponent* Root = ActorClass->GetDefaultObject<AActor>()->GetRootComponent();
+		return Root ? Root->GetRelativeTransform() : FTransform::Identity;
+	}
+
+	/**
+	 * The transform an actor class's object gets standing on Location at ActorScale (the actor's own): lifted by its pivot
+	 * height (GetPivotHeight, at the class's default scale) as far as its Z scale stretches it; its root's default place
+	 * and turn kept
+	 */
+	FTransform MakeStandingActorTransform(TSubclassOf<AActor> ActorClass, const FVector& Location, float Yaw, const FVector& ActorScale) {
+		const FTransform DefaultRoot = GetDefaultRootTransform(ActorClass);
+		const double DefaultScaleZ = DefaultRoot.GetScale3D().Z;
+		const double Lift = FMath::IsNearlyZero(DefaultScaleZ) ? 0.0 : GetPivotHeight(ActorClass) * ActorScale.Z / DefaultScaleZ;
+		// The root's default times this is the actor's scale
+		const FVector OnTopOfRoot = ActorScale * FTransform::GetSafeScaleReciprocal(DefaultRoot.GetScale3D());
+		return DefaultRoot * FTransform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), OnTopOfRoot);
+	}
+
 	/** Size of a static mesh in centimetres, never zero (so it can be divided by). */
 	FVector GetMeshSize(const UStaticMesh& Mesh) {
 		return (Mesh.GetBounds().BoxExtent * 2.0).ComponentMax(FVector(1.0));
@@ -247,25 +267,29 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 	}
 
 	const FLayoutObjectType& Type = ObjectTypes[TypeIndex];
-	const FVector Scale = IsMeshType(TypeIndex) ? Type.Scale * SizeMultiplier : Type.Scale;
-
-	// Lift the object so it stands on Location, otherwise part of its body will be inside the ground
-	double Lift = 0.0;
-	if (Type.ActorClass) {
-		Lift = GetPivotHeight(Type.ActorClass) * Type.Scale.Z;
-	} else if (Type.Mesh) {
-		Lift = GetPivotHeightAboveBottom(*Type.Mesh, Scale.Z);
-	}
-	FTransform Transform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Scale);
 	// SpawnObjectAt takes the actor's whole transform; a new one starts at its class's own size (e.g. a Lane Zone's box is
 	// 10 m by 3 m by its root's scale)
 	if (Type.ActorClass) {
-		if (const USceneComponent* DefaultRoot = Type.ActorClass->GetDefaultObject<AActor>()->GetRootComponent()) {
-			Transform = DefaultRoot->GetRelativeTransform() * Transform;
-		}
+		const FVector ActorScale = GetDefaultRootTransform(Type.ActorClass).GetScale3D() * Type.Scale;
+		return SpawnObjectAt(TypeIndex, MakeStandingActorTransform(Type.ActorClass, Location, Yaw, ActorScale));
 	}
+	// Lift the object so it stands on Location, otherwise part of its body will be inside the ground
+	const FVector Scale = Type.Scale * SizeMultiplier;
+	const double Lift = Type.Mesh ? GetPivotHeightAboveBottom(*Type.Mesh, Scale.Z) : 0.0;
+	return SpawnObjectAt(TypeIndex, FTransform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Scale));
+}
 
-	return SpawnObjectAt(TypeIndex, Transform);
+AActor* ULayoutEditorSystem::SpawnObjectScaled(int32 TypeIndex, const FVector& Location, float Yaw, const FVector& ActorScale,
+	TFunction<void(AActor&)> BeforeBeginPlay) {
+	if (!ObjectTypes.IsValidIndex(TypeIndex) || !ObjectTypes[TypeIndex].ActorClass) {
+		return nullptr;
+	}
+	const TSubclassOf<AActor> ActorClass = ObjectTypes[TypeIndex].ActorClass;
+	FVector Scale = ActorScale;
+	if (Scale.Z == 0.0) {
+		Scale.Z = GetDefaultRootTransform(ActorClass).GetScale3D().Z;	// its class's own height
+	}
+	return SpawnObjectAt(TypeIndex, MakeStandingActorTransform(ActorClass, Location, Yaw, Scale), MoveTemp(BeforeBeginPlay));
 }
 
 AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Transform, TFunction<void(AActor&)> BeforeBeginPlay) {
