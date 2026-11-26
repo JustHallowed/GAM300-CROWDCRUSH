@@ -853,7 +853,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 13);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 14);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -7738,7 +7738,7 @@ bool FCrowdCrushSiteImportLayerRoles::RunTest(const FString& Parameters) {
 		return Found ? Found->Role : EDxfLayerRole::Ignore;
 	};
 
-	// Guesses: PunggolCoast.dxf's names. Barriers are walls until they get a role of their own
+	// Guesses: PunggolCoast.dxf's names (objects' roles: CrowdCrush.SiteImport.Dxf.ObjectRoles)
 	FDxfDrawing Drawing;
 	for (const TCHAR* Name : { TEXT("A-WALL"), TEXT("A-WALL-BARRIER"), TEXT("A-FLOR"), TEXT("A-ESCL"), TEXT("S-SLAB"), TEXT("A-FLOR-OTLN"), TEXT("A-FLOR-CASE") }) {
 		Drawing.Layers.Add({ Name, 1, 0 });
@@ -7748,7 +7748,7 @@ bool FCrowdCrushSiteImportLayerRoles::RunTest(const FString& Parameters) {
 	// The US National CAD Standard's floor outline layers, not its other A-FLOR-... ones (casework)
 	TestTrue(TEXT("A-FLOR-OTLN a floor, A-FLOR-CASE not"), RoleOf(Guessed, TEXT("A-FLOR-OTLN")) == EDxfLayerRole::Floors
 		&& RoleOf(Guessed, TEXT("A-FLOR-CASE")) == EDxfLayerRole::Ignore);
-	TestTrue(TEXT("Walls"), RoleOf(Guessed, TEXT("A-WALL")) == EDxfLayerRole::Walls && RoleOf(Guessed, TEXT("A-WALL-BARRIER")) == EDxfLayerRole::Walls);
+	TestTrue(TEXT("Walls"), RoleOf(Guessed, TEXT("A-WALL")) == EDxfLayerRole::Walls && RoleOf(Guessed, TEXT("A-WALL-BARRIER")) == EDxfLayerRole::Barriers);
 	TestTrue(TEXT("Floors"), RoleOf(Guessed, TEXT("A-FLOR")) == EDxfLayerRole::Floors && RoleOf(Guessed, TEXT("S-SLAB")) == EDxfLayerRole::Floors);
 	TestTrue(TEXT("The rest ignored"), RoleOf(Guessed, TEXT("A-ESCL")) == EDxfLayerRole::Ignore);
 	// No WALL layer: every layer but the floors' is a wall layer, as before
@@ -7795,7 +7795,16 @@ bool FCrowdCrushSiteImportLayerRoles::RunTest(const FString& Parameters) {
 	Unknown.LayerRoles[0].Role = EDxfLayerRole(200);
 	Unknown.WallLayers.Reset();	// as a newer build's file would have it: that layer isn't a wall layer
 	Unknown.Sanitize();
-	TestTrue(TEXT("An unknown role read from a file: ignored"), Unknown.LayerRoles[0].Role == EDxfLayerRole::Ignore && Unknown.WallLayers.IsEmpty());
+	TestTrue(TEXT("An unknown role value in memory: ignored"), Unknown.LayerRoles[0].Role == EDxfLayerRole::Ignore && Unknown.WallLayers.IsEmpty());
+	// A role name the build doesn't know can't be read from JSON at all: why a new role raises the layout version
+	FDxfSettings NewerFile;
+	AddExpectedError(TEXT("Unable to import"), EAutomationExpectedErrorFlags::Contains, 0);	// the engine logs each level of the failure
+	TestFalse(TEXT("An unknown role name in a file: the file isn't read"), FJsonObjectConverter::JsonObjectStringToUStruct(
+		TEXT("{\"bHasLayerRoles\":true,\"layerRoles\":[{\"layer\":\"A-X\",\"role\":\"Escalators\"}]}"), &NewerFile));
+	FDxfSettings Barriers;
+	TestTrue(TEXT("...a new role written by name reads back"), FJsonObjectConverter::JsonObjectStringToUStruct(
+		TEXT("{\"bHasLayerRoles\":true,\"layerRoles\":[{\"layer\":\"A-X\",\"role\":\"Barriers\"}]}"), &Barriers)
+		&& Barriers.LayerRoles.Num() == 1 && Barriers.LayerRoles[0].Role == EDxfLayerRole::Barriers);
 
 	// Saved and read back as JSON (the layout file); a file from before roles has none
 	FString Json;
@@ -7905,6 +7914,303 @@ bool FCrowdCrushSiteImportSlabs::RunTest(const FString& Parameters) {
 	const FWallBox SlabUnderWalls = SiteImport::MakeSlabUnderWalls(Walls);
 	TestTrue(TEXT("Under the walls"), SlabUnderWalls.BottomCentre.Equals(FVector::ZeroVector, 1e-6) && FMath::IsNearlyEqual(SlabUnderWalls.Size.X, 10.0, 1e-6)
 		&& FMath::IsNearlyEqual(SlabUnderWalls.Size.Y, 6.2, 1e-6) && FMath::IsNearlyEqual(SlabUnderWalls.Size.Z, SiteImport::SlabThicknessMetres));
+	return true;
+}
+
+namespace CrowdCrushTests {
+	/** A BLOCK definition (base point at 0, 0) holding the entities given as group lines */
+	FString DxfBlock(const TCHAR* Name, const FString& Entities) {
+		return FString::Printf(TEXT("0\nBLOCK\n8\n0\n2\n%s\n70\n0\n10\n0\n20\n0\n"), Name) + Entities + TEXT("0\nENDBLK\n8\n0\n");
+	}
+
+	/** An INSERT of the block at (X, Y), turned RotationDegrees; Extra: more group lines (an array's 70/71/44/45) */
+	FString DxfInsert(const TCHAR* Layer, const TCHAR* Block, double X, double Y, double RotationDegrees = 0.0, const FString& Extra = FString()) {
+		return FString::Printf(TEXT("0\nINSERT\n8\n%s\n2\n%s\n10\n%.6f\n20\n%.6f\n50\n%.6f\n"), Layer, Block, X, Y, RotationDegrees) + Extra;
+	}
+
+	FString DxfCircle(const TCHAR* Layer, double X, double Y, double Radius) {
+		return FString::Printf(TEXT("0\nCIRCLE\n8\n%s\n10\n%.6f\n20\n%.6f\n40\n%.6f\n"), Layer, X, Y, Radius);
+	}
+
+	/** A closed rectangle from (X0, Y0) to (X1, Y1) */
+	FString DxfRectangle(const TCHAR* Layer, double X0, double Y0, double X1, double Y1) {
+		return DxfPolyline(Layer, { FVector(X0, Y0, 0), FVector(X1, Y0, 0), FVector(X1, Y1, 0), FVector(X0, Y1, 0) }, true);
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfInserts, "CrowdCrush.SiteImport.Dxf.Inserts", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfInserts::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	// A round column (a circle on layer 0), a gantry (two cabinets, 1.5 x 1.6 m in all), two columns side by side in one block
+	const FString Blocks = DxfBlock(TEXT("COL"), DxfCircle(TEXT("0"), 0, 0, 450))
+		+ DxfBlock(TEXT("GATE"), DxfRectangle(TEXT("0"), 0, 0, 1500, 300) + DxfRectangle(TEXT("0"), 0, 1300, 1500, 1600))
+		+ DxfBlock(TEXT("PAIRCOL"), DxfInsert(TEXT("0"), TEXT("COL"), 0, 0) + DxfInsert(TEXT("0"), TEXT("COL"), 2000, 0));
+	const FString Entities = DxfInsert(TEXT("A-COLS"), TEXT("COL"), 10000, 0)
+		+ DxfInsert(TEXT("A-GANTRY"), TEXT("GATE"), 0, 5000, 90.0)
+		+ DxfInsert(TEXT("A-COLS"), TEXT("COL"), 0, 20000, 0.0, TEXT("70\n2\n44\n5000\n"))
+		+ DxfInsert(TEXT("A-COLS"), TEXT("PAIRCOL"), 0, 40000)
+		+ DxfCircle(TEXT("A-COLS"), 30000, 0, 300);
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, Blocks), Drawing, Error))) return false;
+
+	// One per model-space insert, each array cell its own, a nested block inside one counted with it
+	if (!TestEqual(TEXT("Five inserts"), Drawing.Inserts.Num(), 5)) return false;
+	auto BlockName = [&Drawing](const FDxfInsert& Insert) { return Drawing.Blocks.IsValidIndex(Insert.Block) ? Drawing.Blocks[Insert.Block].Name : FString(); };
+	auto LayerName = [&Drawing](int32 Layer) { return Drawing.Layers.IsValidIndex(Layer) ? Drawing.Layers[Layer].Name : FString(); };
+	const FDxfInsert& Column = Drawing.Inserts[0];
+	TestTrue(TEXT("A column: its block and layer"), BlockName(Column) == TEXT("COL") && LayerName(Column.Layer) == TEXT("A-COLS"));
+	TestTrue(TEXT("...centred where inserted, as wide as the circle"), Column.Centre.Equals(FVector2D(10000, 0), 1e-6) && Column.Size.Equals(FVector2D(900, 900), 1e-6));
+	const FDxfInsert& Gate = Drawing.Inserts[1];
+	// Turned a quarter: its X along the drawing's +Y; its box's middle (750, 800) turned to (-800, 750)
+	TestTrue(TEXT("A turned gantry: its rotation"), BlockName(Gate) == TEXT("GATE") && FMath::IsNearlyEqual(Gate.RotationDegrees, 90.0, 1e-6));
+	TestTrue(TEXT("...its size along its own axes"), Gate.Size.Equals(FVector2D(1500, 1600), 1e-6));
+	TestTrue(TEXT("...its middle"), Gate.Centre.Equals(FVector2D(-800, 5750), 1e-6));
+	TestTrue(TEXT("An array: a cell each"), Drawing.Inserts[2].Centre.Equals(FVector2D(0, 20000), 1e-6) && Drawing.Inserts[3].Centre.Equals(FVector2D(5000, 20000), 1e-6));
+	TestTrue(TEXT("Nested: one insert round both"), BlockName(Drawing.Inserts[4]) == TEXT("PAIRCOL") && Drawing.Inserts[4].Size.Equals(FVector2D(2900, 900), 1e-6)
+		&& Drawing.Inserts[4].Centre.Equals(FVector2D(1000, 40000), 1e-6));
+	const FDxfLayer* Cols = Drawing.Layers.FindByPredicate([](const FDxfLayer& Layer) { return Layer.Name == TEXT("A-COLS"); });
+	TestTrue(TEXT("Inserts counted on their layer"), Cols && Cols->NumInserts == 4);
+
+	// Shapes know the insert that drew them; a circle is a closed 24-cornered shape
+	int32 InsertShapes = 0;
+	const FDxfShape* Loose = nullptr;
+	for (const FDxfShape& Shape : Drawing.Shapes) {
+		InsertShapes += Shape.Insert != INDEX_NONE ? 1 : 0;
+		Loose = Shape.Insert == INDEX_NONE ? &Shape : Loose;
+	}
+	TestEqual(TEXT("Shapes of inserts point to them (1 + 2 + 2 + 2)"), InsertShapes, 7);
+	TestTrue(TEXT("A circle in model space: a shape of its own"), Loose && Loose->Points.Num() == SiteImport::CircleCorners
+		&& FMath::IsNearlyEqual(FVector2D::Distance(Loose->Points[0], FVector2D(30000, 0)), 300.0, 1e-6));
+	TestTrue(TEXT("...and lines"), Drawing.Layers.ContainsByPredicate([](const FDxfLayer& Layer) { return Layer.Name == TEXT("A-COLS") && Layer.NumSegments >= 24 * 6; }));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportObjectRoles, "CrowdCrush.SiteImport.Dxf.ObjectRoles", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportObjectRoles::RunTest(const FString& Parameters) {
+	auto RoleOf = [](const TArray<FDxfLayerRole>& Roles, const TCHAR* Layer) {
+		const FDxfLayerRole* Found = Roles.FindByPredicate([Layer](const FDxfLayerRole& Role) { return Role.Layer == Layer; });
+		return Found ? Found->Role : EDxfLayerRole::Ignore;
+	};
+	// PunggolCoast.dxf's layers and a few more; X-STRUCT's lines are all a column block's, MIXED's only a few
+	FDxfDrawing Drawing;
+	for (const TCHAR* Name : { TEXT("A-WALL"), TEXT("A-WALL-BARRIER"), TEXT("A-COLS"), TEXT("A-EQPM"), TEXT("A-FLOR"), TEXT("S-COL"), TEXT("A-HANDRAIL"),
+		TEXT("A-PSD"), TEXT("S-RAIL-TRACK"), TEXT("COLOUR-FILL"), TEXT("X-STRUCT"), TEXT("MIXED") }) {
+		Drawing.Layers.Add({ Name, 10, 0, 0 });
+	}
+	Drawing.Blocks.Add({ TEXT("COLUMN_A"), 4, 12 });
+	const int32 Structure = Drawing.Layers.Num() - 2;
+	for (int32 Index = 0; Index < 10; ++Index) {
+		Drawing.Segments.Add({ FVector2D(Index, 0), FVector2D(Index, 1), Structure, 1.0, 0 });
+	}
+	for (int32 Index = 0; Index < 2; ++Index) {
+		Drawing.Segments.Add({ FVector2D(Index, 0), FVector2D(Index, 1), Structure + 1, 1.0, 0 });
+	}
+	const TArray<FDxfLayerRole> Guessed = SiteImport::GuessLayerRoles(Drawing);
+	TestTrue(TEXT("A-WALL-BARRIER: barriers, not walls"), RoleOf(Guessed, TEXT("A-WALL-BARRIER")) == EDxfLayerRole::Barriers
+		&& RoleOf(Guessed, TEXT("A-WALL")) == EDxfLayerRole::Walls);
+	TestTrue(TEXT("Handrails and screen doors: barriers"), RoleOf(Guessed, TEXT("A-HANDRAIL")) == EDxfLayerRole::Barriers
+		&& RoleOf(Guessed, TEXT("A-PSD")) == EDxfLayerRole::Barriers);
+	TestTrue(TEXT("Columns: pillars"), RoleOf(Guessed, TEXT("A-COLS")) == EDxfLayerRole::Pillars && RoleOf(Guessed, TEXT("S-COL")) == EDxfLayerRole::Pillars);
+	TestTrue(TEXT("Equipment: boxes"), RoleOf(Guessed, TEXT("A-EQPM")) == EDxfLayerRole::Boxes);
+	TestTrue(TEXT("Floors still floors"), RoleOf(Guessed, TEXT("A-FLOR")) == EDxfLayerRole::Floors);
+	TestTrue(TEXT("Not a track's rails nor COL inside a word"), RoleOf(Guessed, TEXT("S-RAIL-TRACK")) == EDxfLayerRole::Ignore
+		&& RoleOf(Guessed, TEXT("COLOUR-FILL")) == EDxfLayerRole::Ignore);
+	TestTrue(TEXT("A layer drawn by column blocks: pillars; a few of them: not"), RoleOf(Guessed, TEXT("X-STRUCT")) == EDxfLayerRole::Pillars
+		&& RoleOf(Guessed, TEXT("MIXED")) == EDxfLayerRole::Ignore);
+	TestEqual(TEXT("Names"), FString(SiteImport::GetLayerRoleName(EDxfLayerRole::Pillars)), FString(TEXT("Pillars")));
+
+	// No WALL layer: the object and floor layers keep their roles, the rest are walls
+	FDxfDrawing NoWalls;
+	NoWalls.Layers = { { TEXT("0"), 1, 0, 0 }, { TEXT("A-COLS"), 1, 0, 0 }, { TEXT("A-FLOR"), 1, 0, 0 } };
+	const TArray<FDxfLayerRole> NoWallGuess = SiteImport::GuessLayerRoles(NoWalls);
+	TestTrue(TEXT("No WALL layer: the others are walls"), RoleOf(NoWallGuess, TEXT("0")) == EDxfLayerRole::Walls
+		&& RoleOf(NoWallGuess, TEXT("A-COLS")) == EDxfLayerRole::Pillars && RoleOf(NoWallGuess, TEXT("A-FLOR")) == EDxfLayerRole::Floors);
+
+	// An older layout's wall layers stay walls, A-WALL-BARRIER too; the other layers get the new guesses
+	FDxfSettings Old;
+	Old.WallLayers = { TEXT("A-WALL"), TEXT("A-WALL-BARRIER") };
+	SiteImport::InitLayerRoles(Drawing, Old);
+	TestTrue(TEXT("Old: its wall layers stay walls"), SiteImport::GetLayerRole(Old, TEXT("A-WALL-BARRIER")) == EDxfLayerRole::Walls);
+	TestTrue(TEXT("Old: the others guessed"), SiteImport::GetLayerRole(Old, TEXT("A-COLS")) == EDxfLayerRole::Pillars
+		&& SiteImport::GetLayerRole(Old, TEXT("A-EQPM")) == EDxfLayerRole::Boxes);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportObjects, "CrowdCrush.SiteImport.Dxf.Objects", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportObjects::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	// mm, about the drawing's (0, 0): a barrier drawn as a thin rectangle, a box and a turned kiosk, a round and a square
+	// column block, and a round column drawn as a circle
+	// Then: a column block drawn on A-COLS but inserted on layer 0, a block of two columns, a dot too small to read, and a
+	// plan inserted as one block (mostly walls, with a box drawn on A-EQPM in it)
+	const FString Blocks = DxfBlock(TEXT("KIOSK"), DxfRectangle(TEXT("0"), -500, -300, 500, 300))
+		+ DxfBlock(TEXT("COL"), DxfCircle(TEXT("0"), 0, 0, 450))
+		+ DxfBlock(TEXT("SQCOL"), DxfRectangle(TEXT("0"), -300, -300, 300, 300))
+		+ DxfBlock(TEXT("SCOL"), DxfCircle(TEXT("A-COLS"), 0, 0, 450))
+		+ DxfBlock(TEXT("PAIRCOL"), DxfInsert(TEXT("0"), TEXT("COL"), 0, 0) + DxfInsert(TEXT("0"), TEXT("COL"), 2000, 0))
+		+ DxfBlock(TEXT("PLAN"), DxfRectangle(TEXT("A-EQPM"), -500, -500, 500, 500) + DxfLine(TEXT("A-WALL"), -3000, 3000, 3000, 3000)
+			+ DxfLine(TEXT("A-WALL"), -3000, 3500, 3000, 3500) + DxfLine(TEXT("A-WALL"), -3000, 4000, 3000, 4000) + DxfLine(TEXT("A-WALL"), -3000, 4500, 3000, 4500)
+			+ DxfLine(TEXT("A-WALL"), -3000, 5000, 3000, 5000));
+	const FString Entities = DxfRectangle(TEXT("A-WALL-BARRIER"), 0, 0, 8000, 100)
+		+ DxfRectangle(TEXT("A-EQPM"), 20000, 0, 22000, 1000)
+		+ DxfInsert(TEXT("A-EQPM"), TEXT("KIOSK"), 30000, 0, 30.0)
+		+ DxfInsert(TEXT("A-COLS"), TEXT("COL"), 40000, 0)
+		+ DxfInsert(TEXT("A-COLS"), TEXT("SQCOL"), 45000, 0)
+		+ DxfCircle(TEXT("A-COLS"), 50000, 0, 800)
+		+ DxfLine(TEXT("A-WALL"), 0, 10000, 60000, 10000)
+		+ DxfInsert(TEXT("0"), TEXT("SCOL"), 60000, 0)
+		+ DxfInsert(TEXT("A-COLS"), TEXT("PAIRCOL"), 70000, 0)
+		+ DxfCircle(TEXT("A-COLS"), 80000, 0, 10)
+		+ DxfInsert(TEXT("0"), TEXT("PLAN"), 90000, -20000);
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, Blocks), Drawing, Error))) return false;
+	FDxfSettings Settings;
+	Settings.bUseDrawingOrigin = true;
+	SiteImport::InitLayerRoles(Drawing, Settings);
+	FDxfObjectsResult Built = SiteImport::BuildObjectsFromDxf(Drawing, Settings, 5.8);
+	if (!TestTrue(TEXT("Built"), !Built.bTooMany && !Built.bTooDense)) return false;
+	auto Find = [&Built](EDxfLayerRole Role, double WorldY) {
+		return Built.Objects.FindByPredicate([Role, WorldY](const FDxfObject& Object) {
+			return Object.Role == Role && FMath::IsNearlyEqual(Object.Box.BottomCentre.Y, WorldY, 0.01);
+		});
+	};
+	TestEqual(TEXT("Ten objects"), Built.Objects.Num(), 10);
+	TestTrue(TEXT("A column block on layer 0, drawn on A-COLS: a pillar"), Find(EDxfLayerRole::Pillars, 60.0) && Find(EDxfLayerRole::Pillars, 60.0)->bRound);
+	TestTrue(TEXT("A block of two columns: a pillar each"), Find(EDxfLayerRole::Pillars, 70.0) && Find(EDxfLayerRole::Pillars, 72.0)
+		&& FMath::IsNearlyEqual(Find(EDxfLayerRole::Pillars, 72.0)->Box.Size.X, 0.9, 1e-3));
+	TestFalse(TEXT("A 2 cm dot isn't read"), Find(EDxfLayerRole::Pillars, 80.0) != nullptr);
+	TestTrue(TEXT("A box inside a plan inserted as one block"), Find(EDxfLayerRole::Boxes, 90.0) && Find(EDxfLayerRole::Boxes, 90.0)->Box.Size.Equals(FVector(1.0, 1.0, 1.0), 1e-3));
+	// The world's X is the drawing's up, its Y the drawing's right
+	const FDxfObject* Barrier = Find(EDxfLayerRole::Barriers, 4.0);
+	if (!TestNotNull(TEXT("The barrier"), Barrier)) return false;
+	TestTrue(TEXT("...one, as long and thick as drawn, 1.2 m high"), Barrier->Box.Size.Equals(FVector(8.0, 0.1, 1.2), 1e-3)
+		&& Barrier->Box.BottomCentre.Equals(FVector(0.05, 4.0, 0.0), 1e-3) && HasYaw(Barrier->Box, 90.0));
+	const FDxfObject* Box = Find(EDxfLayerRole::Boxes, 21.0);
+	TestTrue(TEXT("A box: its rectangle, 1 m high"), Box && Box->Box.Size.Equals(FVector(2.0, 1.0, 1.0), 1e-3) && Box->Box.BottomCentre.Equals(FVector(0.5, 21.0, 0.0), 1e-3));
+	const FDxfObject* Kiosk = Find(EDxfLayerRole::Boxes, 30.0);
+	TestTrue(TEXT("A box from a block, turned with it"), Kiosk && Kiosk->Box.Size.Equals(FVector(1.0, 0.6, 1.0), 1e-3) && HasYaw(Kiosk->Box, 60.0));
+	const FDxfObject* Round = Find(EDxfLayerRole::Pillars, 40.0);
+	TestTrue(TEXT("A round column block: a pillar 0.9 m across, as high as asked"), Round && Round->bRound
+		&& Round->Box.Size.Equals(FVector(0.9, 0.9, 5.8), 1e-3) && Round->Box.BottomCentre.Equals(FVector(0.0, 40.0, 0.0), 1e-3));
+	const FDxfObject* Square = Find(EDxfLayerRole::Pillars, 45.0);
+	TestTrue(TEXT("A square column: a box"), Square && !Square->bRound && Square->Box.Size.Equals(FVector(0.6, 0.6, 5.8), 1e-3));
+	TestEqual(TEXT("...placed as a Box"), FString(USiteImportSubsystem::GetObjectTypeName(USiteImportSubsystem::GetObjectKind(*Square))), FString(TEXT("Box")));
+	const FDxfObject* Circle = Find(EDxfLayerRole::Pillars, 50.0);
+	TestTrue(TEXT("A circle: a pillar 1.6 m across"), Circle && Circle->bRound && FMath::IsNearlyEqual(Circle->Box.Size.X, 1.6, 1e-3)
+		&& FMath::IsNearlyEqual(Circle->Box.Size.Y, 1.6, 1e-3));
+	TestEqual(TEXT("...placed as a Pillar"), FString(Circle ? USiteImportSubsystem::GetObjectTypeName(USiteImportSubsystem::GetObjectKind(*Circle)) : TEXT("")), FString(TEXT("Pillar")));
+	TestFalse(TEXT("The wall layer gives no object"), Built.Objects.ContainsByPredicate([](const FDxfObject& Object) { return Object.Box.BottomCentre.X > 5.0; }));
+	// On the first floor whose box holds it: two floors over the same columns don't both get them
+	FImportArea First, Second;
+	First.Kind = Second.Kind = EImportAreaKind::Top;
+	First.Box = FBox2D(FVector2D(35000, -5000), FVector2D(52000, 5000));
+	Second.Box = FBox2D(FVector2D(38000, -5000), FVector2D(60000, 5000));
+	const TArray<FImportArea> Overlapping = { First, Second };
+	// Pillars only: barriers follow the keep area, as walls do
+	auto CountOnFloor = [&](int32 Floor) {
+		const FDxfObjectsResult OnFloor = SiteImport::BuildObjectsFromDxf(Drawing, Settings, 4.5, SiteImport::MaxObjectsPerFloor, SiteImport::MinObjectSizeMetres,
+			[&](const FVector2D& Centre) { return SiteImport::FindFloorAt(Centre, Overlapping) == Floor; });
+		return int32(Algo::CountIf(OnFloor.Objects, [](const FDxfObject& Object) { return Object.Role == EDxfLayerRole::Pillars; }));
+	};
+	TestTrue(TEXT("Overlapping floors: each column on one"), CountOnFloor(0) == 3 && CountOnFloor(1) == 1);
+
+	// Heights set; an excluded block left out; only what's in the keep area; the most
+	FDxfSettings Changed = Settings;
+	Changed.BarrierHeight = 2.2;
+	Changed.BoxHeight = 3.0;
+	Changed.ExcludedBlocks = { TEXT("kiosk") };
+	Built = SiteImport::BuildObjectsFromDxf(Drawing, Changed, 4.5);
+	TestTrue(TEXT("Barrier height"), Find(EDxfLayerRole::Barriers, 4.0) && FMath::IsNearlyEqual(Find(EDxfLayerRole::Barriers, 4.0)->Box.Size.Z, 2.2));
+	TestTrue(TEXT("Box height"), Find(EDxfLayerRole::Boxes, 21.0) && FMath::IsNearlyEqual(Find(EDxfLayerRole::Boxes, 21.0)->Box.Size.Z, 3.0));
+	TestTrue(TEXT("Excluded block left out"), Built.Objects.Num() == 9 && !Find(EDxfLayerRole::Boxes, 30.0));
+	Changed.KeepArea = FBox2D(FVector2D(35000, -5000), FVector2D(42000, 5000));
+	Built = SiteImport::BuildObjectsFromDxf(Drawing, Changed, 4.5);
+	TestTrue(TEXT("Keep area: only the column in it"), Built.Objects.Num() == 1 && Find(EDxfLayerRole::Pillars, 40.0));
+	TestTrue(TEXT("Over the most: says so"), SiteImport::BuildObjectsFromDxf(Drawing, Settings, 4.5, 2).bTooMany);
+	FDxfSettings NoRoles;
+	NoRoles.WallLayers = { TEXT("A-WALL") };
+	NoRoles.bUseDrawingOrigin = true;
+	TestEqual(TEXT("Without layer roles: none"), SiteImport::BuildObjectsFromDxf(Drawing, NoRoles, 4.5).Objects.Num(), 0);
+
+	// Pillars reach the next floor's slab; the top floor's (and no areas') are as tall as set
+	TArray<FImportArea> Areas;
+	for (const double Height : { 0.0, 6.0, 3.0 }) {
+		FImportArea& Area = Areas.AddDefaulted_GetRef();
+		Area.Kind = EImportAreaKind::Top;
+		Area.FloorHeight = Height;
+	}
+	Areas.AddDefaulted_GetRef().Kind = EImportAreaKind::Side;
+	Areas.Last().FloorHeight = 1.0;
+	TestEqual(TEXT("Platform: up to the 3 m floor's slab"), SiteImport::GetPillarHeight(Areas, 0, 4.5), 2.8, 1e-9);
+	TestEqual(TEXT("3 m: up to the 6 m floor's"), SiteImport::GetPillarHeight(Areas, 2, 4.5), 2.8, 1e-9);
+	TestEqual(TEXT("Top floor: as set"), SiteImport::GetPillarHeight(Areas, 1, 4.5), 4.5, 1e-9);
+	TestEqual(TEXT("No areas: as set"), SiteImport::GetPillarHeight(Areas, INDEX_NONE, 4.5), 4.5, 1e-9);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportPlaceObjects, "CrowdCrush.SiteImport.Objects", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportPlaceObjects::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	SettleUndo(*UndoRedoSystem);
+
+	// A 10 x 6 m room round the drawing's (0, 0) with a barrier, a box and a round column in it
+	const FString Entities = DxfViewAt(-5000, -3000, 10000, 6000) + DxfRectangle(TEXT("A-WALL-BARRIER"), -3000, 0, 3000, 100)
+		+ DxfRectangle(TEXT("A-EQPM"), 2000, -2000, 3000, -1000) + DxfInsert(TEXT("A-COLS"), TEXT("COL"), -2000, -1500);
+	FDxfDrawing Drawing;
+	FString Error, Message;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, DxfBlock(TEXT("COL"), DxfCircle(TEXT("0"), 0, 0, 450))), Drawing, Error))) return false;
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Objects.dxf"), FString());
+	Importer->SetUseDrawingOrigin(true);
+	Importer->UpdatePreview(true);
+	if (!TestTrue(TEXT("Builds"), Importer->IsPreviewOk())) return false;
+	TestTrue(TEXT("4 walls and 3 objects"), Importer->GetPreviewWallCount() == 4 && Importer->GetPreviewObjectCount() == 3);
+	TestEqual(TEXT("Counted by kind"), Importer->GetPreviewCountsText(), FString(TEXT("4 walls, 1 barrier, 1 pillar and 1 box")));
+	TestTrue(TEXT("Outlines for each"), Importer->GetPreviewObjectCorners().Num() == 12 && Importer->GetPreviewObjectOverviewCorners().Num() == 12);
+	TestTrue(TEXT("...in the floor's description"), USiteImportSubsystem::DescribeFloor(Importer->GetPreviewFloors()[0]).Contains(TEXT("4 walls, 1 barrier, 1 pillar, 1 box")));
+
+	// Placed as the layout's own Barrier, Pillar and Box, generated, at their sizes
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestTrue(TEXT("...saying so"), Message.StartsWith(TEXT("Placed 4 walls, 1 barrier, 1 pillar and 1 box ")));
+	TestEqual(TEXT("All generated"), Importer->GetGeneratedCount(), 7);
+	auto CountOfType = [&](const TCHAR* Type, const FVector& Size) {
+		int32 Count = 0;
+		for (AActor* Actor : Importer->GetGeneratedActors()) {
+			const bool bType = Layout->GetObjects()[Layout->FindObject(Actor)].TypeIndex == Layout->FindObjectType(Type);
+			Count += bType && ULayoutEditorSystem::GetBlockSize(*CastChecked<AStaticMeshActor>(Actor)).Equals(Size, 1e-3) ? 1 : 0;
+		}
+		return Count;
+	};
+	TestEqual(TEXT("A 6 m barrier, 1.2 m high"), CountOfType(TEXT("Barrier"), FVector(6.0, 0.1, 1.2)), 1);
+	TestEqual(TEXT("A pillar 0.9 m across, as tall as the top floor's"), CountOfType(TEXT("Pillar"), FVector(0.9, 0.9, 4.5)), 1);
+	TestEqual(TEXT("A 1 m box"), CountOfType(TEXT("Box"), FVector(1.0, 1.0, 1.0)), 1);
+
+	// One Ctrl+Z for walls and objects, redo makes them generated again, Clear takes them all
+	SettleUndo(*UndoRedoSystem);
+	TestTrue(TEXT("Undone"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("...all gone"), Layout->GetPlacedObjectCount(), 0);
+	TestTrue(TEXT("Redone"), UndoRedoSystem->Redo().bApplied);
+	TestEqual(TEXT("...back, generated"), Importer->GetGeneratedCount(), 7);
+	TestEqual(TEXT("Cleared"), Importer->ClearGenerated(), 7);
+	TestEqual(TEXT("...nothing left"), Layout->GetPlacedObjectCount(), 0);
+
+	// A floor with a column but no wall lines in it: built, just the pillar
+	Importer->AddArea(FVector2D(-2600, -2100), FVector2D(-1400, -900), EImportAreaKind::Top, TEXT("Column"));
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("A floor of objects only builds"), Importer->IsPreviewOk() && Importer->GetPreviewWallCount() == 0 && Importer->GetPreviewObjectCount() == 1);
+	TestTrue(TEXT("...and places"), Importer->Generate(Message) && Message.StartsWith(TEXT("Placed 1 pillar ")) && Importer->GetGeneratedCount() == 1);
+	// A floor with neither: refused, saying there are no walls
+	Importer->ClearAreas();
+	Importer->AddArea(FVector2D(-4500, 1000), FVector2D(-3500, 2000), EImportAreaKind::Top, TEXT("Empty"));
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("A floor with nothing: refused"), !Importer->IsPreviewOk() && Importer->GetPreviewMessage().Contains(TEXT("No wall")));
 	return true;
 }
 

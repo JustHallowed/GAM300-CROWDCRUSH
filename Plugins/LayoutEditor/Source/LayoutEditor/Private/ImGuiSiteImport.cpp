@@ -93,6 +93,9 @@ namespace {
 	const ImU32 SuggestionColour = IM_COL32(255, 150, 40, 230);
 	const ImU32 PreviewWallColour = IM_COL32(225, 50, 40, 230);
 	const ImU32 PreviewSlabColour = IM_COL32(40, 120, 235, 230);
+	const ImU32 PreviewBarrierColour = IM_COL32(240, 140, 20, 230);
+	const ImU32 PreviewPillarColour = IM_COL32(30, 165, 75, 230);
+	const ImU32 PreviewBoxColour = IM_COL32(105, 105, 115, 230);
 	const ImU32 OriginColour = IM_COL32(20, 160, 60, 255);
 	const ImU32 LevelColour = IM_COL32(0, 150, 170, 255);
 	const ImU32 LevelSnapColour = IM_COL32(255, 120, 0, 255);
@@ -109,6 +112,16 @@ namespace {
 
 	ImU32 AreaColour(EImportAreaKind Kind) {
 		return Kind == EImportAreaKind::Side ? SideAreaColour : TopAreaColour;
+	}
+
+	/** A previewed object's colour, by the kind it's placed as */
+	ImU32 PreviewObjectColour(const FDxfObject& Object) {
+		switch (USiteImportSubsystem::GetObjectKind(Object)) {
+		case ESiteImportObjectKind::Barrier: return PreviewBarrierColour;
+		case ESiteImportObjectKind::Pillar: return PreviewPillarColour;
+		case ESiteImportObjectKind::Box: return PreviewBoxColour;
+		}
+		return PreviewBoxColour;
 	}
 
 	ImU32 WithAlpha(ImU32 Colour, uint8 Alpha) {
@@ -168,7 +181,7 @@ namespace {
 
 	/**
 	 * All walls / All ignored buttons, a hint, and a scrolling list of the drawing's layers, each with a combo of its role
-	 * (SiteImport::AllLayerRoles) and its lines and closed shapes. Changes the roles in Settings
+	 * (SiteImport::AllLayerRoles) and its lines, closed shapes and blocks. Changes the roles in Settings
 	 */
 	void DrawLayerRoleList(const FDxfDrawing& Drawing, FDxfSettings& Settings) {
 		ImGui::PushID("LayerRoles");
@@ -184,7 +197,12 @@ namespace {
 			}
 		}
 		ImGui::SameLine();
-		ImGui::TextDisabled("Walls: its lines are walls (e.g. A-WALL). Floors: its closed shapes are the slabs under upper floors");
+		ImGui::TextDisabled("Walls: its lines are walls (A-WALL). Floors: slabs under upper floors. Barriers, Boxes, Pillars: those objects (hover)");
+		ImGui::SetItemTooltip("Walls: its lines become walls (e.g. A-WALL).\n"
+			"Floors: its closed shapes become the slabs under upper floors and landings.\n"
+			"Barriers: its lines become barriers (railings, partitions), made as walls are.\n"
+			"Boxes: its closed shapes and blocks become boxes (equipment, kiosks).\n"
+			"Pillars: its blocks and closed shapes become pillars (round) or boxes (square), up to the floor above.");
 		if (ImGui::BeginChild("##List", ImVec2(0.f, GetListHeight(Drawing.Layers.Num(), 8)), ImGuiChildFlags_Borders)) {
 			for (int32 Index = 0; Index < Drawing.Layers.Num(); ++Index) {
 				const FDxfLayer& Layer = Drawing.Layers[Index];
@@ -202,14 +220,48 @@ namespace {
 				ImGui::SameLine();
 				ImGui::TextUnformatted(TCHAR_TO_UTF8(*Layer.Name));
 				ImGui::SameLine();
-				const FString Detail = Layer.NumShapes > 0 ? FString::Printf(TEXT("%d lines, %d closed shapes"), Layer.NumSegments, Layer.NumShapes)
-					: FString::Printf(TEXT("%d lines"), Layer.NumSegments);
+				FString Detail = FString::Printf(TEXT("%d lines"), Layer.NumSegments);
+				if (Layer.NumShapes > 0) {
+					Detail += FString::Printf(TEXT(", %d closed shapes"), Layer.NumShapes);
+				}
+				if (Layer.NumInserts > 0) {
+					Detail += FString::Printf(TEXT(", %d blocks"), Layer.NumInserts);
+				}
 				ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*Detail));
 				ImGui::PopID();
 			}
 		}
 		ImGui::EndChild();
 		ImGui::PopID();
+	}
+
+	/**
+	 * The heights of the objects the layers' roles make, for the roles some layer has (a drawing has no heights of its
+	 * own). Changes them in Settings
+	 */
+	void DrawObjectHeights(FDxfSettings& Settings) {
+		// Roles are one per layer (FDxfSettings::Sanitize); a role for a layer the drawing hasn't any more makes no object, but costs a field only
+		auto HasRole = [&Settings](EDxfLayerRole Role) {
+			return Settings.LayerRoles.ContainsByPredicate([Role](const FDxfLayerRole& LayerRole) { return LayerRole.Role == Role; });
+		};
+		const bool bBarriers = HasRole(EDxfLayerRole::Barriers);
+		const bool bBoxes = HasRole(EDxfLayerRole::Boxes);
+		const bool bPillars = HasRole(EDxfLayerRole::Pillars);
+		if (!bBarriers && !bBoxes && !bPillars) {
+			return;
+		}
+		ImGui::TextDisabled("A drawing has no heights: its objects get these (each can be changed after Generate)");
+		if (bBarriers) {
+			DragMetres("Barrier height", Settings.BarrierHeight, 0.05, 0.05, 20.0);
+		}
+		if (bBoxes) {
+			DragMetres("Box height", Settings.BoxHeight, 0.05, 0.05, 20.0);
+		}
+		if (bPillars) {
+			DragMetres("Pillar height on the top floor", Settings.TopFloorPillarHeight, 0.05, 0.05, 50.0);
+			ImGui::SetItemTooltip("Pillars on a floor with another above it reach up to that floor's slab; on the top floor\n"
+				"(or with no floors marked) they are this tall.");
+		}
 	}
 
 	/** A step's state, shown before its title */
@@ -673,6 +725,14 @@ namespace {
 			for (int32 Index = 0; Index + 3 < Corners.Num(); Index += 4) {
 				DrawList->AddQuadFilled(View.ToScreen(Corners[Index]), View.ToScreen(Corners[Index + 1]), View.ToScreen(Corners[Index + 2]),
 					View.ToScreen(Corners[Index + 3]), PreviewWallColour);
+			}
+			// Objects in their kinds' colours
+			const TArray<FDxfObject>& Objects = Importer.GetPreviewObjects();
+			const TArray<FVector2D>& ObjectCorners = Importer.GetPreviewObjectOverviewCorners();
+			for (int32 Index = 0; Index < Objects.Num() && Index * 4 + 3 < ObjectCorners.Num(); ++Index) {
+				const FVector2D* Quad = &ObjectCorners[Index * 4];
+				DrawList->AddQuadFilled(View.ToScreen(Quad[0]), View.ToScreen(Quad[1]), View.ToScreen(Quad[2]), View.ToScreen(Quad[3]),
+					PreviewObjectColour(Objects[Index]));
 			}
 			// Slabs at another height than their floor's (landings), with that height
 			for (const FSiteImportSlabLabel& Label : Importer.GetPreviewSlabLabels()) {
@@ -1264,13 +1324,14 @@ void UImGuiSystem::DrawDrawingLayers(USiteImportSubsystem& Importer) {
 	// --- What each layer becomes
 	ImGui::SeparatorText("Layers");
 	DrawLayerRoleList(Drawing, Settings);
+	DrawObjectHeights(Settings);
 	if (Drawing.Layers.Num() <= 2 && Drawing.Segments.Num() > 10000) {
 		ImGui::TextColored(ImGuiTheme::WarningColor, "Nearly every line is on one layer (an export from a 3D program?):\n"
 			"the layers can't tell walls apart. Choose the area carefully; a 3D model (glTF) may import better.");
 	}
 
 	if (Drawing.EntitiesSkipped > 0) {
-		ImGui::TextDisabled("%d texts, dimensions, hatches, arcs and circles skipped", Drawing.EntitiesSkipped);
+		ImGui::TextDisabled("%d texts, dimensions, hatches and arcs skipped", Drawing.EntitiesSkipped);
 	}
 	// --- Where the drawing goes: its own (0, 0), or the middle of its wall layers
 	ImGui::SeparatorText("World centre");
@@ -1320,7 +1381,7 @@ void UImGuiSystem::DrawDrawingFilters(USiteImportSubsystem& Importer) {
 	// --- Blocks left out, even on a wall layer (doors, furniture)
 	if (!Drawing.Blocks.IsEmpty()) {
 		ImGui::SeparatorText("Leave out blocks");
-		DrawNameChecklist("ExcludedBlocks", "Ticked blocks are never walls (doors, furniture)", Drawing.Blocks.Num(), 6,
+		DrawNameChecklist("ExcludedBlocks", "Ticked blocks are never walls or objects (doors, furniture)", Drawing.Blocks.Num(), 6,
 			[&Drawing](int32 Index) { return Drawing.Blocks[Index].Name; },
 			[&Drawing](int32 Index) { return FString::Printf(TEXT("%d placed, %d lines"), Drawing.Blocks[Index].NumInserts, Drawing.Blocks[Index].NumSegments); },
 			Settings.ExcludedBlocks);
@@ -1444,9 +1505,7 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 		} else if (Importer.IsPreviewOk()) {
 			const TArray<FSiteImportFloor>& Floors = Importer.GetPreviewFloors();
 			if (Floors.Num() > 1) {
-				const FString Heading = FString::Printf(TEXT("Would place %s and %s on %d floors:"),
-					*USiteImportSubsystem::CountOf(Importer.GetPreviewWallCount(), TEXT("wall"), TEXT("walls")),
-					*USiteImportSubsystem::CountOf(Importer.GetPreviewSlabCount(), TEXT("slab"), TEXT("slabs")), Floors.Num());
+				const FString Heading = FString::Printf(TEXT("Would place %s on %d floors:"), *Importer.GetPreviewCountsText(), Floors.Num());
 				ImGui::TextColored(ImGuiTheme::SuccessColor, "%s", TCHAR_TO_UTF8(*Heading));
 				for (FSiteImportFloor Floor : Floors) {
 					if (Importer.GetAreas().IsValidIndex(Floor.AreaIndex)) {
@@ -1464,9 +1523,9 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 			ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Importer.GetPreviewMessage()));
 			ImGui::PopStyleColor();
 		}
-		ImGui::Checkbox("Show the preview (walls red, slabs blue)", &bShowWallPreview);
-		ImGui::SetItemTooltip("The walls and slabs Generate would place, drawn in the picture above and on the floor. Nothing is\n"
-			"placed until you press Generate walls.");
+		ImGui::Checkbox("Show the preview (walls red, slabs blue, barriers orange, pillars green, boxes grey)", &bShowWallPreview);
+		ImGui::SetItemTooltip("The walls, slabs and objects Generate would place, drawn in the picture above and on the floor.\n"
+			"Nothing is placed until you press Generate walls.");
 	}
 
 	// --- Generate / Clear. Both may delete generated walls: take the gizmo off them first (the selection drops deleted
@@ -1585,9 +1644,11 @@ void UImGuiSystem::DrawFloorplanOverlay() const {
 		const ImGuiViewport* MainViewport = ImGui::GetMainViewport();
 		const FBox2D Screen(FVector2D(MainViewport->Pos.x, MainViewport->Pos.y),
 			FVector2D(MainViewport->Pos.x + MainViewport->Size.x, MainViewport->Pos.y + MainViewport->Size.y));
-		auto DrawBoxes = [&](const TArray<FVector>& Corners, ImU32 Colour, float Thickness) {
+		// Box N (corners 4N to 4N + 3) in ColourOf(N)
+		auto DrawBoxes = [&](const TArray<FVector>& Corners, TFunctionRef<ImU32(int32)> ColourOf, float Thickness) {
 			ImVec2 Points[4];
 			for (int32 Index = 0; Index + 3 < Corners.Num(); Index += 4) {
+				const ImU32 Colour = ColourOf(Index / 4);
 				FBox2D Extent(ForceInit);
 				bool bInFront = true;
 				for (int32 Corner = 0; Corner < 4 && bInFront; ++Corner) {
@@ -1599,8 +1660,12 @@ void UImGuiSystem::DrawFloorplanOverlay() const {
 				}
 			}
 		};
-		DrawBoxes(Importer->GetPreviewSlabCorners(), PreviewSlabColour, 2.f);
-		DrawBoxes(Importer->GetPreviewCorners(), PreviewWallColour, 1.5f);
+		DrawBoxes(Importer->GetPreviewSlabCorners(), [](int32) { return PreviewSlabColour; }, 2.f);
+		DrawBoxes(Importer->GetPreviewCorners(), [](int32) { return PreviewWallColour; }, 1.5f);
+		const TArray<FDxfObject>& Objects = Importer->GetPreviewObjects();
+		DrawBoxes(Importer->GetPreviewObjectCorners(), [&Objects](int32 Box) {
+			return Objects.IsValidIndex(Box) ? PreviewObjectColour(Objects[Box]) : PreviewBoxColour;
+		}, 1.5f);
 	}
 
 	// The keep area (with areas, the import area): the one being drawn (to the mouse), or the one set

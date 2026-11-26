@@ -216,8 +216,29 @@ namespace SiteImport {
 		return Floors;
 	}
 
+	int32 FindFloorAt(const FVector2D& Point, const TArray<FImportArea>& Areas) {
+		return Areas.IndexOfByPredicate([&Point](const FImportArea& Area) { return Area.Kind == EImportAreaKind::Top && Area.Box.IsInsideOrOn(Point); });
+	}
+
 	FVector GetFloorOffsetMetres(const FImportArea& Floor) {
 		return Floor.Kind == EImportAreaKind::Top ? FVector(Floor.Shift.Y, Floor.Shift.X, Floor.FloorHeight) : FVector::ZeroVector;
+	}
+
+	double GetPillarHeight(const TArray<FImportArea>& Areas, int32 AreaIndex, double TopFloorPillarHeight) {
+		double Height = TopFloorPillarHeight;
+		if (Areas.IsValidIndex(AreaIndex)) {
+			const double FloorHeight = Areas[AreaIndex].FloorHeight;
+			double Above = TNumericLimits<double>::Max();
+			for (const int32 Index : GetFloorAreaIndices(Areas)) {
+				if (Areas[Index].FloorHeight > FloorHeight + SameHeightMetres) {
+					Above = FMath::Min(Above, Areas[Index].FloorHeight);
+				}
+			}
+			if (Above < TNumericLimits<double>::Max()) {
+				Height = Above - FloorHeight - SlabThicknessMetres;
+			}
+		}
+		return FMath::Max(FMath::IsFinite(Height) ? Height : 0.0, 0.05);
 	}
 
 	void FloorToWorld(FWallBox& Wall, const FImportArea& Floor) {

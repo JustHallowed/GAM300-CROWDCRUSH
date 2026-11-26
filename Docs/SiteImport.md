@@ -18,7 +18,8 @@ Built in phases, each pushed on its own:
 | 5a | **Floors**: every Top area a floor at a typed height and shift (plans drawn side by side stacked), slabs (Floor objects) from floor-layer shapes; each layer gets a role (Walls / Floors / Ignore, more in 6c) | **Done** (2026-11-25), tried in PIE 2026-11-25 (Punggol: 28 walls and 3 slabs on 2 floors) |
 | 6b-1 | **Levels**: floor lines picked in side views (a click on a section's line; a slab's bottom gives its top) fill 5a's heights; a datum level at a typed height | **Done** (2026-11-26), tried in PIE 2026-11-26 |
 | 6b-2 | **A height per Floors shape** (landings at other heights inside a plan), matched to the section's levels with the section's direction found by itself (a combo to choose it); floors with no height given their largest shape's level | **Done** (2026-11-26), checked headless on PunggolCoast.dxf; not yet tried in PIE |
-| 6c | **Objects from the drawing**: barriers, boxes, pillars, gantries and escalators placed as the layout editor's real objects, by layer role and block name | Planned |
+| 6c-1 | **Barriers, boxes and pillars from the drawing**: layer roles Barriers / Boxes / Pillars (guessed from layer names, columns also from block names), block inserts and circles read, object heights from settings and the floor above | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (7 barriers, 13 pillars, 14 boxes, each within 0.03 cm of the station's); not yet tried in PIE |
+| 6c-2 | **Gantries and escalators from the drawing**, placed as the layout editor's Gantry and Escalator objects | Planned |
 | 6d | **Labels**: `SPAWN <name>` texts → Spawners, other labels → Waypoints named by them | Planned |
 | UI-2 | A layer's lines highlighted in the overview while hovering it in step 2 | Planned |
 | 5b | Linking floors (what 6c leaves): holes in box-fallback slabs over escalator wells, escalator ends snapped to floor heights | Planned |
@@ -29,7 +30,7 @@ lift layer or block names (block names are lost when a drawing is converted; 3D 
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1 and 6b-2 done).
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2 and 6c-1 done).
 
 **Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
 layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
@@ -60,23 +61,20 @@ Each gets the two-reviewer feature review (CLAUDE.md) if it changes code, and it
 
 Phase 5a (floors) is done: see [Floors (Phase 5a)](#floors-phase-5a). Phase 6b-1 (levels picked in side views) is done:
 see [Heights from side views (Phase 6b-1)](#heights-from-side-views-phase-6b-1). Phase 6b-2 (a height per Floors shape) is
-done: see [Heights per Floors shape (Phase 6b-2)](#heights-per-floors-shape-phase-6b-2).
+done: see [Heights per Floors shape (Phase 6b-2)](#heights-per-floors-shape-phase-6b-2). Phase 6c-1 (barriers, boxes,
+pillars) is done: see [Objects (Phase 6c-1)](#objects-phase-6c-1).
 
-### Phase 6c: Objects from the drawing
-- Parser: keep each INSERT (block, position, rotation, scale), closed polylines as shapes, and each text's layer and
-  rotation (today only the lines of a block survive, and texts have neither).
-- More layer roles, with guesses, and block names:
-  - **Barriers**: thin rectangle → Barrier, its length × 0.1 × 1.2 m.
-  - **Boxes**: closed rectangle → Box, its plan size × a default height.
-  - **Pillars**: round or square block or shape → Pillar, diameter its extent, height to the next floor (top floor: a setting).
+### Phase 6c-2: Gantries and escalators
+Built on 6c-1's inserts, roles and `BuildObjectsFromDxf` / `PlaceGenerated`:
+- Parser: each text's layer and rotation (for ESC UP / DN, and 6d's labels).
+- More layer roles, with guesses (GANTRY / FARE, ESCL / ESCALATOR) and block names:
   - **Gantries**: INSERT → Gantry at the block's centre, through = its rotation; accessible when the passage is ≥ 1.2 m
     (`…x1500`, or the gap between its cabinets).
   - **Escalators**: closed rectangle → Escalator: run = length − 2 m of landings, foot at the end away from the upper floor's
     slab, rise = upper floor − this floor (5a/6b), down when the nearest text says DN/DOWN, 1-lane when under 1.3 m wide.
-- Placed with the walls in one undo step and flagged generated. Settings are applied before `RecordPlaced` (redo re-makes
-  objects from that photo), and actor classes (escalator, gantry) are sized after spawning (`SpawnObject` ignores the size
-  multiplier for them).
-- Step 4's preview colours and counts each kind ("13 walls, 7 barriers, 13 pillars, 12 gantries, 8 escalators, ...").
+- Actor classes (escalator, gantry) are sized after spawning (`SpawnObject` ignores the size multiplier for them), and their
+  settings applied before `RecordPlaced` (redo re-makes objects from that photo).
+- Step 4's preview colours and counts them too ("... 12 gantries, 8 escalators").
 - Later: drawn symbols with no names (treads, a box with an X, a sample the user marks).
 
 ### Phase 6d: Labels
@@ -88,7 +86,7 @@ done: see [Heights per Floors shape (Phase 6b-2)](#heights-per-floors-shape-phas
 Hovering a layer in step 2 highlights its lines in the overview picture.
 
 ### Phase 5b: Linking floors
-What 6c leaves: holes in box-fallback slabs (floors with no Floors-layer shape) over escalator wells, and escalator ends
+What 6c-2 leaves: holes in box-fallback slabs (floors with no Floors-layer shape) over escalator wells, and escalator ends
 snapped to the floors' heights when shifts don't quite line up.
 
 ### Phase 5c: Alignment by clicks
@@ -115,12 +113,14 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
   - `ImportArea.h`: `FImportArea` (name, box in the floorplan's own coordinates, `EImportAreaKind` Top / Side, a floor's
     height and shift, a side view's levels (`FSectionLevel`) and datum, a floor's link to a level; a `USTRUCT`),
     `SanitizeImportAreas` (the one rule tying areas to the keep area, and keeping links to levels right), `HasAreasButNoTop`,
-    `RemoveImportArea` / `AddSectionLevel` / `RemoveSectionLevel` / `GetSectionHeightAtY` / `GetSectionLevelHeight` / `ApplySectionLevelHeights`.
+    `RemoveImportArea` / `AddSectionLevel` / `RemoveSectionLevel` / `GetSectionHeightAtY` / `GetSectionLevelHeight` / `ApplySectionLevelHeights`,
+    `GetPillarHeight` (a floor's pillars up to the floor above: 6c-1).
   - `SectionLines.h`: `FindSectionLines` (a side view's horizontal lines), `SnapToSectionLine` (the level a click picks).
   - `SectionFit.h`: `FSectionFit` (how a side view lies against the plans), `FitSectionDirection`, `MatchShapesToLevels`
     (`FShapeLevelMatches`: the levels each Floors shape meets), `PickShapeLevel`, `FindLargestShapeLevel` (6b-2).
   - `DxfViews.h`: `FindDxfViews` (the drawing's separate views with their titles, as suggestions), `GuessAreaKind`.
-  - `DxfSource.h`: `LoadDxf`/`ParseDxf` → `FDxfDrawing` (`FDxfLayer`s, lines with block transforms applied, model-space texts, units), `FDxfSettings`
+  - `DxfSource.h`: `LoadDxf`/`ParseDxf` → `FDxfDrawing` (`FDxfLayer`s, lines with block transforms applied, closed shapes, model-space
+    inserts (`FDxfInsert`) and texts, units), `BuildObjectsFromDxf` → `FDxfObjectsResult` (barriers, boxes, pillars: 6c-1), `FDxfSettings`
     (wall layers, units, origin, pair gap, single-line thickness, ...; a `USTRUCT` saved with the layout), `GuessWallLayers`,
     `BuildWallsFromDxf` → `FWallBox`es, `RasterizeDxf` (the drawing as a picture for the floor), `GetDxfPlanBounds`/`GetDxfOrigin`/
     `GetDxfPlanSizeMetres`, `GetSupportedUnits`/`GetMetresPerUnit`/`GetUnitsName`, `GetDxfOverviewBounds`/`RasterizeDxfOverview`
@@ -132,8 +132,9 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
 - **`USiteImportSubsystem`** (LayoutEditor): keeps the loaded floorplan, a picture or a drawing (`IsDrawing`; `LoadFloorplan` picks by extension), and the settings
   (`GetSettings` / `SetSettings`, which resizes the picture to a new scale; `GetDrawingSettings` / `SetDrawingSettings`, which redraws the drawing when its wall
   layers or units change), shows it on the floor, and hands both to `FLayoutSaveLoad` to save with the layout. `Generate` builds the walls from either and
-  places one `Wall` (`ULayoutEditorSystem::GetWallType`) per box with `ULayoutEditorSystem::SpawnObject` (`PlaceWalls`, shared). `ClearGenerated` deletes the
-  generated walls. See Undo below.
+  places one `Wall` (`ULayoutEditorSystem::GetWallType`) per box, the slabs as `Floor`s and the objects as `Barrier` / `Box` / `Pillar`
+  (`GetObjectTypeName`) with `ULayoutEditorSystem::SpawnObject` (`PlaceGenerated`, one undo step). `ClearGenerated` deletes everything
+  generated. See Undo below.
 - **`AFloorplanUnderlay`** (LayoutEditor): the picture on the floor (see below).
 - **Panel**: File → **Import floorplan...** (`UImGuiSystem::DrawSiteImportWindow` in `ImGuiSiteImport.cpp`), in four steps, each
   header with a ✓ / ⚠ / ⌛ state: **1 Choose areas** (`DrawAreaStep`, `DrawAreaPicker`), **2 Units and wall layers** (`DrawDrawingLayers`)
@@ -204,7 +205,8 @@ DXF doesn't go through the occupancy grid: its lines become walls directly, at t
 - `INSERT`s of blocks: position, X/Y scale, rotation, the block's base point, column/row arrays, nested up to 8 deep (a block that
   inserts itself is drawn once); lines on layer `0` in a block take the `INSERT`'s layer, as in CAD; extrusion `(0, 0, -1)`
   (a mirrored object coordinate system) flips X.
-- Text, dimensions, hatching, `ARC` and `CIRCLE` (door swings), splines, ... are skipped and counted (shown in the panel), as are
+- `CIRCLE` (since 6c-1, for round columns): a closed polyline of 24 corners (`SiteImport::CircleCorners`), lines and a shape.
+- Text, dimensions, hatching, `ARC` (door swings), splines, ... are skipped and counted (shown in the panel), as are
   lines with unreadable numbers (`nan`, `1e999`).
 - Units from the header's `$INSUNITS` (mm, cm, dm, m, km, inch, foot, yard: one table in `DxfSource.cpp`, `GetSupportedUnits`); none
   given or a code not in the table: millimetres, as building plans are, and the panel says "read as mm". The panel's
@@ -218,7 +220,7 @@ Walls role, or all of them but the floor layers if none has (`GuessWallLayers`, 
 with lines, its line and closed-shape counts and its role.
 
 **Blocks left out.** Lines drawn by a block inserted in model space (`FDxfSegment::Block`; blocks nested in it count as it: a door
-made of a frame block and a leaf block is one door) are never walls when that block is ticked under *Leave out blocks*
+made of a frame block and a leaf block is one door) are never walls (nor, since 6c-1, objects) when that block is ticked under *Leave out blocks*
 (`FDxfSettings::ExcludedBlocks`), even on a wall layer. A new drawing (or one whose saved settings an older build dropped) ticks
 names with DOOR, FURN, CHAIR, DESK, TABLE, TITLE, NORTH or LOGO in them (`GuessExcludedBlocks`). **Not windows:** a wall's face
 lines stop at a window's jambs and the window block draws the sill across the opening, so leaving it out would make a gap agents
@@ -287,10 +289,10 @@ What isn't a wall (title block, tables, legend, doors, furniture, dimension line
 
 | | Picture | DXF drawing |
 |---|---|---|
-| Always | | Text, dimensions, hatching, arcs and circles (door swings), splines and paper space (most title blocks and tables) skipped |
+| Always | | Text, dimensions, hatching, arcs (door swings), splines and paper space (most title blocks and tables) skipped |
 | Small things | *Ignore marks smaller than* (text, numbers, symbols) | *Ignore lines shorter than* |
 | Thin things | *Ignore lines thinner than* (door swings, table rules, dimension lines, frames; off by default) | |
-| By kind | | Layer roles (Walls / Floors / Ignore); blocks such as doors and furniture left out (not windows: their sills close the wall) |
+| By kind | | Layer roles (Walls / Floors / Barriers / Boxes / Pillars / Ignore); blocks such as doors and furniture left out (not windows: their sills close the wall) |
 | By place | **Areas** (Choose areas: each top view a floor) or the **keep area** | **Areas** (Choose areas: each top view a floor; side views never) or the **keep area** |
 
 **Keep area:** *Or on the floor: Draw the area* in step 1, then two clicks on the floorplan (on its plane, `GetFloorPointUnderMouse`)
@@ -371,7 +373,7 @@ Step 4 shows what Generate would do before anything is placed: the walls in red,
 the floor (*Show the preview*), and the count and summary, or the refusal (too many, too dense, too small, no top view).
 - `USiteImportSubsystem::UpdatePreview` (called every frame while the panel is open and step 1 has been continued from, so a
   large drawing's every wall isn't built while its areas are being chosen) builds the walls with the same code as Generate
-  (`BuildWalls`: `BuildDrawingWalls` / `BuildPictureWalls`) once the floorplan or its settings stop changing for
+  (`BuildFloors`: `BuildDrawingWalls` / `BuildPictureWalls`) once the floorplan or its settings stop changing for
   `PreviewDelaySeconds` (0.3 s), so dragging a setting doesn't rebuild every frame. `SetSettings` / `SetDrawingSettings`
   only mark it out of date when what the walls depend on changed (`GetBuildKey`: renaming an area or changing a side view
   doesn't count).
@@ -396,7 +398,7 @@ one floor at 0 m, as before.
   (`FloorHeight`, `Shift`), clamped by `SanitizeImportAreas` (not a number → 0, ±500 m, ±2000 m); set with
   `USiteImportSubsystem::SetFloorHeight` / `SetFloorShift` (through `SetArea`, so `EditAreas`' rules hold). The picker
   labels a raised floor with its height.
-- **Building** (`USiteImportSubsystem::BuildWalls`, one floor at a time in `BuildFloor`): for each floor
+- **Building** (`USiteImportSubsystem::BuildFloors`, one floor at a time in `BuildFloor`): for each floor
   (`SiteImport::GetFloorAreaIndices`, in area order) a copy of the settings with that floor as the import area, built by the
   6a code (`BuildDrawingWalls` / `BuildPictureWalls`, same checks), then moved to the floor (`SiteImport::FloorToWorld`,
   `GetFloorOffsetMetres`: drawing right → world +Y, up → +X, + height, the same swap as `ToWall`). Every floor shares the main floor's origin, so plans keep their places relative to each other
@@ -434,21 +436,21 @@ one floor at 0 m, as before.
   - Guesses for a new drawing: floor outline layers → Floors (FLOOR or SLAB in the name, or FLOR as its last part or before
     OTLN: `A-FLOR`, `A-FLOR-OTLN`; not the US National CAD Standard's other `A-FLOR-...` layers, casework, fixtures, toilet
     partitions, stairs, whose outlines on a raised floor would all become slabs); otherwise `GuessWallLayers` as before
-    (WALL → Walls, barriers included; no WALL layer → every other layer); the rest Ignore. Punggol: `A-WALL`,
-    `A-WALL-BARRIER` Walls, `A-FLOR` Floors.
+    (WALL → Walls; no WALL layer → every other layer); the rest Ignore. Since 6c-1 object layers come first (see
+    [Objects](#objects-phase-6c-1)). Punggol: `A-WALL` Walls, `A-WALL-BARRIER` Barriers, `A-FLOR` Floors.
   - `WallLayers` stays, made from the Walls roles (`SetLayerRole` keeps it in step at once, `Sanitize` too), so everything
     that reads it is unchanged and an older build still finds the walls. Code that sets `WallLayers` straight (older code,
     the tests from before roles) still works: `Sanitize` gives those layers the Walls role and the other Walls layers Ignore.
   - A layout saved before roles (`bHasLayerRoles` false) gets them when it's opened (`SetDrawing` → `InitLayerRoles`): its
     wall layers stay the Walls (not guessed again), Floors guessed from names for the others.
-  - 6c appends roles to `EDxfLayerRole` and `AllLayerRoles` (saved by name).
+  - New roles go at the end of `EDxfLayerRole` and in `AllLayerRoles` (saved by name): 6c-1 added Barriers, Boxes, Pillars.
 - **Pictures on the floor**: the main floor's (`GetUnderlay`) at its shift and height; each other floor gets its own
   (`GetFloorUnderlays`): a drawing's area drawn about its own box (`SiteImport::RasterizeDxfArea`, not doubled about a far
   origin), a picture's area cut out (`CropGrayImage`), placed at the floor's height and shift. Drawn again when the floors'
   boxes or their area indices, the main floor or a picture's scale change (`FFloorUnderlaysKey`), moved when heights and
   shifts change. Floor clicks (*Draw the area*, *Measure*) land on the main floor's plane (`GetMainPictureZ`).
 - **Preview**: walls red and slabs blue (outlines), on the floor just above each floor and in the picker on the plan each
-  floor is drawn on (`FSiteImportWalls::WallAreaIndices` / `SlabAreaIndices`, the floor's shift taken off before mapping back).
+  floor is drawn on (`FSiteImportBuild::WallAreaIndices` / `SlabAreaIndices`, the floor's shift taken off before mapping back).
   `GetBuildKey` keeps every Top area's box, height and shift and the main floor (not names, not Side views): a height,
   shift or role change rebuilds the preview, a rename doesn't.
 - The heatmap isn't touched: it finds the levels in the navmesh after every rebuild (0 / 6 m on Punggol).
@@ -525,7 +527,7 @@ landing's span in the plan, so each Floors shape takes the height of the picked 
   is found). A line under it says "7 of 7 Floors shapes meet a level", or that none does (pick more levels, check the
   Floors layers or the direction), or that the fit is uncertain. `GetSectionFit` is kept until what the fit reads
   changes (`GetSectionFitKey`: not floors' heights, links or the datum, so dragging them doesn't refit every frame).
-- **Slab heights** (`SiteImport::MatchShapesToLevels` once per build, in `BuildWalls`; `BuildFloor`): every side view with
+- **Slab heights** (`SiteImport::MatchShapesToLevels` once per build, in `BuildFloors`; `BuildFloor`): every side view with
   levels is fitted, and each shape gets the levels it meets. A slab's top is its shape's level nearest the floor's height
   (`PickShapeLevel`: the floor's own first), or the floor's height when its shape meets none. **Never another floor's
   level** (a level within 1 cm, `SameHeightMetres`, of another top view's height, unless it's this floor's too): stacked
@@ -537,7 +539,7 @@ landing's span in the plan, so each Floors shape takes the height of the picked 
   count towards `MaxSlabsPerFloor`, and `OutShapeIndices` tells which shape each slab came from (a shape covered with
   several rectangles gives each its height). A raised floor with no slab at its own height still gets one under its walls
   (`FSiteImportFloor::bSlabUnderWalls`; the summary then says "Floors layers and under its walls"). `BuildFloor` fills
-  the floor's summary and a per-slab flag (`FSiteImportWalls::SlabAtOtherHeightFlags`) the picker's labels read.
+  the floor's summary and a per-slab flag (`FSiteImportBuild::SlabAtOtherHeightFlags`) the picker's labels read.
 - **Floors with no height** (`LinkFloorsToShapeLevels`, after a level is picked or a direction chosen): a top view not
   linked to a level and on the level's floor (within 5 cm of 0 m, `MinSlabFloorHeightMetres`, as for slabs) is linked, as
   if chosen in its Height, to the level its **largest** Floors shape meets (`FindLargestShapeLevel`), **never one another
@@ -558,6 +560,70 @@ landing's span in the plan, so each Floors shape takes the height of the picked 
   - Fit: up, offset 0, 7 of 7 shapes. The Platform and Concourse filled in by themselves.
   - Result: 28 walls and 6 slabs. Escalator landings and concourse at 6 m; exit landings at 11 m (world x −71.8..−63.8)
     and 16 m (x 72.4..76.4); the 3 m landing at x −3.5..3.5. These match `StationLayouts/PunggolCoast.json`'s Floors.
+
+## Objects (Phase 6c-1)
+
+A drawing's barriers, equipment and columns become the layout editor's own **Barrier**, **Box** and **Pillar** objects
+instead of walls (or nothing), placed with the walls and slabs by Generate.
+
+- **Inserts** (`FDxfDrawing::Inserts`, `FDxfInsert`): every model-space `INSERT` (each array cell its own) that drew a line
+  is kept with its block, its own layer, the layer most of its lines are on (`LineLayer`: a column block drawn on `S-COLS`
+  but inserted on layer 0), and the box round the lines it drew (nested blocks too) along the block's turned X axis
+  (`Centre`, `Size`, `RotationDegrees`; mirroring included). Recorded by the block expander (`FExpander::AddInsert`).
+  `FDxfShape::Insert` says which insert drew a shape. `FDxfLayer::NumInserts` counts them for step 2 ("12 lines, 1
+  closed shape, 13 blocks"). At most 100000.
+- **Circles** (`CIRCLE`, for round columns): a closed polyline of 24 corners (`SiteImport::CircleCorners`, chords
+  `MaxChordDegrees` apart as curves are), lines and a shape. Under 5 cm across (`MinObjectSizeMetres`, in the file's
+  units) skipped: tactile dots and symbols would only use up the drawing's lines and shapes.
+- **Roles** (appended to `EDxfLayerRole`): **Barriers**, **Boxes**, **Pillars**. Guesses (`GuessLayerRoles`), the first that fits:
+  - by name: BARRIER, HANDRAIL, RAILING, FENCE or a PSD part → Barriers (so `A-WALL-BARRIER` is a barrier layer, not a wall
+    layer); COLUMN, PILLAR or a COLS / COL part → Pillars (not COL inside a word, COLOUR); EQPM or EQUIP → Boxes. Not RAIL
+    alone (a track's rails).
+  - floors' outline layers → Floors (as in 5a);
+  - a layer four in five of whose lines are drawn by blocks named COLUMN or PILLAR → Pillars (`FindColumnLayerFlags`);
+  - then walls as before.
+  An older layout's wall layers stay walls (`InitLayerRoles`), `A-WALL-BARRIER` too; the other layers get the new guesses.
+- **Building** (`SiteImport::BuildObjectsFromDxf`, per floor with the floor's settings copy; `FObjectBuilder`):
+  - **Barriers** (`AppendBarriers`): the Barriers layers' lines through the wall builder (`BuildWallsFromDxf` with
+    `EDxfLayerRole::Barriers`), cut to the floor's box as walls are, so a thin rectangle is one barrier as thick as it's
+    drawn and a single line `SingleLineThickness`; `BarrierHeight` high.
+  - **Inserts** (`AppendInsertObjects`): an insert whose own layer, or else its `LineLayer`, has the Boxes or Pillars role
+    is one box or pillar, its box round its lines; unless it's a **group** (`IsGroupOfShapes`: some of its closed shapes
+    lie apart from its largest, as two columns in one block or a column grid do): then nothing comes from the insert itself.
+  - **Shapes** (`AppendShapeObjects`): each closed shape on a Boxes or Pillars layer that no object-making insert drew (a
+    group's shapes, an insert's on no object layer, a whole plan inserted as one block): a Boxes shape made as slabs are
+    (a rectangle one turned box, any other shape covered with rectangles: `AppendShapeBoxes`, shared with
+    `BuildSlabsFromDxf`), a Pillars shape its box.
+  - A pillar is round when it has at least 8 corners each within 10 % of their mean distance from its middle (an insert:
+    its largest shape; an octagonal column counts): a **Pillar** of that circle's diameter (2 × the mean distance);
+    otherwise (a square column) a **Box** of its footprint. Height `GetPillarHeight`: up to the underside of the next
+    floor above (its height − 20 cm slab), on the top floor (or with no areas) `TopFloorPillarHeight`.
+  - Boxes and pillars are on the floor `SiteImport::FindFloorAt` gives for their centre (the first top area whose box holds
+    it, as Floors shapes' `FindShapeFloor`), so overlapping areas don't both make one; with no areas, those centred in the
+    keep area. Nothing under `ULayoutEditorSystem::MinBlockSize` a side (it would be snapped at its first edit), nothing
+    drawn by an excluded block. More than 5000 on a floor (`MaxObjectsPerFloor`) or 10000 in all (`MaxObjects`) refuses
+    the Generate.
+- **A floor of objects only**: a floor with barriers, boxes or pillars but no wall lines builds (a mezzanine or a platform
+  edge marked on its own; "inside the import area (no walls)"); one with neither is refused, saying there are no walls.
+  Its slab, if it's raised and has no Floors shape, goes under its objects.
+- **Heights** (`FDxfSettings::BarrierHeight` 1.2 m, `BoxHeight` 1 m, `TopFloorPillarHeight` 4.5 m): a drawing has none, so
+  step 2 shows a field for each role some layer has. Objects stand on their floor's height.
+- **Placing** (`USiteImportSubsystem::PlaceGenerated`): the objects after the walls and slabs, in the same undo step,
+  each `SpawnObject` of its kind's type (`GetObjectKind` → `ESiteImportObjectKind` → `GetObjectTypeName`: "Barrier",
+  "Pillar", "Box") sized by its default size, flagged generated before `RecordPlaced` (so Clear, replace, redo, replay
+  seeks and save/load treat them as the walls). A layout without one of those types places the rest and says how many
+  couldn't be placed. Generate's message counts what was placed (`FPlacedCounts`), the preview what was built.
+- **Preview** and messages: objects outlined in the picker and on the floor in their colours (barriers orange, pillars
+  green, boxes grey; `GetPreviewObjects`, `GetPreviewObjectCorners`, `GetPreviewObjectOverviewCorners`), counted by kind
+  ("17 walls, 7 barriers, 13 pillars, 14 boxes and 5 slabs", `GetPreviewCountsText`; per floor in `DescribeFloor`,
+  `FSiteImportObjectCounts`).
+- **Saved** in the settings (roles and heights), and the layout version goes up to **14**: the layout file is read with
+  `FJsonObjectConverter`, which refuses a whole file with an enum name it doesn't know, so a build from before 6c-1 would
+  call a layout with these roles "not a valid layout file". With version 14 it says the file was saved by a newer version.
+- Checked headless on PunggolCoast.dxf (2026-11-26, drawing's own (0, 0), Concourse 6 m, shift −40): 7 barriers, 13
+  pillars (2 × Ø0.9 × 5.8 m on the platform, 11 × Ø1.6 × 4.5 m on the concourse), 14 boxes, each within 0.03 cm of
+  `StationLayouts/PunggolCoast.json`'s and at its size, except three ramps drawn as boxes (their footprint, 5.59 m for
+  6.4 m tilted) and heights (boxes at 1 m, the 2.2 m platform screen doors at 1.2 m). 17 walls from `A-WALL`.
 
 ## The picture on the floor (`AFloorplanUnderlay`)
 
@@ -636,8 +702,16 @@ something whose length you know (a platform, a gantry line) on the picture, type
   team to decide (it would change existing layouts' navmesh).
 - A floor drawn more than 2 km from the drawing's origin is refused before its shift is applied, even if the shift brings
   it back (choose the area's origin instead).
-- Partitions on WALL layers (A-WALL-BARRIER, glass, railings) come in as full-height walls: they block agents as they
-  should, but look too tall until 6c gives such layers the Barrier role.
+- Objects (6c-1) get default heights (a drawing has none): edit them after Generate (Punggol's boxes are 0.1 – 5.8 m, its
+  platform screen doors 2.2 m). They stand on their floor's height, not on a landing at another height. A ramp drawn as
+  a box comes in flat, its footprint long. A square column is a Box, not a Pillar. An insert on a Boxes or Pillars layer
+  with one shape is one object round everything its block draws (a column block with a grid line or tag beside it, not a
+  closed shape, comes in too large); a block of separate shapes is split into them, so a column grid's bubbles (circles)
+  on a Pillars layer become pillars too. Partitions on layers not named as barriers (glass, `A-GLAZ`) still need the
+  Barriers role by hand, or come in as full-height walls.
+- `CIRCLE`s are read since 6c-1 (those under 5 cm across in the file's units skipped; a block's scale isn't looked at): a
+  circle on a Walls layer gives 24 short walls, as a round polyline always did; on a Floors layer a round slab, and it
+  takes part in the section fit like any Floors shape.
 - A replay saved before replay format 5 counts every wall as hand-placed once it's sought (live generated walls lose the
   flag too): the next Generate then stacks a second set. Clear them by hand, or reopen the station.
 - Undo / redo while the timeline shows the past still works (for any edit, not only Generate): undoing a Clear there and
@@ -697,10 +771,24 @@ something whose length you know (a platform, a gantry line) on the picture, type
 - `Dxf.GuessWallLayers`: every WALL layer guessed, partitions (A-WALL-BARRIER) too; no wall layer: all
 - `Dxf.Shapes`: closed polylines kept (flagged, or ending at their start; not open ones), the repeated corner dropped, a
   block's moved with its insert and on its layer, counted per layer, their lines kept
-- `Dxf.LayerRoles`: guesses (Punggol's names; A-FLOR-OTLN a floor, A-FLOR-CASE not; no WALL layer), roles off (WallLayers say), turned on from an older
+- `Dxf.LayerRoles`: guesses (Punggol's names, A-WALL-BARRIER a barrier layer; A-FLOR-OTLN a floor, A-FLOR-CASE not; no WALL layer), roles off (WallLayers say), turned on from an older
   layout's wall layers (kept, not guessed), `SetLayerRole` keeping WallLayers in step, WallLayers set straight changing
-  the roles, one role per layer, an unknown role, JSON by name, an older file, the importer guessing for a new drawing and
+  the roles, one role per layer, an unknown role (in memory ignored; by name in a file, the file unreadable: why new roles
+  raise the layout version), JSON by name, an older file, the importer guessing for a new drawing and
   keeping an older layout's walls
+- `Dxf.Inserts`: model-space inserts kept (block, layer, box along their turned axes, a turned one's middle), a cell per
+  array cell, a nested block one insert round both, counted per layer; shapes pointing to their insert; a circle a
+  24-cornered shape with lines
+- `Dxf.ObjectRoles`: guesses (A-WALL-BARRIER, A-HANDRAIL, A-PSD barriers; A-COLS, S-COL pillars; A-EQPM boxes; not a track's
+  rails nor COLOUR; a layer drawn by COLUMN blocks pillars, one with a few not), no WALL layer, an older layout's wall
+  layers kept
+- `Dxf.Objects`: a thin rectangle one barrier (size, place, yaw, 1.2 m), a box and a turned block box, a round column
+  block a Pillar, a square one a Box, a circle a 1.6 m Pillar, no object from the wall layer; a column block drawn on
+  A-COLS inserted on layer 0, a block of two columns (a pillar each), a 2 cm dot not read, a box inside a plan inserted as
+  one block; on the first of two overlapping floors only; heights set, an excluded block, the keep area, the most, no
+  roles; `GetPillarHeight` (to the next floor's slab, top floor, no areas)
+- `Objects`: in the importer: previewed (counts, outlines, the floor's line), placed as Barrier / Pillar / Box at their sizes,
+  generated, one Ctrl+Z, redo, Clear; a floor with a column and no wall lines built and placed, one with neither refused
 - `Dxf.Slabs`: a turned rectangle one slab (size, yaw, place, 20 cm), an L covered by a few (its area), a round floor
   filled row by row (its area), other layers and shapes outside the floor left out, the most, no Floors layer, one slab
   under walls

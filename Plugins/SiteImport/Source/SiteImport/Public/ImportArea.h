@@ -218,10 +218,23 @@ namespace SiteImport {
 	SITEIMPORT_API TArray<int32> GetFloorAreaIndices(const TArray<FImportArea>& Areas);
 
 	/**
+	 * The floor a point (the floorplan's own coordinates) is on: the first top area whose box holds it, or INDEX_NONE. A
+	 * shape's or object's floor (FindShapeFloor, the objects of BuildObjectsFromDxf), so overlapping areas don't both take it.
+	 */
+	SITEIMPORT_API int32 FindFloorAt(const FVector2D& Point, const TArray<FImportArea>& Areas);
+
+	/**
 	 * Where a floor is from where its plan is drawn, in metres on world axes: its Shift (the floorplan's right is the world
 	 * +Y, its up the world +X, as walls are made) and its FloorHeight. Zero for a side view.
 	 */
 	SITEIMPORT_API FVector GetFloorOffsetMetres(const FImportArea& Floor);
+
+	/**
+	 * How tall a pillar on a floor stands (metres): up to the underside of the slab of the next floor above it (the lowest
+	 * top area more than SameHeightMetres higher, less SlabThicknessMetres), or TopFloorPillarHeight on the top floor (and for
+	 * AreaIndex INDEX_NONE: no areas). At least 0.05 m.
+	 */
+	SITEIMPORT_API double GetPillarHeight(const TArray<FImportArea>& Areas, int32 AreaIndex, double TopFloorPillarHeight);
 
 	/** Moves a wall (or slab) made from a floor's plan to where the floor is (GetFloorOffsetMetres). */
 	SITEIMPORT_API void FloorToWorld(FWallBox& Wall, const FImportArea& Floor);

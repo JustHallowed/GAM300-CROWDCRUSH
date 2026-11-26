@@ -26,13 +26,16 @@ struct SITEIMPORT_API FDxfSegment {
 	int32 Block = INDEX_NONE;
 };
 
-/** A layer of a drawing that has lines. */
+/** A layer of a drawing that has lines (or model-space inserts). */
 struct SITEIMPORT_API FDxfLayer {
 	FString Name;
 	int32 NumSegments = 0;
 
 	/** Closed outlines on it (FDxfDrawing::Shapes) */
 	int32 NumShapes = 0;
+
+	/** Blocks inserted in model space on it (FDxfDrawing::Inserts): columns, gantries, ... */
+	int32 NumInserts = 0;
 };
 
 /**
@@ -47,6 +50,34 @@ struct SITEIMPORT_API FDxfShape {
 
 	/** Index into FDxfDrawing::Blocks, as FDxfSegment::Block */
 	int32 Block = INDEX_NONE;
+
+	/** Index into FDxfDrawing::Inserts of the model-space insert that drew it, INDEX_NONE for one drawn in model space itself */
+	int32 Insert = INDEX_NONE;
+};
+
+/**
+ * One block inserted in model space (each cell of an array its own): a column, a gantry, a door. Where it lies, as the
+ * box round the lines it drew (blocks nested in it too) along its own turned axes, in drawing units.
+ */
+struct SITEIMPORT_API FDxfInsert {
+	/** Index into FDxfDrawing::Blocks */
+	int32 Block = INDEX_NONE;
+
+	/** Index into FDxfDrawing::Layers: the INSERT's own layer (its lines on layer 0 take it too) */
+	int32 Layer = 0;
+
+	/** The middle of that box, and its size along the block's turned X axis and across it */
+	FVector2D Centre = FVector2D::ZeroVector;
+	FVector2D Size = FVector2D::ZeroVector;
+
+	/** Which way the block's X axis points in the drawing, counter-clockwise from the drawing's +X (mirroring included) */
+	double RotationDegrees = 0.0;
+
+	/**
+	 * Index into FDxfDrawing::Layers of the layer most of its lines are on (its own, Layer, for lines on layer 0): a column
+	 * block drawn on S-COLS but inserted on layer 0 is a column by that layer
+	 */
+	int32 LineLayer = 0;
 };
 
 /** A block inserted in model space (a door, a window, furniture, ...): how often, and the lines it drew in all. */
@@ -78,8 +109,11 @@ struct SITEIMPORT_API FDxfDrawing {
 
 	TArray<FDxfSegment> Segments;
 
-	/** Closed polylines, at most SiteImport::MaxDxfShapes (more give no slab; their lines are kept) */
+	/** Closed polylines and circles, at most SiteImport::MaxDxfShapes (more give no slab; their lines are kept) */
 	TArray<FDxfShape> Shapes;
+
+	/** Model-space inserts that drew at least one line, at most SiteImport::MaxDxfInserts (more give no object; their lines are kept) */
+	TArray<FDxfInsert> Inserts;
 
 	/** Texts in model space, at most SiteImport::MaxDxfTexts (titles for SiteImport::FindDxfViews) */
 	TArray<FDxfText> Texts;
@@ -93,7 +127,7 @@ struct SITEIMPORT_API FDxfDrawing {
 	bool IsEmpty() const { return Segments.IsEmpty(); }
 };
 
-/** What a drawing's layer becomes. Saved by name: add new roles at the end, and to SiteImport::AllLayerRoles. */
+/** What a drawing's layer becomes. Saved by name: add new roles at the end, to SiteImport::AllLayerRoles, and raise the layout version. */
 UENUM()
 enum class EDxfLayerRole : uint8 {
 	/** Left out */
@@ -102,11 +136,22 @@ enum class EDxfLayerRole : uint8 {
 	Walls,
 	/** Its closed shapes become the slabs under floors off the level's floor (above or below it) */
 	Floors,
+	/** Its lines become Barriers (railings, partitions, screen doors): made as walls are, FDxfSettings::BarrierHeight high */
+	Barriers,
+	/** Its closed shapes and inserts become Boxes (equipment, kiosks), FDxfSettings::BoxHeight high */
+	Boxes,
+	/** Its inserts and closed shapes become Pillars (round) or Boxes (square), up to the floor above */
+	Pillars,
 };
 
 namespace SiteImport {
-	/** Every role, in the order the panel offers them; Sanitize turns any other value (a newer build's role) into Ignore. */
-	inline constexpr EDxfLayerRole AllLayerRoles[] = { EDxfLayerRole::Walls, EDxfLayerRole::Floors, EDxfLayerRole::Ignore };
+	/**
+	 * Every role, in the order the panel offers them. Sanitize turns any other value in memory into Ignore; a layout file
+	 * with a role name a build doesn't know can't be read at all (the JSON reader refuses it), so a new role needs the
+	 * layout version raised (FLayoutSaveFile::Version 14 for Barriers, Boxes, Pillars).
+	 */
+	inline constexpr EDxfLayerRole AllLayerRoles[] = { EDxfLayerRole::Walls, EDxfLayerRole::Floors, EDxfLayerRole::Barriers, EDxfLayerRole::Boxes,
+		EDxfLayerRole::Pillars, EDxfLayerRole::Ignore };
 }
 
 /** A layer's role (FDxfSettings::LayerRoles). */
@@ -212,8 +257,20 @@ struct SITEIMPORT_API FDxfSettings {
 	UPROPERTY()
 	double WallHeight = 3.0;
 
+	/** Height of the Barriers made (Barriers layers): a drawing has none of its own */
+	UPROPERTY()
+	double BarrierHeight = 1.2;
+
+	/** Height of the Boxes made from Boxes layers */
+	UPROPERTY()
+	double BoxHeight = 1.0;
+
+	/** Height of the pillars on the top floor (and with no areas); a floor with another above it: up to that floor's slab */
+	UPROPERTY()
+	double TopFloorPillarHeight = 4.5;
+
 	/**
-	 * Clamps every field: units a supported code or -1, gaps and thickness 0 - 10 m, height 0.05 - 100 m; an origin that
+	 * Clamps every field: units a supported code or -1, gaps and thickness 0 - 10 m, heights 0.05 - 100 m; an origin that
 	 * isn't a number is none, and so is a keep area that isn't an area (SiteImport::IsUsableArea); the keep area follows
 	 * the import area (SiteImport::SanitizeImportAreas). With bHasLayerRoles: roles without a layer name dropped, one per
 	 * layer (case ignored, the last kept), and WallLayers made from the Walls roles.
@@ -241,6 +298,28 @@ struct SITEIMPORT_API FDxfResult {
 	FVector2D PlanSizeMetres = FVector2D::ZeroVector;
 };
 
+/** An object made from a layer with an object role (SiteImport::BuildObjectsFromDxf), placed as walls are. */
+struct SITEIMPORT_API FDxfObject {
+	/** Barriers, Boxes or Pillars */
+	EDxfLayerRole Role = EDxfLayerRole::Ignore;
+
+	FWallBox Box;
+
+	/** A round pillar (a Pillar object; Box.Size.X = Y its diameter). False for a square pillar (a box) and every other object */
+	bool bRound = false;
+};
+
+/** What BuildObjectsFromDxf made. */
+struct SITEIMPORT_API FDxfObjectsResult {
+	TArray<FDxfObject> Objects;
+
+	/** More than MaxObjects: building stopped there, and Objects is incomplete */
+	bool bTooMany = false;
+
+	/** The Barriers layers' lines lie too close together to compare (as FDxfResult::bTooDense): no barriers made */
+	bool bTooDense = false;
+};
+
 namespace SiteImport {
 	/** Largest DXF file read, in bytes: a station plan is a few MB to a few tens of MB. */
 	constexpr int64 MaxDxfFileBytes = 300ll * 1024 * 1024;
@@ -256,6 +335,24 @@ namespace SiteImport {
 
 	/** Most closed polylines kept (FDxfDrawing::Shapes); more give no slab (their lines are kept). */
 	constexpr int32 MaxDxfShapes = 100000;
+
+	/** Most model-space inserts kept (FDxfDrawing::Inserts); more give no object (their lines are kept). */
+	constexpr int32 MaxDxfInserts = 100000;
+
+	/** Most objects (barriers, boxes, pillars) one floor may get (BuildObjectsFromDxf): more refuses the Generate. */
+	constexpr int32 MaxObjectsPerFloor = 5000;
+
+	/** Most angle (degrees) a chord of a curve spans: a polyline's curved part (a bulge) and a CIRCLE become chords this far apart. */
+	constexpr double MaxChordDegrees = 15.0;
+
+	/** Corners a CIRCLE is read as: a closed polyline of chords MaxChordDegrees apart. */
+	constexpr int32 CircleCorners = int32(360.0 / MaxChordDegrees);
+
+	/**
+	 * The smallest side (metres) an object may have, and the smallest circle read: smaller is a mark (a dot, a symbol), not
+	 * a thing. The layout editor's smallest block (ULayoutEditorSystem::MinBlockSize) is the same
+	 */
+	constexpr double MinObjectSizeMetres = 0.05;
 
 	/** Most slabs one floor may get (BuildSlabsFromDxf): more refuses the Generate (a layer that isn't floors has the Floors role). */
 	constexpr int32 MaxSlabsPerFloor = 500;
@@ -279,10 +376,11 @@ namespace SiteImport {
 	SITEIMPORT_API int32 GetEffectiveUnits(const FDxfDrawing& Drawing, const FDxfSettings& Settings);
 
 	/**
-	 * Reads ASCII DXF text: LINE, LWPOLYLINE and POLYLINE (curved parts become chords of at most 15 degrees) and INSERTs
-	 * of blocks (nested up to 8 deep; lines on layer 0 in a block take the INSERT's layer), in model space only. Text,
-	 * dimensions, hatching, arcs and circles are skipped and counted, as are lines with unreadable numbers. False, with
-	 * OutError, if it isn't DXF or has more than MaxDxfSegments lines.
+	 * Reads ASCII DXF text: LINE, LWPOLYLINE and POLYLINE (curved parts become chords of at most MaxChordDegrees), CIRCLE (a
+	 * closed polyline of CircleCorners; under MinObjectSizeMetres across in the file's units, skipped) and INSERTs of blocks (nested up to 8 deep; lines on layer 0 in a block take the
+	 * INSERT's layer; each model-space insert also kept as an FDxfInsert), in model space only. Text, dimensions, hatching
+	 * and arcs are skipped and counted, as are lines with unreadable numbers. False, with OutError, if it isn't DXF or has
+	 * more than MaxDxfSegments lines.
 	 */
 	SITEIMPORT_API bool ParseDxf(const FString& Text, FDxfDrawing& OutDrawing, FString& OutError);
 
@@ -305,20 +403,24 @@ namespace SiteImport {
 	SITEIMPORT_API void SetLayerRole(FDxfSettings& Settings, const FString& Layer, EDxfLayerRole Role);
 
 	/**
-	 * The roles a new drawing's layers likely have: floors' outline layers Floors (FLOOR or SLAB in the name, or FLOR as its
-	 * last part or before OTLN: A-FLOR, A-FLOR-OTLN, not A-FLOR-CASE); the rest as GuessWallLayers says (Walls); every
-	 * other layer Ignore. One entry per layer.
+	 * The roles a new drawing's layers likely have, one entry per layer, the first that fits:
+	 * - object layers by name: BARRIER, HANDRAIL, RAILING, FENCE or a PSD part → Barriers (so A-WALL-BARRIER isn't a wall
+	 *   layer); COLUMN, PILLAR or a COLS / COL part → Pillars; EQPM or EQUIP → Boxes;
+	 * - floors' outline layers → Floors: FLOOR or SLAB in the name, or FLOR as its last part or before OTLN (A-FLOR,
+	 *   A-FLOR-OTLN, not A-FLOR-CASE);
+	 * - a layer four in five of whose lines are drawn by blocks named COLUMN or PILLAR → Pillars;
+	 * - the rest as GuessWallLayers says → Walls; every other layer Ignore.
 	 */
 	SITEIMPORT_API TArray<FDxfLayerRole> GuessLayerRoles(const FDxfDrawing& Drawing);
 
 	/**
 	 * Turns roles on for settings without them (a new drawing, or a layout saved before roles): its WallLayers become
-	 * Walls when there are some (else GuessLayerRoles' walls), and layers named as floors (GuessLayerRoles) that aren't
-	 * walls become Floors; then Sanitize. Settings that have roles are left as they are.
+	 * Walls when there are some (else GuessLayerRoles' walls), and the layers that aren't walls get GuessLayerRoles' other
+	 * roles (Floors, Barriers, ...); then Sanitize. Settings that have roles are left as they are.
 	 */
 	SITEIMPORT_API void InitLayerRoles(const FDxfDrawing& Drawing, FDxfSettings& Settings);
 
-	/** "Walls" / "Floors" / "Ignore" */
+	/** "Walls" / "Floors" / "Barriers" / "Boxes" / "Pillars" / "Ignore" */
 	SITEIMPORT_API const TCHAR* GetLayerRoleName(EDxfLayerRole Role);
 
 	/** Whether the block is one of Settings.ExcludedBlocks (case ignored). */
@@ -370,10 +472,29 @@ namespace SiteImport {
 	 * wall beside them); the rest become walls SingleLineThickness thick, half that longer at each end so corners close.
 	 * Short lines across the end of a paired wall (its end cap) are dropped. GetDxfOrigin goes to the world origin, the
 	 * drawing's up towards +X and its right towards +Y, as pictures are. No wall is thinner than MinWallThickness. Stops
-	 * once there are more than MaxWalls, or with nothing if the lines are too dense (bTooDense).
+	 * once there are more than MaxWalls, or with nothing if the lines are too dense (bTooDense). Role: whose layers' lines
+	 * are used (Walls: WallLayers; Barriers for barriers, built the same way); PlanSizeMetres is always the wall layers'.
 	 */
 	SITEIMPORT_API FDxfResult BuildWallsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxWalls = MAX_int32 - 1,
-		double MinWallThickness = 0.05);
+		double MinWallThickness = 0.05, EDxfLayerRole Role = EDxfLayerRole::Walls);
+
+	/**
+	 * The objects of the layers with an object role, not drawn by an excluded block, placed as BuildWallsFromDxf places
+	 * walls, standing on Z = 0:
+	 * - Barriers: their lines (cut to Settings.KeepArea) made into walls (BuildWallsFromDxf with that role), BarrierHeight high.
+	 * - Boxes and pillars from inserts: each insert whose own layer, or else the layer most of its lines are on, has the
+	 *   Boxes or Pillars role is one box or pillar, its box round its lines; unless it's a group (some of its closed shapes
+	 *   lie apart from its largest: two columns in one block, a column grid): then its shapes count one by one, as loose ones.
+	 * - Boxes and pillars from closed shapes on those layers that no such insert drew: a Boxes shape made as a slab is
+	 *   (BuildSlabsFromDxf), a Pillars shape its box.
+	 * Boxes are BoxHeight high, pillars PillarHeightMetres. A pillar is round (at least 8 corners all within 10 % of their
+	 * mean distance from its middle; an insert: its largest shape) is a Pillar of that circle's diameter (2 x the mean
+	 * distance), otherwise a box of its size. A box or pillar is this floor's when IsOnFloor says so of its centre (drawing
+	 * units), or without it when its centre is in Settings.KeepArea (everywhere if that isn't valid). Nothing under
+	 * MinObjectSize (metres) a side. Stops over MaxObjects (bTooMany).
+	 */
+	SITEIMPORT_API FDxfObjectsResult BuildObjectsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, double PillarHeightMetres,
+		int32 MaxObjects = MaxObjectsPerFloor, double MinObjectSize = MinObjectSizeMetres, TFunction<bool(const FVector2D& Centre)> IsOnFloor = nullptr);
 
 	/**
 	 * The slabs under a floor from the closed shapes on Floors layers (GetLayerRole) whose centre lies in Settings.KeepArea

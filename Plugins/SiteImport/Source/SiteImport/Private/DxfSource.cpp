@@ -229,8 +229,6 @@ namespace {
 		return Base;
 	}
 
-	/** Most chord angle of a curved polyline segment (a bulge): a curved wall becomes straight pieces this much apart */
-	constexpr double MaxChordDegrees = 15.0;
 
 	/** Adds the points after P0 of the arc to P1 with this bulge (tan of a quarter of its angle; 0 straight), P1 last */
 	void AddBulge(const FVector2D& P0, const FVector2D& P1, double Bulge, TArray<FVector2D>& OutPoints) {
@@ -240,7 +238,7 @@ namespace {
 		}
 		Bulge = FMath::Clamp(Bulge, -1e6, 1e6);
 		const double Angle = 4.0 * FMath::Atan(Bulge);
-		const int32 Pieces = FMath::Clamp(FMath::CeilToInt(FMath::Abs(FMath::RadiansToDegrees(Angle)) / MaxChordDegrees), 1, 64);
+		const int32 Pieces = FMath::Clamp(FMath::CeilToInt(FMath::Abs(FMath::RadiansToDegrees(Angle)) / SiteImport::MaxChordDegrees), 1, 64);
 		const FVector2D Chord = P1 - P0;
 		// The centre is to the left of the chord for a counter-clockwise arc (positive bulge) of under half a turn
 		const FVector2D Centre = (P0 + P1) * 0.5 + FVector2D(-Chord.Y, Chord.X) * ((1.0 - Bulge * Bulge) / (4.0 * Bulge));
@@ -335,6 +333,35 @@ namespace {
 			}
 		}
 		AddPolyline(Vertices, bClosed, Base.bMirrored, Drawing.GetLayer(Base.Layer), Drawing, Block);
+	}
+
+	/** A CIRCLE as a closed polyline of SiteImport::CircleCorners (a round column's outline) */
+	void ParseCircle(const TArray<FGroup>& Groups, const FEntityBase& Base, FRawDrawing& Drawing, FRawBlock& Block) {
+		FVector2D Centre = FVector2D::ZeroVector;
+		double Radius = 0.0;
+		for (const FGroup& Group : Groups) {
+			switch (Group.Code) {
+			case 10: Centre.X = ToDouble(Group.Value); break;
+			case 20: Centre.Y = ToDouble(Group.Value); break;
+			case 40: Radius = ToDouble(Group.Value); break;
+			default: break;
+			}
+		}
+		// A dot (tactile paving, a symbol) is no column and would only use up the lines and shapes a drawing may have.
+		// The file's units are known here (its header comes first); a block's scale isn't
+		const bool bTooSmall = 2.0 * Radius * SiteImport::GetMetresPerUnit(Drawing.Units) < SiteImport::MinObjectSizeMetres;
+		if (!(Radius > 0.0) || !FMath::IsFinite(Radius) || bTooSmall) {
+			++Drawing.EntitiesSkipped;
+			return;
+		}
+		TArray<FVertex> Vertices;
+		Vertices.Reserve(SiteImport::CircleCorners);
+		for (int32 Corner = 0; Corner < SiteImport::CircleCorners; ++Corner) {
+			const double Angle = UE_DOUBLE_TWO_PI * Corner / SiteImport::CircleCorners;
+			Vertices.Add({ Centre + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Radius, 0.0 });
+		}
+		// Its centre is in the object coordinate system, mirrored as a polyline's points are
+		AddPolyline(Vertices, true, Base.bMirrored, Drawing.GetLayer(Base.Layer), Drawing, Block);
 	}
 
 	/** An old-style POLYLINE: its VERTEX entities follow, then SEQEND, read here too */
@@ -434,6 +461,8 @@ namespace {
 			ParseLine(Groups, Base, Drawing, Block);
 		} else if (Is(Type, TEXT("LWPOLYLINE"))) {
 			ParseLwPolyline(Groups, Base, Drawing, Block);
+		} else if (Is(Type, TEXT("CIRCLE"))) {
+			ParseCircle(Groups, Base, Drawing, Block);
 		} else if (Is(Type, TEXT("INSERT"))) {
 			ParseInsert(Groups, Base, Drawing, Block);
 		} else if (Is(Type, TEXT("TEXT")) || Is(Type, TEXT("MTEXT"))) {
@@ -644,7 +673,56 @@ namespace {
 					Shape.Block = NewIndex[Shape.Block];
 				}
 			}
+			// Inserts are kept only when they drew a line, so their block is kept too
+			for (FDxfInsert& Insert : Out.Inserts) {
+				Insert.Block = NewIndex[Insert.Block];
+			}
 			Out.Blocks = MoveTemp(Kept);
+		}
+
+		/**
+		 * Keeps a model-space insert's cell that drew lines (Out.Segments from SegmentsBefore on) as an FDxfInsert: the box
+		 * round them along the block's X axis as Transform turns it, and its shapes (from ShapesBefore on) pointed to it
+		 */
+		void AddInsert(int32 Block, int32 RawLayer, const FAffine2D& Transform, int32 SegmentsBefore, int32 ShapesBefore) {
+			if (Out.Segments.Num() <= SegmentsBefore || Out.Inserts.Num() >= SiteImport::MaxDxfInserts) {
+				return;
+			}
+			FVector2D U = FVector2D(Transform.XX, Transform.YX).GetSafeNormal();
+			if (U.IsNearlyZero()) {
+				U = FVector2D(1.0, 0.0);
+			}
+			const FVector2D V(-U.Y, U.X);
+			FVector2D Min(TNumericLimits<double>::Max()), Max(TNumericLimits<double>::Lowest());
+			TMap<int32, int32> LinesPerLayer;
+			for (int32 Index = SegmentsBefore; Index < Out.Segments.Num(); ++Index) {
+				++LinesPerLayer.FindOrAdd(Out.Segments[Index].Layer);
+				for (const FVector2D& Point : { Out.Segments[Index].A, Out.Segments[Index].B }) {
+					const FVector2D Local(FVector2D::DotProduct(Point, U), FVector2D::DotProduct(Point, V));
+					Min = FVector2D::Min(Min, Local);
+					Max = FVector2D::Max(Max, Local);
+				}
+			}
+			FDxfInsert& Insert = Out.Inserts.AddDefaulted_GetRef();
+			Insert.Block = Block;
+			Insert.Layer = GetFinalLayer(RawLayer);
+			Insert.LineLayer = Insert.Layer;
+			int32 MostLines = 0;
+			for (const TPair<int32, int32>& LayerLines : LinesPerLayer) {
+				if (LayerLines.Value > MostLines) {
+					MostLines = LayerLines.Value;
+					Insert.LineLayer = LayerLines.Key;
+				}
+			}
+			const FVector2D Middle = (Min + Max) * 0.5;
+			Insert.Centre = U * Middle.X + V * Middle.Y;
+			Insert.Size = Max - Min;
+			Insert.RotationDegrees = FMath::RadiansToDegrees(FMath::Atan2(U.Y, U.X));
+			++Out.Layers[Insert.Layer].NumInserts;
+			const int32 InsertIndex = Out.Inserts.Num() - 1;
+			for (int32 Index = ShapesBefore; Index < Out.Shapes.Num(); ++Index) {
+				Out.Shapes[Index].Insert = InsertIndex;
+			}
 		}
 
 		/**
@@ -714,7 +792,13 @@ namespace {
 							bTooLarge = true;
 							break;
 						}
-						Expand(*Child, Transform.Compose(InsertTransform(Insert, Child->Base, Column, Row)), ChildLayer, ChildBlock);
+						const FAffine2D CellTransform = Transform.Compose(InsertTransform(Insert, Child->Base, Column, Row));
+						const int32 SegmentsBefore = Out.Segments.Num();
+						const int32 ShapesBefore = Out.Shapes.Num();
+						Expand(*Child, CellTransform, ChildLayer, ChildBlock);
+						if (TopBlock == INDEX_NONE && !bTooLarge) {
+							AddInsert(ChildBlock, ChildLayer, CellTransform, SegmentsBefore, ShapesBefore);
+						}
 					}
 				}
 				Stack.Pop();
@@ -1047,8 +1131,8 @@ namespace {
 	 * 1. The wall lines, cut to the keep area, in metres about the origin (only lines of no length dropped: short ones go
 	 * after joining; a line cut by the keep area keeps its shape's length)
 	 */
-	TArray<FLine> GatherWallLines(const FDxfDrawing& Drawing, const FDxfSettings& Settings, const FVector2D& Origin, double MetresPerUnit) {
-		const FLayerFilter Filter(Drawing, Settings);
+	TArray<FLine> GatherWallLines(const FDxfDrawing& Drawing, const FDxfSettings& Settings, const FVector2D& Origin, double MetresPerUnit, EDxfLayerRole Role) {
+		const FLayerFilter Filter(Drawing, Settings, true, Role);
 		TArray<FLine> Lines;
 		for (const FDxfSegment& Segment : Drawing.Segments) {
 			FVector2D SegmentA, SegmentB;
@@ -1482,6 +1566,9 @@ void FDxfSettings::Sanitize() {
 	SingleLineThickness = FMath::Clamp(SingleLineThickness, 0.01, 10.0);
 	MinSegmentLength = FMath::Clamp(MinSegmentLength, 0.0, 10.0);
 	WallHeight = FMath::Clamp(WallHeight, 0.05, 100.0);
+	BarrierHeight = FMath::Clamp(BarrierHeight, 0.05, 100.0);
+	BoxHeight = FMath::Clamp(BoxHeight, 0.05, 100.0);
+	TopFloorPillarHeight = FMath::Clamp(TopFloorPillarHeight, 0.05, 100.0);
 }
 
 namespace SiteImport {
@@ -1613,6 +1700,16 @@ namespace SiteImport {
 	}
 
 	namespace {
+		/** The parts of a layer name between its dashes, upper case, trimmed (A-COLS: A, COLS) */
+		TArray<FString> GetNameParts(const FString& Name) {
+			TArray<FString> Parts;
+			Name.ToUpper().ParseIntoArray(Parts, TEXT("-"));
+			for (FString& Part : Parts) {
+				Part.TrimStartAndEndInline();
+			}
+			return Parts;
+		}
+
 		/**
 		 * A layer of floors' outlines: FLOOR or SLAB in its name, or FLOR as the last part of it or before OTLN (A-FLOR,
 		 * A-FLOR-OTLN). Not the US National CAD Standard's other A-FLOR-... layers (casework, fixtures, toilet partitions,
@@ -1622,32 +1719,97 @@ namespace SiteImport {
 			if (Name.Contains(TEXT("FLOOR"), ESearchCase::IgnoreCase) || Name.Contains(TEXT("SLAB"), ESearchCase::IgnoreCase)) {
 				return true;
 			}
-			TArray<FString> Parts;
-			Name.ToUpper().ParseIntoArray(Parts, TEXT("-"));
-			for (int32 Index = 0; Index < Parts.Num(); ++Index) {
-				Parts[Index].TrimStartAndEndInline();
-			}
+			const TArray<FString> Parts = GetNameParts(Name);
 			const int32 Flor = Parts.IndexOfByKey(TEXT("FLOR"));
 			return Flor != INDEX_NONE && (Flor == Parts.Num() - 1 || Parts[Flor + 1] == TEXT("OTLN"));
+		}
+
+		bool ContainsAny(const FString& Name, std::initializer_list<const TCHAR*> Words) {
+			for (const TCHAR* Word : Words) {
+				if (Name.Contains(Word, ESearchCase::IgnoreCase)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		/** A column's block or layer: COLUMN or PILLAR in its name */
+		bool IsColumnName(const FString& Name) {
+			return ContainsAny(Name, { TEXT("COLUMN"), TEXT("PILLAR") });
+		}
+
+		/**
+		 * An object layer's role by its name, or Ignore. Barriers first: A-WALL-BARRIER is a barrier layer, not a wall layer.
+		 * Not RAIL alone (a track's rails), nor COL inside a word (COLOUR)
+		 */
+		EDxfLayerRole GuessObjectRoleByName(const FString& Name) {
+			const TArray<FString> Parts = GetNameParts(Name);
+			if (ContainsAny(Name, { TEXT("BARRIER"), TEXT("HANDRAIL"), TEXT("RAILING"), TEXT("FENCE") }) || Parts.Contains(TEXT("PSD"))) {
+				return EDxfLayerRole::Barriers;
+			}
+			if (IsColumnName(Name) || Parts.Contains(TEXT("COLS")) || Parts.Contains(TEXT("COL"))) {
+				return EDxfLayerRole::Pillars;
+			}
+			if (ContainsAny(Name, { TEXT("EQPM"), TEXT("EQUIP") })) {
+				return EDxfLayerRole::Boxes;
+			}
+			return EDxfLayerRole::Ignore;
+		}
+
+		/**
+		 * Per layer (FDxfDrawing::Layers), whether most of its lines (four in five) are drawn by blocks named as columns. The
+		 * build looks at an insert's own layer and then the one most of its lines are on (FDxfInsert::LineLayer), so a layer
+		 * guessed this way gives the pillars
+		 */
+		TArray<bool> FindColumnLayerFlags(const FDxfDrawing& Drawing) {
+			TArray<bool> ColumnBlockFlags;
+			ColumnBlockFlags.SetNumZeroed(Drawing.Blocks.Num());
+			for (int32 Block = 0; Block < Drawing.Blocks.Num(); ++Block) {
+				ColumnBlockFlags[Block] = IsColumnName(Drawing.Blocks[Block].Name);
+			}
+			TArray<int32> ColumnLineCounts;
+			ColumnLineCounts.SetNumZeroed(Drawing.Layers.Num());
+			for (const FDxfSegment& Segment : Drawing.Segments) {
+				if (ColumnBlockFlags.IsValidIndex(Segment.Block) && ColumnBlockFlags[Segment.Block] && ColumnLineCounts.IsValidIndex(Segment.Layer)) {
+					++ColumnLineCounts[Segment.Layer];
+				}
+			}
+			TArray<bool> ColumnLayerFlags;
+			ColumnLayerFlags.SetNumZeroed(Drawing.Layers.Num());
+			for (int32 Layer = 0; Layer < Drawing.Layers.Num(); ++Layer) {
+				ColumnLayerFlags[Layer] = ColumnLineCounts[Layer] > 0 && ColumnLineCounts[Layer] * 5 >= Drawing.Layers[Layer].NumSegments * 4;
+			}
+			return ColumnLayerFlags;
 		}
 	}
 
 	TArray<FDxfLayerRole> GuessLayerRoles(const FDxfDrawing& Drawing) {
-		// Walls guessed among the layers that aren't floors (a drawing with no WALL layer: all the others)
-		FDxfDrawing NotFloors;
-		for (const FDxfLayer& Layer : Drawing.Layers) {
-			if (!IsFloorLayerName(Layer.Name)) {
-				NotFloors.Layers.Add(Layer);
+		// Object layers first, then floors; walls guessed among the layers left (a drawing with no WALL layer: all of them)
+		const TArray<bool> ColumnLayerFlags = FindColumnLayerFlags(Drawing);
+		TArray<EDxfLayerRole> RolesBeforeWalls;
+		FDxfDrawing UnclaimedLayers;	// only its Layers, for GuessWallLayers
+		for (int32 Index = 0; Index < Drawing.Layers.Num(); ++Index) {
+			const FDxfLayer& Layer = Drawing.Layers[Index];
+			EDxfLayerRole Role = GuessObjectRoleByName(Layer.Name);
+			if (Role == EDxfLayerRole::Ignore && IsFloorLayerName(Layer.Name)) {
+				Role = EDxfLayerRole::Floors;
 			}
+			if (Role == EDxfLayerRole::Ignore && ColumnLayerFlags[Index]) {
+				Role = EDxfLayerRole::Pillars;
+			}
+			if (Role == EDxfLayerRole::Ignore) {
+				UnclaimedLayers.Layers.Add(Layer);
+			}
+			RolesBeforeWalls.Add(Role);
 		}
-		const TArray<FString> Walls = GuessWallLayers(NotFloors);
-		TArray<FDxfLayerRole> Roles;
-		for (const FDxfLayer& Layer : Drawing.Layers) {
-			const EDxfLayerRole Role = IsFloorLayerName(Layer.Name) ? EDxfLayerRole::Floors
-				: Walls.Contains(Layer.Name) ? EDxfLayerRole::Walls : EDxfLayerRole::Ignore;
-			Roles.Add({ Layer.Name, Role });
+		const TArray<FString> Walls = GuessWallLayers(UnclaimedLayers);
+		TArray<FDxfLayerRole> Guessed;
+		for (int32 Index = 0; Index < Drawing.Layers.Num(); ++Index) {
+			const FString& Name = Drawing.Layers[Index].Name;
+			const EDxfLayerRole Role = RolesBeforeWalls[Index];
+			Guessed.Add({ Name, Role == EDxfLayerRole::Ignore && Walls.Contains(Name) ? EDxfLayerRole::Walls : Role });
 		}
-		return Roles;
+		return Guessed;
 	}
 
 	void InitLayerRoles(const FDxfDrawing& Drawing, FDxfSettings& Settings) {
@@ -1659,7 +1821,8 @@ namespace SiteImport {
 		TArray<FDxfLayerRole> Roles;
 		for (const FDxfLayerRole& Guess : Guessed) {
 			const bool bWall = bHasWalls ? IsWallLayer(Settings, Guess.Layer) : Guess.Role == EDxfLayerRole::Walls;
-			const EDxfLayerRole Role = bWall ? EDxfLayerRole::Walls : (Guess.Role == EDxfLayerRole::Floors ? EDxfLayerRole::Floors : EDxfLayerRole::Ignore);
+			// The other guesses (floors, objects) for the layers that aren't walls
+			const EDxfLayerRole Role = bWall ? EDxfLayerRole::Walls : (Guess.Role == EDxfLayerRole::Walls ? EDxfLayerRole::Ignore : Guess.Role);
 			Roles.Add({ Guess.Layer, Role });
 		}
 		// Wall layers the drawing no longer has stay walls, as they were
@@ -1679,6 +1842,9 @@ namespace SiteImport {
 		case EDxfLayerRole::Ignore: return TEXT("Ignore");
 		case EDxfLayerRole::Walls: return TEXT("Walls");
 		case EDxfLayerRole::Floors: return TEXT("Floors");
+		case EDxfLayerRole::Barriers: return TEXT("Barriers");
+		case EDxfLayerRole::Boxes: return TEXT("Boxes");
+		case EDxfLayerRole::Pillars: return TEXT("Pillars");
 		}
 		return TEXT("Ignore");
 	}
@@ -1770,14 +1936,14 @@ namespace SiteImport {
 		return FVector2D(Size.Y, Size.X);
 	}
 
-	FDxfResult BuildWallsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& InSettings, int32 MaxWalls, double MinWallThickness) {
+	FDxfResult BuildWallsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& InSettings, int32 MaxWalls, double MinWallThickness, EDxfLayerRole Role) {
 		FDxfSettings Settings = InSettings;
 		Settings.Sanitize();
 		FDxfResult Result;
 		Result.PlanSizeMetres = GetDxfPlanSizeMetres(Drawing, Settings);
 		const double MetresPerUnit = GetMetresPerUnit(GetEffectiveUnits(Drawing, Settings));
 
-		TArray<FLine> Lines = GatherWallLines(Drawing, Settings, GetDxfOrigin(Drawing, Settings), MetresPerUnit);
+		TArray<FLine> Lines = GatherWallLines(Drawing, Settings, GetDxfOrigin(Drawing, Settings), MetresPerUnit, Role);
 		if (!JoinCollinear(Lines)) {
 			Result.bTooDense = true;
 			return Result;
@@ -1875,12 +2041,12 @@ namespace SiteImport {
 
 	namespace {
 		/**
-		 * A slab: the box Size (metres, along U and across it) round Centre (metres from the origin, the drawing's axes),
-		 * placed as a wall is (ToWall's length, thickness and height are the slab's two sides and its thickness; 1 cm is
-		 * only a guard: shapes and grid cells are larger)
+		 * A turned box (a slab, a Box, a pillar's footprint): Size (metres, along U and across it) round Centre (metres from
+		 * the origin, the drawing's axes), Height high, placed as a wall is (ToWall's length, thickness and height are its two
+		 * sides and its height; at least 1 cm a side, a guard only: callers skip smaller things)
 		 */
-		FWallBox MakeSlab(const FVector2D& Centre, const FVector2D& U, const FVector2D& Size) {
-			return ToWall(Centre, U, Size.X, Size.Y, SlabThicknessMetres, 0.01);
+		FWallBox MakeTurnedBox(const FVector2D& Centre, const FVector2D& U, const FVector2D& Size, double Height) {
+			return ToWall(Centre, U, Size.X, Size.Y, Height, 0.01);
 		}
 
 		/** Whether the shape is a rectangle: four corners (corners on a straight edge not counted), right angles within a degree */
@@ -1944,26 +2110,357 @@ namespace SiteImport {
 
 		/** Most cells on a side of that grid: a shape larger than this many cells is filled on coarser ones */
 		constexpr int32 MaxSlabGridCells = 4000;
+
+		/** A shape seen along its longest side: its corners in metres about the origin, and along U and across it (V) */
+		struct FShapeFrame {
+			TArray<FVector2D> PointsMetres;
+			TArray<FVector2D> LocalPoints;
+			FVector2D U = FVector2D(1.0, 0.0);
+			FVector2D V = FVector2D(0.0, 1.0);
+			FVector2D Min = FVector2D::ZeroVector;
+			FVector2D Max = FVector2D::ZeroVector;
+
+			FVector2D GetSize() const { return Max - Min; }
+
+			/** A point along U and V back on the drawing's axes, metres about the origin */
+			FVector2D ToDrawingAxes(const FVector2D& LocalPoint) const { return U * LocalPoint.X + V * LocalPoint.Y; }
+		};
+
+		/** The shape (corners in drawing units) seen along its longest side; false if it has no length */
+		bool GetShapeFrame(TConstArrayView<FVector2D> Points, const FVector2D& Origin, double MetresPerUnit, FShapeFrame& Out) {
+			Out.PointsMetres.Reset(Points.Num());
+			for (const FVector2D& Point : Points) {
+				Out.PointsMetres.Add((Point - Origin) * MetresPerUnit);
+			}
+			const TArray<FVector2D>& PointsMetres = Out.PointsMetres;
+			if (PointsMetres.Num() < 2) {
+				return false;
+			}
+			int32 LongestSideIndex = 0;
+			auto SideLengthSquared = [&PointsMetres](int32 Index) { return FVector2D::DistSquared(PointsMetres[Index], PointsMetres[(Index + 1) % PointsMetres.Num()]); };
+			for (int32 Index = 1; Index < PointsMetres.Num(); ++Index) {
+				if (SideLengthSquared(Index) > SideLengthSquared(LongestSideIndex)) {
+					LongestSideIndex = Index;
+				}
+			}
+			Out.U = (PointsMetres[(LongestSideIndex + 1) % PointsMetres.Num()] - PointsMetres[LongestSideIndex]).GetSafeNormal();
+			if (Out.U.IsNearlyZero()) {
+				return false;
+			}
+			Out.V = Perp(Out.U);
+			Out.Min = FVector2D(TNumericLimits<double>::Max());
+			Out.Max = FVector2D(TNumericLimits<double>::Lowest());
+			Out.LocalPoints.Reset(PointsMetres.Num());
+			for (const FVector2D& Point : PointsMetres) {
+				const FVector2D LocalPoint(FVector2D::DotProduct(Point, Out.U), FVector2D::DotProduct(Point, Out.V));
+				Out.LocalPoints.Add(LocalPoint);
+				Out.Min = FVector2D::Min(Out.Min, LocalPoint);
+				Out.Max = FVector2D::Max(Out.Max, LocalPoint);
+			}
+			return true;
+		}
+
+		/** Whether the point (drawing units) lies in the keep area, or there is none */
+		bool IsInKeepArea(const FBox2D& KeepArea, const FVector2D& Point) {
+			return !KeepArea.bIsValid || KeepArea.IsInsideOrOn(Point);
+		}
+
+		/**
+		 * The boxes covering one shape, Height high (a slab's thickness, a box's height), standing on Z = 0: a rectangle
+		 * one turned box, any other shape filled on a grid of SlabCellMetres along its longest side and covered with at most
+		 * MaxBoxes + 1 rectangles. None for a shape under MinSize (metres) across (a line, not a floor). Appended to Out; how many added
+		 */
+		int32 AppendShapeBoxes(TConstArrayView<FVector2D> Points, const FVector2D& Origin, double MetresPerUnit, double Height, int32 MaxBoxes,
+			double MinSize, TArray<FWallBox>& Out) {
+			FShapeFrame Frame;
+			if (!GetShapeFrame(Points, Origin, MetresPerUnit, Frame)) {
+				return 0;
+			}
+			const FVector2D Size = Frame.GetSize();
+			if (Size.X < MinSize || Size.Y < MinSize) {
+				return 0;
+			}
+			const int32 Before = Out.Num();
+			if (IsRectangle(Frame.PointsMetres)) {
+				Out.Add(MakeTurnedBox(Frame.ToDrawingAxes((Frame.Min + Frame.Max) * 0.5), Frame.U, Size, Height));
+			} else {
+				// Filled on a grid along U, covered with rectangles
+				const double Cell = FMath::Max(SlabCellMetres, Size.GetMax() / MaxSlabGridCells);
+				FOccupancyGrid Grid(FMath::Max(1, FMath::CeilToInt(Size.X / Cell)), FMath::Max(1, FMath::CeilToInt(Size.Y / Cell)));
+				FillOutline(Grid, Frame.LocalPoints, Frame.Min, Cell);
+				for (const FGridRect& Rect : ExtractRects(Grid, MaxBoxes + 1)) {
+					const FVector2D RectMin(Frame.Min.X + Rect.X * Cell, Frame.Min.Y + Rect.Y * Cell);
+					const FVector2D RectSize(Rect.Width * Cell, Rect.Height * Cell);
+					Out.Add(MakeTurnedBox(Frame.ToDrawingAxes(RectMin + RectSize * 0.5), Frame.U, RectSize, Height));
+				}
+			}
+			return Out.Num() - Before;
+		}
+
+		/** The indices into Drawing.Shapes of those on the role's layers with at least three corners, not drawn by an excluded block */
+		TArray<int32> GetRoleShapeIndices(const FDxfDrawing& Drawing, const FDxfSettings& Settings, EDxfLayerRole Role) {
+			TArray<int32> Indices;
+			const FLayerFilter Filter(Drawing, Settings, false, Role);
+			if (!Filter.HasAnyLayer()) {
+				return Indices;
+			}
+			for (int32 Index = 0; Index < Drawing.Shapes.Num(); ++Index) {
+				const FDxfShape& Shape = Drawing.Shapes[Index];
+				if (Filter.IsKept(Shape.Layer, Shape.Block) && Shape.Points.Num() >= 3) {
+					Indices.Add(Index);
+				}
+			}
+			return Indices;
+		}
+
+		/** Least corners a round shape has: a square isn't round, a regular octagon (an octagonal column) is */
+		constexpr int32 MinRoundCorners = 8;
+
+		/** How far (a fraction of their mean) a round shape's corners may be from its middle, nearer or further */
+		constexpr double RoundTolerance = 0.1;
+
+		/**
+		 * Whether the shape is round: at least MinRoundCorners corners, each within RoundTolerance of their mean distance
+		 * from its middle. OutRadiusUnits: that mean distance (drawing units), the circle's radius
+		 */
+		bool IsRoundShape(TConstArrayView<FVector2D> Points, double& OutRadiusUnits) {
+			OutRadiusUnits = 0.0;
+			if (Points.Num() < MinRoundCorners) {
+				return false;
+			}
+			FVector2D Middle = FVector2D::ZeroVector;
+			for (const FVector2D& Point : Points) {
+				Middle += Point / Points.Num();
+			}
+			double MeanRadius = 0.0;
+			for (const FVector2D& Point : Points) {
+				MeanRadius += FVector2D::Distance(Point, Middle) / Points.Num();
+			}
+			if (MeanRadius <= 0.0) {
+				return false;
+			}
+			for (const FVector2D& Point : Points) {
+				if (FMath::Abs(FVector2D::Distance(Point, Middle) - MeanRadius) > MeanRadius * RoundTolerance) {
+					return false;
+				}
+			}
+			OutRadiusUnits = MeanRadius;
+			return true;
+		}
+
+		/** The insert's box (drawing units) as a wall box, Height high, about Origin (at least 1 cm a side: callers skip smaller inserts) */
+		FWallBox MakeInsertBox(const FDxfInsert& Insert, const FVector2D& Origin, double MetresPerUnit, double Height) {
+			double Sin, Cos;
+			FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Insert.RotationDegrees));
+			return MakeTurnedBox((Insert.Centre - Origin) * MetresPerUnit, FVector2D(Cos, Sin), Insert.Size * MetresPerUnit, Height);
+		}
+
+		/** Per insert (FDxfDrawing::Inserts), the indices into Drawing.Shapes of the shapes it drew */
+		TArray<TArray<int32>> GetInsertShapeIndices(const FDxfDrawing& Drawing) {
+			TArray<TArray<int32>> ShapeIndices;
+			ShapeIndices.SetNum(Drawing.Inserts.Num());
+			for (int32 Index = 0; Index < Drawing.Shapes.Num(); ++Index) {
+				if (ShapeIndices.IsValidIndex(Drawing.Shapes[Index].Insert)) {
+					ShapeIndices[Drawing.Shapes[Index].Insert].Add(Index);
+				}
+			}
+			return ShapeIndices;
+		}
+
+		/** Of the shapes (indices into Drawing.Shapes), the one with the largest box, or INDEX_NONE */
+		int32 FindLargestShapeIndex(const FDxfDrawing& Drawing, TConstArrayView<int32> ShapeIndices) {
+			int32 LargestShapeIndex = INDEX_NONE;
+			double LargestBoxArea = -1.0;
+			for (const int32 ShapeIndex : ShapeIndices) {
+				const double BoxArea = FBox2D(Drawing.Shapes[ShapeIndex].Points).GetArea();
+				if (BoxArea > LargestBoxArea) {
+					LargestBoxArea = BoxArea;
+					LargestShapeIndex = ShapeIndex;
+				}
+			}
+			return LargestShapeIndex;
+		}
+
+		/**
+		 * Whether an insert is a group of things (two columns in one block, a whole column grid) rather than one: some of its
+		 * shapes lie apart from its largest (their boxes don't meet). A column drawn as an outline with a hatch or a ring
+		 * inside is one
+		 */
+		bool IsGroupOfShapes(const FDxfDrawing& Drawing, TConstArrayView<int32> ShapeIndices, int32 LargestShapeIndex) {
+			if (ShapeIndices.Num() < 2 || LargestShapeIndex == INDEX_NONE) {
+				return false;
+			}
+			const FBox2D Largest(Drawing.Shapes[LargestShapeIndex].Points);
+			return ShapeIndices.ContainsByPredicate([&](int32 ShapeIndex) { return !FBox2D(Drawing.Shapes[ShapeIndex].Points).Intersect(Largest); });
+		}
+
+		/**
+		 * Builds the objects of a drawing's object layers (BuildObjectsFromDxf): barriers, then the inserts that are one box
+		 * or pillar each, then the closed shapes no such insert drew. Each Append... returns false once over MaxObjects (or
+		 * the barriers' lines are too dense): building stops there
+		 */
+		class FObjectBuilder {
+		public:
+			FObjectBuilder(const FDxfDrawing& InDrawing, const FDxfSettings& InSettings, double InPillarHeight, int32 InMaxObjects, double InMinSize,
+				TFunction<bool(const FVector2D&)> InIsOnFloor, FDxfObjectsResult& OutResult)
+				: Drawing(InDrawing), Settings(InSettings), Origin(GetDxfOrigin(InDrawing, InSettings)),
+				MetresPerUnit(GetMetresPerUnit(GetEffectiveUnits(InDrawing, InSettings))), PillarHeight(InPillarHeight), MaxObjects(InMaxObjects),
+				MinSize(InMinSize), IsOnFloor(MoveTemp(InIsOnFloor)), BoxFilter(InDrawing, InSettings, false, EDxfLayerRole::Boxes),
+				PillarFilter(InDrawing, InSettings, false, EDxfLayerRole::Pillars), Result(OutResult) {}
+
+			/** The Barriers layers' lines made into walls, at their own height */
+			bool AppendBarriers() {
+				if (!FLayerFilter(Drawing, Settings, false, EDxfLayerRole::Barriers).HasAnyLayer()) {
+					return true;
+				}
+				FDxfSettings BarrierSettings = Settings;
+				BarrierSettings.WallHeight = Settings.BarrierHeight;
+				const FDxfResult Barriers = BuildWallsFromDxf(Drawing, BarrierSettings, MaxObjects, MinSize, EDxfLayerRole::Barriers);
+				if (Barriers.bTooDense) {
+					Result.bTooDense = true;
+					return false;
+				}
+				for (const FWallBox& Barrier : Barriers.Walls) {
+					if (!AddObject(EDxfLayerRole::Barriers, Barrier, false)) {
+						return false;
+					}
+				}
+				return true;
+			}
+
+			/**
+			 * Each insert on a Boxes or Pillars layer (its own, or the one most of its lines are on) that isn't a group of
+			 * things (IsGroupOfShapes): one box or pillar. OutMadeObject: per insert, whether it made one (its shapes are then
+			 * done; a group's, or an insert's on no object layer, are left to AppendShapeObjects)
+			 */
+			bool AppendInsertObjects(TArray<bool>& OutMadeObject) {
+				OutMadeObject.Init(false, Drawing.Inserts.Num());
+				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer()) {
+					return true;
+				}
+				const TArray<TArray<int32>> InsertShapeIndices = GetInsertShapeIndices(Drawing);
+				for (int32 Index = 0; Index < Drawing.Inserts.Num(); ++Index) {
+					const FDxfInsert& Insert = Drawing.Inserts[Index];
+					const EDxfLayerRole Role = GetInsertRole(Insert);
+					const int32 LargestShapeIndex = FindLargestShapeIndex(Drawing, InsertShapeIndices[Index]);
+					if (Role == EDxfLayerRole::Ignore || IsGroupOfShapes(Drawing, InsertShapeIndices[Index], LargestShapeIndex)) {
+						continue;
+					}
+					OutMadeObject[Index] = true;	// done, even when it's too small or on another floor: its shapes are part of it
+					if (!IsOnThisFloor(Insert.Centre) || Insert.Size.GetMin() * MetresPerUnit < MinSize) {
+						continue;
+					}
+					if (Role == EDxfLayerRole::Boxes) {
+						if (!AddObject(EDxfLayerRole::Boxes, MakeInsertBox(Insert, Origin, MetresPerUnit, Settings.BoxHeight), false)) {
+							return false;
+						}
+						continue;
+					}
+					double RadiusUnits = 0.0;
+					if (LargestShapeIndex != INDEX_NONE) {
+						IsRoundShape(Drawing.Shapes[LargestShapeIndex].Points, RadiusUnits);
+					}
+					if (!AddPillar(MakeInsertBox(Insert, Origin, MetresPerUnit, PillarHeight), RadiusUnits)) {
+						return false;
+					}
+				}
+				return true;
+			}
+
+			/** Each closed shape on a Boxes or Pillars layer that no object-making insert drew (InsertMadeObject) */
+			bool AppendShapeObjects(const TArray<bool>& InsertMadeObject) {
+				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer()) {
+					return true;
+				}
+				TArray<FWallBox> ShapeBoxes;
+				for (const FDxfShape& Shape : Drawing.Shapes) {
+					const bool bInsertMadeObject = InsertMadeObject.IsValidIndex(Shape.Insert) && InsertMadeObject[Shape.Insert];
+					if (bInsertMadeObject || Shape.Points.Num() < 3 || !IsOnThisFloor(FBox2D(Shape.Points).GetCenter())) {
+						continue;
+					}
+					if (BoxFilter.IsKept(Shape.Layer, Shape.Block)) {
+						ShapeBoxes.Reset();
+						AppendShapeBoxes(Shape.Points, Origin, MetresPerUnit, Settings.BoxHeight, MaxObjects, MinSize, ShapeBoxes);
+						for (const FWallBox& Box : ShapeBoxes) {
+							if (!AddObject(EDxfLayerRole::Boxes, Box, false)) {
+								return false;
+							}
+						}
+					} else if (PillarFilter.IsKept(Shape.Layer, Shape.Block)) {
+						FShapeFrame Frame;
+						if (!GetShapeFrame(Shape.Points, Origin, MetresPerUnit, Frame) || Frame.GetSize().GetMin() < MinSize) {
+							continue;
+						}
+						const FWallBox Footprint = MakeTurnedBox(Frame.ToDrawingAxes((Frame.Min + Frame.Max) * 0.5), Frame.U, Frame.GetSize(), PillarHeight);
+						double RadiusUnits = 0.0;
+						IsRoundShape(Shape.Points, RadiusUnits);
+						if (!AddPillar(Footprint, RadiusUnits)) {
+							return false;
+						}
+					}
+				}
+				return true;
+			}
+
+		private:
+			/** Boxes or Pillars by the insert's own layer, or else by the layer most of its lines are on; Ignore if neither */
+			EDxfLayerRole GetInsertRole(const FDxfInsert& Insert) const {
+				for (const int32 Layer : { Insert.Layer, Insert.LineLayer }) {
+					if (BoxFilter.IsKept(Layer, Insert.Block)) {
+						return EDxfLayerRole::Boxes;
+					}
+					if (PillarFilter.IsKept(Layer, Insert.Block)) {
+						return EDxfLayerRole::Pillars;
+					}
+				}
+				return EDxfLayerRole::Ignore;
+			}
+
+			/** Whether a box or pillar centred there (drawing units) is this floor's: IsOnFloor, or else in the keep area */
+			bool IsOnThisFloor(const FVector2D& Centre) const {
+				return IsOnFloor ? IsOnFloor(Centre) : IsInKeepArea(Settings.KeepArea, Centre);
+			}
+
+			/** False once over MaxObjects */
+			bool AddObject(EDxfLayerRole Role, const FWallBox& Box, bool bRound) {
+				Result.Objects.Add({ Role, Box, bRound });
+				Result.bTooMany = Result.Objects.Num() > MaxObjects;
+				return !Result.bTooMany;
+			}
+
+			/** A pillar as tall as the floor allows: round (RadiusUnits > 0, drawing units) a Pillar as wide as its circle, else a box of its footprint */
+			bool AddPillar(const FWallBox& Footprint, double RadiusUnits) {
+				FWallBox Pillar = Footprint;
+				Pillar.Size.Z = PillarHeight;
+				const bool bRound = RadiusUnits > 0.0;
+				if (bRound) {
+					Pillar.Size.X = 2.0 * RadiusUnits * MetresPerUnit;
+					Pillar.Size.Y = Pillar.Size.X;
+				}
+				return AddObject(EDxfLayerRole::Pillars, Pillar, bRound);
+			}
+
+			const FDxfDrawing& Drawing;
+			const FDxfSettings& Settings;
+			const FVector2D Origin;
+			const double MetresPerUnit;
+			const double PillarHeight;
+			const int32 MaxObjects;
+			const double MinSize;
+			const TFunction<bool(const FVector2D&)> IsOnFloor;
+			const FLayerFilter BoxFilter;
+			const FLayerFilter PillarFilter;
+			FDxfObjectsResult& Result;
+		};
 	}
 
 	TArray<int32> GetFloorsShapeIndices(const FDxfDrawing& Drawing, const FDxfSettings& InSettings) {
 		FDxfSettings Settings = InSettings;
 		Settings.Sanitize();
-		TArray<int32> Indices;
 		if (!Settings.bHasLayerRoles) {
-			return Indices;	// no Floors layers
+			return TArray<int32>();	// no Floors layers
 		}
-		const FLayerFilter FloorFilter(Drawing, Settings, false, EDxfLayerRole::Floors);
-		if (!FloorFilter.HasAnyLayer()) {
-			return Indices;
-		}
-		for (int32 Index = 0; Index < Drawing.Shapes.Num(); ++Index) {
-			const FDxfShape& Shape = Drawing.Shapes[Index];
-			if (FloorFilter.IsKept(Shape.Layer, Shape.Block) && Shape.Points.Num() >= 3) {
-				Indices.Add(Index);
-			}
-		}
-		return Indices;
+		return GetRoleShapeIndices(Drawing, Settings, EDxfLayerRole::Floors);
 	}
 
 	TArray<FWallBox> BuildSlabsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& InSettings, int32 MaxSlabs, bool& OutTooMany,
@@ -1983,61 +2480,12 @@ namespace SiteImport {
 				continue;
 			}
 			const FDxfShape& Shape = Drawing.Shapes[ShapeIndex];
-			const int32 SlabsBefore = Slabs.Num();
-			FBox2D Bounds(ForceInit);
-			for (const FVector2D& Point : Shape.Points) {
-				Bounds += Point;
-			}
-			if (Settings.KeepArea.bIsValid && !Settings.KeepArea.IsInsideOrOn(Bounds.GetCenter())) {
+			if (!IsInKeepArea(Settings.KeepArea, FBox2D(Shape.Points).GetCenter())) {
 				continue;
 			}
-			TArray<FVector2D> PointsMetres;	// about the origin
-			PointsMetres.Reserve(Shape.Points.Num());
-			for (const FVector2D& Point : Shape.Points) {
-				PointsMetres.Add((Point - Origin) * MetresPerUnit);
-			}
-			// Measured along the shape's longest side
-			int32 LongestSideIndex = 0;
-			auto SideLengthSquared = [&PointsMetres](int32 Index) { return FVector2D::DistSquared(PointsMetres[Index], PointsMetres[(Index + 1) % PointsMetres.Num()]); };
-			for (int32 Index = 1; Index < PointsMetres.Num(); ++Index) {
-				if (SideLengthSquared(Index) > SideLengthSquared(LongestSideIndex)) {
-					LongestSideIndex = Index;
-				}
-			}
-			const FVector2D U = (PointsMetres[(LongestSideIndex + 1) % PointsMetres.Num()] - PointsMetres[LongestSideIndex]).GetSafeNormal();
-			if (U.IsNearlyZero()) {
-				continue;
-			}
-			const FVector2D V = Perp(U);
-			FVector2D Min(TNumericLimits<double>::Max()), Max(TNumericLimits<double>::Lowest());
-			TArray<FVector2D> LocalPoints;	// along U and V
-			LocalPoints.Reserve(PointsMetres.Num());
-			for (const FVector2D& Point : PointsMetres) {
-				const FVector2D LocalPoint(FVector2D::DotProduct(Point, U), FVector2D::DotProduct(Point, V));
-				LocalPoints.Add(LocalPoint);
-				Min = FVector2D::Min(Min, LocalPoint);
-				Max = FVector2D::Max(Max, LocalPoint);
-			}
-			const FVector2D Size = Max - Min;
-			if (Size.X < 0.05 || Size.Y < 0.05) {
-				continue;	// a line, not a floor
-			}
-			auto ToDrawingAxes = [&U, &V](const FVector2D& LocalPoint) { return U * LocalPoint.X + V * LocalPoint.Y; };
-			if (IsRectangle(PointsMetres)) {
-				Slabs.Add(MakeSlab(ToDrawingAxes((Min + Max) * 0.5), U, Size));
-			} else {
-				// Filled on a grid along U, covered with rectangles
-				const double Cell = FMath::Max(SlabCellMetres, Size.GetMax() / MaxSlabGridCells);
-				FOccupancyGrid Grid(FMath::Max(1, FMath::CeilToInt(Size.X / Cell)), FMath::Max(1, FMath::CeilToInt(Size.Y / Cell)));
-				FillOutline(Grid, LocalPoints, Min, Cell);
-				for (const FGridRect& Rect : ExtractRects(Grid, MaxSlabs + 1)) {
-					const FVector2D RectMin(Min.X + Rect.X * Cell, Min.Y + Rect.Y * Cell);
-					const FVector2D RectSize(Rect.Width * Cell, Rect.Height * Cell);
-					Slabs.Add(MakeSlab(ToDrawingAxes(RectMin + RectSize * 0.5), U, RectSize));
-				}
-			}
+			const int32 Added = AppendShapeBoxes(Shape.Points, Origin, MetresPerUnit, SlabThicknessMetres, MaxSlabs, MinObjectSizeMetres, Slabs);
 			if (OutShapeIndices) {
-				for (int32 Added = SlabsBefore; Added < Slabs.Num(); ++Added) {
+				for (int32 Count = 0; Count < Added; ++Count) {
 					OutShapeIndices->Add(ShapeIndex);
 				}
 			}
@@ -2047,6 +2495,23 @@ namespace SiteImport {
 			}
 		}
 		return Slabs;
+	}
+
+	FDxfObjectsResult BuildObjectsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& InSettings, double PillarHeightMetres, int32 MaxObjects,
+		double MinObjectSize, TFunction<bool(const FVector2D& Centre)> IsOnFloor) {
+		FDxfSettings Settings = InSettings;
+		Settings.Sanitize();
+		FDxfObjectsResult Result;
+		if (!Settings.bHasLayerRoles) {
+			return Result;	// no object layers
+		}
+		const double PillarHeight = FMath::Clamp(FMath::IsFinite(PillarHeightMetres) ? PillarHeightMetres : Settings.TopFloorPillarHeight, 0.05, 100.0);
+		FObjectBuilder Builder(Drawing, Settings, PillarHeight, MaxObjects, FMath::Max(MinObjectSize, 0.01), MoveTemp(IsOnFloor), Result);
+		TArray<bool> InsertMadeObject;
+		if (Builder.AppendBarriers() && Builder.AppendInsertObjects(InsertMadeObject)) {
+			Builder.AppendShapeObjects(InsertMadeObject);
+		}
+		return Result;
 	}
 
 	FString DecodeDxfText(FStringView Raw, bool bMText) {

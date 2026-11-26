@@ -14,7 +14,27 @@ class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
 class UTexture2D;
 
-/** What one floor of a floorplan gave (USiteImportSubsystem::BuildWalls), for the panel's step 4. */
+/** What a drawing's object (FDxfObject) is placed as: the layout editor's Barrier, Pillar (round pillars) or Box (boxes, square pillars). */
+enum class ESiteImportObjectKind : uint8 {
+	Barrier,
+	Pillar,
+	Box,
+};
+
+/** How many objects of each kind (ESiteImportObjectKind). */
+struct FSiteImportObjectCounts {
+	int32 Barriers = 0;
+	int32 Pillars = 0;
+	int32 Boxes = 0;
+
+	void Add(ESiteImportObjectKind Kind) {
+		++(Kind == ESiteImportObjectKind::Barrier ? Barriers : Kind == ESiteImportObjectKind::Pillar ? Pillars : Boxes);
+	}
+
+	int32 GetTotal() const { return Barriers + Pillars + Boxes; }
+};
+
+/** What one floor of a floorplan gave (USiteImportSubsystem::BuildFloors), for the panel's step 4. */
 struct FSiteImportFloor {
 	/** Its area's name when built (a rename doesn't rebuild the preview: the panel shows the area's name now), and index; empty and INDEX_NONE without areas */
 	FString Name;
@@ -22,6 +42,9 @@ struct FSiteImportFloor {
 	double FloorHeight = 0.0;
 	int32 WallCount = 0;
 	int32 SlabCount = 0;
+
+	/** Objects from its object layers (drawings only), by the kind they're placed as */
+	FSiteImportObjectCounts ObjectCounts;
 
 	/** Some of its slabs came from Floors-layer shapes */
 	bool bSlabsFromDrawing = false;
@@ -41,17 +64,21 @@ struct FSiteImportSlabLabel {
 	FString Text;
 };
 
-/** Walls built from a floorplan, ready to place (Generate) or to show (the preview), and what the message says about them. */
-struct FSiteImportWalls {
+/** Walls, slabs and objects built from a floorplan, ready to place (Generate) or to show (the preview), and what the message says about them. */
+struct FSiteImportBuild {
 	/** Every floor's walls, at their heights and shifts (world axes, metres) */
 	TArray<FWallBox> Walls;
 
 	/** The slabs under floors above (or below) the level's floor (Floor objects), placed as the walls */
 	TArray<FWallBox> Slabs;
 
-	/** Index into the areas of the floor each wall and slab is on (INDEX_NONE without areas): the picker shows them on its plan */
+	/** Barriers, boxes and pillars from the drawing's object layers (FDxfObject), placed as the walls; none for a picture */
+	TArray<FDxfObject> Objects;
+
+	/** Index into the areas of the floor each wall, slab and object is on (INDEX_NONE without areas): the picker shows them on its plan */
 	TArray<int32> WallAreaIndices;
 	TArray<int32> SlabAreaIndices;
+	TArray<int32> ObjectAreaIndices;
 
 	/** Per slab: at another height than its floor's (a landing at its shape's level), labelled in the picker */
 	TArray<bool> SlabAtOtherHeightFlags;
@@ -296,6 +323,15 @@ public:
 	/** "1 slab", "3 slabs": a count with the word for it, as the panel and messages put it. */
 	static FString CountOf(int32 Count, const TCHAR* One, const TCHAR* Many);
 
+	/** What an object is placed as: a Barrier, a Pillar (a round pillar) or a Box (a box, a square pillar) */
+	static ESiteImportObjectKind GetObjectKind(const FDxfObject& Object);
+
+	/** The layout editor type of a kind: "Barrier", "Pillar", "Box" */
+	static const TCHAR* GetObjectTypeName(ESiteImportObjectKind Kind);
+
+	/** How many of the objects are of each kind */
+	static FSiteImportObjectCounts CountObjectsByKind(TConstArrayView<FDxfObject> Objects);
+
 	/** Removes every area: the whole floorplan is one floor again, all of it is shown on the floor, and a drawing is
 	 * centred on its wall layers again. Removing the last area one by one does the same. */
 	void ClearAreas();
@@ -340,6 +376,13 @@ public:
 	bool IsPreviewOk() const { return bPreviewOk; }
 	int32 GetPreviewWallCount() const { return Preview.Walls.Num(); }
 	int32 GetPreviewSlabCount() const { return Preview.Slabs.Num(); }
+	int32 GetPreviewObjectCount() const { return Preview.Objects.Num(); }
+
+	/** "13 walls, 7 barriers, 13 pillars, 14 boxes and 6 slabs": what the preview would place (kinds with none left out) */
+	FString GetPreviewCountsText() const;
+
+	/** Most objects (barriers, boxes, pillars) all the floors may make together: more refuses the Generate. */
+	static constexpr int32 MaxObjects = 10000;
 	const FString& GetPreviewMessage() const { return PreviewMessage; }
 
 	/** What each floor would get (empty when the preview isn't OK). */
@@ -354,6 +397,11 @@ public:
 	/** The previewed slabs' outlines, as the walls' (world, cm, at their tops), and in the overview picture. */
 	const TArray<FVector>& GetPreviewSlabCorners() const { return PreviewSlabCorners; }
 	const TArray<FVector2D>& GetPreviewSlabOverviewCorners() const { return PreviewSlabOverviewCorners; }
+
+	/** The previewed objects (barriers, boxes, pillars), and their outlines as the walls' (world, cm, just above their floors), and in the overview picture */
+	const TArray<FDxfObject>& GetPreviewObjects() const { return Preview.Objects; }
+	const TArray<FVector>& GetPreviewObjectCorners() const { return PreviewObjectCorners; }
+	const TArray<FVector2D>& GetPreviewObjectOverviewCorners() const { return PreviewObjectOverviewCorners; }
 
 	/** The preview's slabs at other heights than their floors', with those heights, to label in the picker */
 	const TArray<FSiteImportSlabLabel>& GetPreviewSlabLabels() const { return PreviewSlabLabels; }
@@ -508,15 +556,32 @@ private:
 	/** Whether Edit, applied to a sanitised copy of the settings, keeps every area it leaves (none dropped as not an area) */
 	bool KeepsEveryArea(TFunctionRef<void(TArray<FImportArea>& Areas, int32& ImportArea)> Edit) const;
 
-	/** Builds the walls (and slabs) of the floorplan there is (as Generate would). False, with OutMessage, if they can't or shouldn't be placed */
-	bool BuildWalls(FString& OutMessage, FSiteImportWalls& Out) const;
+	/** Builds every floor's walls, slabs and objects of the floorplan there is (as Generate would). False, with OutMessage, if they can't or shouldn't be placed */
+	bool BuildFloors(FString& OutMessage, FSiteImportBuild& Out) const;
 
 	/**
 	 * One floor (an area index; INDEX_NONE: the whole floorplan) built as the import area of a copy of the settings, its
-	 * walls and slabs moved to where the floor is. False, with OutFloorMessage, if it can't be placed
+	 * walls, slabs and objects (in OutFloorBuild) moved to where the floor is. A drawing's floor with objects but no wall
+	 * lines builds too. False, with OutFloorMessage, if it can't be placed
 	 */
-	bool BuildFloor(int32 AreaIndex, const FShapeLevelMatches& ShapeLevelMatches, FSiteImportWalls& OutFloorBuild, TArray<FWallBox>& OutSlabs,
-		TArray<bool>& OutSlabAtOtherHeightFlags, FSiteImportFloor& OutFloor, FString& OutFloorMessage) const;
+	bool BuildFloor(int32 AreaIndex, const FShapeLevelMatches& ShapeLevelMatches, FSiteImportBuild& OutFloorBuild, FSiteImportFloor& OutFloor,
+		FString& OutFloorMessage) const;
+
+	/**
+	 * A drawing's floor's slabs from its Floors-layer shapes (each at its shape's level in a section, else the floor's
+	 * height), into OutFloorBuild's Slabs and SlabAtOtherHeightFlags; OutSlabRises: each one's top above the floor's
+	 * height. False, with OutFloorMessage, if there are too many
+	 */
+	bool BuildDrawingSlabs(int32 AreaIndex, const FDxfSettings& FloorSettings, const FShapeLevelMatches& ShapeLevelMatches, FSiteImportBuild& OutFloorBuild,
+		FSiteImportFloor& OutFloor, TArray<double>& OutSlabRises, FString& OutFloorMessage) const;
+
+	/**
+	 * A drawing's floor's barriers, boxes and pillars (SiteImport::BuildObjectsFromDxf; pillars up to the floor above,
+	 * boxes and pillars on the floor SiteImport::FindFloorAt gives), into OutFloorBuild.Objects. False, with
+	 * OutFloorMessage, if they can't be built
+	 */
+	bool BuildDrawingObjects(int32 AreaIndex, const FDxfSettings& FloorSettings, FSiteImportBuild& OutFloorBuild, FSiteImportFloor& OutFloor,
+		FString& OutFloorMessage) const;
 
 	/** The levels each Floors shape meets, under every side area's fit (SiteImport::MatchShapesToLevels); none for a picture */
 	FShapeLevelMatches MatchShapesToLevels() const;
@@ -538,12 +603,20 @@ private:
 	/** Makes the overview picture of the floorplan there is (none without one) */
 	void RebuildOverview();
 
+	/** What PlaceGenerated placed of each kind (fewer than built: the layout has no such type, or it couldn't be spawned). */
+	struct FPlacedCounts {
+		int32 Walls = 0;
+		int32 Slabs = 0;
+		FSiteImportObjectCounts Objects;
+		/** Generated objects taken away first */
+		int32 Removed = 0;
+	};
+
 	/**
-	 * Replaces the generated walls and slabs with Built's in one undo step (checks done: there are some, no more than
-	 * MaxWalls). OutRemoved: generated objects taken away. OutSlabsPlaced: none without a Floor type. Returns how many walls
-	 * were placed.
+	 * Replaces the generated walls, slabs and objects with Built's in one undo step (checks done: there are walls, no more
+	 * than MaxWalls). Slabs need a Floor type, objects a Barrier, Box or Pillar type.
 	 */
-	int32 PlaceWallsAndSlabs(const FSiteImportWalls& Built, int32 WallType, const FVector& WallDefaultSize, int32& OutRemoved, int32& OutSlabsPlaced);
+	FPlacedCounts PlaceGenerated(const FSiteImportBuild& Built, int32 WallType, const FVector& WallDefaultSize);
 
 	FGrayImage Floorplan;
 	FString FloorplanName;
@@ -571,7 +644,7 @@ private:
 	FBox2D OverviewBox = FBox2D(ForceInit);
 
 	/** The preview (UpdatePreview): the walls, whether they'd be placed, Generate's message, their outlines */
-	FSiteImportWalls Preview;
+	FSiteImportBuild Preview;
 	bool bPreviewOk = false;
 	bool bPreviewDirty = false;
 	double LastChangeSeconds = 0.0;
@@ -581,6 +654,8 @@ private:
 	TArray<FVector> PreviewSlabCorners;
 	TArray<FVector2D> PreviewSlabOverviewCorners;
 	TArray<FSiteImportSlabLabel> PreviewSlabLabels;
+	TArray<FVector> PreviewObjectCorners;
+	TArray<FVector2D> PreviewObjectOverviewCorners;
 
 	/** GetFloorplanRevision */
 	int32 FloorplanRevision = 0;

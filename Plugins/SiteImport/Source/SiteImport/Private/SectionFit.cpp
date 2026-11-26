@@ -268,8 +268,7 @@ namespace SiteImport {
 		if (Shape.Points.IsEmpty()) {
 			return INDEX_NONE;
 		}
-		const FVector2D Centre = FBox2D(Shape.Points).GetCenter();
-		return Areas.IndexOfByPredicate([&Centre](const FImportArea& Area) { return Area.Kind == EImportAreaKind::Top && Area.Box.IsInsideOrOn(Centre); });
+		return FindFloorAt(FBox2D(Shape.Points).GetCenter(), Areas);
 	}
 
 	FSectionFit FitSectionDirection(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 SideAreaIndex, TConstArrayView<FSectionLine> Lines) {
