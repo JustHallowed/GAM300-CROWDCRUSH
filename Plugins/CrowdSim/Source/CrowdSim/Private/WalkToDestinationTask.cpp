@@ -215,7 +215,7 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 			Data.StuckChecks = 0;
 			// Another gantry it gets through sooner, by more than its patience lets it ignore: it goes there (still walking up to
 			// a full queue; once in one, Queue At Gate looks)
-			if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context), Crowd.Personality.bDisabled)) return PlanOrWait(Context);
+			if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context), Crowd.Personality.GetBlockedZones())) return PlanOrWait(Context);
 		}
 		// (The look's own check is repeated inside; asking first is so the route preference isn't built for every walking agent every second)
 		else if (!bWaitingForBelt && Zones && Zones->IsReconsiderLookDue(Agent, Context.GetWorld()->GetTimeSeconds())

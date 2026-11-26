@@ -31,7 +31,10 @@ FCrowdPersonality UCrowdPersonalityProfile::Roll(const FRandomStream& Random) co
 	P.WalkSpeed = Random.FRandRange(WalkSpeed.Min, WalkSpeed.Max) * 100.f;
 	P.PersonalSpace = Random.FRandRange(PersonalSpace.Min, PersonalSpace.Max) * 100.f;
 	// Drawn last and only when it can be: a profile without the chance rolls exactly as it did
-	if (DisabledChance > 0.f) P.bDisabled = Random.FRand() < DisabledChance;
+	if (DisabledChance > 0.f) {
+		P.bDisabled = Random.FRand() < DisabledChance;
+		if (P.bDisabled) P.BlockedZones = BlockedZones;
+	}
 	return P;
 }
 

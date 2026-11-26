@@ -5,6 +5,7 @@
 namespace {
 	constexpr int32 LaneZonesVersion = 3;	// First FReplayAgentTrack::Version with Defiance and bLastWalkFailed
 	constexpr int32 DisabledVersion = 4;	// First FReplayAgentTrack::Version with the personality's bDisabled
+	constexpr int32 BlockedZonesVersion = 5;	// First one with the personality's BlockedZones (4 had only bDisabled: it blocked what a disabled agent did then)
 
 	FArchive& SerializePersonality(FArchive& Ar, FCrowdPersonality& Personality, int32 FileVersion) {
 		Ar << Personality.Pace << Personality.Curiosity << Personality.Sociability << Personality.Patience
@@ -14,6 +15,12 @@ namespace {
 		}
 		if (FileVersion >= DisabledVersion) {
 			Ar << Personality.bDisabled;
+		}
+		if (FileVersion >= BlockedZonesVersion) {
+			Ar << Personality.BlockedZones;
+		} else if (Personality.bDisabled) {
+			// A version 4 file: a disabled agent kept out of standard gantries and escalators
+			Personality.BlockedZones = uint8(ECrowdZoneKind::StandardGate | ECrowdZoneKind::Escalator);
 		}
 		return Ar;
 	}

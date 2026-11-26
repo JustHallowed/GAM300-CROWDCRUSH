@@ -164,8 +164,9 @@ namespace CrowdRouteChoice {
 				Out.bForbidden = Zone.bFlowMandatory || !bConsiders;
 			}
 		}
-		// A zone shut to a disabled agent is no way for it, however long the way round (no wait to weigh: it never goes)
-		if (Preference.bDisabled && Zone.bClosedToDisabled) Out.bForbidden = true;
+		// A kind of zone the agent never goes through (its personality's BlockedZones) is no way for it, however long the way round (no wait
+		// to weigh: it never goes)
+		if (EnumHasAnyFlags(Zone.Kinds, Preference.BlockedZones)) Out.bForbidden = true;
 		Out.WaitSeconds = WaitSeconds;
 		Out.EntryCm = WaitSeconds * double(Preference.WaitWeight) * Walk * Noise;
 		return Out;

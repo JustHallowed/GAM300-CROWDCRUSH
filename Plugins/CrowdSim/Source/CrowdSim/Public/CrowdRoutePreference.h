@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CrowdZoneTypes.h"
+#include "CrowdZoneTypes.h"
 
 struct FCrowdAgentFragment;
 class UCrowdLaneSettings;
@@ -36,9 +38,10 @@ struct CROWDSIM_API FCrowdRoutePreference {
 	// it (FCrowdRouteChoiceTuning::AgainstFlowChanceByDefiance). 0: never
 	float Defiance{ 0.f };
 
-	// Whether it is disabled (its personality's): zones shut to a disabled agent are not a way at all for it
-	// (CrowdRouteChoice::JudgeZoneWay)
+	// Whether it is disabled (its personality's), and the kinds of zone it never goes through (its BlockedZones): such a zone is not a way
+	// at all for it (CrowdRouteChoice::JudgeZoneWay)
 	bool bDisabled{ false };
+	ECrowdZoneKind BlockedZones{ ECrowdZoneKind::None };
 
 	// What its factors come from: its decision seed (FCrowdAgentFragment::DecisionSeed), the same all walk to a waypoint
 	int32 Seed{ 0 };

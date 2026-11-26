@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CrowdZoneTypes.h"
+#include "CrowdZoneTypes.h"
 
 struct FCrowdPersonality;
 struct FCrowdFlowTuning;
@@ -37,9 +39,9 @@ struct CROWDSIM_API FCrowdLanePreference {
 		return bOnRouteLane && bGoingItsWay && !bAtEnd && (bStandingLane || !bWalksOnBelts);
 	}
 
-	// Whether it is disabled (FCrowdPersonality::bDisabled): zones shut to it (CrowdZoneFlow::IsClosedToDisabled) are closed to its
-	// routes, and it queues only at gates it may use
-	bool bDisabled{ false };
+	// The kinds of zone it never goes through (FCrowdPersonality::BlockedZones): they are closed to its routes, and it queues only at
+	// gates it may use
+	ECrowdZoneKind BlockedZones{ ECrowdZoneKind::None };
 
 	// Whether it ever goes against a zone's flow
 	bool MayGoAgainstFlow() const { return AgainstFlowDetour >= 0.f; }

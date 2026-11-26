@@ -69,13 +69,16 @@ namespace CrowdZoneFlow {
 	constexpr bool ClaimsAtCrowdPace(ECrowdLaneFlow Flow) { return CanTurn(Flow); }
 
 	/**
-	 * Whether a zone is shut to a disabled agent (FCrowdPersonality::bDisabled), whatever it costs it to go round: a gate (a Max
-	 * inside) that is not accessible, a standard gantry, and a belt climbing more than RiseCm (an escalator; a flat travelator is
-	 * fine). Accessible zones (a wide gantry, a lift) are open to everyone. RiseCm: the zone's climb along its line (cm)
+	 * What kinds of zone this one is (ECrowdZoneKind), which a personality may be kept out of: a gate (a Max inside) that is not
+	 * accessible is a StandardGate, a belt climbing more than MinEscalatorRiseCm along its line (RiseCm, cm: an escalator; a flat
+	 * travelator is neither) an Escalator. Accessible zones (a wide gantry, a lift) are none
 	 */
-	inline bool IsClosedToDisabled(const FCrowdZoneSettings& Settings, double RiseCm, double MinBeltRiseCm) {
-		if (Settings.bAccessible) return false;
-		return Settings.MaxAgentsInside > 0 || (Settings.BeltCmPerSecond > 0.f && FMath::Abs(RiseCm) > MinBeltRiseCm);
+	inline ECrowdZoneKind KindsOf(const FCrowdZoneSettings& Settings, double RiseCm, double MinEscalatorRiseCm) {
+		ECrowdZoneKind Kinds{ ECrowdZoneKind::None };
+		if (Settings.bAccessible) return Kinds;
+		if (Settings.MaxAgentsInside > 0) Kinds |= ECrowdZoneKind::StandardGate;
+		if (Settings.BeltCmPerSecond > 0.f && FMath::Abs(RiseCm) > MinEscalatorRiseCm) Kinds |= ECrowdZoneKind::Escalator;
+		return Kinds;
 	}
 
 	// ---- Deciding ----

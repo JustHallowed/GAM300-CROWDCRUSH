@@ -97,8 +97,9 @@ public:
 	 * 2: random seeds (FReplayAgentState::DecisionSeed, FReplaySpawnerTimer::RandomSeed). Version 1 files still load.
 	 * 3: the personality's Defiance and FReplayAgentState::bLastWalkFailed (lane zones). Version 1 and 2 files still load.
 	 * 4: the personality's bDisabled. Older files still load (nobody disabled).
+	 * 5: the personality's BlockedZones (the kinds of zone it never goes through). A version 4 disabled agent keeps to the standard gantry and escalator rule.
 	 */
-	static constexpr int32 Version = 4;
+	static constexpr int32 Version = 5;
 
 	void Reset();
 

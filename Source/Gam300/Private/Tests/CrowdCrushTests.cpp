@@ -7446,6 +7446,7 @@ bool FCrowdCrushReplaySerialize::RunTest(const FString& Parameters) {
 	Agent.SpawnerRef = Track.AddPoint(TEXT("/Script/CrowdSim.SpawnerWaypoint"), TEXT("Entrance"));
 	Agent.Personality.WalkSpeed = 142.f;
 	Agent.Personality.bDisabled = true;
+	Agent.Personality.BlockedZones = uint8(ECrowdZoneKind::Escalator);
 	const int32 Index = Track.AddAgent(MoveTemp(Agent), FMassEntityHandle(1, 1));
 	Track.AddPose(Index, FReplayPose::Encode(FVector(150, 250, 0), 45.0, Track.GetOrigin()));
 	FReplayAgentState State;
@@ -7473,7 +7474,8 @@ bool FCrowdCrushReplaySerialize::RunTest(const FString& Parameters) {
 	const FReplayAgent& Read = Loaded.GetAgents()[0];
 	TestTrue(TEXT("Pose"), Read.Poses[0] == Track.GetAgents()[0].Poses[0]);
 	TestEqual(TEXT("Personality"), Read.Personality.WalkSpeed, 142.f);
-	TestTrue(TEXT("A disabled agent is still disabled after loading (file version 4)"), Read.Personality.bDisabled);
+	TestTrue(TEXT("A disabled agent is still disabled after loading, with the kinds of zone it never goes through (file version 5)"),
+		Read.Personality.bDisabled && Read.Personality.GetBlockedZones() == ECrowdZoneKind::Escalator);
 	TestEqual(TEXT("Config path"), Loaded.GetString(Read.ConfigRef), FString(TEXT("/Game/Mass/Config/DA_CrowdAgent.DA_CrowdAgent")));
 	TestEqual(TEXT("State step"), Read.States[0].StepIndex, 1);
 	TestTrue(TEXT("State wander"), Read.States[0].bWander);

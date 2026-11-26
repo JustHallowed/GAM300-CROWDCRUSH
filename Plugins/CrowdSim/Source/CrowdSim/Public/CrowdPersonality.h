@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CrowdZoneTypes.h"
 #include "CrowdPersonality.generated.h"
 
 UENUM()
@@ -30,11 +31,18 @@ struct CROWDSIM_API FCrowdPersonality {
 	UPROPERTY()
 	float Defiance{ 0.f };
 
-	// A disabled agent (a wheelchair user, someone who can't use stairs or a narrow gate): it only goes through accessible zones
-	// (the accessible gantry, the lift), never a standard gantry or an escalator, whatever it costs it to go round
-	// (CrowdZoneFlow::IsClosedToDisabled). Rolled from UCrowdPersonalityProfile::DisabledChance
+	// A disabled agent (a wheelchair user, someone who can't use stairs or a narrow gate): rolled from
+	// UCrowdPersonalityProfile::DisabledChance. It boards a lift first and has no reluctance to take one. Which zones it never uses is
+	// BlockedZones
 	UPROPERTY()
 	bool bDisabled{ false };
+
+	// The kinds of zone (ECrowdZoneKind flags) it never goes through, whatever the way round costs it: the profile's BlockedZones for a
+	// disabled agent, none for the rest
+	UPROPERTY()
+	uint8 BlockedZones{ 0 };
+
+	ECrowdZoneKind GetBlockedZones() const { return ECrowdZoneKind(BlockedZones); }
 
 	// Stats in real units, rolled from UCrowdPersonalityProfile. 0 = not set (no profile): Set Walk Speed then uses the
 	// movement default, UCrowdCollisionProcessor the Crowd & Ambient Settings personal space

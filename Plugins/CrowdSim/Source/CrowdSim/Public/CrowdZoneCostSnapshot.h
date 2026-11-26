@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CrowdZoneTypes.h"
+#include "CrowdZoneTypes.h"
 
 /**
  * One zone as an agent's path search sees it (FCrowdAgentCostFilter): what its cost depends on, copied from the zone subsystem
@@ -23,8 +25,8 @@ struct FCrowdZoneCost {
 	// How fast its belt carries along its lanes (cm/s); 0 without one
 	float BeltCmPerSecond{};
 
-	// Shut to a disabled agent (CrowdZoneFlow::IsClosedToDisabled): a standard gantry or an escalator
-	bool bClosedToDisabled{ false };
+	// What kinds of zone it is (CrowdZoneFlow::KindsOf): a personality may be kept out of some (FCrowdRoutePreference::BlockedZones)
+	ECrowdZoneKind Kinds{ ECrowdZoneKind::None };
 
 	// Going through it one way: 0 along its centre line, 1 against it
 	struct FWay {

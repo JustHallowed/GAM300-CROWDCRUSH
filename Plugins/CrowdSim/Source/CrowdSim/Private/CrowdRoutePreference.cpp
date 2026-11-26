@@ -13,6 +13,7 @@ FCrowdRoutePreference FCrowdRoutePreference::FromPersonality(const FCrowdPersona
 	Preference.Seed = Seed;
 	Preference.Defiance = FMath::Clamp(Personality.Defiance, 0.f, 1.f);
 	Preference.bDisabled = Personality.bDisabled;
+	Preference.BlockedZones = Personality.GetBlockedZones();
 	Preference.bMayWalkOnBelts = bInMayWalkOnBelts;
 	// Never below 0: the ranges are user-editable, and a negative weight would make a queue or a climb a reward
 	const auto Weight = [](const FFloatInterval& Range, float Trait) { return float(FMath::Max(CrowdTuning::ByTrait(Range, Trait), 0.)); };

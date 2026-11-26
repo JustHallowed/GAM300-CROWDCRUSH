@@ -37,7 +37,7 @@ TSharedRef<FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::MakeZoneCostSnapshot(dou
 		Cost.LengthCm = float(CrowdLaneRouting::Length(Zone.BuiltCentreLine));
 		Cost.BeltCmPerSecond = Zone.BuiltSettings.BeltCmPerSecond;
 		Cost.bFlowMandatory = Zone.BuiltSettings.bFlowMandatory;
-		Cost.bClosedToDisabled = IsClosedToDisabled(Zone);
+		Cost.Kinds = KindsOf(Zone);
 		Snapshot->MaxBeltCmPerSecond = FMath::Max(Snapshot->MaxBeltCmPerSecond, Cost.BeltCmPerSecond);
 
 		for (int32 Way{}; Way < 2; ++Way) {

@@ -467,10 +467,10 @@ UCrowdZoneSubsystem::FRouteAttempt UCrowdZoneSubsystem::PlanAlong(const ANavigat
 		const bool bEndInIt{ (CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, Start, Tuning.Layout.FloorTolerance)
 				&& CrowdLaneRouting::DepthInZone(Zone.BuiltCentreLine, Start, Hit.Run.Direction) > CrowdZones::EntranceDepthOf(Zone.BuiltCentreLine))
 			|| CrowdLaneRouting::IsInZone(Zone.BuiltCentreLine, Zone.BuiltWidth, End, Tuning.Layout.FloorTolerance) };
-		// A zone shut to a disabled agent (a standard gantry, an escalator) is closed to it: round it, or nowhere. Not one it already
-		// stands in (pushed in: it walks out)
-		if (Agent.LanePreference.bDisabled && !bEndInIt && IsClosedToDisabled(Zone)) {
-			UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d is shut to a disabled agent"), Hit.ZoneId);
+		// A kind of zone the agent never goes through (its personality's BlockedZones: a standard gantry, an escalator) is closed to it:
+		// round it, or nowhere. Not one it already stands in (pushed in: it walks out)
+		if (EnumHasAnyFlags(KindsOf(Zone), Agent.LanePreference.BlockedZones) && !bEndInIt) {
+			UE_LOG(LogCrowdZones, Verbose, TEXT("Zone %d is a kind this agent never goes through"), Hit.ZoneId);
 			CloseZone(Hit, false);
 			return Attempt;
 		}

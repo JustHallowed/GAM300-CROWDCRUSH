@@ -1,5 +1,5 @@
-// Automation tests for the disabled personality: it only goes through accessible zones (the accessible gantry, the lift), never a
-// standard gantry or an escalator, however it weighs the way round (CrowdZoneFlow::IsClosedToDisabled)
+// Automation tests for the disabled personality: the kinds of zone its profile blocks (BlockedZones: by default a standard gantry and an
+// escalator) are no way for it, however it weighs the way round; it uses the accessible gantry, and the lift
 
 #include "CrowdCrushTestHelpers.h"
 
@@ -58,57 +58,69 @@ bool FCrowdCrushDisabledRoll::RunTest(const FString& Parameters) {
 	return true;
 }
 
-// Which zones are shut to a disabled agent
+// What kind of zone a zone is, which kinds a profile keeps its disabled agents out of, and what that does to the cost model
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushDisabledClosedZones, "CrowdCrush.Disabled.ClosedZones", CC_TEST_FLAGS)
 bool FCrowdCrushDisabledClosedZones::RunTest(const FString& Parameters) {
 	constexpr double MinRise{ 40. };
 	FCrowdZoneSettings Gantry;
 	Gantry.Flow = ECrowdLaneFlow::OneWay;
 	Gantry.MaxAgentsInside = 1;
-	TestTrue(TEXT("A standard gantry is shut to them"), CrowdZoneFlow::IsClosedToDisabled(Gantry, 0., MinRise));
+	TestEqual(TEXT("A standard gantry is a StandardGate"), CrowdZoneFlow::KindsOf(Gantry, 0., MinRise), ECrowdZoneKind::StandardGate);
 	FCrowdZoneSettings Wide = Gantry;
 	Wide.bAccessible = true;
-	TestFalse(TEXT("An accessible gantry is open"), CrowdZoneFlow::IsClosedToDisabled(Wide, 0., MinRise));
+	TestEqual(TEXT("An accessible gantry is no kind"), CrowdZoneFlow::KindsOf(Wide, 0., MinRise), ECrowdZoneKind::None);
 
 	FCrowdZoneSettings Belt;
 	Belt.Flow = ECrowdLaneFlow::OneWay;
 	Belt.BeltCmPerSecond = 50.f;
-	TestTrue(TEXT("An escalator (a belt climbing 450 cm) is shut"), CrowdZoneFlow::IsClosedToDisabled(Belt, 450., MinRise));
-	TestTrue(TEXT("... going down too"), CrowdZoneFlow::IsClosedToDisabled(Belt, -450., MinRise));
-	TestFalse(TEXT("A flat travelator is open"), CrowdZoneFlow::IsClosedToDisabled(Belt, 0., MinRise));
+	TestEqual(TEXT("An escalator (a belt climbing 450 cm) is an Escalator"), CrowdZoneFlow::KindsOf(Belt, 450., MinRise), ECrowdZoneKind::Escalator);
+	TestEqual(TEXT("... going down too"), CrowdZoneFlow::KindsOf(Belt, -450., MinRise), ECrowdZoneKind::Escalator);
+	TestEqual(TEXT("A flat travelator is no kind"), CrowdZoneFlow::KindsOf(Belt, 0., MinRise), ECrowdZoneKind::None);
 	Belt.bAccessible = true;
-	TestFalse(TEXT("A belt built for everyone is open"), CrowdZoneFlow::IsClosedToDisabled(Belt, 450., MinRise));
-
-	TestFalse(TEXT("A plain two-way corridor is open"), CrowdZoneFlow::IsClosedToDisabled(FCrowdZoneSettings(), 0., MinRise));
+	TestEqual(TEXT("A belt built for everyone is no kind"), CrowdZoneFlow::KindsOf(Belt, 450., MinRise), ECrowdZoneKind::None);
+	TestEqual(TEXT("A plain two-way corridor is no kind"), CrowdZoneFlow::KindsOf(FCrowdZoneSettings(), 0., MinRise), ECrowdZoneKind::None);
+	FCrowdZoneSettings Both = Gantry;
+	Both.BeltCmPerSecond = 50.f;
+	TestEqual(TEXT("A gate with a climbing belt is both"), CrowdZoneFlow::KindsOf(Both, 450., MinRise), ECrowdZoneKind::StandardGate | ECrowdZoneKind::Escalator);
 
 	// The zone objects: the accessible gantry says so, the standard one doesn't
 	TestTrue(TEXT("ACrowdAccessibleGantry is accessible"), GetDefault<ACrowdAccessibleGantry>()->IsAccessible());
 	TestFalse(TEXT("ACrowdGantry is not"), GetDefault<ACrowdGantry>()->IsAccessible());
 	TestTrue(TEXT("... and the setting follows the class"), GetDefault<ACrowdAccessibleGantry>()->GetSettings().bAccessible);
 
-	// The cost model: a zone shut to them is no way at all for a disabled agent, and the same zone is a way for the rest
+	// The cost model: a kind an agent never goes through is no way at all for it, and any other kind is
 	FCrowdZoneCost Zone;
 	Zone.ZoneId = 1;
 	Zone.CentreLine = { FVector::ZeroVector, FVector(150., 0., 0.) };
 	Zone.Width = 100.f;
 	Zone.LengthCm = 150.f;
-	Zone.bClosedToDisabled = true;
+	Zone.Kinds = ECrowdZoneKind::StandardGate;
 	const FCrowdRouteChoiceTuning Tuning;
-	FCrowdRoutePreference Walker = FCrowdRoutePreference::Default();
-	TestFalse(TEXT("The rest may go through it"), CrowdRouteChoice::JudgeZoneWay(Zone, 0, false, Walker, Tuning, 1., 1.).bForbidden);
-	FCrowdRoutePreference Disabled = Walker;
-	Disabled.bDisabled = true;
-	TestTrue(TEXT("A disabled agent never does, either way"), CrowdRouteChoice::JudgeZoneWay(Zone, 0, false, Disabled, Tuning, 1., 1.).bForbidden
-		&& CrowdRouteChoice::JudgeZoneWay(Zone, 1, false, Disabled, Tuning, 1., 1.).bForbidden);
-	Zone.bClosedToDisabled = false;
-	TestFalse(TEXT("An accessible one it does"), CrowdRouteChoice::JudgeZoneWay(Zone, 0, false, Disabled, Tuning, 1., 1.).bForbidden);
+	const auto Forbidden = [&](ECrowdZoneKind Blocked, int32 Way) {
+		FCrowdRoutePreference Preference = FCrowdRoutePreference::Default();
+		Preference.BlockedZones = Blocked;
+		return CrowdRouteChoice::JudgeZoneWay(Zone, Way, false, Preference, Tuning, 1., 1.).bForbidden;
+	};
+	TestFalse(TEXT("An agent that blocks nothing may go through a standard gate"), Forbidden(ECrowdZoneKind::None, 0));
+	TestTrue(TEXT("One that blocks standard gates never does, either way"), Forbidden(ECrowdZoneKind::StandardGate, 0) && Forbidden(ECrowdZoneKind::StandardGate, 1));
+	TestFalse(TEXT("One that blocks only escalators may (it is data, not a rule of being disabled)"), Forbidden(ECrowdZoneKind::Escalator, 0));
+	TestTrue(TEXT("One that blocks both never does"), Forbidden(ECrowdZoneKind::StandardGate | ECrowdZoneKind::Escalator, 0));
+	Zone.Kinds = ECrowdZoneKind::None;
+	TestFalse(TEXT("A zone of no kind is open to all"), Forbidden(ECrowdZoneKind::StandardGate | ECrowdZoneKind::Escalator, 0));
 
-	// The preferences carry the flag from the personality
-	FCrowdPersonality Personality;
-	Personality.bDisabled = true;
+	// The profile's tick boxes reach the agent, and the preferences carry them from its personality
+	UCrowdPersonalityProfile* Profile = NewObject<UCrowdPersonalityProfile>();
+	Profile->DisabledChance = 1.f;
+	TestEqual(TEXT("A profile blocks standard gates and escalators by default"), Profile->Roll(FRandomStream(1)).GetBlockedZones(), ECrowdZoneKind::StandardGate | ECrowdZoneKind::Escalator);
+	Profile->BlockedZones = uint8(ECrowdZoneKind::Escalator);
+	const FCrowdPersonality Personality = Profile->Roll(FRandomStream(1));
+	TestEqual(TEXT("Unticking standard gates: its disabled agents block only escalators"), Personality.GetBlockedZones(), ECrowdZoneKind::Escalator);
+	Profile->DisabledChance = 0.f;
+	TestEqual(TEXT("Agents who are not disabled are kept out of nothing"), Profile->Roll(FRandomStream(1)).GetBlockedZones(), ECrowdZoneKind::None);
 	UCrowdLaneSettings* Settings = GetMutableDefault<UCrowdLaneSettings>();
-	TestTrue(TEXT("The lane preference carries it"), FCrowdLanePreference::FromPersonality(Personality, Settings->Flow, Settings->Belts).bDisabled);
-	TestTrue(TEXT("... and the route preference"), FCrowdRoutePreference::FromPersonality(Personality, 100.f, 1, true, Settings->RouteChoice).bDisabled);
+	TestEqual(TEXT("The lane preference carries it"), FCrowdLanePreference::FromPersonality(Personality, Settings->Flow, Settings->Belts).BlockedZones, ECrowdZoneKind::Escalator);
+	const FCrowdRoutePreference Route = FCrowdRoutePreference::FromPersonality(Personality, 100.f, 1, true, Settings->RouteChoice);
+	TestTrue(TEXT("... and the route preference, with the flag"), Route.BlockedZones == ECrowdZoneKind::Escalator && Route.bDisabled);
 	return true;
 }
 
@@ -154,16 +166,16 @@ bool FCrowdCrushDisabledRoute::RunTest(const FString& Parameters) {
 	}
 	if (!TestTrue(TEXT("Navmesh built, two gantry zones"), !NavSys->IsNavigationBuildInProgress() && Zones->GetNumZones() == 2)) return false;
 	Zones->ApplyChanges();
-	TestTrue(TEXT("The accessible gantry's zone is accessible, the standard one's is not"),
-		Zones->GetZoneCostSnapshot()->Zones.ContainsByPredicate([&](const FCrowdZoneCost& Cost) { return Cost.ZoneId == Standard->GetZoneId() && Cost.bClosedToDisabled; })
-		&& Zones->GetZoneCostSnapshot()->Zones.ContainsByPredicate([&](const FCrowdZoneCost& Cost) { return Cost.ZoneId == Wide->GetZoneId() && !Cost.bClosedToDisabled; }));
+	TestTrue(TEXT("The standard gantry's zone is a StandardGate, the accessible one's is no kind"),
+		Zones->GetZoneCostSnapshot()->Zones.ContainsByPredicate([&](const FCrowdZoneCost& Cost) { return Cost.ZoneId == Standard->GetZoneId() && Cost.Kinds == ECrowdZoneKind::StandardGate; })
+		&& Zones->GetZoneCostSnapshot()->Zones.ContainsByPredicate([&](const FCrowdZoneCost& Cost) { return Cost.ZoneId == Wide->GetZoneId() && Cost.Kinds == ECrowdZoneKind::None; }));
 
 	// The gantry a route from From to To goes through (where it crosses the partition: the standard one is on the Y < 0 side)
-	const auto GantryOf = [&](int32 Agent, bool bDisabled, bool& bStandardOut, bool& bWideOut) {
+	const auto GantryOf = [&](int32 Agent, ECrowdZoneKind Blocked, bool& bStandardOut, bool& bWideOut) {
 		FCrowdRoutePreference Preference = FCrowdRoutePreference::Default();
-		Preference.bDisabled = bDisabled;
+		Preference.BlockedZones = Blocked;
 		FCrowdLanePreference Lanes = FCrowdLanePreference::Default();
-		Lanes.bDisabled = bDisabled;
+		Lanes.BlockedZones = Blocked;
 		FMassNavMeshCachedPathFragment Cached;
 		FMassNavMeshShortPathFragment Short;
 		FMassMoveTargetFragment MoveTarget;
@@ -191,10 +203,13 @@ bool FCrowdCrushDisabledRoute::RunTest(const FString& Parameters) {
 	};
 
 	bool bStandard{}, bWide{};
-	if (!TestTrue(TEXT("Anyone: a path"), GantryOf(1, false, bStandard, bWide))) return false;
+	if (!TestTrue(TEXT("Anyone: a path"), GantryOf(1, ECrowdZoneKind::None, bStandard, bWide))) return false;
 	TestTrue(*FString::Printf(TEXT("Anyone takes the nearer, standard gantry (standard %d, accessible %d)"), bStandard, bWide), bStandard && !bWide);
-	if (!TestTrue(TEXT("Disabled: a path"), GantryOf(2, true, bStandard, bWide))) return false;
-	TestTrue(*FString::Printf(TEXT("A disabled agent takes the accessible gantry, though it is further (standard %d, accessible %d)"), bStandard, bWide), bWide && !bStandard);
+	if (!TestTrue(TEXT("Disabled: a path"), GantryOf(2, ECrowdZoneKind::StandardGate | ECrowdZoneKind::Escalator, bStandard, bWide))) return false;
+	TestTrue(*FString::Printf(TEXT("An agent that blocks standard gates takes the accessible gantry, though it is further (standard %d, accessible %d)"), bStandard, bWide), bWide && !bStandard);
+	// What is blocked is the profile's to say: one that blocks only escalators still takes the nearer, standard gantry
+	if (!TestTrue(TEXT("Escalators only: a path"), GantryOf(3, ECrowdZoneKind::Escalator, bStandard, bWide))) return false;
+	TestTrue(*FString::Printf(TEXT("An agent that blocks only escalators takes the standard gantry (standard %d, accessible %d)"), bStandard, bWide), bStandard && !bWide);
 	return true;
 }
 
