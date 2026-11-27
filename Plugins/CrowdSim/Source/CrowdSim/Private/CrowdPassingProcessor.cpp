@@ -2,6 +2,7 @@
 
 #include "CrowdAgentFragment.h"
 #include "CrowdLaneSettings.h"
+#include "CrowdLiftRiderTag.h"
 #include "CrowdPassing.h"
 #include "MassCommonFragments.h"
 #include "MassCommonTypes.h"
@@ -26,6 +27,8 @@ void UCrowdPassingProcessor::ConfigureQueries(const TSharedRef<FMassEntityManage
 	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FAgentRadiusFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FCrowdAgentFragment>(EMassFragmentAccess::ReadOnly);
+	// Agents a lift has aboard stand where it puts them (UCrowdLiftRiderProcessor)
+	EntityQuery.AddTagRequirement<FCrowdLiftRiderTag>(EMassFragmentPresence::None);
 	EntityQuery.AddTagRequirement<FMassMediumLODTag>(EMassFragmentPresence::None);
 	EntityQuery.AddTagRequirement<FMassLowLODTag>(EMassFragmentPresence::None);
 	EntityQuery.AddTagRequirement<FMassOffLODTag>(EMassFragmentPresence::None);

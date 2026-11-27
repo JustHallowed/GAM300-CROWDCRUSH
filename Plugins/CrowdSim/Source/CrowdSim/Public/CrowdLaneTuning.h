@@ -713,6 +713,14 @@ struct CROWDSIM_API FCrowdLiftTuning {
 	// A disabled agent boards before the others waiting (priority for those who need it): only the disabled ahead of it count
 	UPROPERTY(EditAnywhere)
 	bool bDisabledBoardFirst{ true };
+
+	// How close (cm) a rider gets to its place in the cabin, or to the lobby it walks out to, before it counts as there
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", ClampMax = "100"))
+	float RiderReachCm{ 15.f };
+
+	// How far (cm) the places in the cabin are kept from its walls
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "100"))
+	float CabinMarginCm{ 30.f };
 };
 
 // Agents walking towards each other on open floor: each steers to its own left, so they pass (UCrowdPassingProcessor, CrowdPassing)

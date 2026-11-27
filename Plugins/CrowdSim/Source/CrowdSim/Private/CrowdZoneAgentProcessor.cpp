@@ -1,4 +1,5 @@
 #include "CrowdZoneAgentProcessor.h"
+#include "CrowdLiftRiderTag.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdZoneSubsystem.h"
 #include "CrowdLanePreference.h"
@@ -27,6 +28,8 @@ void UCrowdZoneAgentProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 	EntityQuery.AddRequirement<FCrowdAgentFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+	// Agents a lift has aboard are not on a belt or in a lane (UCrowdLiftRiderProcessor)
+	EntityQuery.AddTagRequirement<FCrowdLiftRiderTag>(EMassFragmentPresence::None);
 	// What steering integrates and the engine's movement makes its velocity next frame: keeping to a lane on a belt edits it
 	EntityQuery.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);

@@ -1,0 +1,341 @@
+// Automation tests for riding a lift: where each rider stands, the stages of a ride, the subsystem that keeps the riders, and the Mass processor
+// that moves the agents on real entities
+
+#include "CrowdCrushTestHelpers.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "CrowdAgentFragment.h"
+#include "CrowdGroundFragment.h"
+#include "CrowdLaneSettings.h"
+#include "CrowdLiftRiderProcessor.h"
+#include "CrowdLiftRiderTag.h"
+#include "CrowdLiftRiding.h"
+#include "CrowdLiftSubsystem.h"
+#include "MassCommonFragments.h"
+#include "MassEntitySubsystem.h"
+#include "MassExecutor.h"
+#include "MassProcessingContext.h"
+
+namespace {
+	constexpr float Margin{ 30.f };
+
+	FCrowdQueueAsk Asker(double Along, uint32 Seed, int32 Priority = 0) {
+		FCrowdQueueAsk Ask;
+		Ask.Along = Along;
+		Ask.PersonalSpace = 30.f;
+		Ask.Speed = 100.f;
+		Ask.Seed = Seed;
+		Ask.Priority = Priority;
+		return Ask;
+	}
+
+	// A two-stop lift at x = 0 (the cabin there, 200 cm square, the door towards +X), lobbies 200 cm in front of it
+	FCrowdLiftSetup TwoStopLift(int32 Capacity) {
+		FCrowdLiftSetup Setup;
+		Setup.StopHeightsCm = { 20.f, 470.f };
+		Setup.Lobbies = { FVector(200., 0., 20.), FVector(200., 0., 470.) };
+		Setup.CabinCentre = FVector(0., 0., 20.);
+		Setup.CabinSizeCm = FVector2D(200., 200.);
+		Setup.Inward = FVector(-1., 0., 0.);
+		Setup.SpeedCmPerSecond = 200.f;
+		Setup.Capacity = Capacity;
+		return Setup;
+	}
+
+	// How many entities carry the rider tag
+	int32 CountTagged(FMassEntityManager& Entities) {
+		FMassEntityQuery Query;
+		Query.Initialize(Entities.AsShared());
+		Query.AddTagRequirement<FCrowdLiftRiderTag>(EMassFragmentPresence::All);
+		int32 Count{ 0 };
+		FMassExecutionContext Context = Entities.CreateExecutionContext(0.f);
+		Query.ForEachEntityChunk(Context, [&Count](FMassExecutionContext& Chunk) { Count += Chunk.GetNumEntities(); });
+		return Count;
+	}
+}
+
+// Where riders stand: distinct places inside the cabin, the back first
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingSlots, "CrowdCrush.Lift.RidingSlots", CC_TEST_FLAGS)
+bool FCrowdCrushLiftRidingSlots::RunTest(const FString& Parameters) {
+	const FVector2D Size(240., 180.);
+	for (const int32 Capacity : { 1, 2, 5, 8, 14 }) {
+		TArray<FVector2D> Places;
+		bool bInside{ true };
+		for (int32 Slot{}; Slot < Capacity; ++Slot) {
+			const FVector2D Place{ CrowdLift::SlotOffset(Slot, Capacity, Size, Margin) };
+			Places.Add(Place);
+			bInside &= FMath::Abs(Place.X) <= Size.X * 0.5 - Margin + 0.01 && FMath::Abs(Place.Y) <= Size.Y * 0.5 - Margin + 0.01;
+		}
+		bool bDistinct{ true };
+		for (int32 A{}; A < Capacity; ++A) {
+			for (int32 B{ A + 1 }; B < Capacity; ++B) bDistinct &= !Places[A].Equals(Places[B], 1.);
+		}
+		TestTrue(*FString::Printf(TEXT("%d places: inside the cabin"), Capacity), bInside);
+		TestTrue(*FString::Printf(TEXT("%d places: no two the same"), Capacity), bDistinct);
+		if (Capacity > 2) TestTrue(*FString::Printf(TEXT("%d places: the first is at the back, the last nearer the door"), Capacity), Places[0].X < Places.Last().X);
+	}
+	const FVector2D First{ CrowdLift::SlotOffset(0, 4, Size, Margin) };
+	TestTrue(TEXT("A place past the capacity wraps round"), CrowdLift::SlotOffset(4, 4, Size, Margin).Equals(First, 0.01));
+	return true;
+}
+
+// The three stages of a ride, with explicit positions
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingSteps, "CrowdCrush.Lift.RidingSteps", CC_TEST_FLAGS)
+bool FCrowdCrushLiftRidingSteps::RunTest(const FString& Parameters) {
+	CrowdLift::FRider Rider;
+	Rider.Speed = 100.f;
+	CrowdLift::FRiderContext Context;
+	Context.Slot = FVector(-50., 20., 20.);
+	Context.Exit = FVector(200., 0., 470.);
+	Context.Entry = FVector(200., 0., 20.);
+	Context.CabinHeightCm = 20.f;
+	Context.bDoorsOpenAtFrom = true;
+	const float Reach{ 5.f };
+
+	// Boarding: walks to its place at its speed, then rides
+	FVector Location{ 200., 0., 20. };
+	CrowdLift::FRiderStep Step{ CrowdLift::StepRider(Rider, Location, Context, 1.f, Reach) };
+	TestTrue(TEXT("A second at 100 cm/s: 100 cm nearer its place, not there"), FMath::IsNearlyEqual(Step.Location.X, 100., 0.5) && Rider.Phase == CrowdLift::ERiderPhase::Boarding && !Step.bRelease);
+	for (int32 i{}; i < 10 && Rider.Phase == CrowdLift::ERiderPhase::Boarding; ++i) {
+		Location = Step.Location;
+		Step = CrowdLift::StepRider(Rider, Location, Context, 1.f, Reach);
+	}
+	TestTrue(TEXT("It arrives and rides, exactly in its place"), Rider.Phase == CrowdLift::ERiderPhase::Riding && Step.Location.Equals(Context.Slot, 0.01));
+
+	// Riding: moves with the cabin, whatever it does
+	Context.bDoorsOpenAtFrom = false;
+	Context.Slot = FVector(-50., 20., 240.);
+	Step = CrowdLift::StepRider(Rider, Step.Location, Context, 0.1f, Reach);
+	TestTrue(TEXT("The cabin rose: so does the rider, still riding"), Step.Location.Equals(Context.Slot, 0.01) && Rider.Phase == CrowdLift::ERiderPhase::Riding && !Step.bRelease);
+
+	// The doors open at its stop: it walks out and is let go at the lobby
+	Context.bDoorsOpenAtTo = true;
+	Context.Slot = FVector(-50., 20., 470.);
+	Step = CrowdLift::StepRider(Rider, Step.Location, Context, 0.1f, Reach);
+	TestTrue(TEXT("The doors open at its stop: it alights"), Rider.Phase == CrowdLift::ERiderPhase::Alighting && !Step.bRelease);
+	for (int32 i{}; i < 10 && !Step.bRelease; ++i) Step = CrowdLift::StepRider(Rider, Step.Location, Context, 1.f, Reach);
+	TestTrue(TEXT("... and is let go at the lobby, on its floor"), Step.bRelease && Step.Location.Equals(Context.Exit, 0.01));
+
+	// Boarding when the cabin has left: back at its lobby, let go
+	CrowdLift::FRider Late;
+	Late.Speed = 100.f;
+	CrowdLift::FRiderContext Gone;
+	Gone.Entry = FVector(200., 0., 20.);
+	Gone.Slot = FVector(-50., 0., 470.);
+	Gone.bDoorsOpenAtFrom = false;
+	const CrowdLift::FRiderStep Back{ CrowdLift::StepRider(Late, FVector(150., 0., 20.), Gone, 0.1f, Reach) };
+	TestTrue(TEXT("The cabin left without it: back at its lobby and let go"), Back.bRelease && Back.Location.Equals(Gone.Entry, 0.01));
+	return true;
+}
+
+// The subsystem: only one let in boards, the cabin takes as many as it holds, the doors wait for those walking in, it carries them up and they walk out
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingSubsystem, "CrowdCrush.Lift.RidingSubsystem", CC_TEST_FLAGS)
+bool FCrowdCrushLiftRidingSubsystem::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdLiftSubsystem* Lifts = TestWorld.World->GetSubsystem<UCrowdLiftSubsystem>();
+	UMassEntitySubsystem* Mass = TestWorld.World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Lift subsystem"), Lifts) || !TestNotNull(TEXT("Mass"), Mass)) return false;
+	FMassEntityManager& Entities = Mass->GetMutableEntityManager();
+	const FMassArchetypeHandle Archetype = Entities.CreateArchetype(TArray<const UScriptStruct*>{ FTransformFragment::StaticStruct() });
+	const FMassEntityHandle A = Entities.CreateEntity(Archetype), B = Entities.CreateEntity(Archetype);
+	const int32 Id = Lifts->AddLift(TwoStopLift(1));
+	FCrowdQueueSpot Spot;
+
+	// Not let in: it can't board
+	TestFalse(TEXT("A isn't let in yet: it can't board"), Lifts->Board(A, Id, 0, 1, 100.f));
+	Lifts->AskToBoard(Id, 0, A, Asker(-100., 1), Spot);
+	Lifts->AskToBoard(Id, 0, B, Asker(-300., 2), Spot);
+	for (int32 i{}; i < 100 && !Lifts->GetCabin(Id)->AreDoorsOpen(); ++i) Lifts->Tick(0.1f);
+	Lifts->Tick(0.1f);
+	TestTrue(TEXT("The doors are open and A (in turn) is let in, B waits (one place)"), Lifts->IsAdmitted(Id, 0, A) && !Lifts->IsAdmitted(Id, 0, B));
+	TestFalse(TEXT("B can't board: it wasn't let in"), Lifts->Board(B, Id, 0, 1, 100.f));
+	TestFalse(TEXT("Not to the stop it is at"), Lifts->Board(A, Id, 0, 0, 100.f));
+	TestTrue(TEXT("A boards"), Lifts->Board(A, Id, 0, 1, 100.f));
+	TestTrue(TEXT("... aboard, and counted"), Lifts->IsRider(A) && Lifts->GetNumAboard(Id) == 1 && !Lifts->IsAdmitted(Id, 0, A));
+	CrowdLift::FView View;
+	Lifts->GetView(Id, View);
+	TestEqual(TEXT("The cost model's view counts it as a rider"), View.Riders, 1);
+	TArray<FMassEntityHandle> Tagged;
+	Lifts->TakePendingRiders(Tagged);
+	TestTrue(TEXT("It is to be tagged as a rider"), Tagged.Num() == 1 && Tagged[0] == A);
+
+	// B, still queued, is not let in while the cabin is full, however long the doors are open
+	for (int32 i{}; i < 20; ++i) {
+		Lifts->AskToBoard(Id, 0, B, Asker(-300., 2), Spot);
+		Lifts->Tick(0.1f);
+	}
+	TestFalse(TEXT("The cabin is full: B is not let in"), Lifts->IsAdmitted(Id, 0, B));
+
+	// The ride: A walks in (the doors wait for it), the cabin takes it up, it walks out at the lobby
+	FVector Location(200., 0., 20.);
+	bool bRelease{ false };
+	bool bWasRiding{ false }, bRodeUp{ false };
+	for (int32 i{}; i < 800 && !bRelease; ++i) {
+		Lifts->AskToBoard(Id, 0, B, Asker(-300., 2), Spot);
+		Lifts->Tick(0.1f);
+		FVector Next;
+		if (!Lifts->StepRider(A, 0.1f, Location, Next, bRelease)) break;
+		Location = Next;
+		const CrowdLift::FCabin* Cabin = Lifts->GetCabin(Id);
+		if (Lifts->IsRider(A) && Cabin->Phase == CrowdLift::EPhase::Travelling && FVector::Dist2D(Location, FVector(0., 0., 0.)) < 100.) {
+			bWasRiding = true;
+			bRodeUp |= FMath::IsNearlyEqual(Location.Z, Cabin->HeightCm, 0.5) && Location.Z > 100.;
+		}
+	}
+	TestTrue(TEXT("A was carried inside the cabin as it travelled, at its height"), bWasRiding && bRodeUp);
+	TestTrue(TEXT("A is let go at the upper lobby, on its floor"), bRelease && Location.Equals(FVector(200., 0., 470.), 1.));
+	TestFalse(TEXT("... no longer a rider"), Lifts->IsRider(A));
+	TestEqual(TEXT("... and the cabin is empty again"), Lifts->GetNumAboard(Id), 0);
+
+	return true;
+}
+
+// Edges: two riders stand apart, the cabin leaves without a boarder, a lift removed or edited with riders aboard lets them go, a rider whose agent is
+// gone gives its place back
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingEdges, "CrowdCrush.Lift.RidingEdges", CC_TEST_FLAGS)
+bool FCrowdCrushLiftRidingEdges::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdLiftSubsystem* Lifts = TestWorld.World->GetSubsystem<UCrowdLiftSubsystem>();
+	UMassEntitySubsystem* Mass = TestWorld.World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Lift subsystem"), Lifts) || !TestNotNull(TEXT("Mass"), Mass)) return false;
+	FMassEntityManager& Entities = Mass->GetMutableEntityManager();
+	const FMassArchetypeHandle Archetype = Entities.CreateArchetype(TArray<const UScriptStruct*>{ FTransformFragment::StaticStruct() });
+	const FCrowdLiftSetup Setup = TwoStopLift(2);
+	FCrowdQueueSpot Spot;
+
+	// A lift with the doors open at the bottom and the given agents let in (the first asking is nearest the door)
+	const auto Ready = [&](const TArray<FMassEntityHandle>& Agents) {
+		const int32 Id = Lifts->AddLift(Setup);
+		for (int32 i{}; i < Agents.Num(); ++i) Lifts->AskToBoard(Id, 0, Agents[i], Asker(-100. - 200. * i, uint32(i + 1)), Spot);
+		for (int32 i{}; i < 100 && !Lifts->GetCabin(Id)->AreDoorsOpen(); ++i) Lifts->Tick(0.1f);
+		Lifts->Tick(0.1f);
+		return Id;
+	};
+
+	// Two riders: both let in, both aboard, standing apart once in their places
+	{
+		const FMassEntityHandle A = Entities.CreateEntity(Archetype), B = Entities.CreateEntity(Archetype);
+		const int32 Id = Ready({ A, B });
+		TestTrue(TEXT("Both boarded"), Lifts->Board(A, Id, 0, 1, 200.f) && Lifts->Board(B, Id, 0, 1, 200.f) && Lifts->GetNumAboard(Id) == 2);
+		FVector At(200., 0., 20.), Bt(200., 0., 20.), Next;
+		bool bRelease{ false };
+		for (int32 i{}; i < 40; ++i) {
+			Lifts->Tick(0.1f);
+			Lifts->StepRider(A, 0.1f, At, Next, bRelease);
+			At = Next;
+			Lifts->StepRider(B, 0.1f, Bt, Next, bRelease);
+			Bt = Next;
+			if (Lifts->GetCabin(Id)->Phase == CrowdLift::EPhase::Travelling) break;
+		}
+		TestTrue(TEXT("Two riders in the cabin stand in different places"), FVector::Dist2D(At, Bt) > 20.);
+		// Let go where they stand when the lift is edited (other floors: the cabin starts again)
+		FCrowdLiftSetup Other = Setup;
+		Other.StopHeightsCm = { 20.f, 470.f, 920.f };
+		Other.Lobbies.Add(FVector(200., 0., 920.));
+		Lifts->UpdateLift(Id, Other);
+		TestTrue(TEXT("The lift's stops were edited: its riders are let go"), !Lifts->IsRider(A) && !Lifts->IsRider(B) && Lifts->GetNumAboard(Id) == 0);
+		TArray<FMassEntityHandle> Released;
+		Lifts->TakePendingReleases(Released);
+		TestTrue(TEXT("... and listed to be untagged"), Released.Contains(A) && Released.Contains(B));
+		Lifts->RemoveLift(Id);
+	}
+
+	// The cabin leaves without a boarder (nobody walks it in): put back at its lobby and let go
+	{
+		const FMassEntityHandle A = Entities.CreateEntity(Archetype);
+		const int32 Id = Ready({ A });
+		TestTrue(TEXT("A boards"), Lifts->Board(A, Id, 0, 1, 100.f));
+		for (int32 i{}; i < 1000 && Lifts->GetCabin(Id)->AreDoorsOpen(); ++i) Lifts->Tick(0.1f);
+		TestFalse(TEXT("The doors closed on a boarder that never walked in (they are held only so long)"), Lifts->GetCabin(Id)->AreDoorsOpen());
+		FVector Out;
+		bool bRelease{ false };
+		TestTrue(TEXT("It is still a rider to step"), Lifts->StepRider(A, 0.1f, FVector(150., 0., 20.), Out, bRelease));
+		TestTrue(TEXT("... put back at its lobby and let go"), bRelease && Out.Equals(Setup.Lobbies[0], 0.01) && !Lifts->IsRider(A));
+		Lifts->RemoveLift(Id);
+	}
+
+	// Removed with a rider aboard: let go
+	{
+		const FMassEntityHandle A = Entities.CreateEntity(Archetype);
+		const int32 Id = Ready({ A });
+		Lifts->Board(A, Id, 0, 1, 100.f);
+		TArray<FMassEntityHandle> Tagged;
+		Lifts->TakePendingRiders(Tagged);
+		Lifts->RemoveLift(Id);
+		TArray<FMassEntityHandle> Released;
+		Lifts->TakePendingReleases(Released);
+		TestTrue(TEXT("A lift removed with a rider aboard lets it go"), !Lifts->IsRider(A) && Released.Contains(A));
+	}
+
+	// An agent gone (despawned aboard) gives its place back
+	{
+		const FMassEntityHandle A = Entities.CreateEntity(Archetype);
+		const int32 Id = Ready({ A });
+		Lifts->Board(A, Id, 0, 1, 100.f);
+		Entities.DestroyEntity(A);
+		Lifts->Tick(0.1f);
+		TestTrue(TEXT("Its agent is gone: the place is free"), !Lifts->IsRider(A) && Lifts->GetNumAboard(Id) == 0);
+	}
+	return true;
+}
+
+// The real processor on real Mass entities: boarding tags the agent, it is carried up with the cabin, and let go (untagged, its ground forgotten)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingProcessor, "CrowdCrush.Lift.RidingProcessor", CC_TEST_FLAGS)
+bool FCrowdCrushLiftRidingProcessor::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	UCrowdLiftSubsystem* Lifts = World->GetSubsystem<UCrowdLiftSubsystem>();
+	UMassEntitySubsystem* Mass = World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Lift subsystem"), Lifts) || !TestNotNull(TEXT("Mass"), Mass)) return false;
+	FMassEntityManager& Entities = Mass->GetMutableEntityManager();
+	const FMassArchetypeHandle Archetype = Entities.CreateArchetype(TArray<const UScriptStruct*>{
+		FTransformFragment::StaticStruct(), FCrowdGroundFragment::StaticStruct() });
+	const FMassEntityHandle Agent = Entities.CreateEntity(Archetype);
+	Entities.GetFragmentDataChecked<FTransformFragment>(Agent).GetMutableTransform().SetLocation(FVector(200., 0., 20.));
+	Entities.GetFragmentDataChecked<FCrowdGroundFragment>(Agent).bHasGround = true;
+
+	UCrowdLiftRiderProcessor* Processor = NewObject<UCrowdLiftRiderProcessor>(World);
+	Processor->CallInitialize(World, Entities.AsShared());
+	TArray<UMassProcessor*> Processors;
+	Processors.Add(Processor);
+	const auto Frame = [&]() {
+		Lifts->Tick(0.1f);
+		UE::Mass::FProcessingContext Context(Entities, 0.1f);
+		UE::Mass::Executor::RunProcessorsView(Processors, Context);
+	};
+
+	const int32 Id = Lifts->AddLift(TwoStopLift(4));
+	FCrowdQueueSpot Spot;
+	Lifts->AskToBoard(Id, 0, Agent, Asker(-100., 1), Spot);
+	for (int32 i{}; i < 100 && !Lifts->IsAdmitted(Id, 0, Agent); ++i) {
+		Lifts->AskToBoard(Id, 0, Agent, Asker(-100., 1), Spot);
+		Frame();
+	}
+	if (!TestTrue(TEXT("The agent is let in"), Lifts->IsAdmitted(Id, 0, Agent))) return false;
+	TestEqual(TEXT("Nobody is tagged before boarding"), CountTagged(Entities), 0);
+	if (!TestTrue(TEXT("It boards"), Lifts->Board(Agent, Id, 0, 1, 100.f))) return false;
+
+	Frame();
+	TestEqual(TEXT("The processor tagged it as a rider"), CountTagged(Entities), 1);
+
+	bool bCarried{ false };
+	for (int32 i{}; i < 800 && Lifts->IsRider(Agent); ++i) {
+		Frame();
+		const FVector Where{ Entities.GetFragmentDataChecked<FTransformFragment>(Agent).GetTransform().GetLocation() };
+		const CrowdLift::FCabin* Cabin = Lifts->GetCabin(Id);
+		if (Cabin->Phase == CrowdLift::EPhase::Travelling && FVector::Dist2D(Where, FVector::ZeroVector) < 100.) {
+			bCarried |= FMath::IsNearlyEqual(Where.Z, Cabin->HeightCm, 0.5) && Where.Z > 100.;
+		}
+	}
+	TestTrue(TEXT("It was carried inside the cabin as it rose"), bCarried);
+	Frame();
+	TestFalse(TEXT("Let go at the top"), Lifts->IsRider(Agent));
+	TestEqual(TEXT("... and no longer tagged"), CountTagged(Entities), 0);
+	const FVector End{ Entities.GetFragmentDataChecked<FTransformFragment>(Agent).GetTransform().GetLocation() };
+	TestTrue(TEXT("It stands at the upper lobby"), End.Equals(FVector(200., 0., 470.), 1.));
+	TestFalse(TEXT("Its ground is forgotten, found afresh on the floor it came out on"), Entities.GetFragmentDataChecked<FCrowdGroundFragment>(Agent).bHasGround);
+	return true;
+}
+
+#endif

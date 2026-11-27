@@ -145,6 +145,8 @@ FCrowdLiftSetup ACrowdLift::MakeSetup() const {
 	Setup.Lobbies = GetLobbies();
 	Setup.SpeedCmPerSecond = SpeedMetresPerSecond * 100.f;
 	Setup.Capacity = GetCapacity();
+	Setup.CabinCentre = GetActorLocation();
+	Setup.CabinSizeCm = GetCabinSize();
 	// The lobbies are in front of the door (the actor's +X): the way in is back along it
 	Setup.Inward = -FRotator(0., GetActorRotation().Yaw, 0.).Vector();
 	return Setup;

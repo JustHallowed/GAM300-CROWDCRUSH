@@ -60,12 +60,15 @@ namespace CrowdLift {
 		// Whether its doors are open (people can get out and in)
 		bool AreDoorsOpen() const { return Phase == EPhase::DoorsOpen; }
 
+		// Whether it is shutting its doors at AtStop: a call from there now would open them again, so a full cabin would never leave
+		bool IsClosingAt(int32 AtStop) const { return Phase == EPhase::DoorsClosing && Stop == AtStop; }
+
 		// How long (s) the phase it is in lasts, as Tick takes it: the doors, the trip from Stop to TargetStop, and for the doors being open
 		// the least they stay (DwellLimit is how long they may). Resting: 0
 		double PhaseDuration(const FCrowdLiftTuning& Tuning) const;
 
 		// How long (s) its doors stay open: the least (MinDwellSeconds), or while someone is still boarding or getting out (bHoldDoors), up to
-		// MaxDwellSeconds. Nothing holds them yet: the lobby queues will
+		// MaxDwellSeconds. UCrowdLiftSubsystem holds them while a queue has let someone in or a rider walks in or out
 		static double DwellLimit(const FCrowdLiftTuning& Tuning, bool bHoldDoors);
 
 	private:

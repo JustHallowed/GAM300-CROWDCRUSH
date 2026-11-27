@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "CrowdLiftCabin.h"
 #include "CrowdLiftQueue.h"
+#include "CrowdLiftRiding.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "CrowdLiftSubsystem.generated.h"
 
@@ -17,6 +18,9 @@ struct CROWDSIM_API FCrowdLiftSetup {
 	TArray<FVector> Lobbies;
 	float SpeedCmPerSecond{ 100.f };
 	int32 Capacity{ 8 };
+	// The cabin's centre on the floor (world, cm) and its size (cm: depth towards the door, width): where its riders stand
+	FVector CabinCentre{ FVector::ZeroVector };
+	FVector2D CabinSizeCm{ 200., 200. };
 	// The way into the cabin from its lobbies (world, horizontal, unit): the queue at a lobby stands back along it
 	FVector Inward{ -1., 0., 0. };
 	bool bInService{ true };
@@ -79,6 +83,27 @@ public:
 	// Whether Agent was let in at Stop and hasn't boarded yet
 	bool IsAdmitted(int32 LiftId, int32 Stop, FMassEntityHandle Agent) const;
 
+	/**
+	 * Agent, let in at FromStop (AskToBoard said yes and it has walked to the door), gets aboard for ToStop: it leaves the queue, takes a place in the
+	 * cabin, the cabin is asked to stop at ToStop, and UCrowdLiftRiderProcessor walks it in, carries it and walks it out (it is tagged by then).
+	 * False if it wasn't let in, or the cabin is full. Riding agents are no longer the queue's: the doors stay open while any is walking in or out
+	 */
+	bool Board(FMassEntityHandle Agent, int32 LiftId, int32 FromStop, int32 ToStop, float WalkSpeed);
+
+	// Whether a lift has Agent aboard, in whatever stage
+	bool IsRider(FMassEntityHandle Agent) const { return Riders.Contains(Agent); }
+
+	// How many are aboard a lift or walking in (those walking out don't count: they are leaving)
+	int32 GetNumAboard(int32 LiftId) const;
+
+	// UCrowdLiftRiderProcessor: advances a rider by DeltaSeconds from Location (CrowdLift::StepRider). False if Agent rides no lift. bOutRelease: it
+	// is out of the lift's hands (it isn't a rider any more)
+	bool StepRider(FMassEntityHandle Agent, float DeltaSeconds, const FVector& Location, FVector& OutLocation, bool& bOutRelease);
+
+	// The agents that boarded (to tag as riders) and those let go without the processor having stepped them out (to untag), since the last call
+	void TakePendingRiders(TArray<FMassEntityHandle>& Out);
+	void TakePendingReleases(TArray<FMassEntityHandle>& Out);
+
 	// A queued agent's place in the world (on the lobby's floor) and the way in from it (towards the door); false if it isn't queued at Stop
 	bool GetQueuePlace(int32 LiftId, int32 Stop, FMassEntityHandle Agent, FVector& OutPlace, FVector& OutInward) const;
 
@@ -89,6 +114,17 @@ public:
 	bool GetView(int32 LiftId, CrowdLift::FView& OutView) const;
 
 private:
+	struct FRiderRecord {
+		int32 LiftId{ INDEX_NONE };
+		CrowdLift::FRider Rider;
+	};
+
+	// Lets go of every rider of a lift where it stands (the processor untags them)
+	void ReleaseRidersOf(int32 LiftId);
+
+	// What a step of this lift's rider needs
+	bool MakeRiderContext(int32 LiftId, const CrowdLift::FRider& Rider, CrowdLift::FRiderContext& OutContext) const;
+
 	struct FLift {
 		FCrowdLiftSetup Setup;
 		CrowdLift::FCabin Cabin;
@@ -96,5 +132,9 @@ private:
 		TArray<FCrowdLiftStopQueue> Queues;
 	};
 	TMap<int32, FLift> Lifts;
+	// Every agent aboard any lift, by agent: walking in, aboard and walking out
+	TMap<FMassEntityHandle, FRiderRecord> Riders;
+	TArray<FMassEntityHandle> PendingRiders;
+	TArray<FMassEntityHandle> PendingReleases;
 	int32 NextId{ 0 };
 };
