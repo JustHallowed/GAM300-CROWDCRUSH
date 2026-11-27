@@ -245,6 +245,33 @@ public:
 	/** Folder the floorplan picture of the layout file at FilePath is copied to: the file's path without .json, plus _Reference */
 	static FString GetReferenceDirectoryForFile(const FString& FilePath);
 
+	/** How many earlier saves of each layout file are kept as backups */
+	static constexpr int32 BackupsKeptPerFile = 5;
+
+	/** Where every layout's backups are: Saved/LayoutBackups in the editor (git-ignored); beside the user's layouts in the game */
+	static FString GetBackupDirectory();
+
+	/**
+	 * Where the layout file at FilePath is backed up: GetBackupDirectory()/Stations/<name>/ for a named layout,
+	 * GetBackupDirectory()/Projects/<project folder's name>/ for a project's. Each save puts the file as it was in a folder
+	 * of its own there, named by the local time ("2026-11-28 11h15m42s"): the file and its _Reference copied before
+	 * writing, its old _Models moved in after, and From.txt with the file's full path. The last BackupsKeptPerFile of
+	 * each file are kept. Each is a layout set like the original: copying it back restores it.
+	 */
+	static FString GetBackupDirectoryForFile(const FString& FilePath);
+
+	/** The backups of the layout file at FilePath (each its copy of the file), newest first; not another file's of the same name */
+	static TArray<FString> FindBackups(const FString& FilePath);
+
+	/** Backs up the layout file at FilePath with its models and floorplan, as a save does (e.g. before deleting it). False if there's nothing to back up or any of it couldn't be copied. */
+	static bool BackUpLayoutFile(const FString& FilePath);
+
+	/**
+	 * FilePath exists, or a save that stopped between deleting it and renaming its .tmp (FolderUtils::SaveTextReplacing)
+	 * left only the .tmp, which is then put in its place. True if FilePath exists afterwards.
+	 */
+	static bool RecoverInterruptedSave(const FString& FilePath);
+
 	/** The named layout's file in the first of Directories that has it, or empty if none has. */
 	static FString FindLayoutFile(const FString& LayoutName, const TArray<FString>& Directories);
 	static FString FindLayoutFile(const FString& LayoutName) { return FindLayoutFile(LayoutName, GetLayoutSearchDirectories()); }

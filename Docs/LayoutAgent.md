@@ -41,8 +41,8 @@ also by their `name` (what spawner steps target).
 | `run_simulation` | Restarts (by default), runs N simulated seconds, pauses, returns the metrics. Answers when done; one run at a time (stopping the server ends it with an error) |
 | `get_metrics` | Time, agents per spawner, each heatmap's peak density and worst Fruin level (each spot by its kind of area's table), the same per level of the station (`levels`: name, floor_z, peak_density, worst_los (the worst level of service A–F), worst_density, worst_area_type), gate counts and flow per minute, optional density grid (the densest level at each spot), `congestion_level` ("Off", "D", "E" or "F") and the `congestion` spans marked on the replay timeline (start, end, label, location in metres) |
 | `capture_view` | Top-down orthographic PNG of the layout (or an area), flat colours, or lit with the heatmap |
-| `save_layout` | To the open project, or as a named layout (= a station; `StationLayouts/` in the editor) |
-| `load_layout`, `list_layouts`, `open_project` | Named layouts, projects, opening a station / project / new project |
+| `save_layout` | To the open project, or as a named layout (= a station; `StationLayouts/` in the editor). Refuses to save over a project layout that couldn't be loaded (`list_layouts`: `open.load_error`) unless `replace_unreadable` |
+| `load_layout`, `list_layouts`, `open_project` | Named layouts, projects, opening a station / project / new project. `list_layouts`' `open.load_error`: the open project's layout couldn't be loaded |
 
 Tool failures (bad arguments, an unknown id, the start menu showing) come back as results with `isError`, so the
 agent can read them and correct itself.

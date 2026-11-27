@@ -620,6 +620,10 @@ void UImGuiSystem::Deinitialize() {
 
 void UImGuiSystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
+	// Last, in every world (the start menu and the station map too): after whatever this frame asked to open a level
+	ON_SCOPE_EXIT {
+		DrawLevelOpeningOverlay();
+	};
 
 	// The start menu is UMG; the editor is only for stations and projects
 	if (Cast<AMainMenuGameMode>(GetWorld()->GetAuthGameMode())) return;
@@ -659,6 +663,8 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	if (!Layout) {
 		return;
 	}
+	// The open project's layout has just been loaded (or couldn't be)
+	ShowPendingLayoutLoadResult();
 
 	// The top bar comes first: it takes its height off the top of the main viewport's work area, which the dockspace fills
 	DrawTopBar(*Layout);
@@ -1787,6 +1793,54 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 	ImGui::TextDisabled("(?)");
 	ImGui::SetItemTooltip("Click an object in the world or in this list to select it.\nCtrl+click (in the world or the list) to select several.\nDouble-click here, or F, moves the camera to the selected objects.\nThe Delete key removes the selected objects.\nThe selected object is edited in the Place / Edit panel.");
 
+	// Search by name and a type filter: a floorplan can make thousands of walls
+	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
+	TArray<int32> ObjectCountPerType;
+	ObjectCountPerType.SetNumZeroed(Types.Num());
+	for (const FLayoutObject& Object : Objects) {
+		if (ObjectCountPerType.IsValidIndex(Object.TypeIndex)) {
+			++ObjectCountPerType[Object.TypeIndex];
+		}
+	}
+	if (!ObjectCountPerType.IsValidIndex(ObjectFilterTypeIndex) || ObjectCountPerType[ObjectFilterTypeIndex] == 0) {
+		ObjectFilterTypeIndex = INDEX_NONE;	// That type is gone (all deleted, or a removed model)
+	}
+	ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+	ImGui::InputTextWithHint("##ObjectSearch", ICON_FA_MAGNIFYING_GLASS "  Search by name", ObjectSearchBuffer, UE_ARRAY_COUNT(ObjectSearchBuffer));
+	ImGui::SameLine();
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	const FTCHARToUTF8 TypePreview(ObjectFilterTypeIndex == INDEX_NONE ? TEXT("All types") : *EscapeLabel(Types[ObjectFilterTypeIndex].Name));
+	if (ImGui::BeginCombo("##ObjectType", TypePreview.Get())) {
+		if (ImGui::Selectable("All types", ObjectFilterTypeIndex == INDEX_NONE)) {
+			ObjectFilterTypeIndex = INDEX_NONE;
+		}
+		for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
+			if (ObjectCountPerType[TypeIndex] == 0) {
+				continue;
+			}
+			ImGui::PushID(TypeIndex);
+			const FString Label = FString::Printf(TEXT("%s (%d)"), *EscapeLabel(Types[TypeIndex].Name), ObjectCountPerType[TypeIndex]);
+			if (ImGui::Selectable(TCHAR_TO_UTF8(*Label), ObjectFilterTypeIndex == TypeIndex)) {
+				ObjectFilterTypeIndex = TypeIndex;
+			}
+			ImGui::PopID();
+		}
+		ImGui::EndCombo();
+	}
+	const FString SearchText = FString(UTF8_TO_TCHAR(ObjectSearchBuffer)).TrimStartAndEnd();
+	TArray<int32> ShownObjectIndices;
+	ShownObjectIndices.Reserve(Objects.Num());
+	for (int32 ObjectIndex = 0; ObjectIndex < Objects.Num(); ++ObjectIndex) {
+		const FLayoutObject& Object = Objects[ObjectIndex];
+		const bool bTypeShown = ObjectFilterTypeIndex == INDEX_NONE || Object.TypeIndex == ObjectFilterTypeIndex;
+		if (bTypeShown && (SearchText.IsEmpty() || Layout.GetObjectName(Object).Contains(SearchText))) {
+			ShownObjectIndices.Add(ObjectIndex);
+		}
+	}
+	if (ShownObjectIndices.IsEmpty() && !Objects.IsEmpty()) {
+		ImGui::TextDisabled("No object matches");
+	}
+
 	// The table fills the rest of the panel, so it grows when the panel is made taller
 	const float TableHeight = FMath::Max(ImGui::GetContentRegionAvail().y, 5.f * ImGui::GetTextLineHeightWithSpacing());
 	if (ImGui::BeginTable("ObjectTable", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY, ImVec2(0.f, TableHeight))) {
@@ -1798,13 +1852,14 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 
 		// Only the visible rows are drawn, so this stays fast with thousands of objects
 		ImGuiListClipper Clipper;
-		Clipper.Begin(Objects.Num());
+		Clipper.Begin(ShownObjectIndices.Num());
 		while (Clipper.Step()) {
 			for (int32 Row = Clipper.DisplayStart; Row < Clipper.DisplayEnd; ++Row) {
-				const FLayoutObject& Object = Objects[Row];
+				const int32 ObjectIndex = ShownObjectIndices[Row];
+				const FLayoutObject& Object = Objects[ObjectIndex];
 				AActor* Actor = Object.Actor;
 
-				ImGui::PushID(Row);
+				ImGui::PushID(ObjectIndex);
 				ImGui::TableNextRow();
 
 				ImGui::TableNextColumn();
@@ -2676,7 +2731,9 @@ bool UImGuiSystem::ProjectToImGui(const FVector& WorldLocation, FVector2D& OutPo
 }
 
 void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const {
-	if (SelectedActors.IsEmpty()) {
+	// A big selection (e.g. hundreds of a floorplan's walls) only gets its outline: a label each would be
+	// unreadable, and finding each one's name (FindObject, a search of every object) every frame would stall the editor
+	if (SelectedActors.IsEmpty() || SelectedActors.Num() > MaxSelectionLabels) {
 		return;
 	}
 
@@ -3125,9 +3182,19 @@ void UImGuiSystem::DrawThroughputSection(const ULayoutEditorSystem& Layout) {
 
 void UImGuiSystem::SaveLayout(ULayoutEditorSystem& Layout) {
 	const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
-	bSaveLoadFailed = !FLayoutSaveLoad::Save(Layout, LayoutName, SaveLoadMessage);
 	SaveLoadMessageTime = FPlatformTime::Seconds();
+	// A station's named layout is also its project file: not over one that couldn't be loaded
+	UProjectSystem* Projects = GetProjectSystem();
+	const FString FilePath = FLayoutSaveLoad::GetLayoutFilePath(LayoutName);
+	if (Projects && !Projects->CanWriteLayoutFile(FilePath, false, SaveLoadMessage)) {
+		bSaveLoadFailed = true;
+		return;
+	}
+	bSaveLoadFailed = !FLayoutSaveLoad::Save(Layout, LayoutName, SaveLoadMessage);
 	bSavedLayoutsDirty = true;
+	if (!bSaveLoadFailed && Projects) {
+		Projects->NoteLayoutFileWritten(FilePath);
+	}
 }
 
 void UImGuiSystem::DrawSaveLoadWindow(ULayoutEditorSystem& Layout) {

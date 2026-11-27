@@ -113,6 +113,116 @@ namespace {
 		return true;
 	}
 
+	/** In each backup folder: the full path of the file it's a backup of */
+	const TCHAR* const BackupSourceFileName = TEXT("From.txt");
+
+	/**
+	 * A backup folder's name split into the time of its save and its number within that second: "... 15h15m42s" is 1,
+	 * "... 15h15m42s (2)" is 2. Compared as a number, so (10) comes after (2).
+	 */
+	void SplitBackupFolderName(const FString& FolderName, FString& OutTime, int32& OutNumber) {
+		OutTime = FolderName;
+		OutNumber = 1;
+		int32 OpenIndex = INDEX_NONE;
+		const bool bHasNumber = FolderName.EndsWith(TEXT(")")) && FolderName.FindLastChar(TEXT('('), OpenIndex) && OpenIndex > 0;
+		if (!bHasNumber) {
+			return;
+		}
+		const FString Digits = FolderName.Mid(OpenIndex + 1, FolderName.Len() - OpenIndex - 2);
+		if (Digits.IsNumeric()) {
+			OutTime = FolderName.Left(OpenIndex).TrimEnd();
+			OutNumber = FCString::Atoi(*Digits);
+		}
+	}
+
+	/** The backup folders' names in Directory (each one save), newest first */
+	TArray<FString> FindBackupFolderNames(const FString& Directory) {
+		TArray<FString> FolderNames;
+		IFileManager::Get().FindFiles(FolderNames, *(Directory / TEXT("*")), false, true);
+		FolderNames.Sort([](const FString& A, const FString& B) {
+			FString TimeA, TimeB;
+			int32 NumberA = 1, NumberB = 1;
+			SplitBackupFolderName(A, TimeA, NumberA);
+			SplitBackupFolderName(B, TimeB, NumberB);
+			return TimeA != TimeB ? TimeA > TimeB : NumberA > NumberB;
+		});
+		return FolderNames;
+	}
+
+	/**
+	 * Copies the layout file at FilePath and its floorplan folder into a new backup folder (one per save, named by the
+	 * time: they sort oldest first). Returns the backup's file, or empty when there's no file yet or it couldn't be
+	 * copied: a backup is best effort and never stops a save. A save then moves the old models in (SaveToFile).
+	 */
+	FString BackUpFileAndReference(const FString& FilePath) {
+		IFileManager& FileManager = IFileManager::Get();
+		if (!FileManager.FileExists(*FilePath)) {
+			return FString();
+		}
+		const FString FileBackupsDir = FLayoutSaveLoad::GetBackupDirectoryForFile(FilePath);
+		// The local time of the save, as people read it ("2026-11-28 15h15m42s", 24-hour). Another save in the same second
+		// gets the next number after the highest there (" (2)", " (3)", ...), never a name freed by pruning, which would
+		// sort it as older
+		const FString TimeStamp = FDateTime::Now().ToString(TEXT("%Y-%m-%d %Hh%Mm%Ss"));
+		int32 HighestNumber = 0;
+		for (const FString& FolderName : FindBackupFolderNames(FileBackupsDir)) {
+			FString Time;
+			int32 Number = 1;
+			SplitBackupFolderName(FolderName, Time, Number);
+			if (Time == TimeStamp) {
+				HighestNumber = FMath::Max(HighestNumber, Number);
+			}
+		}
+		const FString NewBackupDir = FileBackupsDir / (HighestNumber == 0 ? TimeStamp : FString::Printf(TEXT("%s (%d)"), *TimeStamp, HighestNumber + 1));
+		const FString BackupFile = NewBackupDir / FPaths::GetCleanFilename(FilePath);
+		// From.txt says which file it's a backup of: the folder name alone doesn't (two projects may share a name)
+		if (!FileManager.MakeDirectory(*NewBackupDir, true) || FileManager.Copy(*BackupFile, *FilePath) != COPY_OK
+			|| !FFileHelper::SaveStringToFile(FolderUtils::NormalizePath(FilePath), *(NewBackupDir / BackupSourceFileName))) {
+			FileManager.DeleteDirectory(*NewBackupDir, false, true);
+			return FString();
+		}
+		// The floorplan folder is copied in full every save (a big DXF makes that slow): the save may write over its picture
+		const FString ReferenceDir = FLayoutSaveLoad::GetReferenceDirectoryForFile(FilePath);
+		if (FileManager.DirectoryExists(*ReferenceDir)
+			&& !FPlatformFileManager::Get().GetPlatformFile().CopyDirectoryTree(*FLayoutSaveLoad::GetReferenceDirectoryForFile(BackupFile), *ReferenceDir, true)) {
+			FileManager.DeleteDirectory(*NewBackupDir, false, true);
+			return FString();
+		}
+		return BackupFile;
+	}
+
+	/**
+	 * Moves the model folder OldModelDir into the backup BackupFile (a rename; a copy when that fails, e.g. across drives),
+	 * then deletes what's left of it. Without a backup the models just go.
+	 */
+	void MoveModelsIntoBackup(const FString& OldModelDir, const FString& BackupFile) {
+		IFileManager& FileManager = IFileManager::Get();
+		if (!FileManager.DirectoryExists(*OldModelDir)) {
+			return;
+		}
+		if (!BackupFile.IsEmpty()) {
+			const FString BackupModelDir = FLayoutSaveLoad::GetModelDirectoryForFile(BackupFile);
+			if (FolderUtils::MoveFolder(OldModelDir, BackupModelDir)) {
+				return;
+			}
+			FPlatformFileManager::Get().GetPlatformFile().CopyDirectoryTree(*BackupModelDir, *OldModelDir, true);
+		}
+		// If deleting fails, the next save clears them
+		FileManager.DeleteDirectory(*OldModelDir, false, true);
+	}
+
+	/**
+	 * Deletes the oldest backups of the layout file at FilePath beyond FLayoutSaveLoad::BackupsKeptPerFile, never
+	 * NewBackupFile (the one just made): after the clock was put back it sorts as older, but it's still the newest
+	 */
+	void PruneBackups(const FString& FilePath, const FString& NewBackupFile) {
+		TArray<FString> OlderBackups = FLayoutSaveLoad::FindBackups(FilePath);
+		OlderBackups.RemoveAll([&NewBackupFile](const FString& Backup) { return FolderUtils::IsSamePath(Backup, NewBackupFile); });
+		for (int32 Index = FLayoutSaveLoad::BackupsKeptPerFile - 1; Index < OlderBackups.Num(); ++Index) {
+			IFileManager::Get().DeleteDirectory(*FPaths::GetPath(OlderBackups[Index]), false, true);
+		}
+	}
+
 	/** After the layout file is written: anything in ReferenceDir but KeepFile is from an earlier save. No KeepFile: the folder goes. */
 	void CleanReferenceDirectory(const FString& ReferenceDir, const FString& KeepFile) {
 		IFileManager& FileManager = IFileManager::Get();
@@ -229,7 +339,8 @@ FString FLayoutSaveLoad::FindLayoutFile(const FString& LayoutName, const TArray<
 		// the file as listed by FindSavedLayouts is still found, as long as the name doesn't lead out of the folder
 		for (const FString& FileName : { CleanLayoutName(LayoutName), LayoutName }) {
 			const FString FilePath = FPaths::ConvertRelativePathToFull(Directory / (FileName + TEXT(".json")));
-			if (!FileName.IsEmpty() && FPaths::IsUnderDirectory(FilePath, Directory) && FPaths::FileExists(FilePath)) {
+			// Exists, or its .tmp left by an interrupted save is put back
+			if (!FileName.IsEmpty() && FPaths::IsUnderDirectory(FilePath, Directory) && RecoverInterruptedSave(FilePath)) {
 				return FilePath;
 			}
 		}
@@ -249,6 +360,78 @@ FString FLayoutSaveLoad::GetModelDirectoryForFile(const FString& FilePath) {
 	return FPaths::ConvertRelativePathToFull(FPaths::GetPath(FilePath) / (FPaths::GetBaseFilename(FilePath) + TEXT("_Models")));
 }
 
+FString FLayoutSaveLoad::GetBackupDirectory() {
+	// Not in a layout folder: StationLayouts/ is in git and staged into the .exe, and every *.json there is a station.
+	// In the editor Saved/ (per user, git-ignored); in the game beside the user's own layouts (%LOCALAPPDATA%), which are
+	// writable where Saved/ may not be (a Development .exe in a read-only folder). Tests keep theirs by their layout folder.
+	FString Root;
+	if (!LayoutDirectoryOverride.IsEmpty()) {
+		Root = FPaths::GetPath(LayoutDirectoryOverride);
+	} else if (GIsEditor) {
+		Root = FPaths::ProjectSavedDir();
+	} else {
+		Root = FPaths::GetPath(GetUserLayoutDirectory());
+	}
+	return FolderUtils::NormalizePath(Root / TEXT("LayoutBackups"));
+}
+
+bool FLayoutSaveLoad::BackUpLayoutFile(const FString& FilePath) {
+	const FString BackupFile = BackUpFileAndReference(FilePath);
+	if (BackupFile.IsEmpty()) {
+		return false;
+	}
+	// A save moves the old models there; here they're copied, as the layout itself stays. A backup without them isn't one
+	const FString ModelDir = GetModelDirectoryForFile(FilePath);
+	if (IFileManager::Get().DirectoryExists(*ModelDir)
+		&& !FPlatformFileManager::Get().GetPlatformFile().CopyDirectoryTree(*GetModelDirectoryForFile(BackupFile), *ModelDir, true)) {
+		IFileManager::Get().DeleteDirectory(*FPaths::GetPath(BackupFile), false, true);
+		return false;
+	}
+	PruneBackups(FilePath, BackupFile);
+	return true;
+}
+
+FString FLayoutSaveLoad::GetBackupDirectoryForFile(const FString& FilePath) {
+	// A station (a named layout) by its name; a project by its folder's name, as every project's file is Layout.json
+	const FString Folder = FPaths::GetPath(FilePath);
+	for (const FString& Directory : GetLayoutSearchDirectories()) {
+		if (FolderUtils::IsSamePath(Folder, Directory)) {
+			return GetBackupDirectory() / TEXT("Stations") / FPaths::GetBaseFilename(FilePath);
+		}
+	}
+	const FString ProjectName = FPaths::GetCleanFilename(Folder);
+	return GetBackupDirectory() / TEXT("Projects") / (ProjectName.IsEmpty() ? FPaths::GetBaseFilename(FilePath) : ProjectName);
+}
+
+TArray<FString> FLayoutSaveLoad::FindBackups(const FString& FilePath) {
+	const FString FileBackupsDir = GetBackupDirectoryForFile(FilePath);
+	TArray<FString> Backups;
+	for (const FString& BackupFolderName : FindBackupFolderNames(FileBackupsDir)) {
+		const FString BackupFile = FileBackupsDir / BackupFolderName / FPaths::GetCleanFilename(FilePath);
+		if (!FPaths::FileExists(BackupFile)) {
+			continue;
+		}
+		// Another file of the same name (a project of the same name elsewhere) shares the folder: only this file's count
+		FString SourceFile;
+		if (FFileHelper::LoadFileToString(SourceFile, *(FileBackupsDir / BackupFolderName / BackupSourceFileName))
+			&& !FolderUtils::IsSamePath(SourceFile.TrimStartAndEnd(), FilePath)) {
+			continue;
+		}
+		Backups.Add(BackupFile);
+	}
+	return Backups;
+}
+
+bool FLayoutSaveLoad::RecoverInterruptedSave(const FString& FilePath) {
+	IFileManager& FileManager = IFileManager::Get();
+	if (FileManager.FileExists(*FilePath)) {
+		return true;
+	}
+	// FolderUtils::SaveTextReplacing deletes the file, then renames the .tmp: stopped in between, only the .tmp is left
+	const FString TempPath = FilePath + TEXT(".tmp");
+	return FileManager.FileExists(*TempPath) && FileManager.Move(*FilePath, *TempPath, false, false, false, true);
+}
+
 FString FLayoutSaveLoad::GetReferenceDirectoryForFile(const FString& FilePath) {
 	return FPaths::ConvertRelativePathToFull(FPaths::GetPath(FilePath) / (FPaths::GetBaseFilename(FilePath) + TEXT("_Reference")));
 }
@@ -256,6 +439,12 @@ FString FLayoutSaveLoad::GetReferenceDirectoryForFile(const FString& FilePath) {
 TArray<FString> FLayoutSaveLoad::FindSavedLayouts(const TArray<FString>& Directories) {
 	TSet<FString> Names;
 	for (const FString& Directory : Directories) {
+		// A save stopped half-way may have left only <name>.json.tmp: put it back first, so the layout is still listed
+		TArray<FString> TempNames;
+		IFileManager::Get().FindFiles(TempNames, *(Directory / TEXT("*.json.tmp")), true, false);
+		for (const FString& TempName : TempNames) {
+			RecoverInterruptedSave(Directory / FPaths::GetBaseFilename(TempName));	//"layout.json.tmp" -> "layout.json"
+		}
 		TArray<FString> FileNames;
 		IFileManager::Get().FindFiles(FileNames, *(Directory / TEXT("*.json")), true, false);
 		for (const FString& FileName : FileNames) {
@@ -354,7 +543,8 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 
 	// The model folder is replaced in steps that each either fully happen or not at all (folder renames):
 	// <name>_Models.tmp is built first, then the old folder is renamed to .old, .tmp takes its place, the layout file is
-	// written, and only then is .old deleted. Any failure puts the old folder back, so the file and its models match.
+	// written, and only then does .old go into the backup (MoveModelsIntoBackup; deleted if there's none). Any failure
+	// puts the old folder back, so the file and its models match.
 	IFileManager& FileManager = IFileManager::Get();
 	const FString ModelDir = GetModelDirectoryForFile(FilePath);
 	const FString NewModelDir = ModelDir + TEXT(".tmp");
@@ -417,6 +607,15 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		SaveFile.Heatmap.bAutoLevels = HeatmapLayout->AreLevelsAuto();
 	}
 
+	// The save on disk now becomes a new backup, before anything of it is replaced (WriteFloorplan may write over its
+	// picture). A save that fails with the file still there drops it again; older backups are pruned only once saved
+	const FString BackupFile = BackUpFileAndReference(FilePath);
+	auto DropBackup = [&BackupFile] {
+		if (!BackupFile.IsEmpty()) {
+			IFileManager::Get().DeleteDirectory(*FPaths::GetPath(BackupFile), false, true);
+		}
+	};
+
 	// The floorplan picture goes in <name>_Reference. Not copying it doesn't stop the save (the walls are what matter); old
 	// pictures there are only deleted once the layout file is written, so a failed save leaves the old file and its picture
 	FString FloorplanError;
@@ -427,6 +626,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 	FString JsonText;
 	if (!FJsonObjectConverter::UStructToJsonObjectString(SaveFile, JsonText)) {
 		FileManager.DeleteDirectory(*NewModelDir, false, true);
+		DropBackup();
 		OutMessage = TEXT("Could not convert the layout to JSON");
 		return false;
 	}
@@ -437,6 +637,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 	if (bHadModelDir && !FolderUtils::MoveFolder(ModelDir, OldModelDir)) {
 		// e.g. a file in it is open in another program
 		FileManager.DeleteDirectory(*NewModelDir, false, true);
+		DropBackup();
 		OutMessage = FString::Printf(TEXT("Could not save: %s is in use (close any program using a file in it and save again)"), *ModelDirName);
 		return false;
 	}
@@ -448,18 +649,43 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 	if (FileManager.DirectoryExists(*NewModelDir) && !FolderUtils::MoveFolder(NewModelDir, ModelDir)) {
 		RestoreOldModelDir();
 		FileManager.DeleteDirectory(*NewModelDir, false, true);
+		DropBackup();
 		OutMessage = FString::Printf(TEXT("Could not save: couldn't create %s"), *ModelDirName);
 		return false;
 	}
 
+	// Through a temporary file, so a crash while writing can't leave half a layout
 	IFileManager::Get().MakeDirectory(*FPaths::GetPath(FilePath), true);
-	if (!FFileHelper::SaveStringToFile(JsonText, *FilePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)) {
+	bool bWritten = FolderUtils::SaveTextReplacing(JsonText, FilePath);
+	const FString TempPath = FilePath + TEXT(".tmp");
+	if (!bWritten && !FileManager.FileExists(*FilePath) && FileManager.FileExists(*TempPath)) {
+		// Replacing deleted the old file before renaming the finished .tmp failed (e.g. antivirus holding it): the .tmp is
+		// the only copy of the new layout. Tried once more; if it still can't be renamed, the new models stay with it and
+		// the backup keeps the previous save (RecoverInterruptedSave puts the .tmp in place next time layouts are listed)
+		bWritten = RecoverInterruptedSave(FilePath);
+		if (!bWritten) {
+			MoveModelsIntoBackup(OldModelDir, BackupFile);
+			OutMessage = FString::Printf(TEXT("Could not finish writing %s: the layout is in %s.tmp, which is put in its place when "
+				"layouts are next listed."), *FilePath, *FPaths::GetCleanFilename(FilePath));
+			if (!BackupFile.IsEmpty()) {
+				OutMessage += FString::Printf(TEXT(" The previous save is kept in %s."), *GetBackupDirectory());
+			}
+			return false;
+		}
+	}
+	if (!bWritten) {
+		// Nothing written (SaveTextReplacing leaves no .tmp then): the old file, if any, stays the layout, with its models
 		FileManager.DeleteDirectory(*ModelDir, false, true);
 		RestoreOldModelDir();
+		DropBackup();
 		OutMessage = FString::Printf(TEXT("Could not write %s"), *FilePath);
 		return false;
 	}
-	FileManager.DeleteDirectory(*OldModelDir, false, true);	// If this fails, the next save clears it
+	// The file holds the layout now, even if some models or the floorplan didn't make it (reported below)
+	MoveModelsIntoBackup(OldModelDir, BackupFile);
+	if (!BackupFile.IsEmpty()) {
+		PruneBackups(FilePath, BackupFile);
+	}
 	if (SiteImport && bFloorplanSaved) {
 		CleanReferenceDirectory(ReferenceDir, SaveFile.Floorplan.File);
 	}

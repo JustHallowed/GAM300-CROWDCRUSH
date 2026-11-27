@@ -20,31 +20,10 @@ namespace {
 		return IFileManager::Get().DirectoryExists(*Path) || IFileManager::Get().FileExists(*Path);
 	}
 
-	/**
-	 * Writes Text to Path through <Path>.tmp, which then replaces Path. SaveStringToFile alone empties the file before
-	 * writing, so a crash (or the other running instance reading it) would find half a file. Replacing is a delete then
-	 * a rename (IFileManager::Move), so a crash between the two leaves only the finished .tmp: LoadProjectList falls back
-	 * to it. (Manifests are only written into new folders, so ReadManifest doesn't need to.)
-	 */
-	bool SaveTextReplacing(const FString& Text, const FString& Path) {
-		const FString TempPath = Path + TEXT(".tmp");
-		if (!FFileHelper::SaveStringToFile(Text, *TempPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)) {
-			return false;
-		}
-		if (!IFileManager::Get().Move(*Path, *TempPath, /*bReplace*/ true, /*bEvenIfReadOnly*/ false, /*bAttributes*/ false, /*bDoNotRetryOrError*/ true)) {
-			// Move may have deleted Path before the rename failed (e.g. antivirus holding the .tmp): then the .tmp is
-			// the only copy, and readers use it
-			if (IFileManager::Get().FileExists(*Path)) {
-				IFileManager::Get().Delete(*TempPath);
-			}
-			return false;
-		}
-		return true;
-	}
-
+	/** Manifests are only written into new folders, so ReadManifest needn't look for a .tmp left by SaveTextReplacing. */
 	bool WriteManifest(const FString& ProjectFile, const FProjectManifest& Manifest) {
 		FString Json;
-		return FJsonObjectConverter::UStructToJsonObjectString(Manifest, Json) && SaveTextReplacing(Json, ProjectFile);
+		return FJsonObjectConverter::UStructToJsonObjectString(Manifest, Json) && FolderUtils::SaveTextReplacing(Json, ProjectFile);
 	}
 }
 
@@ -214,7 +193,7 @@ bool FProjectFiles::SaveProjectList(const FString& Path, const FProjectListFile&
 	ToSave.Version = FProjectListFile().Version;
 	FString Json;
 	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
-	return FJsonObjectConverter::UStructToJsonObjectString(ToSave, Json) && SaveTextReplacing(Json, Path);
+	return FJsonObjectConverter::UStructToJsonObjectString(ToSave, Json) && FolderUtils::SaveTextReplacing(Json, Path);
 }
 
 bool FProjectFiles::IsSameProject(const FProjectInfo& A, const FProjectInfo& B) {

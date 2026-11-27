@@ -6,6 +6,12 @@
 
 class ULayoutEditorSystem;
 
+/** What happened when the open project's layout was loaded, for the editor to show once */
+struct FLayoutLoadResult {
+	FString Message;
+	bool bFailed = false;
+};
+
 //Find create and open project for start menu
 //A project is a folder anywhere on disk (FProjectFiles), or a station: a team layout in StationLayouts/, on the empty level
 //The project list only remembers where the folders are, like Unity Hub / the Epic launcher
@@ -94,9 +100,40 @@ public:
 
 	/**
 	 * Saves the layout to the open project. False with a message if no project is open, its .ccproj is gone (moved or
-	 * deleted while open), or saving failed.
+	 * deleted while open), saving failed, or its layout couldn't be loaded (IsUnreadableLayoutFile) and
+	 * bReplaceUnreadable isn't set.
 	 */
-	bool SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage);
+	bool SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage, bool bReplaceUnreadable = false);
+
+	/**
+	 * The result of loading LayoutFile into the open project (HandleMapLoaded calls it). After a failed load the file is
+	 * unreadable (IsUnreadableLayoutFile), and the result waits for the editor (TakeLayoutLoadResult).
+	 */
+	void NoteLayoutLoaded(const FString& LayoutFile, bool bLoaded, const FString& Message);
+
+	/** The result of the last layout load, once: false if there's none since it was last taken. */
+	bool TakeLayoutLoadResult(FLayoutLoadResult& OutResult);
+
+	/**
+	 * FilePath is the layout file the open project couldn't load (e.g. saved by a newer version). The editor shows an
+	 * empty layout then, and saving over the file would replace a layout the user never saw (the save keeps it only as a
+	 * backup), so saving there is refused (CanWriteLayoutFile) unless told to replace it, and then it's no longer
+	 * unreadable. Until then it stays so, also after another layout is loaded into the project.
+	 */
+	bool IsUnreadableLayoutFile(const FString& FilePath) const;
+
+	/**
+	 * Whether a save may write the layout file at FilePath: not over the open project's layout that couldn't be loaded
+	 * (IsUnreadableLayoutFile) while it's still there, unless bReplaceUnreadable. False with the reason. Every save checks
+	 * it: SaveCurrentProject, the Save / Load dialog, the layout agent.
+	 */
+	bool CanWriteLayoutFile(const FString& FilePath, bool bReplaceUnreadable, FString& OutMessage) const;
+
+	/** A layout was just written to FilePath on purpose: if it's the unreadable one, it's an ordinary file again */
+	void NoteLayoutFileWritten(const FString& FilePath);
+
+	/** Why the unreadable layout file couldn't be loaded; empty when there's none */
+	const FString& GetUnreadableLayoutReason() const { return UnreadableLayoutReason; }
 
 	/** The open station has a user copy of its layout (saved in the .exe), which overrides the team's layout of the same name */
 	bool CanRevertToTeamLayout() const;
@@ -108,6 +145,9 @@ public:
 	bool RevertToTeamLayout(FString& OutMessage);
 
 private:
+	/** Forgets the unreadable layout file and why: another project opened, back to the menu, or it was written (NoteLayoutFileWritten) */
+	void ForgetUnreadableLayout();
+
 	/** The stations: every team layout (FLayoutSaveLoad::GetTeamLayoutDirectory), as projects (not yet merged with the saved list). */
 	TArray<FProjectInfo> FindStations() const;
 
@@ -143,5 +183,10 @@ private:
 	FString CurrentLayoutFile;
 	/** The layout file the open project was loaded from, if any. Can differ from CurrentLayoutFile for stations. */
 	FString LoadedLayoutFile;
+	/** The open project's layout file that couldn't be loaded, and why (see IsUnreadableLayoutFile); empty: none */
+	FString UnreadableLayoutFile;
+	FString UnreadableLayoutReason;
+	/** The last layout load's result, until the editor takes it */
+	TOptional<FLayoutLoadResult> PendingLayoutLoadResult;
 	FDelegateHandle MapLoadedHandle;
 };

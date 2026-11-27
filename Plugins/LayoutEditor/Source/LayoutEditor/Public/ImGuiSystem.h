@@ -625,4 +625,19 @@ private:
 	 */
 	TOptional<TPair<FName, double>> HoveredMarkerKey;
 	double HoverMarkerSince = 0.0;
+
+	// Opening and loading (ImGuiLayoutFiles.cpp), the selection labels' limit and the Objects list's search
+
+	/** Over everything while a level is being opened: "Opening <name>..." for a project or station, else "Loading..." */
+	void DrawLevelOpeningOverlay() const;
+
+	/** Shows the result of loading the open project's layout once it's in, in the top bar (a failure in red) */
+	void ShowPendingLayoutLoadResult();
+
+	/** Above this many selected objects, their names aren't drawn over them (DrawSelectionHighlight) */
+	static constexpr int32 MaxSelectionLabels = 50;
+
+	/** The Objects panel's search by name and type filter (INDEX_NONE: all types) */
+	char ObjectSearchBuffer[64] = "";
+	int32 ObjectFilterTypeIndex = INDEX_NONE;
 };

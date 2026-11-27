@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutSaveLoad.h"
+#include "Misc/Paths.h"
 #include "ProjectSystem.h"
 
 using namespace AgentTools;
@@ -20,27 +21,53 @@ void AgentTools::RegisterFileTools(FMcpServer& Server) {
 	AddLayoutTool(Server, TEXT("save_layout"),
 		TEXT("Saves the layout. With no name: to the open project or station (File > Save). With a name: as the named layout "
 			"of that name, which is a station in the start menu (in the editor, StationLayouts/<name>.json, shared with the team "
-			"through git; in the game, the user's own copy). Overwrites a layout of the same name."),
+			"through git; in the game, the user's own copy). Overwrites a layout of the same name. Refuses to save over the open "
+			"project's layout when it couldn't be loaded (list_layouts: open.load_error), unless replace_unreadable is true."),
 		TEXT(R"({"type":"object","properties":{
-			"name":{"type":"string","description":"Save as this named layout (station) instead of the open project."}
+			"name":{"type":"string","description":"Save as this named layout (station) instead of the open project."},
+			"replace_unreadable":{"type":"boolean","description":"Save over the open project's layout even though it couldn't be loaded: it is replaced (the old file, with its models and floorplan, is kept among the backups)."}
 		}})"),
 		[](UWorld& World, ULayoutEditorSystem& Layout, const FJsonObject& Args, FLayoutAgentToolDone Done) {
 			FString Name;
 			Args.TryGetStringField(TEXT("name"), Name);
-			FString Message;
-			bool bSaved = false;
+			bool bReplaceUnreadable = false;
+			Args.TryGetBoolField(TEXT("replace_unreadable"), bReplaceUnreadable);
+			UProjectSystem* Projects = UProjectSystem::Get(&World);
+
+			// The file this save writes
+			FString CleanName;
+			FString TargetFile;
 			if (!Name.IsEmpty()) {
-				const FString CleanName = FLayoutSaveLoad::CleanLayoutName(Name);
+				CleanName = FLayoutSaveLoad::CleanLayoutName(Name);
 				if (CleanName.IsEmpty()) {
 					Done(FLayoutAgentToolResult::Error(FString::Printf(TEXT("'%s' can't be a file name."), *Name)));
 					return;
 				}
-				bSaved = FLayoutSaveLoad::Save(Layout, CleanName, Message);
-			} else if (UProjectSystem* Projects = UProjectSystem::Get(&World); Projects && Projects->HasOpenProject()) {
-				bSaved = Projects->SaveCurrentProject(Layout, Message);
+				TargetFile = FLayoutSaveLoad::GetLayoutFilePath(CleanName);
+			} else if (Projects && Projects->HasOpenProject()) {
+				TargetFile = Projects->GetCurrentLayoutFile();
 			} else {
 				Done(FLayoutAgentToolResult::Error(TEXT("No project is open: give a name to save it as a named layout.")));
 				return;
+			}
+
+			// Never over a layout that couldn't be loaded unless the agent says so (replace_unreadable), as every save in the
+			// editor refuses. Also covers a named save onto the open station's own file
+			FString RefusedMessage;
+			if (Projects && !Projects->CanWriteLayoutFile(TargetFile, bReplaceUnreadable, RefusedMessage)) {
+				Done(FLayoutAgentToolResult::Error(RefusedMessage + TEXT(" Or pass replace_unreadable: true to replace it (it's kept among the backups).")));
+				return;
+			}
+
+			FString Message;
+			bool bSaved = false;
+			if (!CleanName.IsEmpty()) {
+				bSaved = FLayoutSaveLoad::Save(Layout, CleanName, Message);
+				if (bSaved && Projects) {
+					Projects->NoteLayoutFileWritten(TargetFile);
+				}
+			} else {
+				bSaved = Projects->SaveCurrentProject(Layout, Message, bReplaceUnreadable);
 			}
 			Done(bSaved ? FLayoutAgentToolResult::Ok(MakeMessage(Message)) : FLayoutAgentToolResult::Error(Message));
 		});
@@ -66,7 +93,8 @@ void AgentTools::RegisterFileTools(FMcpServer& Server) {
 		});
 
 	AddTool(Server, TEXT("list_layouts"),
-		TEXT("Lists the named layouts (stations), the user's projects, and what is open now."),
+		TEXT("Lists the named layouts (stations), the user's projects, and what is open now (open.load_error: its layout couldn't "
+			"be loaded, and save_layout won't save over it)."),
 		TEXT(R"({"type":"object","properties":{}})"),
 		[](UWorld& World, const FJsonObject& Args, FLayoutAgentToolDone Done) {
 			TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
@@ -89,6 +117,10 @@ void AgentTools::RegisterFileTools(FMcpServer& Server) {
 					Open->SetStringField(TEXT("name"), Projects->GetCurrentProjectName());
 					Open->SetBoolField(TEXT("station"), Projects->IsCurrentProjectStation());
 					Open->SetStringField(TEXT("layout_file"), Projects->GetCurrentLayoutFile());
+					// Its layout couldn't be loaded: what's open isn't that layout, and save_layout won't save over it
+					if (Projects->IsUnreadableLayoutFile(Projects->GetCurrentLayoutFile())) {
+						Open->SetStringField(TEXT("load_error"), Projects->GetUnreadableLayoutReason());
+					}
 					Result->SetObjectField(TEXT("open"), Open);
 				}
 			}
