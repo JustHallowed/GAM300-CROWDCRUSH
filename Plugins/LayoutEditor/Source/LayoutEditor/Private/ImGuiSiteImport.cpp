@@ -53,10 +53,13 @@ struct FDrawingHighlightState {
 	}
 };
 
+/** What a click in the area picker does: draw and select areas, pick a side view's levels, or align a floor by two points */
+enum class EAreaPickerMode { Areas, Levels, Alignment };
+
 /**
  * The area picker's state: what part of the overview picture is shown, a box being drawn or an area's corner being
- * dragged (in fractions of the picture), the area selected in the list, the suggestions shown, and the layer or block
- * highlighted (steps 2 and 3 set it; kept here so another floorplan clears it with the rest)
+ * dragged (in fractions of the picture), the area selected in the list, the suggestions shown, a floor being aligned,
+ * and the layer or block highlighted (steps 2 and 3 set it; kept here so another floorplan clears it with the rest)
  */
 struct FAreaPickerState {
 	/** The picture's point (fractions) at the middle of the canvas, and how much it's magnified (1: it all fits) */
@@ -82,8 +85,19 @@ struct FAreaPickerState {
 	int32 Selected = INDEX_NONE;
 	TArray<FDxfViewGuess> Suggestions;
 
-	/** Clicks pick the selected side view's levels (its horizontal lines) instead of drawing boxes */
-	bool bPickingLevels = false;
+	/** Set through StartPickingLevels, StartAligning and ReturnToAreasMode only */
+	EAreaPickerMode Mode = EAreaPickerMode::Areas;
+
+	/**
+	 * Aligning a floor (EAreaPickerMode::Alignment): the floor to move (INDEX_NONE: the one the first click is on) and the
+	 * point clicked on it (floorplan units), set by the first click
+	 */
+	int32 FloorToAlign = INDEX_NONE;
+	TOptional<FVector2D> PointOnFloorToAlign;
+
+	/** The floor last aligned by clicks and the one it was lined up with: its ghost is drawn over that one while it's selected */
+	int32 LastAlignedFloor = INDEX_NONE;
+	int32 LastReferenceFloor = INDEX_NONE;
 
 	/** Step 1 is open (after opening a floorplan) or closed (after Continue); applied once when it changes */
 	bool bChoosingAreas = true;
@@ -101,6 +115,36 @@ struct FAreaPickerState {
 	void StopDragging() {
 		bPressed = false;
 		DragArea = INDEX_NONE;
+	}
+
+	bool IsPickingLevels() const { return Mode == EAreaPickerMode::Levels; }
+	bool IsAligning() const { return Mode == EAreaPickerMode::Alignment; }
+
+	/** Clicks pick the selected side view's levels (aligning a floor stops: one thing at a time) */
+	void StartPickingLevels() {
+		ReturnToAreasMode();
+		Mode = EAreaPickerMode::Levels;
+	}
+
+	/** Clicks align a floor (FloorIndex INDEX_NONE: the one the first click is on); level picking stops */
+	void StartAligning(int32 FloorIndex) {
+		ReturnToAreasMode();
+		Mode = EAreaPickerMode::Alignment;
+		FloorToAlign = FloorIndex;
+	}
+
+	/** Back to drawing and selecting areas: level picking or aligning stops */
+	void ReturnToAreasMode() {
+		Mode = EAreaPickerMode::Areas;
+		FloorToAlign = INDEX_NONE;
+		PointOnFloorToAlign.Reset();
+	}
+
+	/** The areas were removed or their indices moved: nothing kept points at them any more */
+	void ForgetAreas() {
+		Selected = INDEX_NONE;
+		LastAlignedFloor = LastReferenceFloor = INDEX_NONE;
+		ReturnToAreasMode();
 	}
 
 	/** The left button went down and the mouse has moved far enough since to be a drag */
@@ -133,8 +177,12 @@ namespace {
 	const ImU32 PreviewWaypointColour = IM_COL32(120, 60, 210, 230);
 	const ImU32 OriginColour = IM_COL32(20, 160, 60, 255);
 	const ImU32 LevelColour = IM_COL32(0, 150, 170, 255);
-	const ImU32 LevelSnapColour = IM_COL32(255, 120, 0, 255);
+	/** The level or point a click would pick (section levels, aligning floors) */
+	const ImU32 SnapColour = IM_COL32(255, 120, 0, 255);
 	const ImU32 HighlightColour = IM_COL32(225, 0, 225, 255);
+	/** A floor's ghost (where its plan lands on another's): a drawing's lines, and the tint of a picture's part (lighter: its paper is white too) */
+	const ImU32 AlignGhostColour = IM_COL32(0, 175, 215, 170);
+	const ImU32 AlignGhostPictureTint = IM_COL32(0, 175, 215, 80);
 
 	/** How much the rest of the picture fades while a layer or block is highlighted (alpha of the white over it) */
 	constexpr uint8 HighlightFadeAlpha = 190;
@@ -145,6 +193,9 @@ namespace {
 	 * on one layer)
 	 */
 	constexpr int32 MaxPickerHighlightItems = 100000;
+
+	/** A floor's ghost with more lines than this is drawn as its box only: the selected floor's is drawn every frame step 1 is open */
+	constexpr int32 MaxGhostLines = 20000;
 	constexpr int32 MaxTooltipHighlightItems = 5000;
 
 	/** A highlighted layer's lines (whole pixels: ImGui draws those fastest) */
@@ -169,8 +220,8 @@ namespace {
 	/** Grab distance of an area's corner in the picker, pixels */
 	constexpr float CornerGrabPixels = 7.f;
 
-	/** How near the mouse (pixels) a section's line must be for a click to pick it as a level */
-	constexpr float LevelSnapPixels = 8.f;
+	/** How near the mouse (pixels) a click snaps: to a section's line as a level, to a floor's point when aligning floors */
+	constexpr float SnapPixels = 8.f;
 
 	/** Magnification of one wheel notch in the picker, and the most */
 	constexpr double PickerZoomStep = 1.25;
@@ -491,10 +542,33 @@ namespace {
 		return INDEX_NONE;
 	}
 
+	/** SnapPixels at the mouse in floorplan units at this zoom (the overview is scaled alike both ways) */
+	double GetSnapToleranceUnits(const FPickerView& View, const USiteImportSubsystem& Importer, const ImVec2& MousePos) {
+		const FVector2D Mouse = Importer.OverviewToSource(View.ToFraction(MousePos));
+		return FVector2D::Distance(Mouse, Importer.OverviewToSource(View.ToFraction(ImVec2(MousePos.x + SnapPixels, MousePos.y))));
+	}
+
+	/**
+	 * The left button while clicks pick a point (a level, a floor's point): a press on the canvas noted; true when it's let
+	 * go without having moved (a click, not a drag). Forgets the press once the button is up.
+	 */
+	bool TakePointClick(FAreaPickerState& Picker, bool bHovered) {
+		const ImGuiIO& IO = ImGui::GetIO();
+		if (bHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+			Picker.bPressed = true;
+			Picker.PressScreen = IO.MousePos;
+		}
+		const bool bClicked = ImGui::IsMouseReleased(ImGuiMouseButton_Left) && Picker.bPressed && !Picker.HasMovedSincePress(IO.MousePos);
+		if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+			Picker.StopDragging();	// released outside the canvas, or the window lost the mouse
+		}
+		return bClicked;
+	}
+
 	/** The height (drawing Y) a click at the mouse would pick on the selected side view, while picking section levels */
 	TOptional<double> GetSnapYUnderMouse(const FAreaPickerState& Picker, const FPickerView& View, const USiteImportSubsystem& Importer) {
 		const int32 SideArea = GetSelectedSideArea(Picker, Importer);
-		if (!Picker.bPickingLevels || SideArea == INDEX_NONE) {
+		if (!Picker.IsPickingLevels() || SideArea == INDEX_NONE) {
 			return TOptional<double>();
 		}
 		const ImVec2 MousePos = ImGui::GetIO().MousePos;
@@ -502,10 +576,8 @@ namespace {
 		if (!Importer.GetAreas()[SideArea].Box.IsInsideOrOn(Mouse)) {
 			return TOptional<double>();
 		}
-		// LevelSnapPixels in drawing units at this zoom
-		const double ToleranceUnits = FVector2D::Distance(Mouse, Importer.OverviewToSource(View.ToFraction(ImVec2(MousePos.x + LevelSnapPixels, MousePos.y))));
 		double SnapY = 0.0;
-		return Importer.SnapToSectionLine(SideArea, Mouse, ToleranceUnits, SnapY) ? TOptional<double>(SnapY) : TOptional<double>();
+		return Importer.SnapToSectionLine(SideArea, Mouse, GetSnapToleranceUnits(View, Importer, MousePos), SnapY) ? TOptional<double>(SnapY) : TOptional<double>();
 	}
 
 	/** How high a line of a side area drawn at Y is (metres above 0 m) */
@@ -557,14 +629,9 @@ namespace {
 	 */
 	void HandleLevelClicks(FAreaPickerState& Picker, const FPickerView& View, USiteImportSubsystem& Importer, bool bHovered, const TOptional<double>& SnapY,
 		TFunctionRef<void(const FString& Message, bool bFailed)> SetMessage) {
-		const ImGuiIO& IO = ImGui::GetIO();
-		if (bHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-			Picker.bPressed = true;
-			Picker.PressScreen = IO.MousePos;
-		}
-		if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && Picker.bPressed && !Picker.HasMovedSincePress(IO.MousePos)) {
+		if (TakePointClick(Picker, bHovered)) {
 			const int32 SideArea = GetSelectedSideArea(Picker, Importer);
-			const FVector2D Mouse = View.ToFraction(IO.MousePos);
+			const FVector2D Mouse = View.ToFraction(ImGui::GetIO().MousePos);
 			if (SnapY.IsSet() && SideArea != INDEX_NONE) {
 				const double Height = GetHeightAtY(Importer, SideArea, SnapY.GetValue());
 				const FString SideName = Importer.GetAreas()[SideArea].Name;	// adding the level replaces the areas
@@ -582,11 +649,108 @@ namespace {
 				SetMessage(TEXT("No line there: click on a floor's line (zoom in with the wheel)"), true);
 			} else {
 				Picker.Selected = FindAreaAt(Importer, Mouse, [](const FImportArea& Area) { return Area.Kind == EImportAreaKind::Side; });
-				Picker.bPickingLevels = Picker.Selected != INDEX_NONE;
+				if (Picker.Selected != INDEX_NONE) {
+					Picker.StartPickingLevels();
+				} else {
+					Picker.ReturnToAreasMode();
+				}
 			}
 		}
-		if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-			Picker.StopDragging();
+	}
+
+	/** Where a click would put a point while aligning a floor: on which floor (a top area), where (floorplan units), and whether it snapped there */
+	struct FAlignTarget {
+		int32 FloorIndex = INDEX_NONE;
+		FVector2D Point = FVector2D::ZeroVector;
+		bool bSnapped = false;
+	};
+
+	/**
+	 * While aligning a floor, the point a click at the mouse would give. The first click's floor is the one being aligned
+	 * (when a row's button fixed it) or the topmost floor under the mouse; the second's is the topmost other floor under
+	 * it (the aligned one only where no other is, so that click is told it's on the same floor). A drawing's point snaps
+	 * to the nearest line end, crossing or column within SnapPixels (SiteImport::SnapToAlignmentPoint); a picture's
+	 * is where it's clicked.
+	 */
+	TOptional<FAlignTarget> GetAlignTargetUnderMouse(const FAreaPickerState& Picker, const FPickerView& View, const USiteImportSubsystem& Importer) {
+		if (!Picker.IsAligning()) {
+			return TOptional<FAlignTarget>();
+		}
+		const ImVec2 MousePos = ImGui::GetIO().MousePos;
+		const FVector2D Mouse = Importer.OverviewToSource(View.ToFraction(MousePos));
+		const TArray<FImportArea>& Areas = Importer.GetAreas();
+		auto IsFloorUnderMouse = [&](int32 Index) { return SiteImport::IsFloorArea(Areas, Index) && Areas[Index].Box.IsInsideOrOn(Mouse); };
+		const bool bFirstClick = !Picker.PointOnFloorToAlign.IsSet();
+		FAlignTarget Target;
+		if (bFirstClick && Picker.FloorToAlign != INDEX_NONE) {
+			Target.FloorIndex = IsFloorUnderMouse(Picker.FloorToAlign) ? Picker.FloorToAlign : INDEX_NONE;
+		} else {
+			for (int32 Index = Areas.Num() - 1; Index >= 0 && Target.FloorIndex == INDEX_NONE; --Index) {
+				if (IsFloorUnderMouse(Index) && (bFirstClick || Index != Picker.FloorToAlign)) {
+					Target.FloorIndex = Index;
+				}
+			}
+			if (Target.FloorIndex == INDEX_NONE && !bFirstClick && IsFloorUnderMouse(Picker.FloorToAlign)) {
+				Target.FloorIndex = Picker.FloorToAlign;
+			}
+		}
+		if (Target.FloorIndex == INDEX_NONE) {
+			return TOptional<FAlignTarget>();
+		}
+		Target.Point = Mouse;
+		if (Importer.IsDrawing()) {
+			Target.bSnapped = Importer.SnapToAlignmentPoint(Target.FloorIndex, Mouse, GetSnapToleranceUnits(View, Importer, MousePos), Target.Point);
+		}
+		return Target;
+	}
+
+	/**
+	 * Aligning a floor: the first click (on a floor, Target) gives the point to move, the second the same point on the
+	 * floor it lines up with (USiteImportSubsystem::AlignFloor sets its shift, and aligning ends); a click off every floor
+	 * says so
+	 */
+	void HandleAlignClicks(FAreaPickerState& Picker, USiteImportSubsystem& Importer, bool bHovered, const TOptional<FAlignTarget>& Target,
+		TFunctionRef<void(const FString& Message, bool bFailed)> SetMessage) {
+		if (!TakePointClick(Picker, bHovered)) {
+			return;
+		}
+		const TArray<FImportArea>& Areas = Importer.GetAreas();
+		if (!Target.IsSet()) {
+			SetMessage(Picker.PointOnFloorToAlign.IsSet() ? FString(TEXT("Click the same point on another floor's plan (inside its box)"))
+				: Areas.IsValidIndex(Picker.FloorToAlign) ? FString::Printf(TEXT("Click a point on %s's plan (inside its box)"), *Areas[Picker.FloorToAlign].Name)
+				: FString(TEXT("Click a point on the plan to move (inside a Top view's box)")), true);
+		} else if (!Picker.PointOnFloorToAlign.IsSet()) {
+			Picker.FloorToAlign = Target->FloorIndex;
+			Picker.PointOnFloorToAlign = Target->Point;
+			Picker.Selected = Target->FloorIndex;
+			SetMessage(FString::Printf(TEXT("Now click the same point on the plan %s lines up with"), *Areas[Target->FloorIndex].Name), false);
+		} else {
+			FString Message;
+			const int32 FloorIndex = Picker.FloorToAlign;
+			const bool bAligned = Importer.AlignFloor(FloorIndex, Picker.PointOnFloorToAlign.GetValue(), Target->FloorIndex, Target->Point, Message);
+			if (bAligned) {
+				Picker.LastAlignedFloor = FloorIndex;
+				Picker.LastReferenceFloor = Target->FloorIndex;
+				Picker.Selected = FloorIndex;
+				Picker.ReturnToAreasMode();
+			}
+			SetMessage(Message, !bAligned);
+		}
+	}
+
+	/**
+	 * Clicks in the picker align a floor (FloorIndex INDEX_NONE: the one the first click is on; else it's selected), saying
+	 * what to click
+	 */
+	void BeginFloorAlignment(FAreaPickerState& Picker, const USiteImportSubsystem& Importer, int32 FloorIndex,
+		TFunctionRef<void(const FString& Message, bool bFailed)> SetMessage) {
+		Picker.StartAligning(FloorIndex);
+		if (Importer.GetAreas().IsValidIndex(FloorIndex)) {
+			Picker.Selected = FloorIndex;
+			SetMessage(FString::Printf(TEXT("Click a point on %s's plan (a column, a corner), then the same point on the plan it lines up with"),
+				*Importer.GetAreas()[FloorIndex].Name), false);
+		} else {
+			SetMessage(TEXT("Click a point on the plan to move (a column, a corner), then the same point on the plan it lines up with"), false);
 		}
 	}
 
@@ -874,6 +1038,12 @@ namespace {
 		DrawList.AddImage(Texture, View.ToScreen(FVector2D(0.0, 0.0)), View.ToScreen(FVector2D(1.0, 1.0)));
 	}
 
+	/** A line from A to B (screen) lies wholly to one side of View's canvas: drawing it would show nothing */
+	bool IsOffCanvas(const FPickerView& View, const ImVec2& A, const ImVec2& B) {
+		return (A.x < View.Min.x && B.x < View.Min.x) || (A.x > View.Max.x && B.x > View.Max.x)
+			|| (A.y < View.Min.y && B.y < View.Min.y) || (A.y > View.Max.y && B.y > View.Max.y);
+	}
+
 	/**
 	 * The highlighted layer or block over the overview picture drawn in View: the rest faded, its lines, its inserts'
 	 * outlines and (a layer's) texts in HighlightColour, each kind only when it has at most MaxItems (the picker's or the
@@ -896,11 +1066,9 @@ namespace {
 					continue;
 				}
 				const ImVec2 A = ToScreen(Drawing.Segments[Index].A), B = ToScreen(Drawing.Segments[Index].B);
-				if ((A.x < View.Min.x && B.x < View.Min.x) || (A.x > View.Max.x && B.x > View.Max.x)
-					|| (A.y < View.Min.y && B.y < View.Min.y) || (A.y > View.Max.y && B.y > View.Max.y)) {
-					continue;
+				if (!IsOffCanvas(View, A, B)) {
+					DrawList.AddLine(A, B, HighlightColour, HighlightLineThickness);
 				}
-				DrawList.AddLine(A, B, HighlightColour, HighlightLineThickness);
 			}
 		}
 		// Its inserts (a layer's gantries or columns may be drawn on other layers): their boxes
@@ -975,12 +1143,103 @@ namespace {
 	}
 
 	/**
+	 * A floor's plan drawn faintly, moved by Offset (floorplan units) from its own place in the picture, with its box: where
+	 * it lands on another floor's plan. A drawing's lines (only its box past MaxGhostLines of them), a picture's part of the
+	 * picture.
+	 */
+	void PaintFloorGhost(ImDrawList& DrawList, const FPickerView& View, const USiteImportSubsystem& Importer, UTexture2D* Texture, int32 FloorIndex,
+		const FVector2D& Offset) {
+		const TArray<FImportArea>& Areas = Importer.GetAreas();
+		if (!Areas.IsValidIndex(FloorIndex)) {
+			return;
+		}
+		auto ToScreen = [&](const FVector2D& Source) { return View.ToScreen(Importer.SourceToOverview(Source + Offset)); };
+		const FBox2D& Box = Areas[FloorIndex].Box;
+		if (Importer.IsDrawing()) {
+			const FFloorAlignmentGeometry& Geometry = Importer.GetAlignmentGeometry(FloorIndex);
+			const TArray<FDxfSegment>& Segments = Importer.GetDrawing().Segments;
+			if (Geometry.SegmentIndices.Num() <= MaxGhostLines) {
+				for (const int32 Index : Geometry.SegmentIndices) {
+					const ImVec2 A = ToScreen(Segments[Index].A), B = ToScreen(Segments[Index].B);
+					if (!IsOffCanvas(View, A, B)) {
+						DrawList.AddLine(A, B, AlignGhostColour, 1.f);
+					}
+				}
+			}
+		} else {
+			// A picture's fractions are its overview's: the box is its part of the texture
+			DrawList.AddImage(Texture, ToScreen(Box.Min), ToScreen(Box.Max), ImVec2(float(Box.Min.X), float(Box.Min.Y)), ImVec2(float(Box.Max.X), float(Box.Max.Y)),
+				AlignGhostPictureTint);
+		}
+		const ImVec2 P0 = ToScreen(Box.Min), P1 = ToScreen(Box.Max);
+		const ImVec2 Min(FMath::Min(P0.x, P1.x), FMath::Min(P0.y, P1.y)), Max(FMath::Max(P0.x, P1.x), FMath::Max(P0.y, P1.y));
+		DrawList.AddRect(Min, Max, AlignGhostColour, 0.f, 1.5f);
+		DrawList.AddText(ImVec2(Min.x + 4.f, Max.y - ImGui::GetTextLineHeight() - 3.f), AlignGhostColour,
+			TCHAR_TO_UTF8(*FString::Printf(TEXT("%s lands here"), *Areas[FloorIndex].Name)));
+	}
+
+	/** The selected floor's ghost is drawn over this floor: the one it was last aligned to, else the main floor; INDEX_NONE for none */
+	int32 GetGhostReference(const FAreaPickerState& Picker, const USiteImportSubsystem& Importer) {
+		const TArray<FImportArea>& Areas = Importer.GetAreas();
+		if (!SiteImport::IsFloorArea(Areas, Picker.Selected)) {
+			return INDEX_NONE;
+		}
+		const int32 Reference = Picker.LastAlignedFloor == Picker.Selected && SiteImport::IsFloorArea(Areas, Picker.LastReferenceFloor)
+			? Picker.LastReferenceFloor : Importer.GetImportArea();
+		return Reference != Picker.Selected && SiteImport::IsFloorArea(Areas, Reference) ? Reference : INDEX_NONE;
+	}
+
+	/** Not aligning: the selected floor's ghost where it lands on its reference (GetGhostReference), unless it's drawn there already */
+	void PaintSelectedFloorGhost(ImDrawList& DrawList, const FAreaPickerState& Picker, const FPickerView& View, const USiteImportSubsystem& Importer,
+		UTexture2D* Texture) {
+		const int32 Reference = GetGhostReference(Picker, Importer);
+		if (Picker.IsAligning() || Reference == INDEX_NONE) {
+			return;
+		}
+		const FVector2D Offset = Importer.GetFloorOffsetOntoPlan(Picker.Selected, Reference);
+		const FVector2D Corner = Importer.GetAreas()[Picker.Selected].Box.Min;
+		const ImVec2 From = View.ToScreen(Importer.SourceToOverview(Corner)), To = View.ToScreen(Importer.SourceToOverview(Corner + Offset));
+		if (FMath::Abs(From.x - To.x) >= 1.f || FMath::Abs(From.y - To.y) >= 1.f) {
+			PaintFloorGhost(DrawList, View, Importer, Texture, Picker.Selected, Offset);
+		}
+	}
+
+	/**
+	 * Aligning: once the first point is clicked, the floor's ghost following the mouse (its point on the one under the
+	 * mouse), the point and a line from it to the mouse; and the point a click would give (Target: a ring when it snapped)
+	 */
+	void PaintAlignmentInProgress(ImDrawList& DrawList, const FAreaPickerState& Picker, const FPickerView& View, const USiteImportSubsystem& Importer,
+		UTexture2D* Texture, const TOptional<FAlignTarget>& Target) {
+		if (!Picker.IsAligning()) {
+			return;
+		}
+		auto ToScreen = [&](const FVector2D& Source) { return View.ToScreen(Importer.SourceToOverview(Source)); };
+		const ImVec2 At = Target.IsSet() ? ToScreen(Target->Point) : ImGui::GetIO().MousePos;
+		if (Picker.PointOnFloorToAlign.IsSet()) {
+			if (Target.IsSet() && Target->FloorIndex != Picker.FloorToAlign) {
+				PaintFloorGhost(DrawList, View, Importer, Texture, Picker.FloorToAlign, Target->Point - Picker.PointOnFloorToAlign.GetValue());
+			}
+			const ImVec2 From = ToScreen(Picker.PointOnFloorToAlign.GetValue());
+			DrawList.AddLine(From, At, SnapColour, 1.5f);
+			DrawList.AddCircleFilled(From, 4.f, SnapColour);
+		}
+		if (Target.IsSet()) {
+			constexpr float CrossSize = 5.f;
+			DrawList.AddLine(ImVec2(At.x - CrossSize, At.y), ImVec2(At.x + CrossSize, At.y), SnapColour, 1.5f);
+			DrawList.AddLine(ImVec2(At.x, At.y - CrossSize), ImVec2(At.x, At.y + CrossSize), SnapColour, 1.5f);
+			if (Target->bSnapped) {
+				DrawList.AddCircle(At, SnapPixels, SnapColour, 0, 2.f);
+			}
+		}
+	}
+
+	/**
 	 * The picture, the previewed walls, the highlighted layer or block (PaintHighlight, over the preview and under the
 	 * areas), the suggestions, the areas (one being resized as it will be), the side views' levels (and the one a click
-	 * would pick, SnapY) and the box being drawn
+	 * would pick, SnapY), the box being drawn, and the selected floor's ghost or the floor being aligned (AlignTarget)
 	 */
 	void PaintPicker(const FAreaPickerState& Picker, const FPickerView& View, const USiteImportSubsystem& Importer, UTexture2D* Texture, bool bShowPreview,
-		const TOptional<double>& SnapY) {
+		const TOptional<double>& SnapY, const TOptional<FAlignTarget>& AlignTarget) {
 		const ImGuiIO& IO = ImGui::GetIO();
 		const FVector2D Mouse = View.ToFraction(IO.MousePos);
 		const bool bMoved = Picker.bPressed && Picker.HasMovedSincePress(IO.MousePos);
@@ -1084,7 +1343,7 @@ namespace {
 		}
 		const int32 SideArea = GetSelectedSideArea(Picker, Importer);
 		if (SnapY.IsSet() && SideArea != INDEX_NONE) {
-			DrawLevelLine(DrawList, View, Importer, Areas[SideArea].Box, SnapY.GetValue(), LevelSnapColour, false,
+			DrawLevelLine(DrawList, View, Importer, Areas[SideArea].Box, SnapY.GetValue(), SnapColour, false,
 				SiteImport::FormatFloorHeight(GetHeightAtY(Importer, SideArea, SnapY.GetValue())));
 		}
 		// Where the world centre is: the drawing point placed at the middle of the floor
@@ -1100,6 +1359,8 @@ namespace {
 			DrawList->AddRectFilled(View.ToScreen(Picker.PressFraction), IO.MousePos, WithAlpha(Colour, 40));
 			DrawList->AddRect(View.ToScreen(Picker.PressFraction), IO.MousePos, Colour, 0.f, 2.f);
 		}
+		PaintSelectedFloorGhost(*DrawList, Picker, View, Importer, Texture);
+		PaintAlignmentInProgress(*DrawList, Picker, View, Importer, Texture, AlignTarget);
 		DrawList->PopClipRect();
 		DrawList->AddRect(View.Min, View.Max, ImGui::GetColorU32(ImGuiCol_Border));
 	}
@@ -1320,11 +1581,14 @@ void UImGuiSystem::DrawSiteImportWindow() {
 
 void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 	FAreaPickerState& Picker = *AreaPicker;
+	auto SetMessage = [this](const FString& Message, bool bFailed) { SetSiteImportMessage(Message, bFailed); };
+	// Aligning needs two floors (the toolbar's button and the rows')
+	const bool bHasTwoFloors = SiteImport::GetFloorAreaIndices(Importer.GetAreas()).Num() >= 2;
 	ImGui::TextDisabled("Drag a box round each plan to make walls from (Top view: a floor) and round sections (Side view: never\n"
 		"walls). Give each floor its height, and a shift if its plan is drawn beside the others. Everything outside the\n"
 		"boxes is left out. No boxes: the whole floorplan, one floor.");
 
-	// --- Toolbar: the kind of the next box, view, suggestions, back to the whole floorplan
+	// --- Toolbar: the kind of the next box, view, suggestions, level picking, aligning floors, back to the whole floorplan
 	ImGui::AlignTextToFramePadding();
 	ImGui::TextUnformatted("New box:");
 	for (const EImportAreaKind Kind : { EImportAreaKind::Top, EImportAreaKind::Side }) {
@@ -1350,10 +1614,12 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 			"Only suggestions: plans drawn touching come out as one.");
 		ImGui::SameLine();
 		const bool bSideSelected = GetSelectedSideArea(Picker, Importer) != INDEX_NONE;
-		ImGui::BeginDisabled(!bSideSelected && !Picker.bPickingLevels);
-		if (ImGui::SmallButton(Picker.bPickingLevels ? ICON_FA_STOP " Stop picking" : ICON_FA_RULER_VERTICAL " Pick levels")) {
-			Picker.bPickingLevels = !Picker.bPickingLevels;
-			if (Picker.bPickingLevels) {
+		ImGui::BeginDisabled(!bSideSelected && !Picker.IsPickingLevels());
+		if (ImGui::SmallButton(Picker.IsPickingLevels() ? ICON_FA_STOP " Stop picking" : ICON_FA_RULER_VERTICAL " Pick levels")) {
+			if (Picker.IsPickingLevels()) {
+				Picker.ReturnToAreasMode();
+			} else {
+				Picker.StartPickingLevels();
 				SetSiteImportMessage(TEXT("Click each floor's line in the side view (the first is the datum, 0 m), then give the floors their level in Height"), false);
 			}
 		}
@@ -1362,10 +1628,25 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 			"from how far it's drawn above the datum level. Floors take a level in their Height.");
 	}
 	ImGui::SameLine();
+	// Stops aligning however it was started (here or a floor's row), also after the first click
+	const bool bAligning = Picker.IsAligning();
+	ImGui::BeginDisabled(!bAligning && !bHasTwoFloors);
+	if (ImGui::SmallButton(bAligning ? ICON_FA_STOP " Stop aligning" : ICON_FA_CROSSHAIRS " Align floors")) {
+		if (bAligning) {
+			Picker.ReturnToAreasMode();
+		} else {
+			BeginFloorAlignment(Picker, Importer, INDEX_NONE, SetMessage);
+		}
+	}
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("%s", bAligning ? "Stop aligning (Esc)"
+		: "Click a point on a plan (a column, a corner), then the same point on the plan it lines up with:\n"
+		"the first plan's Shift is set so the two land on each other. Needs two Top views.");
+	ImGui::SameLine();
 	ImGui::BeginDisabled(!Importer.HasKeepArea() && Importer.GetAreas().IsEmpty());
 	if (ImGui::SmallButton("Whole floorplan")) {
 		Importer.ClearKeepArea();	// with areas, removes them all
-		Picker.Selected = INDEX_NONE;
+		Picker.ForgetAreas();
 		SetSiteImportMessage(TEXT("Walls come from the whole floorplan again"), false);
 	}
 	ImGui::EndDisabled();
@@ -1412,7 +1693,7 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 			ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
 			ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, 100.f);
 			ImGui::TableSetupColumn("Height", ImGuiTableColumnFlags_WidthFixed, 120.f);
-			ImGui::TableSetupColumn("Shift right, up", ImGuiTableColumnFlags_WidthFixed, 140.f);
+			ImGui::TableSetupColumn("Shift right, up", ImGuiTableColumnFlags_WidthFixed, 170.f);
 			ImGui::TableSetupColumn("Remove", ImGuiTableColumnFlags_WidthFixed);
 			ImGui::TableHeadersRow();
 			for (int32 Index = 0; Index < Areas.Num(); ++Index) {
@@ -1462,12 +1743,27 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 					double Shift[2] = { Area.Shift.X, Area.Shift.Y };
 					const double MaxShift = SiteImport::MaxFloorShiftMetres;
 					const double MinShift = -MaxShift;
-					ImGui::SetNextItemWidth(-FLT_MIN);
+					ImGui::SetNextItemWidth(-(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x));
 					if (ImGui::DragScalarN("##Shift", ImGuiDataType_Double, Shift, 2, 0.1f, &MinShift, &MaxShift, "%.2f m", ImGuiSliderFlags_AlwaysClamp)) {
 						Importer.SetFloorShift(Index, FVector2D(Shift[0], Shift[1]));
 					}
 					ImGui::SetItemTooltip("Where the plan really is from where it's drawn, in metres to the plan's right and up: a plan\n"
-						"drawn 40 m right of the one below it gets -40, 0. Plans drawn on top of each other: 0, 0.");
+						"drawn 40 m right of the one below it gets -40, 0. Plans drawn on top of each other: 0, 0.\n"
+						"Or set it by clicks with the button beside it.");
+					ImGui::SameLine(0.f, ImGui::GetStyle().ItemInnerSpacing.x);
+					const bool bAligningThis = Picker.IsAligning() && Picker.FloorToAlign == Index;
+					ImGui::BeginDisabled(!bAligningThis && !bHasTwoFloors);
+					if (ImGui::Button(bAligningThis ? ICON_FA_STOP "##Align" : ICON_FA_CROSSHAIRS "##Align", ImVec2(ImGui::GetFrameHeight(), 0.f))) {
+						if (bAligningThis) {
+							Picker.ReturnToAreasMode();
+						} else {
+							BeginFloorAlignment(Picker, Importer, Index, SetMessage);
+						}
+					}
+					ImGui::EndDisabled();
+					ImGui::SetItemTooltip("%s", bAligningThis ? "Stop aligning (Esc)"
+						: "Align this floor by clicks: a point on its plan, then the same point on the plan it lines up\n"
+						"with, in the picture above. Its Shift is set so the two land on each other.");
 				} else {
 					if (Importer.IsDrawing()) {
 						ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*USiteImportSubsystem::CountOf(Area.SectionLevels.Num(), TEXT("level"), TEXT("levels"))));
@@ -1478,7 +1774,7 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 				bool bRemoved = false;
 				if (ImGui::SmallButton(ICON_FA_XMARK)) {
 					Importer.RemoveArea(Index);
-					Picker.Selected = INDEX_NONE;
+					Picker.ForgetAreas();
 					bRemoved = true;
 				}
 				ImGui::SetItemTooltip("Remove this area");
@@ -1520,6 +1816,7 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 	// --- Continue: on to the other steps (and the preview)
 	if (ImGui::Button(ICON_FA_ARROW_RIGHT "  Continue")) {
 		Picker.StopDragging();
+		Picker.ReturnToAreasMode();
 		Picker.bChoosingAreas = false;
 		Picker.bApplyOpenState = true;
 		const TArray<FImportArea>& Now = Importer.GetAreas();
@@ -1572,23 +1869,48 @@ void UImGuiSystem::DrawAreaPicker(USiteImportSubsystem& Importer) {
 	const FPickerView View(Picker, CanvasMin, ImVec2(CanvasMin.x + Width, CanvasMin.y + Height), FVector2D(Texture->GetSizeX(), Texture->GetSizeY()));
 	HandlePickerZoomAndPan(Picker, View, bHovered, bActive);
 	// Picking levels needs a drawing's side view selected (removed, or its kind changed: picking stops)
-	if (Picker.bPickingLevels && (GetSelectedSideArea(Picker, Importer) == INDEX_NONE || ImGui::IsKeyPressed(ImGuiKey_Escape))) {
-		Picker.bPickingLevels = false;
+	if (Picker.IsPickingLevels() && (GetSelectedSideArea(Picker, Importer) == INDEX_NONE || ImGui::IsKeyPressed(ImGuiKey_Escape))) {
+		Picker.ReturnToAreasMode();
+	}
+	// Aligning needs two floors, and the one being aligned still a floor (removed, or its kind changed: aligning stops)
+	const TArray<FImportArea>& Areas = Importer.GetAreas();
+	if (Picker.IsAligning() && (ImGui::IsKeyPressed(ImGuiKey_Escape) || SiteImport::GetFloorAreaIndices(Areas).Num() < 2
+		|| (Picker.FloorToAlign != INDEX_NONE && !SiteImport::IsFloorArea(Areas, Picker.FloorToAlign)))) {
+		Picker.ReturnToAreasMode();
 	}
 	auto SetMessage = [this](const FString& Message, bool bFailed) { SetSiteImportMessage(Message, bFailed); };
-	// The line a click would pick, once a frame (painted as it was before this frame's click: a frame late after one)
+	// What a click would pick, once a frame (painted as it was before this frame's click: a frame late after one)
 	const TOptional<double> SnapY = bHovered ? GetSnapYUnderMouse(Picker, View, Importer) : TOptional<double>();
-	if (Picker.bPickingLevels) {
+	const TOptional<FAlignTarget> AlignTarget = bHovered ? GetAlignTargetUnderMouse(Picker, View, Importer) : TOptional<FAlignTarget>();
+	switch (Picker.Mode) {
+	case EAreaPickerMode::Levels:
 		HandleLevelClicks(Picker, View, Importer, bHovered, SnapY, SetMessage);
-	} else {
+		break;
+	case EAreaPickerMode::Alignment:
+		HandleAlignClicks(Picker, Importer, bHovered, AlignTarget, SetMessage);
+		break;
+	case EAreaPickerMode::Areas:
 		HandlePickerClicks(Picker, View, Importer, bHovered, SetMessage);
+		break;
 	}
-	PaintPicker(Picker, View, Importer, Texture, bShowWallPreview, Picker.bPickingLevels ? SnapY : TOptional<double>());
+	PaintPicker(Picker, View, Importer, Texture, bShowWallPreview, Picker.IsPickingLevels() ? SnapY : TOptional<double>(), AlignTarget);
 
 	if (bHovered && !Picker.bPressed) {
-		if (Picker.bPickingLevels) {
+		if (Picker.IsPickingLevels()) {
 			ImGui::SetTooltip("%s", SnapY.IsSet() ? "Click: add this level (a slab's bottom line gives its top)"
 				: "Point at a floor's line in the side view. Wheel: zoom. Right drag: pan. Esc: stop picking.");
+		} else if (Picker.IsAligning()) {
+			const bool bFirstClick = !Picker.PointOnFloorToAlign.IsSet();
+			const bool bFloorFixed = bFirstClick && Areas.IsValidIndex(Picker.FloorToAlign);
+			const FString Step = !bFirstClick ? FString(TEXT("Click the same point on the plan it lines up with."))
+				: bFloorFixed ? FString::Printf(TEXT("Click a point on %s's plan (a column, a corner)."), *Areas[Picker.FloorToAlign].Name)
+				: FString(TEXT("Click a point on the plan to move (a column, a corner)."));
+			// Before the first click with a row's floor fixed, another floor's plan isn't one to click
+			const FString Snap = !AlignTarget.IsSet() ? (bFloorFixed ? FString::Printf(TEXT("Not on %s's plan."), *Areas[Picker.FloorToAlign].Name)
+					: FString(TEXT("Not on a floor's plan.")))
+				: AlignTarget->bSnapped ? FString(TEXT("Snapped (orange ring)."))
+				: Importer.IsDrawing() ? FString(TEXT("No line end or column here: the click is used as it is.")) : FString();
+			ImGui::SetTooltip("%s %s\nWheel: zoom. Right drag: pan. Esc: stop aligning.", TCHAR_TO_UTF8(*Step), TCHAR_TO_UTF8(*Snap));
 		} else {
 			ImGui::SetTooltip("Drag: a %s box. Drag a corner: resize. Wheel: zoom. Right drag: pan.", TCHAR_TO_UTF8(SiteImport::GetAreaKindName(Picker.NewKind)));
 		}
@@ -1890,6 +2212,7 @@ void UImGuiSystem::StopFloorplanClicks() {
 	KeepAreaFirstCorner.Reset();
 	if (AreaPicker) {
 		AreaPicker->StopDragging();
+		AreaPicker->ReturnToAreasMode();	// level picking and aligning floors too: reopened, the picker starts afresh
 	}
 }
 

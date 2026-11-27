@@ -217,6 +217,9 @@ namespace SiteImport {
 	 */
 	SITEIMPORT_API TArray<int32> GetFloorAreaIndices(const TArray<FImportArea>& Areas);
 
+	/** Index is one of the floorplan's floors: a top area (GetFloorAreaIndices). */
+	SITEIMPORT_API bool IsFloorArea(const TArray<FImportArea>& Areas, int32 Index);
+
 	/**
 	 * The floor a point (the floorplan's own coordinates) is on: the first top area whose box holds it, or INDEX_NONE. A
 	 * shape's or object's floor (FindShapeFloor, the objects of BuildObjectsFromDxf), so overlapping areas don't both take it.

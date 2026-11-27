@@ -507,6 +507,7 @@ void USiteImportSubsystem::SetFloorplan(FGrayImage&& Image, const FString& Displ
 	RebuildOverview();
 	MarkPreviewDirty();
 	++FloorplanRevision;
+	ResetAlignmentGeometryCaches();
 }
 
 void USiteImportSubsystem::SetDrawing(FDxfDrawing&& InDrawing, const FString& DisplayName, const FString& InSourceFile, const FDxfSettings* InSettings) {
@@ -552,6 +553,7 @@ void USiteImportSubsystem::SetDrawing(FDxfDrawing&& InDrawing, const FString& Di
 	RebuildOverview();
 	MarkPreviewDirty();
 	++FloorplanRevision;
+	ResetAlignmentGeometryCaches();
 }
 
 void USiteImportSubsystem::SetDrawingSettings(const FDxfSettings& NewSettings) {
@@ -799,6 +801,82 @@ bool USiteImportSubsystem::SetFloorShift(int32 Index, const FVector2D& Metres) {
 	FImportArea Changed = GetAreas()[Index];
 	Changed.Shift = Metres;
 	return SetArea(Index, Changed);
+}
+
+FVector2D USiteImportSubsystem::GetPlanMetresPerSourceUnit() const {
+	if (!HasFloorplan()) {
+		return FVector2D::ZeroVector;
+	}
+	return bIsDrawing ? SiteImport::GetDrawingMetresPerSourceUnit(GetDrawingMetresPerUnit()) : SiteImport::GetPictureMetresPerSourceUnit(GetPlanSizeMetres());
+}
+
+const FFloorAlignmentGeometry& USiteImportSubsystem::GetAlignmentGeometry(int32 TopAreaIndex) const {
+	static const FFloorAlignmentGeometry None;
+	const TArray<FImportArea>& Areas = GetAreas();
+	if (!bIsDrawing || !SiteImport::IsFloorArea(Areas, TopAreaIndex) || TopAreaIndex >= AlignmentGeometryCaches.Num()) {
+		return None;
+	}
+	// Found again only when that area's box, the units or the drawing changed: the panel asks every frame, for two plans
+	FAlignmentGeometryCache& Cache = AlignmentGeometryCaches[TopAreaIndex];
+	const double MetresPerUnit = GetDrawingMetresPerUnit();
+	if (Cache.FloorplanRevision != FloorplanRevision || Cache.MetresPerUnit != MetresPerUnit || !SiteImport::IsSameBox(Cache.Geometry.Box, Areas[TopAreaIndex].Box)) {
+		Cache.Geometry = SiteImport::FindAlignmentGeometry(Drawing, Areas[TopAreaIndex].Box, MetresPerUnit);
+		Cache.FloorplanRevision = FloorplanRevision;
+		Cache.MetresPerUnit = MetresPerUnit;
+	}
+	return Cache.Geometry;
+}
+
+void USiteImportSubsystem::ResetAlignmentGeometryCaches() {
+	for (FAlignmentGeometryCache& Cache : AlignmentGeometryCaches) {
+		Cache = FAlignmentGeometryCache();
+	}
+}
+
+bool USiteImportSubsystem::SnapToAlignmentPoint(int32 TopAreaIndex, const FVector2D& Point, double ToleranceUnits, FVector2D& OutPoint) const {
+	return SiteImport::SnapToAlignmentPoint(Drawing, GetAlignmentGeometry(TopAreaIndex), Point, ToleranceUnits, OutPoint);
+}
+
+bool USiteImportSubsystem::AlignFloor(int32 FloorIndex, const FVector2D& PointOnFloor, int32 ReferenceFloorIndex, const FVector2D& PointOnReference,
+	FString& OutMessage) {
+	const TArray<FImportArea>& Areas = GetAreas();
+	if (!SiteImport::IsFloorArea(Areas, FloorIndex) || !SiteImport::IsFloorArea(Areas, ReferenceFloorIndex)) {
+		OutMessage = TEXT("Both points must be on floors (Top views)");
+		return false;
+	}
+	if (FloorIndex == ReferenceFloorIndex) {
+		OutMessage = FString::Printf(TEXT("Both points are on %s: click the same point on another floor's plan"), *Areas[FloorIndex].Name);
+		return false;
+	}
+	if (!Areas[FloorIndex].Box.IsInsideOrOn(PointOnFloor) || !Areas[ReferenceFloorIndex].Box.IsInsideOrOn(PointOnReference)) {
+		OutMessage = TEXT("Each point must be inside its floor's box");
+		return false;
+	}
+	const FVector2D MetresPerSourceUnit = GetPlanMetresPerSourceUnit();
+	const FVector2D Shift = SiteImport::GetAlignedShift(Areas[ReferenceFloorIndex].Shift, PointOnFloor, PointOnReference, MetresPerSourceUnit);
+	if (MetresPerSourceUnit.IsZero() || Shift.ContainsNaN() || Shift.GetAbsMax() > SiteImport::MaxFloorShiftMetres) {
+		OutMessage = FString::Printf(TEXT("That would shift %s more than %.0f m: are both points the same place?"), *Areas[FloorIndex].Name,
+			SiteImport::MaxFloorShiftMetres);
+		return false;
+	}
+	// Copied: setting the shift replaces the areas
+	const FString FloorName = Areas[FloorIndex].Name, ReferenceName = Areas[ReferenceFloorIndex].Name;
+	const FVector2D Was = Areas[FloorIndex].Shift;
+	if (!SetFloorShift(FloorIndex, Shift)) {
+		OutMessage = FString::Printf(TEXT("%s couldn't be shifted"), *FloorName);
+		return false;
+	}
+	OutMessage = FString::Printf(TEXT("%s shifted %.2f, %.2f m (was %.2f, %.2f): lined up with %s at the points clicked"), *FloorName, Shift.X, Shift.Y, Was.X, Was.Y,
+		*ReferenceName);
+	return true;
+}
+
+FVector2D USiteImportSubsystem::GetFloorOffsetOntoPlan(int32 FloorIndex, int32 ReferenceFloorIndex) const {
+	const TArray<FImportArea>& Areas = GetAreas();
+	if (!SiteImport::IsFloorArea(Areas, FloorIndex) || !SiteImport::IsFloorArea(Areas, ReferenceFloorIndex)) {
+		return FVector2D::ZeroVector;
+	}
+	return SiteImport::GetShiftOffsetInSourceUnits(Areas[FloorIndex].Shift, Areas[ReferenceFloorIndex].Shift, GetPlanMetresPerSourceUnit());
 }
 
 double USiteImportSubsystem::GetDrawingMetresPerUnit() const {
@@ -1584,6 +1662,7 @@ void USiteImportSubsystem::ClearFloorplan() {
 	RebuildOverview();
 	MarkPreviewDirty();
 	++FloorplanRevision;
+	ResetAlignmentGeometryCaches();
 }
 
 void USiteImportSubsystem::KeepUnreadableFloorplan(const FString& Path) {

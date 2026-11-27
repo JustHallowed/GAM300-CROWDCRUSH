@@ -290,7 +290,7 @@ private:
 	 */
 	bool HandleFloorplanClick();
 
-	/** Stops measuring the scale and drawing the keep area (Esc, closing the panel, another floorplan) */
+	/** Stops measuring the scale, drawing the keep area, and the picker's level picking or aligning (Esc, closing the panel, another floorplan) */
 	void StopFloorplanClicks();
 
 	/** The point on the floorplan picture's plane under the mouse. False if the mouse ray doesn't go down to it */

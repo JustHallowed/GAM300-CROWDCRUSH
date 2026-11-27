@@ -1,9 +1,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/StaticArray.h"
 #include "DxfSource.h"
 #include "DxfViews.h"
 #include "Escalators.h"
+#include "FloorAlignment.h"
 #include "FloorplanImage.h"
 #include "Labels.h"
 #include "SectionFit.h"
@@ -173,6 +175,13 @@ struct FFloorUnderlaysKey {
 	bool operator==(const FFloorUnderlaysKey& Other) const = default;
 };
 
+/** A floor's geometry to align it by (USiteImportSubsystem::GetAlignmentGeometry), and the floorplan revision and units it's for (the box is in the geometry). */
+struct FAlignmentGeometryCache {
+	FFloorAlignmentGeometry Geometry;
+	int32 FloorplanRevision = INDEX_NONE;
+	double MetresPerUnit = 0.0;
+};
+
 /**
  * Builds a station's walls from a floorplan, a picture or a DXF drawing (SiteImport plugin does the conversion), and
  * places them as ordinary Wall objects, so they can be edited, saved, copied and undone like hand-placed ones. Shows the
@@ -318,6 +327,36 @@ public:
 	 */
 	bool SetFloorHeight(int32 Index, double Metres);
 	bool SetFloorShift(int32 Index, const FVector2D& Metres);
+
+	// --- Floors aligned by clicks (5c): a point clicked on one plan and the same point on another give the first its
+	// shift, set once as if typed (SiteImport::GetAlignedShift)
+	/**
+	 * The plan's metres per floorplan unit along its right and up (SiteImport::GetDrawingMetresPerSourceUnit,
+	 * GetPictureMetresPerSourceUnit); zero without a floorplan.
+	 */
+	FVector2D GetPlanMetresPerSourceUnit() const;
+
+	/**
+	 * A drawing's top area's lines and snap points (SiteImport::FindAlignmentGeometry); none for a picture or anything
+	 * else. Kept per area until its box, the units or the drawing change (the mouse goes between two plans while aligning).
+	 */
+	const FFloorAlignmentGeometry& GetAlignmentGeometry(int32 TopAreaIndex) const;
+
+	/** The point a click at Point (drawing units) on a top area aligns by (SiteImport::SnapToAlignmentPoint). False if none is within ToleranceUnits. */
+	bool SnapToAlignmentPoint(int32 TopAreaIndex, const FVector2D& Point, double ToleranceUnits, FVector2D& OutPoint) const;
+
+	/**
+	 * Shifts a floor so PointOnFloor (floorplan units) lands where the reference floor's PointOnReference does. False,
+	 * changing nothing, with OutMessage saying why: either isn't a top view, they're the same, a point isn't inside its
+	 * floor's box, or the shift would be more than SiteImport::MaxFloorShiftMetres. OutMessage says what changed otherwise.
+	 */
+	bool AlignFloor(int32 FloorIndex, const FVector2D& PointOnFloor, int32 ReferenceFloorIndex, const FVector2D& PointOnReference, FString& OutMessage);
+
+	/**
+	 * How far (floorplan units) a top area's plan is drawn from where it lands on another's (SiteImport::
+	 * GetShiftOffsetInSourceUnits); zero for anything else.
+	 */
+	FVector2D GetFloorOffsetOntoPlan(int32 FloorIndex, int32 ReferenceFloorIndex) const;
 
 	// --- Section levels: floor heights picked on a drawing's side views (sections). A floor whose height is from a section
 	// level takes it whenever the settings change (SiteImport::ApplySectionLevelHeights), so moving the datum or changing
@@ -796,6 +835,15 @@ private:
 	mutable TArray<FSectionLine> SectionLines;
 	mutable FBox2D SectionLinesBox = FBox2D(ForceInit);
 	mutable int32 SectionLinesRevision = INDEX_NONE;
+
+	/**
+	 * GetAlignmentGeometry's geometry by area index (areas are at most SiteImport::MaxImportAreas: never reallocated, so a
+	 * reference it returns stays good); cleared with the floorplan (ResetAlignmentGeometryCaches)
+	 */
+	mutable TStaticArray<FAlignmentGeometryCache, SiteImport::MaxImportAreas> AlignmentGeometryCaches;
+
+	/** Forgets every floor's alignment geometry: the floorplan was replaced or removed */
+	void ResetAlignmentGeometryCaches();
 
 	bool bShowPicture = true;
 	float PictureOpacity = DefaultPictureOpacity;

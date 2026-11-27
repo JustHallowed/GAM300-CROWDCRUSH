@@ -23,14 +23,14 @@ Built in phases, each pushed on its own:
 | 6d | **Labels**: `SPAWN <name>` texts → Spawners (the rectangle beside it their spawn area), other labels → Waypoints named by them (on the cross or circle beside them), standing on the slab under them; a re-Generate keeps each one's steps and settings by name | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (7 spawners, 28 waypoints at the station's places, 0.00 cm); tried in the game 2026-11-27 (`-game`, driven by the layout agent): Generate, steps given, crowd run, Generate again (35 kept), Ctrl+Z / Ctrl+Y (names kept), saved and reopened, Generate after reopening (kept); not yet clicked through in the panel |
 | UI-2 | **Layer highlight**: hovering a layer in step 2 (or a block in step 3's *Leave out blocks*) shows where its lines and texts are, in a tooltip with the whole drawing and in step 1's picker | **Done** (2026-11-27), tried in the game 2026-11-27 on PunggolCoast.dxf (A-WALL, A-ANNO's texts, A-COLS's blocks, the role combo open, a gantry block in step 3) |
 | 5b | **Linking floors** (what 6c leaves): escalator wells cut out of every slab over an escalator's run (box slabs and drawn ones), escalators whose landing just misses a floor (a shift a little off) settled by it and reported | **Done** (2026-11-27), checked headless on PunggolCoast.dxf (as drawn: unchanged, no wells; concourse moved 0.6 m: settled, "0.35 m off"); tried in the game 2026-11-27 (`-game`, driven by the layout agent): a box slab over an escalator cut round its well, agents up through it; Punggol with the concourse 0.6 m off, agents up the two "m off" escalators; panel not clicked through |
-| 5c | Floors aligned by clicking matching points on two plans (instead of a typed shift) | Planned |
+| 5c | **Floors aligned by clicks**: a point clicked on one plan and the same point on another set the first's shift (snapped to line ends, crossings and columns), with the plan's ghost drawn where it lands | **Done** (2026-11-27), checked headless on PunggolCoast.dxf with a structural grid added (Concourse −40, 0 from clicks 5 cm off); tried in the game 2026-11-27 (real mouse: toolbar and row button, the ghost, a same-floor click refused, Esc) |
 
 Why 6a–6d: real station drawings put several plans and sections side by side in one file, often with no stair or
 lift layer or block names (block names are lost when a drawing is converted; 3D exports put everything on one layer),
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2, 6c-1, 6c-2, 6d, UI-2 and 5b done).
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (all done; next: Phase 4, the `.exe` test).
 
 **Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
 layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
@@ -70,8 +70,7 @@ block (treads, a box with an X, a sample the user marks); waypoint sets from the
 
 Phase 5b (linking floors) is done: see [Linking floors (Phase 5b)](#linking-floors-phase-5b).
 
-### Phase 5c: Alignment by clicks
-Click matching points on two plans instead of typing the shift.
+Phase 5c (floors aligned by clicks) is done: see [Floors aligned by clicks (Phase 5c)](#floors-aligned-by-clicks-phase-5c).
 
 Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-becomes-walls-buildwallsfromdxf).
 
@@ -109,6 +108,9 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
   - `DxfSource.h` also has the role filters other files share: `GetRoleShapeIndices`, `GetRoleSegmentIndices`, `IsInKeepArea`
     (6d; one rule for what counts on a role's layers).
   - `SectionLines.h`: `FindSectionLines` (a side view's horizontal lines), `SnapToSectionLine` (the level a click picks).
+  - `FloorAlignment.h`: `FFloorAlignmentGeometry` (a floor's lines and snap points), `FindAlignmentGeometry`,
+    `SnapToAlignmentPoint`, `GetDrawingMetresPerSourceUnit` / `GetPictureMetresPerSourceUnit`, `GetAlignedShift` (the shift
+    from two clicked points), `GetShiftOffsetInSourceUnits` (where a plan's points land on another's) (5c).
   - `SectionFit.h`: `FSectionFit` (how a side view lies against the plans), `FitSectionDirection`, `MatchShapesToLevels`
     (`FShapeLevelMatches`: the levels each Floors shape meets), `PickShapeLevel`, `FindLargestShapeLevel` (6b-2).
   - `DxfViews.h`: `FindDxfViews` (the drawing's separate views with their titles, as suggestions), `GuessAreaKind`.
@@ -837,7 +839,7 @@ and if the floor that settled it is more than 0.25 m from the landing's middle, 
 PunggolCoast a concourse moved 0.6 m gives 0.35 m). The picker labels the escalator "0.35 m off", and the message names
 the floor (when every such escalator misses the same one) and the largest gap, and says to check their direction (both
 ends are looked at, so a floor near the foot could be taken for the top) and the floors' shifts. The escalator is **not
-moved**: the floor's walls are off by as much, and the shift is what to fix (5c: by clicks).
+moved**: the floor's walls are off by as much, and the shift is what to fix (by clicks since 5c).
 
 Checked headless on PunggolCoast.dxf (2026-11-27): as drawn, the same 7 slabs and 8 escalators as before, no wells cut.
 With the concourse moved 0.6 m along its escalators, the two platform escalators whose landings miss it are settled (not
@@ -850,6 +852,49 @@ concourse 0.6 m off: the two escalators labelled 0.35 / 0.34 m off, agents sent 
 them (a queue on one at 2.6 m), across the concourse and up the next escalator. The panel itself not clicked through.
 Tests: `CrowdCrush.SiteImport.EscalatorWells`, `CrowdCrush.SiteImport.EscalatorWellsPlaced`,
 `CrowdCrush.SiteImport.Escalators` (gaps, a copy left out before the second look).
+
+## Floors aligned by clicks (Phase 5c)
+
+Plans drawn side by side need each floor's **Shift right, up** (5a). Typing it means knowing or measuring how far apart
+they're drawn, and a shift a little off shows later as escalator landings that "just miss" (5b). Now the user clicks a
+point on one plan and the same point on another (a column, a wall corner, a structural grid line's crossing), and the
+first floor's shift is set so the two land on each other.
+- **Starting**: step 1's toolbar **Align floors** (the first click's floor is the one moved), or the crosshair button in a
+  Top row's Shift cell (that floor; the first click must be on it). Both need two Top views; starting stops level picking,
+  and *Pick levels* stops aligning (`EAreaPickerMode`: Areas / Levels / Alignment, one at a time). The button, Esc, the
+  floor removed or made a side view, Continue or closing the panel stops it.
+- **Clicks** (`HandleAlignClicks`; the wheel zooms and a right or middle drag pans as ever, a left drag is no click): the
+  first on a floor's box gives the point to move; the
+  second, on another floor's box, the same point there, and `USiteImportSubsystem::AlignFloor` sets the shift: **shift =
+  the other floor's shift + (its point − this point)** in plan metres (`SiteImport::GetAlignedShift`; a drawing's units,
+  or a picture's fractions with its Y down: `USiteImportSubsystem::GetPlanMetresPerSourceUnit`). Refused, changing nothing and saying why: both
+  on one floor, a side view, a point outside its floor's box, a shift past ±2000 m. The message says the new shift and the
+  old one. Set once, like typing it: nothing new is saved and no layout version bump (changing the units afterwards leaves
+  it, as a typed shift).
+- **Snapping** (drawings): within 8 px of the mouse, the nearest of the floor's line ends, the middles of closed shapes at
+  most 2 m across (columns, `MaxSnapShapeMetres`) and the crossings of the lines passing near the mouse (grid lines, at
+  the 64 nearest, `MaxSnapCrossingSegments`) (`SiteImport::SnapToAlignmentPoint`; an orange ring shows it). Every layer
+  counts, as on the overview picture. The points are found once per floor box (`GetAlignmentGeometry`, kept per area in a
+  fixed array of `MaxImportAreas`, cleared with the floorplan: the mouse goes between two plans). No point that near, or a picture: the click is used as it is (the tooltip says so).
+  Zoom in first: zoomed out, 8 px can be a metre or more, and the nearest point may be another (in the game, a box edge
+  0.9 m from a grid crossing gave −40.90 instead of −40).
+- **The ghost**: after the first click the moved floor's lines are drawn faintly (cyan, "<floor> lands here") offset so
+  its point sits on the point under the mouse: the plan slides over the other one, and a wrong match shows at once.
+  Afterwards, while a floor is selected, its ghost is drawn where it lands on the floor it was last aligned to (else the
+  main floor), unless it's drawn there already (`GetFloorOffsetOntoPlan`, `SiteImport::GetShiftOffsetInSourceUnits`). A
+  drawing's ghost is its lines (only its box past 20 000 lines, `MaxGhostLines`: the selected floor's is drawn every frame);
+  a picture's is its part of the picture, lightly tinted (its paper is white too).
+- Only a shift: plans drawn at another scale or turned aren't matched by it (the ghost shows it).
+
+Checked headless on PunggolCoast.dxf with a structural grid added on both plans (`S-GRID` lines at the same true places,
+the concourse's 40 m right; the drawing itself has nothing drawn on both plans, made from a layout as it is): clicks 5 cm
+off the grid crossing at (8, 40) m snap to it on each plan, and the concourse's shift is −40.00, 0.00; the build is the
+same as with −40 typed (17 walls, 7 slabs, 54 objects, 35 spawners and waypoints; walls within 1 cm). Tried in the game 2026-11-27 (`-game`, real
+mouse): Align floors and the row button, the snap ring, the ghost sliding over the platform and landing on its grid
+lines, the Shift cell −40.00, 0.00 after zoomed-in clicks, a second click on the same floor refused with its message, Esc.
+Reviewed (two reviewers, agreed in one round, all agreed findings fixed: renames, the nearest 64 lines for crossings, the
+ghost's own cap and picture tint, picking stopped on Continue and closing, the cache never reallocated).
+Tests: `CrowdCrush.SiteImport.FloorAlignment.ShiftMaths`, `.Snap`, `.AlignFloor`, `.Picture`.
 
 ## The picture on the floor (`AFloorplanUnderlay`)
 
@@ -917,8 +962,7 @@ something whose length you know (a platform, a gantry line) on the picture, type
   symmetric along the section may be fitted mirrored, which gives the same heights (the panel still calls the fit
   uncertain: the two directions tie). The fit is by where the shapes are, so a floor's shift off by more than 0.3 m
   along the section loses its shapes' levels, and can change the other floors' too: on PunggolCoast, moving the
-  concourse 0.6 m along the section also puts the platform's 3 m landing at 0 m. Shifts are typed (clicking matching
-  points is 5c). Suggested areas are only suggestions: plans drawn touching each other come out as one. Paper-space
+  concourse 0.6 m along the section also puts the platform's 3 m landing at 0 m. Shifts are typed or set by clicks (5c). Suggested areas are only suggestions: plans drawn touching each other come out as one. Paper-space
   layouts (viewports) are still skipped.
 - A picture with several top areas still shows the whole picture for the main floor (the other floors get their parts).
 - Generating is synchronous: a very large picture freezes the app for a moment (the log has the time).
@@ -1046,6 +1090,15 @@ something whose length you know (a platform, a gantry line) on the picture, type
 - `EscalatorWellsPlaced` (5b): in the importer, a box slab under the upper floor's walls over an escalator: cut in four, counted on
   its floor and said, nothing over the run, its landings still under it; Generate places the pieces as Floors, one Ctrl+Z
   removes all, redo puts them back
+- `FloorAlignment.ShiftMaths` (5c, no world): a drawing's and a picture's metres per unit (Y down), the shift from two points
+  (40 m apart: −40, 0; the reference's shift added; a picture's), the ghost offset undoing it, none without units
+- `FloorAlignment.Snap` (5c, no world): a wall's end, a column's middle, grid lines' crossing; not a floor outline's middle (wider
+  than a column), nothing near, another plan's point, no tolerance, no box
+- `FloorAlignment.AlignFloor` (5c): in the importer: metres per mm, a floor's points (none for a side view), snapping; refused for
+  one floor twice, a side view, a point off its floor, past the most (nothing changed); aligned to −40, 0 with its message, the
+  offset onto the platform's plan, the floor's picture over the platform; the points following a smaller box and a removed area
+- `FloorAlignment.Picture` (5c): a picture's two halves: metres per fraction (Y down), no snap points, aligned 5 m left and then
+  2.5 m down too, the right half's picture moving with it (world −X for down), the offset onto the left half undoing it
 - `GantriesAndEscalators` (6c-2): in the importer: counted, the guess said and labelled, placed as Gantry and Escalator (2
   lanes) actors at their scales (passage; run, width, rise), yaws and places, running down, generated, one Ctrl+Z, redo
   the same, Clear

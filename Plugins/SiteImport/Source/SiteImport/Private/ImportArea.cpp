@@ -216,6 +216,10 @@ namespace SiteImport {
 		return Floors;
 	}
 
+	bool IsFloorArea(const TArray<FImportArea>& Areas, int32 Index) {
+		return Areas.IsValidIndex(Index) && Areas[Index].Kind == EImportAreaKind::Top;
+	}
+
 	int32 FindFloorAt(const FVector2D& Point, const TArray<FImportArea>& Areas) {
 		return Areas.IndexOfByPredicate([&Point](const FImportArea& Area) { return Area.Kind == EImportAreaKind::Top && Area.Box.IsInsideOrOn(Point); });
 	}

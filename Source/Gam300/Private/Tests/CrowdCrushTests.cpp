@@ -97,6 +97,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "ModelImportSubsystem.h"
+#include "FloorAlignment.h"
 #include "Matching.h"
 #include "Modules/ModuleManager.h"
 #include "OccupancyGrid.h"
@@ -8988,6 +8989,170 @@ bool FCrowdCrushSiteImportFloors::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("...and its part shown for the other floor"), Importer->GetFloorUnderlays().Num(), 1);
 	Importer->ClearFloorplan();
 	TestEqual(TEXT("No floorplan: no floors' pictures"), Importer->GetFloorUnderlays().Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportFloorAlignmentMaths, "CrowdCrush.SiteImport.FloorAlignment.ShiftMaths", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportFloorAlignmentMaths::RunTest(const FString& Parameters) {
+	// A drawing in mm: X right, Y up, a thousandth of a metre each
+	const FVector2D Millimetres = SiteImport::GetDrawingMetresPerSourceUnit(0.001);
+	TestTrue(TEXT("A drawing's units both ways"), Millimetres.Equals(FVector2D(0.001, 0.001), 1e-12));
+	// A column drawn at (38, -1.5) m on the concourse plan is at (-2, -1.5) m on the platform's: 40 m back to the left
+	TestTrue(TEXT("A plan drawn 40 m right: -40, 0"),
+		SiteImport::GetAlignedShift(FVector2D::ZeroVector, FVector2D(38000, -1500), FVector2D(-2000, -1500), Millimetres).Equals(FVector2D(-40.0, 0.0), 1e-9));
+	TestTrue(TEXT("The reference floor's own shift added"),
+		SiteImport::GetAlignedShift(FVector2D(1.0, 2.0), FVector2D(38000, -1500), FVector2D(-2000, -1500), Millimetres).Equals(FVector2D(-39.0, 2.0), 1e-9));
+
+	// A picture 50 m wide (world Y) and 20 m high (world X), its fractions' Y down: up is -Y
+	const FVector2D Picture = SiteImport::GetPictureMetresPerSourceUnit(FVector2D(20.0, 50.0));
+	TestTrue(TEXT("A picture's fractions: its width right, its height up (Y down)"), Picture.Equals(FVector2D(50.0, -20.0), 1e-12));
+	// The reference's point half the width to the left and a quarter of the height lower: left 25 m, down 5 m
+	TestTrue(TEXT("A picture's shift"), SiteImport::GetAlignedShift(FVector2D::ZeroVector, FVector2D(0.75, 0.25), FVector2D(0.25, 0.5), Picture)
+		.Equals(FVector2D(-25.0, -5.0), 1e-9));
+
+	// The ghost: the floor's lines moved by it lie over the reference's
+	const FVector2D Offset = SiteImport::GetShiftOffsetInSourceUnits(FVector2D(-40.0, 0.0), FVector2D::ZeroVector, Millimetres);
+	TestTrue(TEXT("The ghost 40 m to the left, in mm"), Offset.Equals(FVector2D(-40000.0, 0.0), 1e-6));
+	TestTrue(TEXT("...the column on the platform's"), (FVector2D(38000, -1500) + Offset).Equals(FVector2D(-2000, -1500), 1e-6));
+	TestTrue(TEXT("A picture's ghost undoes its shift"), (FVector2D(0.75, 0.25)
+		+ SiteImport::GetShiftOffsetInSourceUnits(FVector2D(-25.0, -5.0), FVector2D::ZeroVector, Picture)).Equals(FVector2D(0.25, 0.5), 1e-9));
+	TestTrue(TEXT("No units: no ghost"), SiteImport::GetShiftOffsetInSourceUnits(FVector2D(-40.0, 0.0), FVector2D::ZeroVector, FVector2D::ZeroVector).IsZero());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportFloorAlignmentSnap, "CrowdCrush.SiteImport.FloorAlignment.Snap", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportFloorAlignmentSnap::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	// A 10 x 6 m room (mm) with a column, two grid lines crossing at (0, 0) and a 3 x 2 m floor outline (not a column)
+	const FString Entities = DxfViewAt(-5000, -3000, 10000, 6000) + DxfCircle(TEXT("A-COLS"), -2000, -1500, 450)
+		+ DxfLine(TEXT("S-GRID"), -4000, 0, 4000, 0) + DxfLine(TEXT("S-GRID"), 0, -2500, 0, 2500) + DxfRectangle(TEXT("A-FLOR"), 1000, 500, 4000, 2500)
+		+ DxfViewAt(35000, -3000, 10000, 6000);
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities), Drawing, Error))) return false;
+	const FBox2D Platform(FVector2D(-6000, -4000), FVector2D(6000, 4000));
+	const FFloorAlignmentGeometry Geometry = SiteImport::FindAlignmentGeometry(Drawing, Platform, 0.001);
+	TestTrue(TEXT("The box kept"), SiteImport::IsSameBox(Geometry.Box, Platform));
+	TestTrue(TEXT("The platform's lines only"), !Geometry.SegmentIndices.IsEmpty() && Geometry.SegmentIndices.Num() < Drawing.Segments.Num());
+	TestTrue(TEXT("No point found off the platform"), !Geometry.SnapPoints.ContainsByPredicate([&Platform](const FVector2D& Point) { return !Platform.IsInsideOrOn(Point); }));
+
+	auto Snap = [&](const FVector2D& Click, double Tolerance) {
+		FVector2D Out(-1.0, -1.0);
+		return SiteImport::SnapToAlignmentPoint(Drawing, Geometry, Click, Tolerance, Out) ? TOptional<FVector2D>(Out) : TOptional<FVector2D>();
+	};
+	const TOptional<FVector2D> Corner = Snap(FVector2D(-4990, -2990), 50.0);
+	TestTrue(TEXT("A wall's end: the room's corner"), Corner.IsSet() && Corner->Equals(FVector2D(-5000, -3000), 1e-6));
+	const TOptional<FVector2D> Column = Snap(FVector2D(-2010, -1490), 50.0);
+	TestTrue(TEXT("A column's middle"), Column.IsSet() && Column->Equals(FVector2D(-2000, -1500), 1e-3));
+	const TOptional<FVector2D> Crossing = Snap(FVector2D(10, -10), 50.0);
+	TestTrue(TEXT("Grid lines' crossing"), Crossing.IsSet() && Crossing->Equals(FVector2D(0, 0), 1e-6));
+	TestFalse(TEXT("A floor outline's middle isn't a point (wider than a column)"), Snap(FVector2D(2500, 1500), 50.0).IsSet());
+	TestFalse(TEXT("Nothing near: none"), Snap(FVector2D(-4900, -2900), 50.0).IsSet());
+	TestFalse(TEXT("Another plan's corner isn't this one's"), Snap(FVector2D(35000, -3000), 50.0).IsSet());
+	TestFalse(TEXT("No tolerance: none"), Snap(FVector2D(-5000, -3000), 0.0).IsSet());
+	TestTrue(TEXT("No box: no points"), SiteImport::FindAlignmentGeometry(Drawing, FBox2D(ForceInit), 0.001).SnapPoints.IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportAlignFloor, "CrowdCrush.SiteImport.FloorAlignment.AlignFloor", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportAlignFloor::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Site import exists"), Importer)) return false;
+
+	// Two plans side by side as PunggolCoast.dxf has them (mm), each with a column at the same place in it
+	const FString Entities = DxfViewAt(-5000, -3000, 10000, 6000) + DxfCircle(TEXT("A-COLS"), -2000, -1500, 450)
+		+ DxfViewAt(35000, -3000, 10000, 6000) + DxfCircle(TEXT("A-COLS"), 38000, -1500, 450);
+	FDxfDrawing Drawing;
+	FString Error, Message;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities), Drawing, Error))) return false;
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Align.dxf"), FString());
+	Importer->SetUseDrawingOrigin(true);
+	const int32 Platform = Importer->AddArea(FVector2D(-6000, -4000), FVector2D(6000, 4000), EImportAreaKind::Top, TEXT("Platform"));
+	const int32 Section = Importer->AddArea(FVector2D(60000, -4000), FVector2D(70000, 4000), EImportAreaKind::Side, TEXT("Section"));
+	const int32 Concourse = Importer->AddArea(FVector2D(34000, -4000), FVector2D(46000, 4000), EImportAreaKind::Top, TEXT("Concourse"));
+	if (!TestTrue(TEXT("Two floors and a section"), Platform == 0 && Section == 1 && Concourse == 2)) return false;
+	TestTrue(TEXT("Metres per mm"), Importer->GetPlanMetresPerSourceUnit().Equals(FVector2D(0.001, 0.001), 1e-12));
+	TestFalse(TEXT("A floor's points"), Importer->GetAlignmentGeometry(Concourse).SnapPoints.IsEmpty());
+	TestTrue(TEXT("...a side view has none"), Importer->GetAlignmentGeometry(Section).SnapPoints.IsEmpty());
+	FVector2D Snapped;
+	TestTrue(TEXT("Snaps to the concourse's column"), Importer->SnapToAlignmentPoint(Concourse, FVector2D(38010, -1490), 50.0, Snapped)
+		&& Snapped.Equals(FVector2D(38000, -1500), 1e-3));
+
+	// Refused, changing nothing: the same floor, a side view, a point off its floor, a shift past the most
+	auto Shifts = [Importer, Platform, Concourse]() { return TArray<FVector2D>{ Importer->GetAreas()[Platform].Shift, Importer->GetAreas()[Concourse].Shift }; };
+	const TArray<FVector2D> Before = Shifts();
+	TestFalse(TEXT("Same floor: refused"), Importer->AlignFloor(Concourse, FVector2D(38000, -1500), Concourse, FVector2D(39000, -1500), Message));
+	TestTrue(TEXT("...saying so"), Message.Contains(TEXT("another floor")));
+	TestFalse(TEXT("A side view: refused"), Importer->AlignFloor(Concourse, FVector2D(38000, -1500), Section, FVector2D(65000, 0), Message));
+	TestFalse(TEXT("A point off its floor: refused"), Importer->AlignFloor(Concourse, FVector2D(0, 0), Platform, FVector2D(-2000, -1500), Message));
+	TestTrue(TEXT("...nothing changed"), Shifts() == Before);
+
+	// The concourse's column on the platform's: 40 m back to the left, its picture over the platform
+	TestTrue(TEXT("Aligned"), Importer->AlignFloor(Concourse, FVector2D(38000, -1500), Platform, FVector2D(-2000, -1500), Message));
+	TestTrue(TEXT("...to -40, 0"), Importer->GetAreas()[Concourse].Shift.Equals(FVector2D(-40.0, 0.0), 1e-9));
+	TestTrue(TEXT("...the platform unmoved"), Importer->GetAreas()[Platform].Shift.IsZero());
+	TestTrue(TEXT("...saying so"), Message.StartsWith(TEXT("Concourse shifted -40.00, 0.00 m (was 0.00, 0.00): lined up with Platform")));
+	TestTrue(TEXT("Its ghost 40 m left on the platform's plan"), Importer->GetFloorOffsetOntoPlan(Concourse, Platform).Equals(FVector2D(-40000.0, 0.0), 1e-6));
+	TestTrue(TEXT("...none for a side view"), Importer->GetFloorOffsetOntoPlan(Concourse, Section).IsZero());
+	const TArray<AFloorplanUnderlay*> FloorPictures = Importer->GetFloorUnderlays();
+	TestTrue(TEXT("The concourse's picture over the platform"), FloorPictures.Num() == 1 && FloorPictures[0]->GetActorLocation().Equals(FVector::ZeroVector, 1.0));
+
+	// Past the most: the platform lined up with a concourse 1990 m away would be 2030 m out
+	TestTrue(TEXT("Concourse moved far"), Importer->SetFloorShift(Concourse, FVector2D(1990.0, 0.0)));
+	TestFalse(TEXT("Past the most: refused"), Importer->AlignFloor(Platform, FVector2D(-2000, -1500), Concourse, FVector2D(38000, -1500), Message));
+	TestTrue(TEXT("...the platform unmoved"), Importer->GetAreas()[Platform].Shift.IsZero());
+
+	// The points follow the box: the concourse's box moved off its column snaps to it no more; with the platform removed,
+	// the concourse (now index 1) snaps to its own points
+	FImportArea Smaller = Importer->GetAreas()[Concourse];
+	Smaller.Box = FBox2D(FVector2D(34000, 0), FVector2D(46000, 4000));
+	TestTrue(TEXT("Box made smaller"), Importer->SetArea(Concourse, Smaller));
+	TestFalse(TEXT("...its column left out"), Importer->SnapToAlignmentPoint(Concourse, FVector2D(38010, -1490), 50.0, Snapped));
+	Importer->RemoveArea(Platform);
+	const int32 MovedConcourse = Concourse - 1;
+	TestTrue(TEXT("Removed: the concourse's corner at its new index"), Importer->SnapToAlignmentPoint(MovedConcourse, FVector2D(35010, 2990), 50.0, Snapped)
+		&& Snapped.Equals(FVector2D(35000, 3000), 1e-6));
+	const int32 MovedSection = Section - 1;
+	TestFalse(TEXT("...the platform's index now the section's: no points there"), Importer->SnapToAlignmentPoint(MovedSection, FVector2D(-2010, -1490), 50.0, Snapped));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportAlignPictureFloor, "CrowdCrush.SiteImport.FloorAlignment.Picture", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportAlignPictureFloor::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Site import exists"), Importer)) return false;
+
+	// A picture 10 m wide and 5 m high (200 x 100 px at 5 cm), its left and right halves two floors
+	FFloorplanSettings Settings;
+	Settings.MetresPerPixel = 0.05;
+	Importer->SetSettings(Settings);
+	Importer->SetFloorplan(CrowdCrushTests::RoomImage(200, 100, 8, 40), TEXT("Room.png"));
+	const int32 Left = Importer->AddArea(FVector2D(0.0, 0.0), FVector2D(0.5, 1.0), EImportAreaKind::Top, TEXT("Left"));
+	const int32 Right = Importer->AddArea(FVector2D(0.5, 0.0), FVector2D(1.0, 1.0), EImportAreaKind::Top, TEXT("Right"));
+	if (!TestTrue(TEXT("Two floors, the left the main one"), Left == 0 && Right == 1 && Importer->GetImportArea() == Left)) return false;
+	TestTrue(TEXT("Metres per fraction: the width right, the height up (Y down)"), Importer->GetPlanMetresPerSourceUnit().Equals(FVector2D(10.0, -5.0), 1e-9));
+	TestTrue(TEXT("A picture has no points to snap to"), Importer->GetAlignmentGeometry(Right).SnapPoints.IsEmpty());
+
+	// The right half's middle onto the left half's: 5 m back to the left, its picture over the left half's
+	FString Message;
+	TestTrue(TEXT("Aligned"), Importer->AlignFloor(Right, FVector2D(0.75, 0.5), Left, FVector2D(0.25, 0.5), Message));
+	TestTrue(TEXT("...5 m to the left"), Importer->GetAreas()[Right].Shift.Equals(FVector2D(-5.0, 0.0), 1e-9));
+	auto RightPictureAt = [Importer](const FVector2D& WorldXYCm) {
+		const TArray<AFloorplanUnderlay*> Pictures = Importer->GetFloorUnderlays();
+		return Pictures.Num() == 1 && FVector2D(Pictures[0]->GetActorLocation()).Equals(WorldXYCm, 1.0);
+	};
+	TestTrue(TEXT("...its picture on the left half's middle"), RightPictureAt(FVector2D(0.0, -250.0)));
+
+	// A point higher up on the right onto one lower on the left: down 2.5 m too (the picture's Y runs down, the plan's up)
+	TestTrue(TEXT("Aligned again"), Importer->AlignFloor(Right, FVector2D(0.75, 0.25), Left, FVector2D(0.25, 0.75), Message));
+	TestTrue(TEXT("...5 m left and 2.5 m down"), Importer->GetAreas()[Right].Shift.Equals(FVector2D(-5.0, -2.5), 1e-9));
+	TestTrue(TEXT("...its picture moved down (world -X) with it"), RightPictureAt(FVector2D(-250.0, -250.0)));
+	TestTrue(TEXT("Its offset onto the left half's plan undoes it"), (FVector2D(0.75, 0.25) + Importer->GetFloorOffsetOntoPlan(Right, Left))
+		.Equals(FVector2D(0.25, 0.75), 1e-9));
 	return true;
 }
 
