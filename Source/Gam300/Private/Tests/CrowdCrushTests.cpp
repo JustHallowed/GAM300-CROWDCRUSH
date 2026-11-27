@@ -854,7 +854,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 15);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 16);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -6665,7 +6665,9 @@ bool FCrowdCrushSiteImportDxfParse::RunTest(const FString& Parameters) {
 	const FString Text = TEXT("0\nTEXT\n8\nA-TEXT\n10\n0\n20\n0\n1\nPlatform\n");
 	if (!TestTrue(TEXT("Lines parse"), SiteImport::ParseDxf(DxfDocument(DxfLine(TEXT("A-WALL"), 0, 0, 1000, 0) + DxfLine(TEXT("a-wall"), 0, 0, 0, 1000)
 		+ DxfLine(TEXT("A-DOOR"), 0, 0, 500, 500) + Text), Drawing, Error))) return false;
-	TestEqual(TEXT("Two layers with lines (case ignored, text has none)"), Drawing.Layers.Num(), 2);
+	TestEqual(TEXT("Two layers with lines (case ignored), then the text's"), Drawing.Layers.Num(), 3);
+	TestTrue(TEXT("...the text's with no lines, its text counted"), Drawing.Layers.IsValidIndex(2) && Drawing.Layers[2].Name == TEXT("A-TEXT")
+		&& Drawing.Layers[2].NumSegments == 0 && Drawing.Layers[2].NumTexts == 1);
 	TestEqual(TEXT("Wall layer has two lines"), Drawing.Layers.IsValidIndex(0) ? Drawing.Layers[0].NumSegments : -1, 2);
 	TestEqual(TEXT("Units: mm"), Drawing.FileUnits, 4);
 	TestEqual(TEXT("mm in metres"), SiteImport::GetMetresPerUnit(Drawing.FileUnits), 0.001);
@@ -8474,6 +8476,7 @@ bool FCrowdCrushSiteImportContracts::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("An escalator's landing as SiteImport takes it"), double(GetDefault<ACrowdEscalator>()->LandingLength), SiteImport::EscalatorLandingMetres * 100.0, 1e-3);
 	TestEqual(TEXT("A gantry's cabinet as SiteImport takes it"), double(GetDefault<ACrowdGantry>()->CabinetWidth), SiteImport::GantryCabinetWidthMetres * 100.0, 1e-3);
 	TestTrue(TEXT("A narrow passage is narrower than an accessible one"), SiteImport::MinGantryPassageMetres < SiteImport::MinAccessibleGantryWidthMetres);
+	TestEqual(TEXT("A spawn area's most as SiteImport takes it"), SiteImport::MaxSpawnAreaMetres, double(ASpawnerWaypoint::MaxSpawnAreaSize), 1e-6);
 	return true;
 }
 
@@ -8491,6 +8494,19 @@ bool FCrowdCrushSiteImportMatching::RunTest(const FString& Parameters) {
 	Large.Init({ 1.0, 0.5 }, SiteImport::MaxExactMatchSize + 1);
 	const TArray<int32> LargeMatched = Matched(Large);
 	TestTrue(TEXT("Over the most: each row its cheapest"), LargeMatched.Num() == Large.Num() && !LargeMatched.ContainsByPredicate([](int32 Column) { return Column != 1; }));
+	// In groups: two apart, each least in all; a row with no candidate unpaired; many rows in small groups matched exactly
+	TestTrue(TEXT("Grouped: least in all per group"), SiteImport::MatchByLeastCostInGroups(5, 4, { { 0, 0, 1.0 }, { 0, 1, 2.0 }, { 1, 0, 1.0 }, { 3, 2, 0.5 },
+		{ 4, 2, 0.1 }, { 4, 3, 0.9 } }) == TArray<int32>({ 1, 0, INDEX_NONE, 2, 3 }));
+	TArray<SiteImport::FMatchCandidate> Pairs;
+	for (int32 Row = 0; Row < SiteImport::MaxExactMatchSize * 2; Row += 2) {
+		Pairs.Append({ { Row, Row, 1.0 }, { Row, Row + 1, 2.0 }, { Row + 1, Row, 1.0 } });
+	}
+	const TArray<int32> PairsMatched = SiteImport::MatchByLeastCostInGroups(SiteImport::MaxExactMatchSize * 2, SiteImport::MaxExactMatchSize * 2, Pairs);
+	bool bExact = true;
+	for (int32 Row = 0; Row < PairsMatched.Num(); Row += 2) {
+		bExact &= PairsMatched[Row] == Row + 1 && PairsMatched[Row + 1] == Row;
+	}
+	TestTrue(TEXT("Grouped: many rows, each small group exact"), bExact);
 	return true;
 }
 
@@ -9216,6 +9232,269 @@ bool FCrowdCrushSiteImportShapeHeightsOtherFloors::RunTest(const FString& Parame
 		&& MezzanineFloor.bSlabsFromDrawing && MezzanineFloor.bSlabUnderWalls);
 	TestTrue(TEXT("...the summary says so"), USiteImportSubsystem::DescribeFloor(MezzanineFloor).Contains(TEXT("Floors layers and under its walls, 1 at 11 m")));
 	TestEqual(TEXT("Only the landing labelled"), Importer->GetPreviewSlabLabels().Num(), 1);
+	return true;
+}
+
+// Labels (Phase 6d): texts on Labels layers to Spawners and Waypoints
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportLabelText, "CrowdCrush.SiteImport.LabelText", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportLabelText::RunTest(const FString& Parameters) {
+	FString Name;
+	bool bSpawner = false;
+	TestTrue(TEXT("A spawner, its name's words kept"), SiteImport::ParseLabelText(TEXT("  SPAWN   Train A\n"), Name, bSpawner) && bSpawner && Name == TEXT("Train A"));
+	TestTrue(TEXT("Case and a colon ignored"), SiteImport::ParseLabelText(TEXT("spawn: Exit_In"), Name, bSpawner) && bSpawner && Name == TEXT("Exit_In"));
+	TestTrue(TEXT("SPAWN alone: a spawner with no name"), SiteImport::ParseLabelText(TEXT("SPAWN"), Name, bSpawner) && bSpawner && Name.IsEmpty());
+	TestTrue(TEXT("Any other text: a waypoint, lines joined"), SiteImport::ParseLabelText(TEXT("Door\n5"), Name, bSpawner) && !bSpawner && Name == TEXT("Door 5"));
+	TestTrue(TEXT("SPAWNER isn't SPAWN"), SiteImport::ParseLabelText(TEXT("SPAWNER X"), Name, bSpawner) && !bSpawner && Name == TEXT("SPAWNER X"));
+	TestFalse(TEXT("No words: none"), SiteImport::ParseLabelText(TEXT("  \n "), Name, bSpawner));
+
+	auto MakeLabel = [](const TCHAR* LabelName, bool bIsSpawner) {
+		FDxfLabelPoint Label;
+		Label.Name = LabelName;
+		Label.bSpawner = bIsSpawner;
+		return Label;
+	};
+	const TArray<FDxfLabelPoint> Labels = { MakeLabel(TEXT("Door"), false), MakeLabel(TEXT("door"), false), MakeLabel(TEXT("X"), false),
+		MakeLabel(TEXT("X"), true), MakeLabel(TEXT(""), true), MakeLabel(TEXT(""), true) };
+	TestEqual(TEXT("A name two waypoints share, case ignored; a spawner and a waypoint may share one; no name isn't one"),
+		SiteImport::FindDuplicateLabelNames(Labels).Num(), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfLabels, "CrowdCrush.SiteImport.Dxf.Labels", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfLabels::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	auto Cross = [](double X, double Y) {
+		return DxfLine(TEXT("A-ANNO"), X - 300, Y, X + 300, Y) + DxfLine(TEXT("A-ANNO"), X, Y - 300, X, Y + 300);
+	};
+	// mm, as PunggolCoast.dxf: two crosses 1.2 m apart whose labels sit up-right of them, the first nearer the second's
+	// cross; a circle with a label beside it; a label with nothing near; spawners above their rectangles (one 60 m long),
+	// SPAWN alone; an escalator's text, a view's title, a label off this floor, a note on another layer
+	const FString Entities = Cross(0, 0) + Cross(1200, 0) + DxfLayerText(TEXT("A-ANNO"), 800, 150, TEXT("A"))
+		+ DxfLayerText(TEXT("A-ANNO"), 1300, 150, TEXT("B"))
+		+ DxfCircle(TEXT("A-ANNO"), 3000, 2000, 150) + DxfLayerText(TEXT("A-ANNO"), 3200, 2100, TEXT("Kiosk"))
+		+ DxfLayerText(TEXT("A-ANNO"), -3000, 2000, TEXT("Plain"))
+		+ DxfRectangle(TEXT("A-ANNO"), 4100, -20000, 5100, -10000) + DxfLayerText(TEXT("A-ANNO"), 4200, -20400, TEXT("SPAWN TrainA"))
+		+ DxfRectangle(TEXT("A-ANNO"), 0, 30000, 60000, 31000) + DxfLayerText(TEXT("A-ANNO"), 100, 29600, TEXT("SPAWN Long"))
+		+ DxfLayerText(TEXT("A-ANNO"), -20000, 0, TEXT("SPAWN"))
+		+ DxfLayerText(TEXT("A-ANNO"), -1000, -2000, TEXT("ESC UP")) + DxfLayerText(TEXT("A-ANNO"), 0, -2500, TEXT("PLATFORM PLAN"))
+		+ DxfLayerText(TEXT("A-ANNO"), 90000, 90000, TEXT("Elsewhere")) + DxfLayerText(TEXT("NOTES"), 500, 500, TEXT("Note"))
+		+ Cross(20000, 20000) + DxfLayerText(TEXT("A-ANNO"), 20150, 20150, TEXT("Platform Plan"))
+		+ Cross(-20000, 20000) + DxfLayerText(TEXT("A-ANNO"), -19400, 20150, TEXT("Gate")) + DxfLayerText(TEXT("A-ANNO"), -20300, 20000, TEXT("Platform Plan"));
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities), Drawing, Error))) return false;
+	const FDxfLayer* Notes = Drawing.Layers.FindByPredicate([](const FDxfLayer& Layer) { return Layer.Name == TEXT("NOTES"); });
+	TestTrue(TEXT("A layer of texts only is listed, its texts counted"), Notes && Notes->NumSegments == 0 && Notes->NumTexts == 1);
+	const FDxfLayer* Anno = Drawing.Layers.FindByPredicate([](const FDxfLayer& Layer) { return Layer.Name == TEXT("A-ANNO"); });
+	TestTrue(TEXT("...and a layer with lines too"), Anno && Anno->NumTexts == 13);
+	TestEqual(TEXT("A layer with SPAWN texts and few lines: guessed Labels"), SiteImport::GuessLayerRoles(Drawing).FindByPredicate(
+		[](const FDxfLayerRole& Role) { return Role.Layer == TEXT("A-ANNO"); })->Role, EDxfLayerRole::Labels);
+
+	FDxfSettings Settings;
+	Settings.bUseDrawingOrigin = true;
+	SiteImport::SetLayerRole(Settings, TEXT("A-ANNO"), EDxfLayerRole::Labels);
+	FImportArea Platform;
+	Platform.Name = TEXT("Platform plan");
+	Platform.Box = FBox2D(FVector2D(-80000, -80000), FVector2D(80000, 80000));
+	Settings.Areas.Add(Platform);
+	const int32 EscText = Drawing.Texts.IndexOfByPredicate([](const FDxfText& Text) { return Text.Text == TEXT("ESC UP"); });
+	const FDxfLabelPointsResult Result = SiteImport::BuildLabelPointsFromDxf(Drawing, Settings,
+		[](const FVector2D& Position) { return FMath::Abs(Position.X) < 80000.0 && FMath::Abs(Position.Y) < 80000.0; }, { EscText });
+	auto Find = [&Result](const TCHAR* Name, bool bSpawner) {
+		return Result.Points.FindByPredicate([Name, bSpawner](const FDxfLabelPoint& Label) { return Label.Name == Name && Label.bSpawner == bSpawner; });
+	};
+	TestEqual(TEXT("Nine: not the escalator's text, the titles, the one off the floor, nor the note"), Result.Points.Num(), 9);
+	TestEqual(TEXT("The titles counted"), Result.TitlesLeftOut, 2);
+	const FDxfLabelPoint* Gate = Find(TEXT("Gate"), false);
+	TestTrue(TEXT("A title nearer a label's cross doesn't take it"), Gate && Gate->bOnMark && Gate->Location.Equals(FVector(20.0, -20.0, 0.0), 1e-6));
+	TestTrue(TEXT("A waypoint named like the area, on its cross: kept"), Find(TEXT("Platform Plan"), false) && Find(TEXT("Platform Plan"), false)->bOnMark);
+	const FDxfLabelPoint* A = Find(TEXT("A"), false);
+	const FDxfLabelPoint* B = Find(TEXT("B"), false);
+	TestTrue(TEXT("Each on its own cross, though A is nearer B's (least distance in all, world axes)"), A && B && A->bOnMark && B->bOnMark
+		&& A->Location.Equals(FVector::ZeroVector, 1e-6) && B->Location.Equals(FVector(0.0, 1.2, 0.0), 1e-6));
+	const FDxfLabelPoint* Kiosk = Find(TEXT("Kiosk"), false);
+	TestTrue(TEXT("On the circle beside it"), Kiosk && Kiosk->bOnMark && Kiosk->Location.Equals(FVector(2.0, 3.0, 0.0), 1e-3));
+	const FDxfLabelPoint* Plain = Find(TEXT("Plain"), false);
+	TestTrue(TEXT("Nothing near: at its text"), Plain && !Plain->bOnMark && Plain->Location.Equals(FVector(2.0, -3.0, 0.0), 1e-6) && !Plain->HasSpawnArea());
+	const FDxfLabelPoint* Train = Find(TEXT("TrainA"), true);
+	TestTrue(TEXT("A spawner on its rectangle: its middle, its spawn area along its longer side"), Train && Train->Location.Equals(FVector(-15.0, 4.6, 0.0), 1e-6)
+		&& Train->SpawnArea.Equals(FVector2D(10.0, 1.0), 1e-6) && SameWallYaw(Train->Yaw, 0.0) && !Train->bSpawnAreaCut);
+	const FDxfLabelPoint* Long = Find(TEXT("Long"), true);
+	TestTrue(TEXT("A spawn area too long: cut to the most, flagged"), Long && Long->SpawnArea.Equals(FVector2D(SiteImport::MaxSpawnAreaMetres, 1.0), 1e-6)
+		&& Long->bSpawnAreaCut && SameWallYaw(Long->Yaw, 90.0));
+	const FDxfLabelPoint* Unnamed = Find(TEXT(""), true);
+	TestTrue(TEXT("SPAWN alone: a spawner with no name, at its text"), Unnamed && Unnamed->Location.Equals(FVector(0.0, -20.0, 0.0), 1e-6));
+	TestEqual(TEXT("Over the most: refused"), SiteImport::BuildLabelPointsFromDxf(Drawing, Settings, nullptr, {}, 3).bTooMany, true);
+
+	// Not Labels: annotation layers without SPAWN texts (a real drawing's notes), and a layer of the whole plan with one
+	FDxfDrawing Plan;
+	FString PlanEntities = DxfLayerText(TEXT("A-ANNO-NOTE"), 0, 0, TEXT("Ticket office")) + DxfLayerText(TEXT("0"), 0, 0, TEXT("SPAWN Here"))
+		+ DxfLayerText(TEXT("WAYPOINTS"), 0, 0, TEXT("Exit"));
+	for (int32 Index = 0; Index < 20; ++Index) {
+		PlanEntities += DxfLine(TEXT("0"), Index * 1000.0, 0, Index * 1000.0, 5000);
+	}
+	if (!TestTrue(TEXT("Plan parses"), SiteImport::ParseDxf(DxfDocument(PlanEntities), Plan, Error))) return false;
+	const TArray<FDxfLayerRole> PlanRoles = SiteImport::GuessLayerRoles(Plan);
+	auto RoleOf = [&PlanRoles](const TCHAR* Layer) {
+		const FDxfLayerRole* Found = PlanRoles.FindByPredicate([Layer](const FDxfLayerRole& Role) { return Role.Layer == Layer; });
+		return Found ? Found->Role : EDxfLayerRole::Ignore;
+	};
+	TestTrue(TEXT("Notes aren't labels; the plan's layer stays walls; a layer named for waypoints is"), RoleOf(TEXT("A-ANNO-NOTE")) == EDxfLayerRole::Ignore
+		&& RoleOf(TEXT("0")) == EDxfLayerRole::Walls && RoleOf(TEXT("WAYPOINTS")) == EDxfLayerRole::Labels);
+	TestEqual(TEXT("Named"), FString(SiteImport::GetLayerRoleName(EDxfLayerRole::Labels)), FString(TEXT("Labels")));
+
+	// A layer of wall tags (texts only, WALL in its name) doesn't take the walls from the layer they're drawn on
+	FDxfDrawing Tagged;
+	if (!TestTrue(TEXT("Tagged parses"), SiteImport::ParseDxf(DxfDocument(DxfLine(TEXT("0"), 0, 0, 5000, 0) + DxfLayerText(TEXT("A-WALL-IDEN"), 0, 0, TEXT("W1"))),
+		Tagged, Error))) return false;
+	TestTrue(TEXT("Walls guessed on the layer with lines"), SiteImport::GuessWallLayers(Tagged) == TArray<FString>{ TEXT("0") });
+
+	// Standing on the slab under a point nearest its floor's height, its own floor's only
+	const TArray<FWallBox> Slabs = { MakeWorldBox(FVector(0.0, 0.0, 5.8), FVector(10.0, 10.0, 0.2)), MakeWorldBox(FVector(0.0, 0.0, 10.8), FVector(4.0, 4.0, 0.2)),
+		MakeWorldBox(FVector(20.0, 0.0, 10.8), FVector(4.0, 4.0, 0.2)), MakeWorldBox(FVector(40.0, 0.0, 2.8), FVector(4.0, 4.0, 0.2)) };
+	const TArray<int32> SlabAreas = { 0, 0, 0, 1 };
+	TestEqual(TEXT("Two slabs under it: the one at the floor's height"), SiteImport::GetStandingHeight(Slabs, SlabAreas, FVector2D(1.0, 1.0), 0, 6.0), 6.0, 1e-9);
+	TestEqual(TEXT("Only a landing: on it"), SiteImport::GetStandingHeight(Slabs, SlabAreas, FVector2D(21.0, 0.0), 0, 6.0), 11.0, 1e-9);
+	TestEqual(TEXT("On its edge line: on it"), SiteImport::GetStandingHeight(Slabs, SlabAreas, FVector2D(22.04, 0.0), 0, 6.0), 11.0, 1e-9);
+	TestEqual(TEXT("Another floor's slab: not"), SiteImport::GetStandingHeight(Slabs, SlabAreas, FVector2D(40.0, 0.0), 0, 6.0), 6.0, 1e-9);
+	TestEqual(TEXT("Nothing under it: the floor's height"), SiteImport::GetStandingHeight(Slabs, SlabAreas, FVector2D(30.0, 0.0), 0, 6.0), 6.0, 1e-9);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportPlaceLabels, "CrowdCrush.SiteImport.Labels", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportPlaceLabels::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTempLayoutFiles Files;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	SettleUndo(*UndoRedoSystem);
+
+	// A hand-placed waypoint named Taken already there
+	AActor* HandPlaced = Layout->SpawnObject(Layout->GetWaypointType(), FVector(1000.0, 1000.0, 0.0), 0.f, FVector::OneVector,
+		[](AActor& New) { CastChecked<ABaseWaypoint>(&New)->WaypointName = TEXT("Taken"); });
+	if (!TestNotNull(TEXT("Hand-placed waypoint"), HandPlaced)) return false;
+
+	// A 10 x 6 m room round the drawing's (0, 0); on A-ANNO a door's cross, a spawner's 2 x 1 m rectangle, a label named
+	// Taken, and ESC DN beside an escalator (its way, not a waypoint)
+	const FString Entities = DxfViewAt(-5000, -3000, 10000, 6000)
+		+ DxfLine(TEXT("A-ANNO"), -300, 1000, 300, 1000) + DxfLine(TEXT("A-ANNO"), 0, 700, 0, 1300) + DxfLayerText(TEXT("A-ANNO"), 150, 1150, TEXT("Door"))
+		+ DxfRectangle(TEXT("A-ANNO"), -4000, -2000, -2000, -1000) + DxfLayerText(TEXT("A-ANNO"), -3900, -2400, TEXT("SPAWN Entry"))
+		+ DxfLayerText(TEXT("A-ANNO"), 2000, -1000, TEXT("Taken"))
+		+ DxfRectangle(TEXT("A-ESCL"), 6000, -5250, 8000, 5250) + DxfLayerText(TEXT("A-ANNO"), 8400, 0, TEXT("ESC DN"));
+	const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushLabels_") + FGuid::NewGuid().ToString());
+	const FString DrawingFile = Directory / TEXT("Labels.dxf");
+	FFileHelper::SaveStringToFile(DxfDocument(Entities), *DrawingFile);
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	FString Message;
+	if (!TestTrue(TEXT("Opens"), Importer->LoadFloorplan(DrawingFile, Message))) return false;
+	TestEqual(TEXT("A-ANNO guessed Labels"), SiteImport::GetLayerRole(Importer->GetDrawingSettings(), TEXT("A-ANNO")), EDxfLayerRole::Labels);
+	Importer->SetUseDrawingOrigin(true);
+	Importer->UpdatePreview(true);
+	if (!TestTrue(TEXT("Builds"), Importer->IsPreviewOk())) return false;
+	TestEqual(TEXT("Counted, the escalator's text not a waypoint"), Importer->GetPreviewCountsText(),
+		FString(TEXT("4 walls, 1 escalator, 1 spawner and 2 waypoints")));
+	TestEqual(TEXT("Outlined: four corners each"), Importer->GetPreviewLabelPointCorners().Num(), 12);
+
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestTrue(TEXT("...saying what, the name taken and the spawner without steps"), Message.StartsWith(TEXT("Placed 4 walls, 1 escalator, 1 spawner and 2 waypoints "))
+		&& Message.Contains(TEXT("Names already taken: Taken (now ")) && Message.Contains(TEXT("1 spawner has no steps yet")));
+	TestEqual(TEXT("All generated"), Importer->GetGeneratedCount(), 8);
+	auto FindNamed = [&](const TCHAR* Name, bool bSpawner) -> ABaseWaypoint* {
+		for (AActor* Actor : Importer->GetGeneratedActors()) {
+			ABaseWaypoint* Point = Cast<ABaseWaypoint>(Actor);
+			if (Point && Point->GetWaypointName() == Name && Point->IsA<ASpawnerWaypoint>() == bSpawner) {
+				return Point;
+			}
+		}
+		return nullptr;
+	};
+	ASpawnerWaypoint* Entry = Cast<ASpawnerWaypoint>(FindNamed(TEXT("Entry"), true));
+	ABaseWaypoint* Door = FindNamed(TEXT("Door"), false);
+	auto CheckEntry = [&](const TCHAR* When) {
+		TestTrue(FString::Printf(TEXT("%s: the spawner on its rectangle, its spawn area from it"), When), Entry
+			&& FVector2D(Entry->GetActorLocation()).Equals(FVector2D(-150.0, -300.0), 0.1) && SameWallYaw(Entry->GetActorRotation().Yaw, 90.0)
+			&& FMath::IsNearlyEqual(Entry->spawnLength, 2.f, 1e-3f) && FMath::IsNearlyEqual(Entry->spawnWidth, 1.f, 1e-3f));
+		TestTrue(FString::Printf(TEXT("%s: the door on its cross, on the floor"), When), Door
+			&& Door->GetActorLocation().Equals(FVector(100.0, 0.0, 0.0), 0.1));
+	};
+	CheckEntry(TEXT("Placed"));
+	if (!Entry || !Door) return false;
+	TestTrue(TEXT("The hand-placed one keeps its name"), CastChecked<ABaseWaypoint>(HandPlaced)->GetWaypointName() == TEXT("Taken"));
+
+	// The user gives the spawner steps and the door a set: Generate again keeps them, by name
+	FControllerEntry Walk;
+	Walk.Fragment.InitializeAs<FControllerFloorFragment>();
+	Walk.ActorClass = AWaypoint::StaticClass();
+	Walk.Mode = EControllerNameMode::NAME;
+	Walk.Name = TEXT("Door");
+	FControllerEntry End;
+	End.Fragment.InitializeAs<FControllerEndFragment>();
+	Entry->controllers = { Walk, End };
+	Entry->batchCount = 7;
+	Door->SetWaypointSets({ TEXT("Doors") });
+	if (!TestTrue(TEXT("Generates again"), Importer->Generate(Message))) return false;
+	TestTrue(TEXT("...saying the settings were kept, no spawner without steps"), Message.Contains(TEXT("2 spawners and waypoints kept"))
+		&& !Message.Contains(TEXT("no steps")));
+	TestEqual(TEXT("Replaced, not added"), Importer->GetGeneratedCount(), 8);
+	Entry = Cast<ASpawnerWaypoint>(FindNamed(TEXT("Entry"), true));
+	Door = FindNamed(TEXT("Door"), false);
+	CheckEntry(TEXT("Again"));
+	TestTrue(TEXT("Its steps and batch kept"), Entry && Entry->controllers.Num() == 2 && Entry->batchCount == 7);
+	TestTrue(TEXT("The door's set kept"), Door && Door->WaypointSets.Contains(TEXT("Doors")));
+
+	// Ctrl+Z takes the second Generate back: the first's spawner and door come back with their own names (made again only
+	// once the new ones holding them are gone), and Ctrl+Y the same
+	SettleUndo(*UndoRedoSystem);
+	auto CheckNames = [&](const TCHAR* When) {
+		Entry = Cast<ASpawnerWaypoint>(FindNamed(TEXT("Entry"), true));
+		Door = FindNamed(TEXT("Door"), false);
+		TestTrue(FString::Printf(TEXT("%s: Entry and Door by their names, the spawner's steps targeting the door"), When), Entry && Door
+			&& Entry->controllers.Num() == 2 && Importer->GetGeneratedCount() == 8);
+	};
+	TestTrue(TEXT("Undone"), UndoRedoSystem->Undo().bApplied);
+	CheckNames(TEXT("Undone"));
+	TestTrue(TEXT("Redone"), UndoRedoSystem->Redo().bApplied);
+	CheckNames(TEXT("Redone"));
+
+	// Saved and opened again: the spawner with its name, area, steps, still generated
+	const FString Name = Files.Reserve(TEXT("LabelsTest"));
+	if (!TestTrue(TEXT("Saved"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	FString Json;
+	FFileHelper::LoadFileToString(Json, *FLayoutSaveLoad::GetLayoutFilePath(Name));
+	FLayoutSaveFile SavedFile;
+	if (!TestTrue(TEXT("File reads back"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &SavedFile))) return false;
+	const FLayoutSaveObject* SavedEntry = SavedFile.Objects.FindByPredicate([](const FLayoutSaveObject& Object) { return Object.WaypointName == TEXT("Entry"); });
+	TestTrue(TEXT("In the file: the spawner, its area, its steps, generated"), SavedEntry && SavedEntry->bFromFloorplan
+		&& SavedEntry->SpawnArea.Equals(FVector2D(2.0, 1.0), 1e-3) && SavedEntry->Steps.Num() == 2);
+	TestTrue(TEXT("Loaded"), FLayoutSaveLoad::Load(*Layout, Name, Message));
+	TestEqual(TEXT("Loaded ones count as generated"), Importer->GetGeneratedCount(), 8);
+	Entry = Cast<ASpawnerWaypoint>(FindNamed(TEXT("Entry"), true));
+	TestTrue(TEXT("...the spawner back with its steps"), Entry && Entry->controllers.Num() == 2 && FMath::IsNearlyEqual(Entry->spawnLength, 2.f, 1e-3f));
+	TestTrue(TEXT("Generates after loading, keeping them"), Importer->Generate(Message) && Message.Contains(TEXT("kept")));
+	Entry = Cast<ASpawnerWaypoint>(FindNamed(TEXT("Entry"), true));
+	TestTrue(TEXT("...still its steps"), Entry && Entry->controllers.Num() == 2);
+
+	// On a floor 6 m up (a slab under its walls): the labels stand on it
+	const int32 Floor = Importer->AddArea(FVector2D(-5500, -3500), FVector2D(5500, 3500), EImportAreaKind::Top, TEXT("Concourse"));
+	TestTrue(TEXT("Height set"), Importer->SetFloorHeight(Floor, 6.0));
+	Importer->UpdatePreview(true);
+	const TArray<FDxfLabelPoint>& Labels = Importer->GetPreviewLabelPoints();
+	TestTrue(TEXT("Labels in the room on the 6 m slab"), Importer->IsPreviewOk() && Labels.Num() == 3
+		&& Algo::AllOf(Labels, [](const FDxfLabelPoint& Label) { return FMath::IsNearlyEqual(Label.Location.Z, 6.0, 1e-6); }));
+
+	// The area renamed as the unmarked label in it: the preview follows (the name now leaves that text out as a title)
+	FImportArea Renamed = Importer->GetAreas()[Floor];
+	Renamed.Name = TEXT("Taken");
+	TestTrue(TEXT("Renamed"), Importer->SetArea(Floor, Renamed));
+	TestTrue(TEXT("...the preview due"), Importer->IsPreviewPending());
+	Importer->UpdatePreview(true);
+	TestTrue(TEXT("...that text left out as a title, said"), Importer->GetPreviewLabelPoints().Num() == 2
+		&& Importer->GetPreviewMessage().Contains(TEXT("1 text left out as views' titles")));
 	return true;
 }
 

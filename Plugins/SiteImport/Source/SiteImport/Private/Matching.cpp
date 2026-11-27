@@ -19,6 +19,60 @@ namespace SiteImport {
 		}
 	}
 
+	TArray<int32> MatchByLeastCostInGroups(int32 NumRows, int32 NumColumns, TConstArrayView<FMatchCandidate> Candidates) {
+		TArray<int32> Matched;
+		Matched.Init(INDEX_NONE, NumRows);
+		// Groups by union-find: rows are nodes 0 .. NumRows - 1, columns NumRows onwards
+		TArray<int32> Parent;
+		Parent.SetNumUninitialized(NumRows + NumColumns);
+		for (int32 Node = 0; Node < Parent.Num(); ++Node) {
+			Parent[Node] = Node;
+		}
+		auto FindRoot = [&Parent](int32 Node) {
+			while (Parent[Node] != Node) {
+				Parent[Node] = Parent[Parent[Node]];
+				Node = Parent[Node];
+			}
+			return Node;
+		};
+		for (const FMatchCandidate& Candidate : Candidates) {
+			check(Candidate.RowIndex >= 0 && Candidate.RowIndex < NumRows && Candidate.ColumnIndex >= 0 && Candidate.ColumnIndex < NumColumns);
+			const int32 RowRoot = FindRoot(Candidate.RowIndex);
+			const int32 ColumnRoot = FindRoot(NumRows + Candidate.ColumnIndex);
+			if (RowRoot != ColumnRoot) {
+				Parent[ColumnRoot] = RowRoot;
+			}
+		}
+		TMap<int32, TArray<const FMatchCandidate*>> CandidatesByGroup;
+		for (const FMatchCandidate& Candidate : Candidates) {
+			CandidatesByGroup.FindOrAdd(FindRoot(Candidate.RowIndex)).Add(&Candidate);
+		}
+		for (const TPair<int32, TArray<const FMatchCandidate*>>& Group : CandidatesByGroup) {
+			// The group's rows and columns in the order first met, and its cost table (-1: not a candidate)
+			TArray<int32> GroupRowIndices;
+			TArray<int32> GroupColumnIndices;
+			for (const FMatchCandidate* Candidate : Group.Value) {
+				GroupRowIndices.AddUnique(Candidate->RowIndex);
+				GroupColumnIndices.AddUnique(Candidate->ColumnIndex);
+			}
+			TArray<TArray<double>> Costs;
+			Costs.SetNum(GroupRowIndices.Num());
+			for (TArray<double>& Row : Costs) {
+				Row.Init(-1.0, GroupColumnIndices.Num());
+			}
+			for (const FMatchCandidate* Candidate : Group.Value) {
+				Costs[GroupRowIndices.IndexOfByKey(Candidate->RowIndex)][GroupColumnIndices.IndexOfByKey(Candidate->ColumnIndex)] = Candidate->Cost;
+			}
+			const TArray<int32> MatchedColumns = MatchByLeastCost(Costs);
+			for (int32 Row = 0; Row < GroupRowIndices.Num(); ++Row) {
+				if (GroupColumnIndices.IsValidIndex(MatchedColumns[Row])) {
+					Matched[GroupRowIndices[Row]] = GroupColumnIndices[MatchedColumns[Row]];
+				}
+			}
+		}
+		return Matched;
+	}
+
 	TArray<int32> MatchByLeastCost(const TArray<TArray<double>>& Costs) {
 		const int32 Rows = Costs.Num();
 		const int32 Columns = Rows > 0 ? Costs[0].Num() : 0;

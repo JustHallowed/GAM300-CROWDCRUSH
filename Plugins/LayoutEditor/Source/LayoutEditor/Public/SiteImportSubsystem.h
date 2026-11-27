@@ -5,6 +5,7 @@
 #include "DxfViews.h"
 #include "Escalators.h"
 #include "FloorplanImage.h"
+#include "Labels.h"
 #include "SectionFit.h"
 #include "SectionLines.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -62,6 +63,10 @@ struct FSiteImportFloor {
 	/** Objects from its object layers (drawings only), by the kind they're placed as */
 	FSiteImportObjectCounts ObjectCounts;
 
+	/** Spawners and waypoints from its Labels layers' texts (drawings only) */
+	int32 SpawnerCount = 0;
+	int32 WaypointCount = 0;
+
 	/** Some of its slabs came from Floors-layer shapes */
 	bool bSlabsFromDrawing = false;
 
@@ -97,10 +102,26 @@ struct FSiteImportBuild {
 	/** What settling the escalators across the floors (SiteImport::ResolveEscalators) left out or guessed */
 	FEscalatorResolveCounts EscalatorResolveCounts;
 
+	/**
+	 * Spawners and waypoints from the Labels layers' texts (FDxfLabelPoint), on their floors: Location at the top of the slab
+	 * under them (world axes, metres); none for a picture
+	 */
+	TArray<FDxfLabelPoint> LabelPoints;
+
+	/** Names two or more label points of one kind share (SiteImport::FindDuplicateLabelNames): all but the first placed get another name */
+	TArray<FString> DuplicateLabelNames;
+
+	/** Labels layers' texts left out as views' titles (FDxfLabelPointsResult::TitlesLeftOut), every floor's */
+	int32 LabelTitlesLeftOut = 0;
+
+	/** Indices into the drawing's texts of the UP / DN texts that gave an escalator its way, every floor's: never labels */
+	TArray<int32> DirectionTextIndices;
+
 	/** Index into the areas of the floor each wall, slab and object is on (INDEX_NONE without areas): the picker shows them on its plan */
 	TArray<int32> WallAreaIndices;
 	TArray<int32> SlabAreaIndices;
 	TArray<int32> ObjectAreaIndices;
+	TArray<int32> LabelPointAreaIndices;
 
 	/** Per slab: at another height than its floor's (a landing at its shape's level), labelled in the picker */
 	TArray<bool> SlabAtOtherHeightFlags;
@@ -408,6 +429,9 @@ public:
 
 	/** Most objects (barriers, boxes, pillars, gantries, escalators) all the floors may make together: more refuses the Generate. */
 	static constexpr int32 MaxObjects = 10000;
+
+	/** Most spawners and waypoints all the floors may make together (SiteImport::MaxLabelPointsPerFloor is one floor's): more refuses the Generate. */
+	static constexpr int32 MaxLabelPoints = 5000;
 	const FString& GetPreviewMessage() const { return PreviewMessage; }
 
 	/** What each floor would get (empty when the preview isn't OK). */
@@ -437,6 +461,17 @@ public:
 
 	/** The preview's escalators whose direction is a guess, to label in the picker */
 	const TArray<FSiteImportPreviewLabel>& GetPreviewObjectLabels() const { return PreviewObjectLabels; }
+
+	/**
+	 * The previewed spawners and waypoints (FDxfLabelPoint), and four corners each as the walls' (world, cm, just above where
+	 * they stand), and in the overview picture: a spawner's spawn area, else a small square round the point
+	 */
+	const TArray<FDxfLabelPoint>& GetPreviewLabelPoints() const { return Preview.LabelPoints; }
+	const TArray<FVector>& GetPreviewLabelPointCorners() const { return PreviewLabelPointCorners; }
+	const TArray<FVector2D>& GetPreviewLabelPointOverviewCorners() const { return PreviewLabelPointOverviewCorners; }
+
+	/** Side of the square the preview draws round a waypoint, or a spawner without a spawn area (metres) */
+	static constexpr double PreviewLabelPointSquareMetres = 0.5;
 
 	/** How long after the last change the preview waits: dragging a setting doesn't rebuild it every frame. */
 	static constexpr double PreviewDelaySeconds = 0.3;
@@ -615,6 +650,17 @@ private:
 	bool BuildDrawingObjects(int32 AreaIndex, const FDxfSettings& FloorSettings, FSiteImportBuild& OutFloorBuild, FSiteImportFloor& OutFloor,
 		FString& OutFloorMessage) const;
 
+	/** The drawing settings a floor is built with: the import area there (INDEX_NONE: the settings as they are) */
+	FDxfSettings MakeFloorDrawingSettings(int32 AreaIndex) const;
+
+	/**
+	 * A drawing's spawners and waypoints (SiteImport::BuildLabelPointsFromDxf, per floor, never the texts in
+	 * Out.DirectionTextIndices) into Out.LabelPoints, each moved to its floor and standing on what's under it
+	 * (SiteImport::GetStandingHeight); counted in Out.Floors. Called once every floor's slabs and objects are in Out. False,
+	 * with OutMessage, if there are too many
+	 */
+	bool BuildDrawingLabelPoints(FSiteImportBuild& Out, FString& OutMessage) const;
+
 	/** The levels each Floors shape meets, under every side area's fit (SiteImport::MatchShapesToLevels); none for a picture */
 	FShapeLevelMatches MatchShapesToLevels() const;
 
@@ -640,14 +686,41 @@ private:
 		int32 Walls = 0;
 		int32 Slabs = 0;
 		FSiteImportObjectCounts Objects;
+		int32 Spawners = 0;
+		int32 Waypoints = 0;
 		/** Generated objects taken away first */
 		int32 Removed = 0;
+		/** Spawners and waypoints given back the settings of the generated one of that name they replaced (steps, sets, ...) */
+		int32 KeptSettings = 0;
+		/** Spawners placed with no step walking to a waypoint: they spawn nothing until given steps */
+		int32 SpawnersWithoutSteps = 0;
+		/**
+		 * Generated spawners with steps and waypoints in sets that no label point of their kind and name replaced (its
+		 * label gone or renamed, unnamed, or a second of one name): what users gave them is gone (Ctrl+Z brings it back)
+		 */
+		int32 SettingsLost = 0;
+		/** "ExitDD (now waypointbp_C_3)": label points whose name another object of their kind already had */
+		TArray<FString> Renamed;
 	};
 
+	/** The settings of the generated spawners and waypoints in the layout now, by registered name, to give back (PlaceLabelPoints) */
+	struct FKeptLabelPointStates;
+	FKeptLabelPointStates GetGeneratedLabelPointStates() const;
+
 	/**
-	 * Replaces the generated walls, slabs and objects with Built's in one undo step (checks done: there are walls, no more
-	 * than MaxWalls). Slabs need a Floor type, objects their kind's type (GetObjectTypeName). Gantries and escalators are
-	 * their actors, at their sizes (their scale) and an escalator running down already when it begins play.
+	 * Places Built's spawners and waypoints (PlaceGenerated): named before they begin play, as loading does, each given the
+	 * state Kept has of its kind and name (taken out of Kept) and then the drawing's spawn area; added to Placed and Counts
+	 */
+	void PlaceLabelPoints(const FSiteImportBuild& Built, FKeptLabelPointStates& Kept, TArray<AActor*>& Placed, FPlacedCounts& Counts);
+
+	/**
+	 * Replaces the generated walls, slabs, objects, spawners and waypoints with Built's in one undo step (checks done:
+	 * there are walls, no more than MaxWalls). Slabs need a Floor type, objects their kind's type (GetObjectTypeName).
+	 * Gantries and escalators are their actors, at their sizes (their scale) and an escalator running down already when it
+	 * begins play. A spawner or waypoint gets its name before it begins play, and the settings (steps, personality, batch,
+	 * delay, sets, arrival area) of the generated one of its kind and name it replaces; its place and spawn area are the
+	 * drawing's. A generated one with no label point of its kind and name this time (unnamed, renamed for a taken name, a
+	 * second of one name, its label gone) loses them: counted in SettingsLost.
 	 */
 	FPlacedCounts PlaceGenerated(const FSiteImportBuild& Built, int32 WallType, const FVector& WallDefaultSize);
 
@@ -690,6 +763,8 @@ private:
 	TArray<FSiteImportPreviewLabel> PreviewObjectLabels;
 	TArray<FVector> PreviewObjectCorners;
 	TArray<FVector2D> PreviewObjectOverviewCorners;
+	TArray<FVector> PreviewLabelPointCorners;
+	TArray<FVector2D> PreviewLabelPointOverviewCorners;
 
 	/** GetFloorplanRevision */
 	int32 FloorplanRevision = 0;

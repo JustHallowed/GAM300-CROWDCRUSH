@@ -261,7 +261,8 @@ int32 ULayoutEditorSystem::GetObjectCountOfType(int32 TypeIndex) const {
 	return Count;
 }
 
-AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw, const FVector& SizeMultiplier) {
+AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw, const FVector& SizeMultiplier,
+	TFunction<void(AActor&)> BeforeBeginPlay) {
 	if (!ObjectTypes.IsValidIndex(TypeIndex)) {
 		return nullptr;
 	}
@@ -271,12 +272,12 @@ AActor* ULayoutEditorSystem::SpawnObject(int32 TypeIndex, const FVector& Locatio
 	// 10 m by 3 m by its root's scale)
 	if (Type.ActorClass) {
 		const FVector ActorScale = GetDefaultRootTransform(Type.ActorClass).GetScale3D() * Type.Scale;
-		return SpawnObjectAt(TypeIndex, MakeStandingActorTransform(Type.ActorClass, Location, Yaw, ActorScale));
+		return SpawnObjectAt(TypeIndex, MakeStandingActorTransform(Type.ActorClass, Location, Yaw, ActorScale), MoveTemp(BeforeBeginPlay));
 	}
 	// Lift the object so it stands on Location, otherwise part of its body will be inside the ground
 	const FVector Scale = Type.Scale * SizeMultiplier;
 	const double Lift = Type.Mesh ? GetPivotHeightAboveBottom(*Type.Mesh, Scale.Z) : 0.0;
-	return SpawnObjectAt(TypeIndex, FTransform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Scale));
+	return SpawnObjectAt(TypeIndex, FTransform(FRotator(0.f, Yaw, 0.f), Location + FVector(0.0, 0.0, Lift), Scale), MoveTemp(BeforeBeginPlay));
 }
 
 AActor* ULayoutEditorSystem::SpawnObjectScaled(int32 TypeIndex, const FVector& Location, float Yaw, const FVector& ActorScale,

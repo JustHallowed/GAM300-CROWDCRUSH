@@ -98,6 +98,8 @@ namespace {
 	const ImU32 PreviewBoxColour = IM_COL32(105, 105, 115, 230);
 	const ImU32 PreviewGantryColour = IM_COL32(0, 170, 200, 230);
 	const ImU32 PreviewEscalatorColour = IM_COL32(215, 175, 0, 230);
+	const ImU32 PreviewSpawnerColour = IM_COL32(215, 40, 150, 230);
+	const ImU32 PreviewWaypointColour = IM_COL32(120, 60, 210, 230);
 	const ImU32 OriginColour = IM_COL32(20, 160, 60, 255);
 	const ImU32 LevelColour = IM_COL32(0, 150, 170, 255);
 	const ImU32 LevelSnapColour = IM_COL32(255, 120, 0, 255);
@@ -127,6 +129,14 @@ namespace {
 		}
 		return PreviewBoxColour;
 	}
+
+	/** A previewed spawner's or waypoint's colour */
+	ImU32 PreviewLabelPointColour(const FDxfLabelPoint& Point) {
+		return Point.bSpawner ? PreviewSpawnerColour : PreviewWaypointColour;
+	}
+
+	/** A previewed label's name is written beside it once its square is at least this big on screen (pixels): not a smudge of names zoomed out */
+	constexpr float MinLabelPointNamePixels = 6.f;
 
 	/**
 	 * An arrow across a previewed gantry or escalator, from the middle of its back edge (corners 0 and 3) to its front
@@ -231,7 +241,11 @@ namespace {
 			"%s", TCHAR_TO_UTF8(*FString::Printf(TEXT("Gantries: its blocks (cabinets side by side) become fare gantries, one per passage, through along\n"
 			"    the block's own axis; accessible ones when the passage is %.1f m or wider.\n"
 			"Escalators: its rectangles and blocks (the escalator with a %.0f m landing at each end) become escalators,\n"
-			"    up to the floor at one end; down when a text beside it says DN."), SiteImport::MinAccessibleGantryWidthMetres, SiteImport::EscalatorLandingMetres)));
+			"    up to the floor at one end; down when a text beside it says DN.\n"
+			"Labels: its texts become spawners (SPAWN <name>, on the rectangle beside it: its spawn area) and\n"
+			"    waypoints (any other text, named by it, on the small cross or circle beside it). Spawners come\n"
+			"    with no steps: give them steps after Generate (kept when you generate again)."),
+			SiteImport::MinAccessibleGantryWidthMetres, SiteImport::EscalatorLandingMetres)));
 		if (ImGui::BeginChild("##List", ImVec2(0.f, GetListHeight(Drawing.Layers.Num(), 8)), ImGuiChildFlags_Borders)) {
 			for (int32 Index = 0; Index < Drawing.Layers.Num(); ++Index) {
 				const FDxfLayer& Layer = Drawing.Layers[Index];
@@ -255,6 +269,9 @@ namespace {
 				}
 				if (Layer.NumInserts > 0) {
 					Detail += FString::Printf(TEXT(", %d blocks"), Layer.NumInserts);
+				}
+				if (Layer.NumTexts > 0) {
+					Detail += FString::Printf(TEXT(", %d texts"), Layer.NumTexts);
 				}
 				ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*Detail));
 				ImGui::PopID();
@@ -789,6 +806,23 @@ namespace {
 			};
 			DrawLabels(Importer.GetPreviewSlabLabels(), PreviewSlabColour);
 			DrawLabels(Importer.GetPreviewObjectLabels(), ImGui::GetColorU32(ImGuiTheme::FailureColor));
+			// Spawners (their spawn areas) and waypoints, named once zoomed in enough to read
+			const TArray<FDxfLabelPoint>& LabelPoints = Importer.GetPreviewLabelPoints();
+			const TArray<FVector2D>& LabelPointCorners = Importer.GetPreviewLabelPointOverviewCorners();
+			for (int32 Index = 0; Index < LabelPoints.Num() && Index * 4 + 3 < LabelPointCorners.Num(); ++Index) {
+				const FVector2D* BoxCorners = &LabelPointCorners[Index * 4];
+				const ImVec2 Quad[4] = { View.ToScreen(BoxCorners[0]), View.ToScreen(BoxCorners[1]), View.ToScreen(BoxCorners[2]), View.ToScreen(BoxCorners[3]) };
+				const ImU32 Colour = PreviewLabelPointColour(LabelPoints[Index]);
+				DrawList->AddQuadFilled(Quad[0], Quad[1], Quad[2], Quad[3], WithAlpha(Colour, 70));
+				DrawList->AddQuad(Quad[0], Quad[1], Quad[2], Quad[3], Colour, 1.5f);
+				const float Side = FMath::Min(FVector2D(Quad[1].x - Quad[0].x, Quad[1].y - Quad[0].y).Size(),
+					FVector2D(Quad[3].x - Quad[0].x, Quad[3].y - Quad[0].y).Size());
+				if (Side >= MinLabelPointNamePixels && !LabelPoints[Index].Name.IsEmpty()) {
+					const ImVec2 Centre((Quad[0].x + Quad[2].x) * 0.5f, (Quad[0].y + Quad[2].y) * 0.5f);
+					DrawList->AddText(ImVec2(Centre.x + Side * 0.5f + 2.f, Centre.y - ImGui::GetTextLineHeight() * 0.5f), Colour,
+						TCHAR_TO_UTF8(*LabelPoints[Index].Name));
+				}
+			}
 		}
 		for (const FDxfViewGuess& Guess : Picker.Suggestions) {
 			const FBox2D Rect = ToOverviewRect(Importer, Guess.Box);
@@ -1719,6 +1753,10 @@ void UImGuiSystem::DrawFloorplanOverlay() const {
 		DrawBoxes(Importer->GetPreviewObjectCorners(), [&Objects](int32 BoxIndex) {
 			return Objects.IsValidIndex(BoxIndex) ? PreviewObjectColour(Objects[BoxIndex]) : PreviewBoxColour;
 		}, 1.5f, [&Objects](int32 BoxIndex) { return Objects.IsValidIndex(BoxIndex) && Objects[BoxIndex].HasDirection(); });
+		const TArray<FDxfLabelPoint>& LabelPoints = Importer->GetPreviewLabelPoints();
+		DrawBoxes(Importer->GetPreviewLabelPointCorners(), [&LabelPoints](int32 BoxIndex) {
+			return LabelPoints.IsValidIndex(BoxIndex) ? PreviewLabelPointColour(LabelPoints[BoxIndex]) : PreviewWaypointColour;
+		}, 2.f, NoArrow);
 	}
 
 	// The keep area (with areas, the import area): the one being drawn (to the mouse), or the one set

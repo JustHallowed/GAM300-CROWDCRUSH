@@ -6,14 +6,6 @@ namespace SiteImport {
 			return FVector2D(Box.BottomCentre.X, Box.BottomCentre.Y);
 		}
 
-		/** Whether the point lies on the box's footprint grown by Reach on every side */
-		bool IsOnFootprint(const FWallBox& Box, const FVector2D& Point, double Reach) {
-			const FVector2D U = Box.GetDirection();
-			const FVector2D Offset = Point - GetCentre(Box);
-			return FMath::Abs(FVector2D::DotProduct(Offset, U)) <= Box.Size.X * 0.5 + Reach
-				&& FMath::Abs(FVector2D::DotProduct(Offset, FVector2D(-U.Y, U.X))) <= Box.Size.Y * 0.5 + Reach;
-		}
-
 		double GetPolygonArea(TConstArrayView<FVector2D> Points) {
 			double TwiceArea = 0.0;
 			for (int32 Index = 0, Previous = Points.Num() - 1; Index < Points.Num(); Previous = Index++) {
@@ -83,7 +75,7 @@ namespace SiteImport {
 				Add(0.0);
 			}
 			for (const FWallBox& Slab : Slabs) {
-				if (IsOnFootprint(Slab, Point, EscalatorSlabReachMetres)) {
+				if (Slab.IsOnFootprint(Point, EscalatorSlabReachMetres)) {
 					Add(Slab.BottomCentre.Z + Slab.Size.Z);
 				}
 			}

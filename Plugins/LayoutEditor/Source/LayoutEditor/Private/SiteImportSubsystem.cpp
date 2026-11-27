@@ -1,5 +1,7 @@
 #include "SiteImportSubsystem.h"
 
+#include "Algo/Count.h"
+#include "ControllerFloorFragment.h"
 #include "CrowdEscalator.h"
 #include "CrowdZoneSubsystem.h"
 #include "Engine/Texture2D.h"
@@ -10,17 +12,27 @@
 #include "LayoutObjectState.h"
 #include "LayoutUndoRedoSystem.h"
 #include "Misc/Paths.h"
+#include "SpawnerWaypoint.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSiteImport, Log, All);
 
 namespace {
+	/** Whether a build depends on the areas' names: a drawing's Labels layers leave out views' titles by them */
+	bool DependsOnAreaNames(const FFloorplanSettings&) {
+		return false;
+	}
+
+	bool DependsOnAreaNames(const FDxfSettings& Settings) {
+		return Settings.LayerRoles.ContainsByPredicate([](const FDxfLayerRole& Role) { return Role.Role == EDxfLayerRole::Labels; });
+	}
+
 	/**
 	 * What a settings struct's walls depend on, for telling a change that the preview must follow from one it needn't (an
 	 * area renamed, a side view without levels added or moved): the settings with the areas reduced to the floors (top
-	 * areas: box, height, shift and area index, no name), the side views with section levels (box, levels, datum,
-	 * direction: their fits give the Floors shapes' heights), which is the main one, and whether there are areas without a
-	 * top view (Generate refuses then). The index because the preview's floors are shown by it (FSiteImportFloor::AreaIndex):
-	 * removing an area before a floor rebuilds it
+	 * areas: box, height, shift and area index; their names too when the build depends on them, DependsOnAreaNames), the
+	 * side views with section levels (box, levels, datum, direction: their fits give the Floors shapes' heights), which is
+	 * the main one, and whether there are areas without a top view (Generate refuses then). The index because the
+	 * preview's floors are shown by it (FSiteImportFloor::AreaIndex): removing an area before a floor rebuilds it
 	 */
 	template <typename SettingsType>
 	SettingsType GetBuildKey(const SettingsType& Settings) {
@@ -32,7 +44,7 @@ namespace {
 			const FImportArea& Area = Settings.Areas[Index];
 			if (Area.Kind == EImportAreaKind::Side && !Area.SectionLevels.IsEmpty()) {
 				FImportArea Side;
-				Side.Name = FString::FromInt(Index);
+				Side.Name = DependsOnAreaNames(Settings) ? FString::Printf(TEXT("%d %s"), Index, *Area.Name) : FString::FromInt(Index);
 				Side.Kind = EImportAreaKind::Side;
 				Side.Box = Area.Box;
 				Side.SectionLevels = Area.SectionLevels;
@@ -46,7 +58,7 @@ namespace {
 				continue;
 			}
 			FImportArea Floor;
-			Floor.Name = FString::FromInt(Index);
+			Floor.Name = DependsOnAreaNames(Settings) ? FString::Printf(TEXT("%d %s"), Index, *Area.Name) : FString::FromInt(Index);
 			Floor.Box = Area.Box;
 			Floor.FloorHeight = Area.FloorHeight;
 			Floor.Shift = Area.Shift;
@@ -122,25 +134,80 @@ namespace {
 		return Parts;
 	}
 
-	/**
-	 * "13 walls, 7 barriers, 13 pillars, 14 boxes, 12 gantries, 8 escalators and 6 slabs": kinds with none left out, walls
-	 * too unless there are objects ("0 walls" when there's nothing at all)
-	 */
-	FString DescribeCounts(int32 Walls, const FSiteImportObjectCounts& Objects, int32 Slabs) {
+	/** "7 spawners", "28 waypoints" (kinds with none left out) */
+	TArray<FString> FormatLabelCounts(int32 Spawners, int32 Waypoints) {
 		TArray<FString> Parts;
-		if (Walls > 0 || Objects.GetTotal() == 0) {
+		if (Spawners > 0) {
+			Parts.Add(USiteImportSubsystem::CountOf(Spawners, TEXT("spawner"), TEXT("spawners")));
+		}
+		if (Waypoints > 0) {
+			Parts.Add(USiteImportSubsystem::CountOf(Waypoints, TEXT("waypoint"), TEXT("waypoints")));
+		}
+		return Parts;
+	}
+
+	/**
+	 * "13 walls, 7 barriers, 13 pillars, 14 boxes, 12 gantries, 8 escalators, 7 spawners, 28 waypoints and 6 slabs": kinds
+	 * with none left out, walls too unless there are objects ("0 walls" when there's nothing at all)
+	 */
+	FString DescribeCounts(int32 Walls, const FSiteImportObjectCounts& Objects, int32 Slabs, int32 Spawners, int32 Waypoints) {
+		TArray<FString> Parts;
+		if (Walls > 0 || Objects.GetTotal() + Spawners + Waypoints == 0) {
 			Parts.Add(USiteImportSubsystem::CountOf(Walls, TEXT("wall"), TEXT("walls")));
 		}
 		Parts.Append(FormatObjectCounts(Objects));
+		Parts.Append(FormatLabelCounts(Spawners, Waypoints));
 		if (Slabs > 0) {
 			Parts.Add(USiteImportSubsystem::CountOf(Slabs, TEXT("slab"), TEXT("slabs")));
 		}
 		return JoinWithAnd(Parts);
 	}
 
+	/** How many of the label points are spawners */
+	int32 CountSpawners(TConstArrayView<FDxfLabelPoint> Points) {
+		return int32(Algo::CountIf(Points, [](const FDxfLabelPoint& Point) { return Point.bSpawner; }));
+	}
+
 	/** DescribeCounts of what a build makes */
 	FString DescribeBuildCounts(const FSiteImportBuild& Built) {
-		return DescribeCounts(Built.Walls.Num(), USiteImportSubsystem::CountObjectsByKind(Built.Objects), Built.Slabs.Num());
+		const int32 Spawners = CountSpawners(Built.LabelPoints);
+		return DescribeCounts(Built.Walls.Num(), USiteImportSubsystem::CountObjectsByKind(Built.Objects), Built.Slabs.Num(), Spawners,
+			Built.LabelPoints.Num() - Spawners);
+	}
+
+	/**
+	 * What the preview and Generate say about a build's label points, or empty: names shared (all but the first get
+	 * another), spawn areas cut to the most, texts left out as views' titles
+	 */
+	FString DescribeLabelPointNotes(const FSiteImportBuild& Built) {
+		TArray<FString> Notes;
+		const TArray<FString>& Names = Built.DuplicateLabelNames;
+		if (!Names.IsEmpty()) {
+			constexpr int32 MaxNamesShown = 5;
+			TArray<FString> Shown(Names.GetData(), FMath::Min(Names.Num(), MaxNamesShown));
+			if (Names.Num() > MaxNamesShown) {
+				Shown.Add(FString::Printf(TEXT("%d more"), Names.Num() - MaxNamesShown));
+			}
+			Notes.Add(FString::Printf(TEXT("%s %s used by more than one label: all but the first get another name"), *JoinWithAnd(Shown),
+				Names.Num() == 1 ? TEXT("is") : TEXT("are")));
+		}
+		const int32 Cut = int32(Algo::CountIf(Built.LabelPoints, [](const FDxfLabelPoint& Point) { return Point.bSpawnAreaCut; }));
+		if (Cut > 0) {
+			Notes.Add(FString::Printf(TEXT("%s cut to %.0f m (the most a spawner has)"), *USiteImportSubsystem::CountOf(Cut, TEXT("spawn area"),
+				TEXT("spawn areas")), SiteImport::MaxSpawnAreaMetres));
+		}
+		if (Built.LabelTitlesLeftOut > 0) {
+			Notes.Add(FString::Printf(TEXT("%s left out as views' titles (named as the area round them, with no mark)"),
+				*USiteImportSubsystem::CountOf(Built.LabelTitlesLeftOut, TEXT("text"), TEXT("texts"))));
+		}
+		return FString::Join(Notes, TEXT("; "));
+	}
+
+	/** Whether a spawner has a step walking to a waypoint (without one it spawns nothing) */
+	bool HasWalkStep(const ASpawnerWaypoint& Spawner) {
+		return Spawner.controllers.ContainsByPredicate([](const FControllerEntry& Step) {
+			return Step.IsStep<FControllerFloorFragment>() && Step.HasTarget();
+		});
 	}
 
 	/** What settling the escalators left out or guessed (SiteImport::ResolveEscalators), or empty */
@@ -859,6 +926,7 @@ FString USiteImportSubsystem::DescribeFloor(const FSiteImportFloor& Floor) {
 		: FString::Printf(TEXT(", %s (%s%s)"), *CountOf(Floor.SlabCount, TEXT("slab"), TEXT("slabs")), Source, *OtherHeights);
 	TArray<FString> Counts = { CountOf(Floor.WallCount, TEXT("wall"), TEXT("walls")) };
 	Counts.Append(FormatObjectCounts(Floor.ObjectCounts));
+	Counts.Append(FormatLabelCounts(Floor.SpawnerCount, Floor.WaypointCount));
 	return FString::Printf(TEXT("%s%s%s: %s%s"), *Floor.Name, Floor.Name.IsEmpty() ? TEXT("") : TEXT(" "), *SiteImport::FormatFloorHeight(Floor.FloorHeight),
 		*FString::Join(Counts, TEXT(", ")), *SlabsText);
 }
@@ -979,6 +1047,8 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 	PreviewObjectLabels.Reset();
 	PreviewObjectCorners.Reset();
 	PreviewObjectOverviewCorners.Reset();
+	PreviewLabelPointCorners.Reset();
+	PreviewLabelPointOverviewCorners.Reset();
 	PreviewMessage.Reset();
 	bPreviewOk = false;
 	if (!HasFloorplan()) {
@@ -995,6 +1065,10 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 	if (!EscalatorNotes.IsEmpty()) {
 		PreviewMessage += FString::Printf(TEXT(". %s"), *EscalatorNotes);
 	}
+	const FString LabelPointNotes = DescribeLabelPointNotes(Preview);
+	if (!LabelPointNotes.IsEmpty()) {
+		PreviewMessage += FString::Printf(TEXT(". %s"), *LabelPointNotes);
+	}
 	// Footprints just above each floor (slabs: at their tops), and in the picker on the plan each floor is drawn on
 	PreviewCorners.Reserve(Preview.Walls.Num() * 4);
 	for (const FWallBox& Wall : Preview.Walls) {
@@ -1006,6 +1080,13 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 	for (const FDxfObject& Object : Preview.Objects) {
 		AddFootprint(Object.Box, Object.Box.BottomCentre.Z * 100.0 + AFloorplanUnderlay::HeightAboveGround, PreviewObjectCorners);
 	}
+	for (const FDxfLabelPoint& Point : Preview.LabelPoints) {
+		FWallBox Footprint;
+		Footprint.BottomCentre = Point.Location;
+		Footprint.Size = Point.HasSpawnArea() ? FVector(Point.SpawnArea, 0.0) : FVector(PreviewLabelPointSquareMetres, PreviewLabelPointSquareMetres, 0.0);
+		Footprint.Yaw = Point.Yaw;
+		AddFootprint(Footprint, Point.Location.Z * 100.0 + AFloorplanUnderlay::HeightAboveGround, PreviewLabelPointCorners);
+	}
 	auto ToOverview = [this](const TArray<FVector>& Corners, const TArray<int32>& AreaIndices, TArray<FVector2D>& Out) {
 		Out.Reserve(Corners.Num());
 		for (int32 Index = 0; Index < Corners.Num(); ++Index) {
@@ -1016,6 +1097,7 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 	ToOverview(PreviewCorners, Preview.WallAreaIndices, PreviewOverviewCorners);
 	ToOverview(PreviewSlabCorners, Preview.SlabAreaIndices, PreviewSlabOverviewCorners);
 	ToOverview(PreviewObjectCorners, Preview.ObjectAreaIndices, PreviewObjectOverviewCorners);
+	ToOverview(PreviewLabelPointCorners, Preview.LabelPointAreaIndices, PreviewLabelPointOverviewCorners);
 	// The middle of box N's corners in the overview picture
 	auto OverviewCentre = [](const TArray<FVector2D>& Corners, int32 BoxIndex) {
 		FVector2D Centre = FVector2D::ZeroVector;
@@ -1056,11 +1138,7 @@ bool USiteImportSubsystem::BuildFloor(int32 AreaIndex, const FShapeLevelMatches&
 	TArray<double> SlabRises;
 	// The floor as the import area of a copy of the settings: walls only from its box, about the same origin as the others
 	if (bIsDrawing) {
-		FDxfSettings FloorSettings = DrawingSettings;
-		if (FloorArea) {
-			FloorSettings.ImportArea = AreaIndex;
-			FloorSettings.Sanitize();
-		}
+		const FDxfSettings FloorSettings = MakeFloorDrawingSettings(AreaIndex);
 		bool bNoWalls = false;
 		const bool bHasWalls = BuildDrawingWalls(Drawing, FloorSettings, OutFloorMessage, OutFloorBuild, bNoWalls);
 		if (!bHasWalls && !bNoWalls) {
@@ -1204,7 +1282,52 @@ bool USiteImportSubsystem::BuildDrawingObjects(int32 AreaIndex, const FDxfSettin
 		return false;
 	}
 	OutFloorBuild.Objects = MoveTemp(ObjectBuild.Objects);
+	OutFloorBuild.DirectionTextIndices = MoveTemp(ObjectBuild.DirectionTextIndices);
 	OutFloor.ObjectCounts = CountObjectsByKind(OutFloorBuild.Objects);
+	return true;
+}
+
+FDxfSettings USiteImportSubsystem::MakeFloorDrawingSettings(int32 AreaIndex) const {
+	FDxfSettings FloorSettings = DrawingSettings;
+	if (GetAreas().IsValidIndex(AreaIndex)) {
+		FloorSettings.ImportArea = AreaIndex;
+		FloorSettings.Sanitize();
+	}
+	return FloorSettings;
+}
+
+bool USiteImportSubsystem::BuildDrawingLabelPoints(FSiteImportBuild& Out, FString& OutMessage) const {
+	const TArray<FImportArea>& Areas = GetAreas();
+	for (FSiteImportFloor& Floor : Out.Floors) {
+		const int32 AreaIndex = Floor.AreaIndex;
+		// A label on the first floor whose box holds its text, as objects are; no areas: the keep area
+		TFunction<bool(const FVector2D&)> IsOnFloor;
+		if (Areas.IsValidIndex(AreaIndex)) {
+			IsOnFloor = [&Areas, AreaIndex](const FVector2D& Position) { return SiteImport::FindFloorAt(Position, Areas) == AreaIndex; };
+		}
+		// The floor's own most, or what the most in all leaves
+		const int32 LeftInAll = MaxLabelPoints - Out.LabelPoints.Num();
+		const bool bAllFloorsLimit = LeftInAll < SiteImport::MaxLabelPointsPerFloor;
+		FDxfLabelPointsResult FloorPoints = SiteImport::BuildLabelPointsFromDxf(Drawing, MakeFloorDrawingSettings(AreaIndex), MoveTemp(IsOnFloor),
+			Out.DirectionTextIndices, bAllFloorsLimit ? LeftInAll : SiteImport::MaxLabelPointsPerFloor);
+		if (FloorPoints.bTooMany) {
+			OutMessage = bAllFloorsLimit
+				? FString::Printf(TEXT("The floors would make more than %d spawners and waypoints in all: give the Labels role only to layers of labels"), MaxLabelPoints)
+				: FString::Printf(TEXT("%s%sMore than %d spawners and waypoints from the Labels layers: give the Labels role only to layers of labels"),
+					*Floor.Name, Out.Floors.Num() > 1 ? TEXT(": ") : TEXT(""), SiteImport::MaxLabelPointsPerFloor);
+			return false;
+		}
+		const FVector FloorOffset = Areas.IsValidIndex(AreaIndex) ? SiteImport::GetFloorOffsetMetres(Areas[AreaIndex]) : FVector::ZeroVector;
+		for (FDxfLabelPoint& Point : FloorPoints.Points) {
+			Point.Location += FVector(FloorOffset.X, FloorOffset.Y, 0.0);
+			Point.Location.Z = SiteImport::GetStandingHeight(Out.Slabs, Out.SlabAreaIndices, FVector2D(Point.Location), AreaIndex, Floor.FloorHeight);
+			++(Point.bSpawner ? Floor.SpawnerCount : Floor.WaypointCount);
+			Out.LabelPointAreaIndices.Add(AreaIndex);
+		}
+		Out.LabelTitlesLeftOut += FloorPoints.TitlesLeftOut;
+		Out.LabelPoints.Append(MoveTemp(FloorPoints.Points));
+	}
+	Out.DuplicateLabelNames = SiteImport::FindDuplicateLabelNames(Out.LabelPoints);
 	return true;
 }
 
@@ -1241,6 +1364,7 @@ bool USiteImportSubsystem::BuildFloors(FString& OutMessage, FSiteImportBuild& Ou
 		Out.Walls.Append(MoveTemp(FloorBuild.Walls));
 		Out.Slabs.Append(MoveTemp(FloorBuild.Slabs));
 		Out.Objects.Append(MoveTemp(FloorBuild.Objects));
+		Out.DirectionTextIndices.Append(MoveTemp(FloorBuild.DirectionTextIndices));
 		Out.PlanSize = FVector2D::Max(Out.PlanSize, FloorBuild.PlanSize);
 		Out.ReachMetres = FMath::Max(Out.ReachMetres, FloorBuild.ReachMetres);
 		if (Out.Walls.Num() > MaxWalls) {
@@ -1268,6 +1392,10 @@ bool USiteImportSubsystem::BuildFloors(FString& OutMessage, FSiteImportBuild& Ou
 				Floor.ObjectCounts.Add(GetObjectKind(Out.Objects[Index]));
 			}
 		}
+	}
+	// Spawners and waypoints last: they stand on the slabs, and the escalators' UP / DN texts aren't labels
+	if (bIsDrawing && !BuildDrawingLabelPoints(Out, OutMessage)) {
+		return false;
 	}
 	// Every floor gives the same hints (the source's own settings)
 	Out.FewerWallsHint = FloorBuild.FewerWallsHint;
@@ -1573,7 +1701,8 @@ bool USiteImportSubsystem::Generate(FString& OutMessage) {
 	}
 
 	const FPlacedCounts Placed = PlaceGenerated(Built, WallType, WallDefaultSize);
-	OutMessage = FString::Printf(TEXT("Placed %s %s"), *DescribeCounts(Placed.Walls, Placed.Objects, Placed.Slabs), *Built.Summary);
+	OutMessage = FString::Printf(TEXT("Placed %s %s"), *DescribeCounts(Placed.Walls, Placed.Objects, Placed.Slabs, Placed.Spawners, Placed.Waypoints),
+		*Built.Summary);
 	AppendPlacementNotes(OutMessage, Built, Placed.Walls, Placed.Removed);
 	const FString EscalatorNotes = DescribeEscalatorNotes(Built.EscalatorResolveCounts);
 	if (!EscalatorNotes.IsEmpty()) {
@@ -1587,21 +1716,54 @@ bool USiteImportSubsystem::Generate(FString& OutMessage) {
 		OutMessage += FString::Printf(TEXT(". %s couldn't be placed (the layout needs their types: Barrier, Box, Pillar, Gantry, Escalator)"),
 			*CountOf(Built.Objects.Num() - Placed.Objects.GetTotal(), TEXT("object"), TEXT("objects")));
 	}
+	if (Placed.Spawners + Placed.Waypoints < Built.LabelPoints.Num()) {
+		OutMessage += FString::Printf(TEXT(". %s couldn't be placed"),
+			*CountOf(Built.LabelPoints.Num() - Placed.Spawners - Placed.Waypoints, TEXT("spawner or waypoint"), TEXT("spawners and waypoints")));
+	}
+	const FString LabelPointNotes = DescribeLabelPointNotes(Built);
+	if (!LabelPointNotes.IsEmpty()) {
+		OutMessage += FString::Printf(TEXT(". %s"), *LabelPointNotes);
+	}
+	if (!Placed.Renamed.IsEmpty()) {
+		OutMessage += FString::Printf(TEXT(". Names already taken: %s"), *JoinWithAnd(Placed.Renamed));
+	}
+	if (Placed.SettingsLost > 0) {
+		OutMessage += FString::Printf(TEXT(". %s had no label of %s name this time: %s steps or sets are gone (Ctrl+Z brings them back)"),
+			*CountOf(Placed.SettingsLost, TEXT("generated spawner or waypoint"), TEXT("generated spawners and waypoints")),
+			Placed.SettingsLost == 1 ? TEXT("its") : TEXT("their"), Placed.SettingsLost == 1 ? TEXT("its") : TEXT("their"));
+	}
+	if (Placed.KeptSettings > 0) {
+		OutMessage += FString::Printf(TEXT(". %s kept the steps and settings of the generated one of that name"),
+			*CountOf(Placed.KeptSettings, TEXT("spawner or waypoint"), TEXT("spawners and waypoints")));
+	}
+	if (Placed.SpawnersWithoutSteps > 0) {
+		OutMessage += FString::Printf(TEXT(". %s no steps yet and spawn nothing: select %s and add steps in the Spawner panel"),
+			*CountOf(Placed.SpawnersWithoutSteps, TEXT("spawner has"), TEXT("spawners have")), Placed.SpawnersWithoutSteps == 1 ? TEXT("it") : TEXT("each"));
+	}
 	UE_LOG(LogSiteImport, Log, TEXT("%s (%.0f ms)"), *OutMessage, (FPlatformTime::Seconds() - StartTime) * 1000.0);
-	return Placed.Walls + Placed.Objects.GetTotal() > 0;
+	return Placed.Walls + Placed.Objects.GetTotal() + Placed.Spawners + Placed.Waypoints > 0;
 }
+
+struct USiteImportSubsystem::FKeptLabelPointStates {
+	TMap<FString, FLayoutObjectState> SpawnerStates;	// FString keys ignore case, as waypoint names are found
+	TMap<FString, FLayoutObjectState> WaypointStates;
+};
 
 USiteImportSubsystem::FPlacedCounts USiteImportSubsystem::PlaceGenerated(const FSiteImportBuild& Built, int32 WallType, const FVector& WallDefaultSize) {
 	ULayoutEditorSystem* Layout = GetLayout();
 	ULayoutUndoRedoSystem* UndoRedo = GetUndoRedo();
 	check(Layout && UndoRedo);
 
-	// Removing the old walls, slabs and objects and placing the new ones is one Ctrl+Z
+	// What users gave the generated spawners and waypoints (steps, sets, ...), by kind and name: the new ones of those
+	// names get it back
+	FKeptLabelPointStates Kept = GetGeneratedLabelPointStates();
+
+	// Removing the old walls, slabs, objects, spawners and waypoints and placing the new ones is one Ctrl+Z
 	UndoRedo->BeginStepGroup();
 	FPlacedCounts Counts;
 	Counts.Removed = ClearGenerated();
 	TArray<AActor*> Placed;
-	Placed.Reserve(Built.Walls.Num() + Built.Slabs.Num() + Built.Objects.Num());
+	Placed.Reserve(Built.Walls.Num() + Built.Slabs.Num() + Built.Objects.Num() + Built.LabelPoints.Num());
 	auto Place = [&](int32 Type, const FWallBox& Box, const FVector& TypeSize) {
 		// SpawnObject stands the object on the location: a box's bottom
 		AActor* Actor = Layout->SpawnObject(Type, Box.BottomCentre * 100.0, float(Box.Yaw), Box.Size / TypeSize);
@@ -1657,9 +1819,69 @@ USiteImportSubsystem::FPlacedCounts USiteImportSubsystem::PlaceGenerated(const F
 			Counts.Objects.Add(Kind);
 		}
 	}
+	PlaceLabelPoints(Built, Kept, Placed, Counts);
+	// Kept states no label point took: what users gave those is gone
+	auto CountLost = [](const TMap<FString, FLayoutObjectState>& States) {
+		int32 Lost = 0;
+		for (const TPair<FString, FLayoutObjectState>& State : States) {
+			Lost += State.Value.Steps.IsEmpty() && State.Value.WaypointSets.IsEmpty() ? 0 : 1;
+		}
+		return Lost;
+	};
+	Counts.SettingsLost = CountLost(Kept.SpawnerStates) + CountLost(Kept.WaypointStates);
 	UndoRedo->RecordPlaced(Placed);
 	UndoRedo->EndStepGroup();
 	return Counts;
+}
+
+USiteImportSubsystem::FKeptLabelPointStates USiteImportSubsystem::GetGeneratedLabelPointStates() const {
+	FKeptLabelPointStates Kept;
+	for (AActor* Actor : GetGeneratedActors()) {
+		const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Actor);
+		if (Waypoint && !Waypoint->GetWaypointName().IsEmpty()) {
+			FLayoutObjectState State;
+			State.Refresh(*Actor);
+			(Actor->IsA<ASpawnerWaypoint>() ? Kept.SpawnerStates : Kept.WaypointStates).Add(Waypoint->GetWaypointName(), MoveTemp(State));
+		}
+	}
+	return Kept;
+}
+
+void USiteImportSubsystem::PlaceLabelPoints(const FSiteImportBuild& Built, FKeptLabelPointStates& Kept, TArray<AActor*>& Placed, FPlacedCounts& Counts) {
+	ULayoutEditorSystem* Layout = GetLayout();
+	check(Layout);
+	for (const FDxfLabelPoint& Point : Built.LabelPoints) {
+		FLayoutObjectState KeptState;
+		const bool bKept = !Point.Name.IsEmpty() && (Point.bSpawner ? Kept.SpawnerStates : Kept.WaypointStates).RemoveAndCopyValue(Point.Name, KeptState);
+		const int32 Type = Point.bSpawner ? Layout->GetSpawnerType() : Layout->GetWaypointType();
+		AActor* Actor = Layout->SpawnObject(Type, Point.Location * 100.0, float(Point.Yaw), FVector::OneVector, [&Point, &KeptState, bKept](AActor& New) {
+			if (bKept) {
+				KeptState.ApplyBeforeBeginPlay(New);	// its steps, personality, batch, delay, sets, arrival area
+			}
+			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&New)) {
+				Waypoint->WaypointName = Point.Name;
+			}
+			ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(&New);
+			if (Spawner && Point.HasSpawnArea()) {
+				Spawner->spawnLength = float(Point.SpawnArea.X);
+				Spawner->spawnWidth = float(Point.SpawnArea.Y);
+			}
+			FLayoutObjectState::SetFromFloorplan(New, true);
+		});
+		const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Actor);
+		if (!Waypoint) {
+			continue;
+		}
+		Placed.Add(Actor);
+		++(Point.bSpawner ? Counts.Spawners : Counts.Waypoints);
+		Counts.KeptSettings += bKept ? 1 : 0;
+		if (!Point.Name.IsEmpty() && !Waypoint->GetWaypointName().Equals(Point.Name)) {
+			Counts.Renamed.Add(FString::Printf(TEXT("%s (now %s)"), *Point.Name, *Waypoint->GetWaypointName()));
+		}
+		if (const ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Actor)) {
+			Counts.SpawnersWithoutSteps += HasWalkStep(*Spawner) ? 0 : 1;
+		}
+	}
 }
 
 int32 USiteImportSubsystem::ClearGenerated() {

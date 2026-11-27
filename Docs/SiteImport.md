@@ -20,7 +20,7 @@ Built in phases, each pushed on its own:
 | 6b-2 | **A height per Floors shape** (landings at other heights inside a plan), matched to the section's levels with the section's direction found by itself (a combo to choose it); floors with no height given their largest shape's level | **Done** (2026-11-26), checked headless on PunggolCoast.dxf; not yet tried in PIE |
 | 6c-1 | **Barriers, boxes and pillars from the drawing**: layer roles Barriers / Boxes / Pillars (guessed from layer names, columns also from block names), block inserts and circles read, object heights from settings and the floor above | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (7 barriers, 13 pillars, 14 boxes, each within 0.03 cm of the station's); not yet tried in PIE |
 | 6c-2 | **Gantries and escalators from the drawing**: layer roles Gantries / Escalators, gantry blocks (way through from the block), escalator outlines settled against every floor's slabs (foot, rise, copies on two plans), UP / DN labels | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (12 gantries, 8 escalators as the station's); not yet tried in PIE |
-| 6d | **Labels**: `SPAWN <name>` texts → Spawners, other labels → Waypoints named by them | Planned |
+| 6d | **Labels**: `SPAWN <name>` texts → Spawners (the rectangle beside it their spawn area), other labels → Waypoints named by them (on the cross or circle beside them), standing on the slab under them; a re-Generate keeps each one's steps and settings by name | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (7 spawners, 28 waypoints at the station's places, 0.00 cm); tried in the game 2026-11-27 (`-game`, driven by the layout agent): Generate, steps given, crowd run, Generate again (35 kept), Ctrl+Z / Ctrl+Y (names kept), saved and reopened, Generate after reopening (kept); not yet clicked through in the panel |
 | UI-2 | A layer's lines highlighted in the overview while hovering it in step 2 | Planned |
 | 5b | Linking floors (what 6c leaves): holes in box-fallback slabs over escalator wells, escalator ends snapped to floor heights | Planned |
 | 5c | Floors aligned by clicking matching points on two plans (instead of a typed shift) | Planned |
@@ -30,7 +30,7 @@ lift layer or block names (block names are lost when a drawing is converted; 3D 
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2, 6c-1 and 6c-2 done).
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2, 6c-1, 6c-2 and 6d done).
 
 **Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
 layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
@@ -45,8 +45,8 @@ spawners' steps, which drawings don't have):
 | `A-ESCL` closed rectangles (run + 1 m landing each end: 10.5 m for 8.5 m) + `ESC UP` / `ESC DN` texts | 8 | Escalator (2 lanes), down for DN |
 | `A-FLOR` closed rectangles | 7 | Floor (platform, concourse, escalator landings, exit landings at 11 / 16 m) |
 | `A-EQPM` closed rectangles | 14 | Box |
-| `A-ANNO` `SPAWN <name>` + the rectangle beside it | 7 | Spawner named `<name>`, that spawn area |
-| `A-ANNO` other texts (`DoorA_5`, `ExitDD`, ...) | 28 | Waypoint named by the text |
+| `A-ANNO` `SPAWN <name>` + the rectangle beside it | 7 | Spawner named `<name>`, that spawn area (6d) |
+| `A-ANNO` other texts (`DoorA_5`, `ExitDD`, ...), each beside a 0.6 m cross | 28 | Waypoint named by the text, on its cross (6d) |
 | `A-SECT` SECTION A-A | 74 | floor lines at 0 / 6 / 11 / 16 m (6b) |
 
 PLATFORM LEVEL PLAN is at 0 m; CONCOURSE LEVEL PLAN at 6 m, drawn 40 m right of its true place (shift right −40).
@@ -63,14 +63,9 @@ Phase 5a (floors) is done: see [Floors (Phase 5a)](#floors-phase-5a). Phase 6b-1
 see [Heights from side views (Phase 6b-1)](#heights-from-side-views-phase-6b-1). Phase 6b-2 (a height per Floors shape) is
 done: see [Heights per Floors shape (Phase 6b-2)](#heights-per-floors-shape-phase-6b-2). Phase 6c-1 (barriers, boxes,
 pillars) is done: see [Objects (Phase 6c-1)](#objects-phase-6c-1). Phase 6c-2 (gantries, escalators) is done: see
-[Gantries and escalators (Phase 6c-2)](#gantries-and-escalators-phase-6c-2). Later: gantries and escalators drawn as plain
-symbols with no layer or block (treads, a box with an X, a sample the user marks).
-
-### Phase 6d: Labels
-- A Labels role: `SPAWN <name>` → Spawner named `<name>` with the rectangle beside it as its spawn area; any other text → a
-  Waypoint named by it. Names are set before BeginPlay (`SpawnObjectAt`'s callback, as loading does).
-- Spawners come with no steps (they spawn nothing until given some): the panel says so.
-- Texts that told an escalator its way (6c-2's UP / DN labels) aren't waypoints.
+[Gantries and escalators (Phase 6c-2)](#gantries-and-escalators-phase-6c-2). Phase 6d (labels) is done: see
+[Labels (Phase 6d)](#labels-phase-6d). Later: gantries and escalators drawn as plain symbols with no layer or block
+(treads, a box with an X, a sample the user marks); waypoint sets from the drawing (`Name [Set]`, not in 6d).
 
 ### UI-2: Layer highlight
 Hovering a layer in step 2 highlights its lines in the overview picture.
@@ -109,7 +104,13 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
     plans and outlines inside others left out; `FEscalatorResolveCounts`), `GetEscalatorPlacement` (where its actor stands),
     the escalator constants (6c-2).
   - `Matching.h`: `MatchByLeastCost` (rows paired with columns, the most pairs at the least cost: each escalator its own
-    UP / DN label; 6c-2).
+    UP / DN label; 6c-2), `MatchByLeastCostInGroups` (the same on each group of rows and columns linked by candidates:
+    each label its own mark or rectangle; 6d).
+  - `Labels.h`: `FDxfLabelPoint` (a spawner or waypoint a label marks: name, place, spawn area; not the preview's text
+    captions), `ParseLabelText` (`SPAWN <name>` or a waypoint's name), `BuildLabelPointsFromDxf` (the Labels layers' texts on
+    their marks and rectangles), `FindDuplicateLabelNames`, `GetStandingHeight` (the slab a point stands on), `MaxSpawnAreaMetres` (6d).
+  - `DxfSource.h` also has the role filters other files share: `GetRoleShapeIndices`, `GetRoleSegmentIndices`, `IsInKeepArea`
+    (6d; one rule for what counts on a role's layers).
   - `SectionLines.h`: `FindSectionLines` (a side view's horizontal lines), `SnapToSectionLine` (the level a click picks).
   - `SectionFit.h`: `FSectionFit` (how a side view lies against the plans), `FitSectionDirection`, `MatchShapesToLevels`
     (`FShapeLevelMatches`: the levels each Floors shape meets), `PickShapeLevel`, `FindLargestShapeLevel` (6b-2).
@@ -697,6 +698,78 @@ Generate.
   `StationLayouts/PunggolCoast.json`'s; rises 6 / 5 / 10 m (the station's hand-placed 5.98 / 4.99 / 9.78); no copies, no
   guesses.
 
+## Labels (Phase 6d)
+
+A drawing's labels become the layout editor's **Spawner** and **Waypoint** objects, placed with the rest by Generate.
+
+- **Role** **Labels** (appended to `EDxfLayerRole`; **layout version 16**, as 6c-1's 14). Guessed (`FindLabelLayerFlags`)
+  for a layer with LABEL, WAYPOINT or SPAWN in its name, or with a `SPAWN <name>` text on it and at most 10 lines per
+  text (`MaxLabelLayerLinesPerText`: a drawing with everything on layer 0 doesn't lose its walls to one label). Not ANNO or
+  TEXT alone: a real drawing's notes and room names would all become waypoints. PunggolCoast.dxf's `A-ANNO` is guessed.
+- **Text-only layers** are listed now: the parser adds each model-space text's layer to `FDxfDrawing::Layers` (after the
+  layers with lines) and counts `FDxfLayer::NumTexts`, so a labels layer with no lines can get its role in step 2
+  ("28 texts"). `GuessWallLayers` takes only layers with lines (a text-only `A-WALL-IDEN` of wall tags isn't the walls).
+- **Which texts** (`SiteImport::BuildLabelPointsFromDxf`, per floor with the floor's settings copy, `Labels.cpp`): every text
+  on a Labels layer on the floor (`FindFloorAt` of its insertion point; no areas: in the keep area), except the UP / DN
+  texts that gave an escalator its way (`FDxfObjectsResult::DirectionTextIndices`, every floor's), and a view's title: a
+  waypoint with no mark whose text is the name of an area whose box holds it (`TitlesLeftOut`, said in the preview and
+  Generate: "1 text left out as views' titles"; such texts only get the marks the other labels leave, so a title doesn't
+  take a label's cross, and a waypoint so named on its own cross stays). Since that depends on the areas'
+  names, renaming an area rebuilds the preview when a layer has the Labels role (`DependsOnAreaNames` in `GetBuildKey`).
+  `SiteImport::ParseLabelText`: words joined by single spaces (line breaks too); `SPAWN` (or `SPAWN:`) as the first word,
+  case ignored, is a spawner named by the rest, `SPAWN` alone one with the first free automatic name; any other text a
+  waypoint named by it. More than `MaxLabelPointsPerFloor` (2000) on a floor, or `USiteImportSubsystem::MaxLabelPoints`
+  (5000) in all, refuses the Generate, saying which.
+- **Where each stands**: on the Labels layers, rectangles bigger than `MaxLabelMarkMetres` (1 m) are spawn areas
+  (`SiteImport::GetRectangleBox`, as a slab's rectangle); crosses (two lines at most 1 m long, at least 60° apart, crossing
+  in the middle half of both: `FindCrosses`) and closed shapes at most 1 m across (a circle) are marks. Distances are from
+  the text's box (its height high, 0.6 of it a letter, up and along its way from its insertion point, as a TEXT's
+  lower-left corner: an MTEXT's insertion point follows its attachment and a justified TEXT's its alignment, neither read,
+  so their boxes are a little off) and at most `LabelReachMetres` (2 m). Spawners take rectangles first, then every label
+  still without a place a mark; each rectangle and mark is one label's, paired at the least distance in all
+  (`MatchByLeastCostInGroups`: on each group of labels and places within reach of each other, so the tables stay small; a
+  label is often nearer its neighbour's mark). A spawner on a rectangle stands at its middle, its yaw and spawn area
+  (length along the longer side, width) from it, each at most `MaxSpawnAreaMetres` (50 m, `ASpawnerWaypoint::MaxSpawnAreaSize`;
+  `Contracts` checks; a longer one is cut, `bSpawnAreaCut`, and the preview and Generate say so); without one, on its
+  mark, else at its text's insertion point (the spawner type's own area).
+- **Height** (`USiteImportSubsystem::BuildDrawingLabelPoints`, after every floor's slabs and objects): moved to its floor
+  (shift), standing on the top of that floor's slab under it (`SiteImport::GetStandingHeight`: 5 cm round its edge counts)
+  nearest the floor's height, else the floor's height: PunggolCoast's `ExitDD` on the 11 m exit landing drawn on the 6 m
+  concourse plan.
+- **Names** two or more labels of one kind share are said in the preview (`FindDuplicateLabelNames`, case ignored as the
+  waypoint subsystem finds names); all but the first placed get the first free `<Class>_<n>`. A name a hand-placed object of that kind has
+  already: the generated one gets another, and Generate's message names it ("Taken (now waypointbp_C_1)").
+- **Placing** (`PlaceLabelPoints`, from `PlaceGenerated` after the objects, same undo step): `ULayoutEditorSystem::SpawnObject` (now with a
+  BeforeBeginPlay, as `SpawnObjectAt`'s) of the Spawner / Waypoint type, the name set before BeginPlay (as loading does),
+  a spawner's spawn length and width from its rectangle, flagged generated. Spawners come with no steps: the message says
+  how many have no step walking to a waypoint.
+- **Generate again keeps what users gave them** (user's choice 2026-11-26): before the old generated objects go, each
+  generated spawner's and waypoint's `FLayoutObjectState` is read (`Refresh`), by kind and registered name; the new one of
+  that kind and name gets it back before BeginPlay (`ApplyBeforeBeginPlay`: steps, personality, batch, delay, sets, arrival
+  area), then the drawing's place and spawn area. The message counts them ("2 spawners and waypoints kept the steps and
+  settings ..."). Saved layouts keep them as ordinary objects (flagged generated), so this works after reopening too.
+  Matched by the registered name, so an unnamed `SPAWN` spawner, the second of two of one name, one renamed for a taken
+  name and one whose label is gone get nothing back: Generate says how many with steps or sets lost theirs
+  (`SettingsLost`; Ctrl+Z brings them back).
+- **Undo** of a Generate that replaced spawners and waypoints re-makes the old ones while the new ones of those names are
+  still there: `ULayoutUndoRedoSystem::ApplyStep` now applies a step's deletes before the rest (as a replay seek does), so
+  each takes back its own name (found in the review; before 6d generated objects had no names).
+- **Preview**: spawners' spawn areas magenta, waypoints a 0.5 m violet square (`PreviewLabelPointSquareMetres`), in the
+  picker (named once zoomed in) and on the floor (`GetPreviewLabelPoints`, `GetPreviewLabelPointCorners`,
+  `GetPreviewLabelPointOverviewCorners`); counted ("7 spawners, 28 waypoints").
+- Reviewed (two reviewers, 2026-11-26; all agreed findings fixed).
+- Tried in the game 2026-11-27 (`-game -LayoutAgent` on the empty level, PunggolCoast.dxf set up as in the headless check, driven
+  through the layout agent with a throwaway import tool): 113 objects placed, all 35 spawners and waypoints named and placed
+  as the team's; steps, batches and a set given; the crowd walked from the generated spawners up the generated escalators
+  (agents on the 6 and 11 m levels); Generate again kept all 35 (the 4 spawners left without steps said so); Ctrl+Z gave
+  the old ones back under their own names, Ctrl+Y the same; saved as a station (version 16, the `.dxf` in `_Reference`,
+  steps and sets in the file), reopened intact, Generate after reopening kept them, the crowd walked again. The panel
+  itself (step 2's Labels role, the picker's outlines) not yet clicked through by hand.
+- No sets from the drawing (user's choice 2026-11-26: added in the layout editor, kept on a re-Generate).
+- Checked headless on PunggolCoast.dxf (2026-11-26, drawing's own (0, 0), Concourse 6 m shift −40, SECTION A-A's levels):
+  all 7 spawners and 28 waypoints at `StationLayouts/PunggolCoast.json`'s places (0.00 cm), names, spawn areas (39 × 1,
+  40 × 1, 3 × 2 m) and heights (0, 11, 16 m); the ESC texts, titles, note and gate lines on `A-ANNO` made nothing.
+
 ## The picture on the floor (`AFloorplanUnderlay`)
 
 - A quad (`UProceduralMeshComponent`) 2 cm above Z = 0, the size of the plan at the current scale, so it lines up with the walls. UV (0, 0),
@@ -883,7 +956,23 @@ something whose length you know (a platform, a gantry line) on the picture, type
 - `GantriesAndEscalators` (6c-2): in the importer: counted, the guess said and labelled, placed as Gantry and Escalator (2
   lanes) actors at their scales (passage; run, width, rise), yaws and places, running down, generated, one Ctrl+Z, redo
   the same, Clear
-- `Contracts` (6c-2): SiteImport's copies of the actors' sizes (escalator landing, gantry cabinet) agree with CrowdSim's
+- `Contracts` (6c-2): SiteImport's copies of the actors' sizes (escalator landing, gantry cabinet, 6d's spawn area) agree with CrowdSim's
+- `LabelText` (6d): `ParseLabelText` (SPAWN with words, case and a colon, alone; a waypoint's lines joined; SPAWNER not
+  SPAWN; no words), `FindDuplicateLabelNames` (case ignored, a spawner and a waypoint apart, no name not counted)
+- `Matching` also (6d): `MatchByLeastCostInGroups` (least in all per group, a row without candidates unpaired, many rows in
+  small groups matched exactly)
+- `Dxf.Labels` (6d, no world): a text-only layer listed and counted, A-ANNO guessed Labels; two labels each on its own
+  cross though one is nearer the other's (least distance in all), on a circle, at its text with nothing near; a spawner on
+  its rectangle (middle, area, yaw), one 60 m long cut to 50 m, SPAWN alone; not an escalator's text, a view's title, a
+  text off the floor, a note on another layer (the titles counted, a waypoint named like the area on its cross kept, a title nearer a label's cross not taking it); the
+  most; guesses: notes not Labels, a plan's layer 0 with a SPAWN text still walls, WAYPOINTS Labels, a text-only wall-tag
+  layer not the walls; `GetStandingHeight` (two slabs under it, only a landing, its edge line, another floor's, none)
+- `Labels` (6d): in the importer: guessed, counted (the escalator's DN not a waypoint), outlined; placed (the spawner on its
+  rectangle with its area, the door on its cross), a name a hand-placed waypoint has taken (said, the hand-placed one kept),
+  a spawner without steps said; steps, batch and a set given, Generate again keeps them; Ctrl+Z and Ctrl+Y of that keep
+  the names; saved (name, area, steps, generated in the file), loaded (generated, steps), Generate after loading keeps
+  them; on a 6 m floor the labels stand on its slab; renaming the area as an unmarked label in it rebuilds the preview
+  (left out as a title, said)
 - `Matching` (6c-2): `MatchByLeastCost`: none, the least in all (not the cheapest first), the most pairs before the least
   cost, more rows or more columns, a row that can't be paired, each row its cheapest over the most
 - `Dxf.Slabs`: a turned rectangle one slab (size, yaw, place, 20 cm), an L covered by a few (its area), a round floor

@@ -26,7 +26,7 @@ struct SITEIMPORT_API FDxfSegment {
 	int32 Block = INDEX_NONE;
 };
 
-/** A layer of a drawing that has lines (or model-space inserts). */
+/** A layer of a drawing that has lines, model-space inserts or texts (a labels layer may have only texts). */
 struct SITEIMPORT_API FDxfLayer {
 	FString Name;
 	int32 NumSegments = 0;
@@ -36,6 +36,9 @@ struct SITEIMPORT_API FDxfLayer {
 
 	/** Blocks inserted in model space on it (FDxfDrawing::Inserts): columns, gantries, ... */
 	int32 NumInserts = 0;
+
+	/** Texts in model space on it (FDxfDrawing::Texts kept): labels, titles */
+	int32 NumTexts = 0;
 };
 
 /**
@@ -104,7 +107,7 @@ struct SITEIMPORT_API FDxfText {
 	/** The text, MTEXT formatting codes removed */
 	FString Text;
 
-	/** Its layer's name (a text's layer may have no lines, so it isn't an index into FDxfDrawing::Layers): for 6d's labels */
+	/** Its layer's name (FDxfDrawing::Layers has it too, with its texts counted) */
 	FString Layer;
 
 	/** Which way it reads, counter-clockwise from the drawing's +X, degrees: for 6d's labels */
@@ -113,7 +116,7 @@ struct SITEIMPORT_API FDxfText {
 
 /** What a DXF file holds that walls can be made from: its lines by layer and block, and its units. */
 struct SITEIMPORT_API FDxfDrawing {
-	/** Layers that have at least one line, in the order first met */
+	/** Layers with lines, model-space inserts or texts, in the order first met (layers with texts only last) */
 	TArray<FDxfLayer> Layers;
 
 	/** Blocks inserted in model space that drew at least one line, in the order first met */
@@ -127,7 +130,7 @@ struct SITEIMPORT_API FDxfDrawing {
 	/** Model-space inserts that drew at least one line, at most SiteImport::MaxDxfInserts (more give no object; their lines are kept) */
 	TArray<FDxfInsert> Inserts;
 
-	/** Texts in model space, at most SiteImport::MaxDxfTexts (titles for SiteImport::FindDxfViews) */
+	/** Texts in model space, at most SiteImport::MaxDxfTexts (titles for SiteImport::FindDxfViews, labels for SiteImport::BuildLabelPointsFromDxf) */
 	TArray<FDxfText> Texts;
 
 	/** The header's $INSUNITS (0 unitless, 4 mm, 5 cm, 6 m, 1 inch, 2 foot, ...); 0 if it has none */
@@ -158,16 +161,18 @@ enum class EDxfLayerRole : uint8 {
 	Gantries,
 	/** Its rectangles and inserts (an escalator's outline with its landings) become Escalators, between the floors at their ends */
 	Escalators,
+	/** Its texts become Spawners (SPAWN <name>, the rectangle beside it their spawn area) and Waypoints (any other text, on its mark) */
+	Labels,
 };
 
 namespace SiteImport {
 	/**
 	 * Every role, in the order the panel offers them. Sanitize turns any other value in memory into Ignore; a layout file
 	 * with a role name a build doesn't know can't be read at all (the JSON reader refuses it), so a new role needs the
-	 * layout version raised (FLayoutSaveFile::Version 14 for Barriers, Boxes, Pillars; 15 for Gantries, Escalators).
+	 * layout version raised (FLayoutSaveFile::Version 14 for Barriers, Boxes, Pillars; 15 for Gantries, Escalators; 16 for Labels).
 	 */
 	inline constexpr EDxfLayerRole AllLayerRoles[] = { EDxfLayerRole::Walls, EDxfLayerRole::Floors, EDxfLayerRole::Barriers, EDxfLayerRole::Boxes,
-		EDxfLayerRole::Pillars, EDxfLayerRole::Gantries, EDxfLayerRole::Escalators, EDxfLayerRole::Ignore };
+		EDxfLayerRole::Pillars, EDxfLayerRole::Gantries, EDxfLayerRole::Escalators, EDxfLayerRole::Labels, EDxfLayerRole::Ignore };
 }
 
 /** A layer's role (FDxfSettings::LayerRoles). */
@@ -362,6 +367,9 @@ struct SITEIMPORT_API FDxfObjectsResult {
 
 	/** The Barriers layers' lines lie too close together to compare (as FDxfResult::bTooDense): no barriers made */
 	bool bTooDense = false;
+
+	/** Indices into FDxfDrawing::Texts of the UP / DN texts that gave an escalator its way: never labels (BuildLabelPointsFromDxf) */
+	TArray<int32> DirectionTextIndices;
 };
 
 namespace SiteImport {
@@ -575,6 +583,25 @@ namespace SiteImport {
 	 */
 	SITEIMPORT_API TArray<FWallBox> BuildSlabsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSlabs, bool& OutTooMany,
 		TArray<int32>* OutShapeIndices = nullptr, TFunction<bool(int32 ShapeIndex)> IsShapeWanted = nullptr);
+
+	/** Whether a point (drawing units) lies in the keep area, or there is none (not a valid box) */
+	SITEIMPORT_API bool IsInKeepArea(const FBox2D& KeepArea, const FVector2D& Point);
+
+	/**
+	 * The indices into Drawing.Shapes of those on a role's layers (GetLayerRole; Walls: WallLayers) with at least three
+	 * corners, not drawn by an excluded block, wherever they are (the keep area isn't looked at). Settings as given: sanitise first
+	 */
+	SITEIMPORT_API TArray<int32> GetRoleShapeIndices(const FDxfDrawing& Drawing, const FDxfSettings& Settings, EDxfLayerRole Role);
+
+	/** The indices into Drawing.Segments of the lines on a role's layers not drawn by an excluded block, as GetRoleShapeIndices */
+	SITEIMPORT_API TArray<int32> GetRoleSegmentIndices(const FDxfDrawing& Drawing, const FDxfSettings& Settings, EDxfLayerRole Role);
+
+	/**
+	 * A closed shape (corners in drawing units) as one turned box, if it's a rectangle (four corners, right angles within a
+	 * degree, corners on a straight edge not counted): metres about Origin on world axes, its X along its longer side,
+	 * standing on Z = 0 with no height, as BuildSlabsFromDxf makes a rectangle's slab. False for any other shape.
+	 */
+	SITEIMPORT_API bool GetRectangleBox(TConstArrayView<FVector2D> Points, const FVector2D& Origin, double MetresPerUnit, FWallBox& OutBox);
 
 	/**
 	 * The closed shapes slabs are made from, wherever they are (the keep area isn't looked at): indices into Drawing.Shapes

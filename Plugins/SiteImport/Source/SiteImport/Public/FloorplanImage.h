@@ -119,6 +119,9 @@ struct SITEIMPORT_API FWallBox {
 	 * and 2 its front, so a gantry's or escalator's way runs from the middle of 0-3 to the middle of 1-2
 	 */
 	TArray<FVector2D> GetFootprintCorners() const;
+
+	/** Whether a point (metres, world X and Y) lies on its footprint grown by Margin on every side */
+	bool IsOnFootprint(const FVector2D& Point, double Margin = 0.0) const;
 };
 
 /** What BuildWallsFromImage made, and figures for the UI. */

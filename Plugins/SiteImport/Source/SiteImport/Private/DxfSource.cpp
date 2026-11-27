@@ -1,6 +1,7 @@
 #include "DxfSource.h"
 
 #include "Escalators.h"
+#include "Labels.h"
 #include "Matching.h"
 
 #include "HAL/FileManager.h"
@@ -1633,6 +1634,16 @@ namespace SiteImport {
 		OutDrawing.FileUnits = Raw.Units;
 		OutDrawing.EntitiesSkipped += Raw.EntitiesSkipped;
 		OutDrawing.Texts = MoveTemp(Raw.Texts);
+		// A text's layer is listed too, with its texts counted: a labels layer may have no lines
+		for (const FDxfText& DrawingText : OutDrawing.Texts) {
+			FDxfLayer* Layer = OutDrawing.Layers.FindByPredicate([&DrawingText](const FDxfLayer& Existing) {
+				return Existing.Name.Equals(DrawingText.Layer, ESearchCase::IgnoreCase);
+			});
+			if (!Layer) {
+				Layer = &OutDrawing.Layers.Add_GetRef({ DrawingText.Layer, 0, 0 });
+			}
+			++Layer->NumTexts;
+		}
 		return true;
 	}
 
@@ -1679,15 +1690,19 @@ namespace SiteImport {
 	}
 
 	TArray<FString> GuessWallLayers(const FDxfDrawing& Drawing) {
+		// Layers with lines only: a layer of wall tags (A-WALL-IDEN) has none
 		TArray<FString> Walls;
 		for (const FDxfLayer& Layer : Drawing.Layers) {
-			if (Layer.Name.Contains(TEXT("WALL"), ESearchCase::IgnoreCase)) {
+			if (Layer.NumSegments > 0 && Layer.Name.Contains(TEXT("WALL"), ESearchCase::IgnoreCase)) {
 				Walls.Add(Layer.Name);
 			}
 		}
 		if (Walls.IsEmpty()) {
+			// Every layer with lines (not one of texts only)
 			for (const FDxfLayer& Layer : Drawing.Layers) {
-				Walls.Add(Layer.Name);
+				if (Layer.NumSegments > 0) {
+					Walls.Add(Layer.Name);
+				}
 			}
 		}
 		return Walls;
@@ -1802,6 +1817,34 @@ namespace SiteImport {
 			return EDxfLayerRole::Ignore;
 		}
 
+		/** Lines a layer of labels has at most per text (a cross each, a spawn area's rectangle): more, and it's a drawing's layer with a few notes */
+		constexpr int32 MaxLabelLayerLinesPerText = 10;
+
+		/**
+		 * Per layer (FDxfDrawing::Layers), whether it's a layer of labels: LABEL, WAYPOINT or SPAWN in its name, or a
+		 * "SPAWN <name>" text on it (SiteImport::ParseLabelText) while it has at most MaxLabelLayerLinesPerText lines per
+		 * text (so a drawing with everything on layer 0 doesn't lose its walls to one label). Not ANNO or TEXT alone: a
+		 * real drawing's notes and room names would all become waypoints
+		 */
+		TArray<bool> FindLabelLayerFlags(const FDxfDrawing& Drawing) {
+			TSet<FString> SpawnTextLayers;	// FString keys ignore case
+			for (const FDxfText& Text : Drawing.Texts) {
+				FString Name;
+				bool bSpawner = false;
+				if (SiteImport::ParseLabelText(Text.Text, Name, bSpawner) && bSpawner) {
+					SpawnTextLayers.Add(Text.Layer);
+				}
+			}
+			TArray<bool> LayerFlags;
+			LayerFlags.SetNumZeroed(Drawing.Layers.Num());
+			for (int32 Index = 0; Index < Drawing.Layers.Num(); ++Index) {
+				const FDxfLayer& Layer = Drawing.Layers[Index];
+				LayerFlags[Index] = ContainsAny(Layer.Name, { TEXT("LABEL"), TEXT("WAYPOINT"), TEXT("SPAWN") })
+					|| (SpawnTextLayers.Contains(Layer.Name) && Layer.NumSegments <= Layer.NumTexts * MaxLabelLayerLinesPerText);
+			}
+			return LayerFlags;
+		}
+
 		/**
 		 * Per layer (FDxfDrawing::Layers), whether most of its lines (four in five) are drawn by blocks IsBlockName says yes
 		 * to (columns, gantries, ...). The build looks at an insert's own layer and then the one most of its lines are on
@@ -1834,6 +1877,7 @@ namespace SiteImport {
 		const TArray<bool> ColumnLayerFlags = FindBlockLayerFlags(Drawing, IsColumnName);
 		const TArray<bool> GantryLayerFlags = FindBlockLayerFlags(Drawing, IsGantryName);
 		const TArray<bool> EscalatorLayerFlags = FindBlockLayerFlags(Drawing, IsEscalatorName);
+		const TArray<bool> LabelLayerFlags = FindLabelLayerFlags(Drawing);
 		TArray<EDxfLayerRole> RolesBeforeWalls;
 		FDxfDrawing UnclaimedLayers;	// only its Layers, for GuessWallLayers
 		for (int32 Index = 0; Index < Drawing.Layers.Num(); ++Index) {
@@ -1841,6 +1885,9 @@ namespace SiteImport {
 			EDxfLayerRole Role = GuessObjectRoleByName(Layer.Name);
 			if (Role == EDxfLayerRole::Ignore && IsFloorLayerName(Layer.Name)) {
 				Role = EDxfLayerRole::Floors;
+			}
+			if (Role == EDxfLayerRole::Ignore && LabelLayerFlags[Index]) {
+				Role = EDxfLayerRole::Labels;
 			}
 			if (Role == EDxfLayerRole::Ignore) {
 				Role = ColumnLayerFlags[Index] ? EDxfLayerRole::Pillars : GantryLayerFlags[Index] ? EDxfLayerRole::Gantries
@@ -1896,6 +1943,7 @@ namespace SiteImport {
 		case EDxfLayerRole::Pillars: return TEXT("Pillars");
 		case EDxfLayerRole::Gantries: return TEXT("Gantries");
 		case EDxfLayerRole::Escalators: return TEXT("Escalators");
+		case EDxfLayerRole::Labels: return TEXT("Labels");
 		}
 		return TEXT("Ignore");
 	}
@@ -2211,11 +2259,6 @@ namespace SiteImport {
 			return true;
 		}
 
-		/** Whether the point (drawing units) lies in the keep area, or there is none */
-		bool IsInKeepArea(const FBox2D& KeepArea, const FVector2D& Point) {
-			return !KeepArea.bIsValid || KeepArea.IsInsideOrOn(Point);
-		}
-
 		/**
 		 * The boxes covering one shape, Height high (a slab's thickness, a box's height), standing on Z = 0: a rectangle
 		 * one turned box, any other shape filled on a grid of SlabCellMetres along its longest side and covered with at most
@@ -2246,22 +2289,6 @@ namespace SiteImport {
 				}
 			}
 			return Out.Num() - Before;
-		}
-
-		/** The indices into Drawing.Shapes of those on the role's layers with at least three corners, not drawn by an excluded block */
-		TArray<int32> GetRoleShapeIndices(const FDxfDrawing& Drawing, const FDxfSettings& Settings, EDxfLayerRole Role) {
-			TArray<int32> Indices;
-			const FLayerFilter Filter(Drawing, Settings, false, Role);
-			if (!Filter.HasAnyLayer()) {
-				return Indices;
-			}
-			for (int32 Index = 0; Index < Drawing.Shapes.Num(); ++Index) {
-				const FDxfShape& Shape = Drawing.Shapes[Index];
-				if (Filter.IsKept(Shape.Layer, Shape.Block) && Shape.Points.Num() >= 3) {
-					Indices.Add(Index);
-				}
-			}
-			return Indices;
 		}
 
 		/** Least corners a round shape has: a square isn't round, a regular octagon (an octagonal column) is */
@@ -2364,17 +2391,19 @@ namespace SiteImport {
 			return Box;
 		}
 
-		/** A text saying which way an escalator beside it runs: where (metres about the origin, drawing axes) and whether down */
+		/** A text saying which way an escalator beside it runs: where (metres about the origin, drawing axes), whether down, and its index in FDxfDrawing::Texts */
 		struct FDirectionText {
 			FVector2D Position = FVector2D::ZeroVector;
 			bool bDown = false;
+			int32 TextIndex = INDEX_NONE;
 		};
 
 		/** The texts with UP, DN or DOWN among their words (not both ways: such a text tells nothing) */
 		TArray<FDirectionText> FindDirectionTexts(const FDxfDrawing& Drawing, const FVector2D& Origin, double MetresPerUnit) {
 			TArray<FDirectionText> Out;
 			TArray<FString> Words;
-			for (const FDxfText& Text : Drawing.Texts) {
+			for (int32 TextIndex = 0; TextIndex < Drawing.Texts.Num(); ++TextIndex) {
+				const FDxfText& Text = Drawing.Texts[TextIndex];
 				Words.Reset();
 				FString Upper = Text.Text.ToUpper();
 				for (TCHAR& Char : Upper) {
@@ -2386,7 +2415,7 @@ namespace SiteImport {
 				const bool bUp = Words.Contains(TEXT("UP"));
 				const bool bDown = Words.Contains(TEXT("DN")) || Words.Contains(TEXT("DOWN"));
 				if (bUp != bDown) {
-					Out.Add({ (Text.Position - Origin) * MetresPerUnit, bDown });
+					Out.Add({ (Text.Position - Origin) * MetresPerUnit, bDown, TextIndex });
 				}
 			}
 			return Out;
@@ -2575,8 +2604,10 @@ namespace SiteImport {
 					const int32 Column = MatchedTextColumns.IsValidIndex(EscalatorIndex) ? MatchedTextColumns[EscalatorIndex] : INDEX_NONE;
 					if (ReachableTextIndices.IsValidIndex(Column)) {
 						FDxfObject& Escalator = Result.Objects[EscalatorOutlines[EscalatorIndex].ObjectIndex];
-						Escalator.bRunsDown = DirectionTexts[ReachableTextIndices[Column]].bDown;
+						const FDirectionText& Text = DirectionTexts[ReachableTextIndices[Column]];
+						Escalator.bRunsDown = Text.bDown;
 						Escalator.bRunsDownFromText = true;
+						Result.DirectionTextIndices.Add(Text.TextIndex);
 					}
 				}
 			}
@@ -2751,6 +2782,48 @@ namespace SiteImport {
 			TArray<FEscalatorOutline> EscalatorOutlines;
 			FDxfObjectsResult& Result;
 		};
+	}
+
+	bool GetRectangleBox(TConstArrayView<FVector2D> Points, const FVector2D& Origin, double MetresPerUnit, FWallBox& OutBox) {
+		FShapeFrame Frame;
+		if (!GetShapeFrame(Points, Origin, MetresPerUnit, Frame) || !IsRectangle(Frame.PointsMetres)) {
+			return false;
+		}
+		OutBox = MakeTurnedBox(Frame.ToDrawingAxes((Frame.Min + Frame.Max) * 0.5), Frame.U, Frame.GetSize(), 0.0);
+		return true;
+	}
+
+	bool IsInKeepArea(const FBox2D& KeepArea, const FVector2D& Point) {
+		return !KeepArea.bIsValid || KeepArea.IsInsideOrOn(Point);
+	}
+
+	TArray<int32> GetRoleShapeIndices(const FDxfDrawing& Drawing, const FDxfSettings& Settings, EDxfLayerRole Role) {
+		TArray<int32> Indices;
+		const FLayerFilter Filter(Drawing, Settings, false, Role);
+		if (!Filter.HasAnyLayer()) {
+			return Indices;
+		}
+		for (int32 Index = 0; Index < Drawing.Shapes.Num(); ++Index) {
+			const FDxfShape& Shape = Drawing.Shapes[Index];
+			if (Filter.IsKept(Shape.Layer, Shape.Block) && Shape.Points.Num() >= 3) {
+				Indices.Add(Index);
+			}
+		}
+		return Indices;
+	}
+
+	TArray<int32> GetRoleSegmentIndices(const FDxfDrawing& Drawing, const FDxfSettings& Settings, EDxfLayerRole Role) {
+		TArray<int32> Indices;
+		const FLayerFilter Filter(Drawing, Settings, false, Role);
+		if (!Filter.HasAnyLayer()) {
+			return Indices;
+		}
+		for (int32 Index = 0; Index < Drawing.Segments.Num(); ++Index) {
+			if (Filter.IsWall(Drawing.Segments[Index])) {
+				Indices.Add(Index);
+			}
+		}
+		return Indices;
 	}
 
 	TArray<int32> GetFloorsShapeIndices(const FDxfDrawing& Drawing, const FDxfSettings& InSettings) {

@@ -302,9 +302,16 @@ FLayoutUndoResult ULayoutUndoRedoSystem::ApplyStep(bool bUndo) {
 	TArray<TWeakObjectPtr<AActor>> Changed;
 	while (!Result.bApplied && !From.IsEmpty()) {
 		FUndoStep Step = From.Pop();
-		for (const FObjectChange& Change : Step.Changes) {
-			if (AActor* ChangedActor = ApplyChange(*Layout, Change, bUndo, Result.bApplied)) {
-				Changed.Add(ChangedActor);
+		// Deletes first, then the rest in order: a waypoint or spawner made again takes back its name only once the one
+		// holding it is gone (undoing a floorplan Generate re-makes the old ones while the new ones of those names exist)
+		for (const bool bDeletes : { true, false }) {
+			for (const FObjectChange& Change : Step.Changes) {
+				if ((bUndo ? Change.Before : Change.After).IsSet() == bDeletes) {
+					continue;
+				}
+				if (AActor* ChangedActor = ApplyChange(*Layout, Change, bUndo, Result.bApplied)) {
+					Changed.Add(ChangedActor);
+				}
 			}
 		}
 		if (Result.bApplied) {
