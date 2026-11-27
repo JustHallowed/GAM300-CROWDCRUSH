@@ -1,6 +1,7 @@
 #include "DxfSource.h"
 
 #include "Escalators.h"
+#include "Stairs.h"
 #include "Labels.h"
 #include "Matching.h"
 
@@ -1793,8 +1794,21 @@ namespace SiteImport {
 		}
 
 		/**
+		 * A stair's block or layer: STAIR in its name, or RAMP, RAMPS or STRS as a part of it (not inside a word: TRAMPOLINE); not
+		 * with WALL in it too (a stair core's walls: A-WALL-STAIR stays a wall layer)
+		 */
+		bool IsStairName(const FString& Name) {
+			if (ContainsAny(Name, { TEXT("WALL") })) {
+				return false;
+			}
+			const TArray<FString> Parts = GetNameParts(Name);
+			return ContainsAny(Name, { TEXT("STAIR") }) || Parts.Contains(TEXT("RAMP")) || Parts.Contains(TEXT("RAMPS")) || Parts.Contains(TEXT("STRS"));
+		}
+
+		/**
 		 * An object layer's role by its name, or Ignore. Barriers first: A-WALL-BARRIER is a barrier layer, not a wall layer.
-		 * Not RAIL alone (a track's rails), nor COL or ESC inside a word (COLOUR, ESCAPE)
+		 * Not RAIL alone (a track's rails), nor COL or ESC inside a word (COLOUR, ESCAPE). Stairs before equipment and
+		 * escalators: A-EQPM-STAIR is a stair, and A-STAIR-ESC an escape stair
 		 */
 		EDxfLayerRole GuessObjectRoleByName(const FString& Name) {
 			const TArray<FString> Parts = GetNameParts(Name);
@@ -1803,6 +1817,9 @@ namespace SiteImport {
 			}
 			if (IsColumnName(Name) || Parts.Contains(TEXT("COLS")) || Parts.Contains(TEXT("COL"))) {
 				return EDxfLayerRole::Pillars;
+			}
+			if (IsStairName(Name)) {
+				return EDxfLayerRole::Stairs;
 			}
 			// Equipment before gantries: A-EQPM-FARE is ticket machines
 			if (ContainsAny(Name, { TEXT("EQPM"), TEXT("EQUIP") })) {
@@ -1877,6 +1894,7 @@ namespace SiteImport {
 		const TArray<bool> ColumnLayerFlags = FindBlockLayerFlags(Drawing, IsColumnName);
 		const TArray<bool> GantryLayerFlags = FindBlockLayerFlags(Drawing, IsGantryName);
 		const TArray<bool> EscalatorLayerFlags = FindBlockLayerFlags(Drawing, IsEscalatorName);
+		const TArray<bool> StairLayerFlags = FindBlockLayerFlags(Drawing, IsStairName);
 		const TArray<bool> LabelLayerFlags = FindLabelLayerFlags(Drawing);
 		TArray<EDxfLayerRole> RolesBeforeWalls;
 		FDxfDrawing UnclaimedLayers;	// only its Layers, for GuessWallLayers
@@ -1891,7 +1909,7 @@ namespace SiteImport {
 			}
 			if (Role == EDxfLayerRole::Ignore) {
 				Role = ColumnLayerFlags[Index] ? EDxfLayerRole::Pillars : GantryLayerFlags[Index] ? EDxfLayerRole::Gantries
-					: EscalatorLayerFlags[Index] ? EDxfLayerRole::Escalators : EDxfLayerRole::Ignore;
+					: EscalatorLayerFlags[Index] ? EDxfLayerRole::Escalators : StairLayerFlags[Index] ? EDxfLayerRole::Stairs : EDxfLayerRole::Ignore;
 			}
 			if (Role == EDxfLayerRole::Ignore) {
 				UnclaimedLayers.Layers.Add(Layer);
@@ -1944,6 +1962,7 @@ namespace SiteImport {
 		case EDxfLayerRole::Gantries: return TEXT("Gantries");
 		case EDxfLayerRole::Escalators: return TEXT("Escalators");
 		case EDxfLayerRole::Labels: return TEXT("Labels");
+		case EDxfLayerRole::Stairs: return TEXT("Stairs");
 		}
 		return TEXT("Ignore");
 	}
@@ -2426,9 +2445,9 @@ namespace SiteImport {
 
 		/**
 		 * Builds the objects of a drawing's object layers (BuildObjectsFromDxf), in this order: barriers, then the inserts
-		 * that are one object each (a box, pillar or escalator) or a bank of gantries, then the closed shapes no such insert
-		 * drew (boxes, pillars, escalators' rectangles), then which way each escalator runs. Each Append... returns false once
-		 * over MaxObjects (or the barriers' lines are too dense): building stops there
+		 * that are one object each (a box, pillar, escalator or stair) or a bank of gantries, then the closed shapes no such
+		 * insert drew (boxes, pillars, escalators' and stairs' rectangles), then which way each escalator runs. Each
+		 * Append... returns false once over MaxObjects (or the barriers' lines are too dense): building stops there
 		 */
 		class FObjectBuilder {
 		public:
@@ -2438,9 +2457,14 @@ namespace SiteImport {
 				MetresPerUnit(GetMetresPerUnit(GetEffectiveUnits(InDrawing, InSettings))), PillarHeight(InPillarHeight), MaxObjects(InMaxObjects),
 				MinSize(InMinSize), IsOnFloor(MoveTemp(InIsOnFloor)), BoxFilter(InDrawing, InSettings, false, EDxfLayerRole::Boxes),
 				PillarFilter(InDrawing, InSettings, false, EDxfLayerRole::Pillars), GantryFilter(InDrawing, InSettings, false, EDxfLayerRole::Gantries),
-				EscalatorFilter(InDrawing, InSettings, false, EDxfLayerRole::Escalators), Result(OutResult) {
+				EscalatorFilter(InDrawing, InSettings, false, EDxfLayerRole::Escalators), StairFilter(InDrawing, InSettings, false, EDxfLayerRole::Stairs),
+				Result(OutResult) {
 				if (EscalatorFilter.HasAnyLayer()) {
 					DirectionTexts = FindDirectionTexts(Drawing, Origin, MetresPerUnit);
+					// A stair's UP / DN beside an escalator isn't the escalator's
+					DirectionTexts.RemoveAll([this](const FDirectionText& Text) {
+						return GetLayerRole(Settings, Drawing.Texts[Text.TextIndex].Layer) == EDxfLayerRole::Stairs;
+					});
 				}
 			}
 
@@ -2465,14 +2489,15 @@ namespace SiteImport {
 			}
 
 			/**
-			 * Each insert on a Boxes, Pillars, Gantries or Escalators layer (its own, or the one most of its lines are on):
+			 * Each insert on a Boxes, Pillars, Gantries, Escalators or Stairs layer (its own, or the one most of its lines are on):
 			 * one object, unless it's a group of things (IsGroupOfShapes); a gantry block is its passages (its cabinets lie
 			 * apart by design). OutMadeObject: per insert, whether it made them (its shapes are then done; a group's, or an
 			 * insert's on no object layer, are left to AppendShapeObjects)
 			 */
 			bool AppendInsertObjects(TArray<bool>& OutMadeObject) {
 				OutMadeObject.Init(false, Drawing.Inserts.Num());
-				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer() && !GantryFilter.HasAnyLayer() && !EscalatorFilter.HasAnyLayer()) {
+				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer() && !GantryFilter.HasAnyLayer() && !EscalatorFilter.HasAnyLayer()
+					&& !StairFilter.HasAnyLayer()) {
 					return true;
 				}
 				const TArray<TArray<int32>> InsertShapeIndices = GetInsertShapeIndices(Drawing);
@@ -2493,13 +2518,15 @@ namespace SiteImport {
 					case EDxfLayerRole::Gantries:
 						bUnderMax = AddGantries(Insert, InsertShapeIndices[Index]);
 						break;
-					case EDxfLayerRole::Escalators: {
+					case EDxfLayerRole::Escalators:
+					case EDxfLayerRole::Stairs: {
 						// Its box along its longer side
 						FVector2D BlockX, BlockY;
 						GetInsertAxes(Insert, BlockX, BlockY);
 						const bool bAlongY = Insert.Size.Y > Insert.Size.X;
 						const FVector2D Size = (bAlongY ? FVector2D(Insert.Size.Y, Insert.Size.X) : Insert.Size) * MetresPerUnit;
-						bUnderMax = AddEscalator((Insert.Centre - Origin) * MetresPerUnit, bAlongY ? BlockY : BlockX, Size);
+						const FVector2D Centre = (Insert.Centre - Origin) * MetresPerUnit;
+						bUnderMax = Role == EDxfLayerRole::Stairs ? AddStair(Centre, bAlongY ? BlockY : BlockX, Size) : AddEscalator(Centre, bAlongY ? BlockY : BlockX, Size);
 						break;
 					}
 					case EDxfLayerRole::Boxes:
@@ -2522,11 +2549,11 @@ namespace SiteImport {
 			}
 
 			/**
-			 * Each closed shape on a Boxes, Pillars or Escalators layer that no object-making insert drew (InsertMadeObject):
-			 * boxes, pillars, and escalators from rectangles
+			 * Each closed shape on a Boxes, Pillars, Escalators or Stairs layer that no object-making insert drew (InsertMadeObject):
+			 * boxes, pillars, and escalators and stairs from rectangles
 			 */
 			bool AppendShapeObjects(const TArray<bool>& InsertMadeObject) {
-				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer() && !EscalatorFilter.HasAnyLayer()) {
+				if (!BoxFilter.HasAnyLayer() && !PillarFilter.HasAnyLayer() && !EscalatorFilter.HasAnyLayer() && !StairFilter.HasAnyLayer()) {
 					return true;
 				}
 				TArray<FWallBox> ShapeBoxes;
@@ -2543,12 +2570,14 @@ namespace SiteImport {
 								return false;
 							}
 						}
-					} else if (EscalatorFilter.IsKept(Shape.Layer, Shape.Block)) {
+					} else if (const bool bStair = StairFilter.IsKept(Shape.Layer, Shape.Block); bStair || EscalatorFilter.IsKept(Shape.Layer, Shape.Block)) {
 						// Its outline: a rectangle (anything else isn't read as one)
 						FShapeFrame Frame;
-						if (GetShapeFrame(Shape.Points, Origin, MetresPerUnit, Frame) && IsRectangle(Frame.PointsMetres)
-							&& !AddEscalator(Frame.ToDrawingAxes((Frame.Min + Frame.Max) * 0.5), Frame.U, Frame.GetSize())) {
-							return false;
+						if (GetShapeFrame(Shape.Points, Origin, MetresPerUnit, Frame) && IsRectangle(Frame.PointsMetres)) {
+							const FVector2D Centre = Frame.ToDrawingAxes((Frame.Min + Frame.Max) * 0.5);
+							if (!(bStair ? AddStair(Centre, Frame.U, Frame.GetSize()) : AddEscalator(Centre, Frame.U, Frame.GetSize()))) {
+								return false;
+							}
 						}
 					} else if (PillarFilter.IsKept(Shape.Layer, Shape.Block)) {
 						FShapeFrame Frame;
@@ -2624,7 +2653,7 @@ namespace SiteImport {
 			/** The object role by the insert's own layer, or else by the layer most of its lines are on; Ignore if neither has one */
 			EDxfLayerRole GetInsertRole(const FDxfInsert& Insert) const {
 				const TPair<const FLayerFilter*, EDxfLayerRole> RoleFilters[] = { { &BoxFilter, EDxfLayerRole::Boxes }, { &PillarFilter, EDxfLayerRole::Pillars },
-					{ &GantryFilter, EDxfLayerRole::Gantries }, { &EscalatorFilter, EDxfLayerRole::Escalators } };
+					{ &GantryFilter, EDxfLayerRole::Gantries }, { &EscalatorFilter, EDxfLayerRole::Escalators }, { &StairFilter, EDxfLayerRole::Stairs } };
 				for (const int32 Layer : { Insert.Layer, Insert.LineLayer }) {
 					for (const TPair<const FLayerFilter*, EDxfLayerRole>& RoleFilter : RoleFilters) {
 						if (RoleFilter.Key->IsKept(Layer, Insert.Block)) {
@@ -2766,6 +2795,18 @@ namespace SiteImport {
 				return AddObject(MakeObject(EDxfLayerRole::Escalators, MakeDirectedBox(Centre, U, Size, 0.0)));
 			}
 
+			/**
+			 * A stair from its outline (metres about the origin, drawing axes; U along its longer side): long and wide enough
+			 * for a flight (a tread isn't). Which end is its top, and along which side it runs, is settled once every floor is
+			 * built (SiteImport::ResolveStairs)
+			 */
+			bool AddStair(const FVector2D& Centre, const FVector2D& U, const FVector2D& Size) {
+				if (Size.X < MinStairRunMetres || Size.Y < FMath::Max(MinSize, MinStairWidthMetres)) {
+					return true;
+				}
+				return AddObject(MakeObject(EDxfLayerRole::Stairs, MakeDirectedBox(Centre, U, Size, 0.0)));
+			}
+
 			const FDxfDrawing& Drawing;
 			const FDxfSettings& Settings;
 			const FVector2D Origin;
@@ -2778,6 +2819,7 @@ namespace SiteImport {
 			const FLayerFilter PillarFilter;
 			const FLayerFilter GantryFilter;
 			const FLayerFilter EscalatorFilter;
+			const FLayerFilter StairFilter;
 			TArray<FDirectionText> DirectionTexts;
 			TArray<FEscalatorOutline> EscalatorOutlines;
 			FDxfObjectsResult& Result;

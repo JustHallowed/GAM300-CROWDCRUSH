@@ -51,6 +51,10 @@ struct SITEIMPORT_API FEscalatorPlacement {
 };
 
 namespace SiteImport {
+	/** The area (square metres) of a box's footprint, and of the part two boxes' footprints share (stairs and escalators drawn twice) */
+	SITEIMPORT_API double GetFootprintArea(const FWallBox& Box);
+	SITEIMPORT_API double GetFootprintOverlapArea(const FWallBox& A, const FWallBox& B);
+
 	/**
 	 * How long each landing at an escalator's ends is (metres), in its outline: the escalator's own
 	 * (ACrowdEscalator::LandingLength; CrowdCrush.SiteImport.Contracts checks they agree).

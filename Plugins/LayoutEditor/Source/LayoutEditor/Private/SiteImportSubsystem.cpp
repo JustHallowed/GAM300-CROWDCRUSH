@@ -119,7 +119,7 @@ namespace {
 		return FString::Printf(TEXT("%s and %s"), *FString::Join(TArrayView<const FString>(Parts.GetData(), Parts.Num() - 1), TEXT(", ")), *Parts.Last());
 	}
 
-	/** "7 barriers", "13 pillars", "14 boxes", "12 gantries", "8 escalators" (kinds with none left out), in that order */
+	/** "7 barriers", "13 pillars", "11 boxes", "12 gantries", "8 escalators", "3 stairs" (kinds with none left out), in that order */
 	TArray<FString> FormatObjectCounts(const FSiteImportObjectCounts& Counts) {
 		TArray<FString> Parts;
 		auto AddCount = [&Parts](int32 Count, const TCHAR* One, const TCHAR* Many) {
@@ -132,6 +132,7 @@ namespace {
 		AddCount(Counts.Boxes, TEXT("box"), TEXT("boxes"));
 		AddCount(Counts.Gantries, TEXT("gantry"), TEXT("gantries"));
 		AddCount(Counts.Escalators, TEXT("escalator"), TEXT("escalators"));
+		AddCount(Counts.Stairs, TEXT("stair"), TEXT("stairs"));
 		return Parts;
 	}
 
@@ -204,16 +205,12 @@ namespace {
 		return FString::Join(Notes, TEXT("; "));
 	}
 
-	/** Whether a spawner has a step walking to a waypoint (without one it spawns nothing) */
-	bool HasWalkStep(const ASpawnerWaypoint& Spawner) {
-		return Spawner.controllers.ContainsByPredicate([](const FControllerEntry& Step) {
-			return Step.IsStep<FControllerFloorFragment>() && Step.HasTarget();
-		});
-	}
-
-	/** What settling the escalators left out, guessed or settled across a gap (SiteImport::ResolveEscalators), and the wells cut, or empty */
-	FString DescribeEscalatorNotes(const FSiteImportBuild& Built) {
-		const FEscalatorResolveCounts& Counts = Built.EscalatorResolveCounts;
+	/**
+	 * What settling the escalators left out, guessed or settled across a gap (SiteImport::ResolveEscalators), the wells cut,
+	 * and the stairs left flat, not sure of or left out (SiteImport::ResolveStairs), or empty
+	 */
+	FString DescribeSettlingNotes(const FSiteImportBuild& Built) {
+		const FEscalatorResolveCounts& EscalatorCounts = Built.EscalatorResolveCounts;
 		auto ItOrThem = [](int32 Count) { return Count == 1 ? TEXT("it") : TEXT("them"); };
 		auto ItsOrTheir = [](int32 Count) { return Count == 1 ? TEXT("its") : TEXT("their"); };
 		TArray<FString> Notes;
@@ -221,25 +218,43 @@ namespace {
 			Notes.Add(FString::Printf(TEXT("%s cut out of the slabs over %s"),
 				*USiteImportSubsystem::CountOf(Built.EscalatorWellsCut, TEXT("escalator's well"), TEXT("escalators' wells")), ItOrThem(Built.EscalatorWellsCut)));
 		}
-		const int32 GapCount = Counts.GapSlabIndices.Num();
+		const int32 GapCount = EscalatorCounts.GapSlabIndices.Num();
 		if (GapCount > 0) {
 			const bool bOneFloor = !Built.EscalatorGapFloorName.IsEmpty();
 			const FString FloorName = bOneFloor ? Built.EscalatorGapFloorName : FString(TEXT("the floors at their ends"));
 			Notes.Add(FString::Printf(TEXT("%s %s (by up to %.2f m from %s middle): taken as reaching %s, check %s direction and the floors' shifts (\"m off\" in the picture)"),
-				*USiteImportSubsystem::CountOf(GapCount, TEXT("escalator's landing misses"), TEXT("escalators' landings miss")), *FloorName, Counts.MaxGapMetres,
+				*USiteImportSubsystem::CountOf(GapCount, TEXT("escalator's landing misses"), TEXT("escalators' landings miss")), *FloorName, EscalatorCounts.MaxGapMetres,
 				ItsOrTheir(GapCount), bOneFloor ? TEXT("it") : TEXT("them"), ItsOrTheir(GapCount)));
 		}
-		if (Counts.CopiesLeftOut > 0) {
+		if (EscalatorCounts.CopiesLeftOut > 0) {
 			Notes.Add(FString::Printf(TEXT("%s drawn on two floors' plans: the upper plan's left out"),
-				*USiteImportSubsystem::CountOf(Counts.CopiesLeftOut, TEXT("escalator"), TEXT("escalators"))));
+				*USiteImportSubsystem::CountOf(EscalatorCounts.CopiesLeftOut, TEXT("escalator"), TEXT("escalators"))));
 		}
-		if (Counts.InnerOutlinesLeftOut > 0) {
+		if (EscalatorCounts.InnerOutlinesLeftOut > 0) {
 			Notes.Add(FString::Printf(TEXT("%s inside another escalator's left out"),
-				*USiteImportSubsystem::CountOf(Counts.InnerOutlinesLeftOut, TEXT("outline"), TEXT("outlines"))));
+				*USiteImportSubsystem::CountOf(EscalatorCounts.InnerOutlinesLeftOut, TEXT("outline"), TEXT("outlines"))));
 		}
-		if (Counts.DirectionGuesses > 0) {
+		if (EscalatorCounts.DirectionGuesses > 0) {
 			Notes.Add(FString::Printf(TEXT("%s with no other floor at either end: placed going up from one end, check %s after Generate (\"direction?\" in the picture)"),
-				*USiteImportSubsystem::CountOf(Counts.DirectionGuesses, TEXT("escalator"), TEXT("escalators")), ItOrThem(Counts.DirectionGuesses)));
+				*USiteImportSubsystem::CountOf(EscalatorCounts.DirectionGuesses, TEXT("escalator"), TEXT("escalators")), ItOrThem(EscalatorCounts.DirectionGuesses)));
+		}
+		const FStairResolveCounts& StairCounts = Built.StairResolveCounts;
+		if (StairCounts.LeftFlat > 0) {
+			Notes.Add(FString::Printf(TEXT("%s with no higher floor or landing at either end: laid flat, check %s after Generate (\"direction?\" in the picture)"),
+				*USiteImportSubsystem::CountOf(StairCounts.LeftFlat, TEXT("stair"), TEXT("stairs")), ItOrThem(StairCounts.LeftFlat)));
+		}
+		if (StairCounts.DirectionUncertain > 0) {
+			Notes.Add(FString::Printf(TEXT("%s under a floor drawn over %s opening: check which way %s (\"direction?\" in the picture)"),
+				*USiteImportSubsystem::CountOf(StairCounts.DirectionUncertain, TEXT("stair"), TEXT("stairs")), ItsOrTheir(StairCounts.DirectionUncertain),
+				StairCounts.DirectionUncertain == 1 ? TEXT("it runs") : TEXT("they run")));
+		}
+		if (StairCounts.CopiesLeftOut > 0) {
+			Notes.Add(FString::Printf(TEXT("%s drawn on two floors' plans: the upper plan's left out"),
+				*USiteImportSubsystem::CountOf(StairCounts.CopiesLeftOut, TEXT("stair"), TEXT("stairs"))));
+		}
+		if (StairCounts.InnerOutlinesLeftOut > 0) {
+			Notes.Add(FString::Printf(TEXT("%s inside another stair's left out (treads, landings)"),
+				*USiteImportSubsystem::CountOf(StairCounts.InnerOutlinesLeftOut, TEXT("outline"), TEXT("outlines"))));
 		}
 		return FString::Join(Notes, TEXT("; "));
 	}
@@ -1103,6 +1118,7 @@ ESiteImportObjectKind USiteImportSubsystem::GetObjectKind(const FDxfObject& Obje
 	case EDxfLayerRole::Barriers: return ESiteImportObjectKind::Barrier;
 	case EDxfLayerRole::Pillars: return Object.bRound ? ESiteImportObjectKind::Pillar : ESiteImportObjectKind::Box;
 	case EDxfLayerRole::Gantries: return Object.bAccessible ? ESiteImportObjectKind::AccessibleGantry : ESiteImportObjectKind::Gantry;
+	case EDxfLayerRole::Stairs: return ESiteImportObjectKind::Stair;
 	case EDxfLayerRole::Escalators:
 		// Narrower than two lanes fit: one (a two-lane escalator would be widened to fit them, past what's drawn)
 		return Object.Box.Size.Y * 100.0 < UCrowdZoneSubsystem::MinWidthFor(2) ? ESiteImportObjectKind::SingleLaneEscalator : ESiteImportObjectKind::Escalator;
@@ -1119,6 +1135,7 @@ const TCHAR* USiteImportSubsystem::GetObjectTypeName(ESiteImportObjectKind Kind)
 	case ESiteImportObjectKind::AccessibleGantry: return TEXT("Gantry (accessible)");
 	case ESiteImportObjectKind::Escalator: return TEXT("Escalator (2 lanes)");
 	case ESiteImportObjectKind::SingleLaneEscalator: return TEXT("Escalator (1 lane)");
+	case ESiteImportObjectKind::Stair: return TEXT("Box");
 	}
 	return TEXT("Box");
 }
@@ -1223,9 +1240,9 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 		return;
 	}
 	PreviewMessage = FString::Printf(TEXT("%s %s"), *DescribeBuildCounts(Preview), *Preview.Summary);
-	const FString EscalatorNotes = DescribeEscalatorNotes(Preview);
-	if (!EscalatorNotes.IsEmpty()) {
-		PreviewMessage += FString::Printf(TEXT(". %s"), *EscalatorNotes);
+	const FString SettlingNotes = DescribeSettlingNotes(Preview);
+	if (!SettlingNotes.IsEmpty()) {
+		PreviewMessage += FString::Printf(TEXT(". %s"), *SettlingNotes);
 	}
 	const FString LabelPointNotes = DescribeLabelPointNotes(Preview);
 	if (!LabelPointNotes.IsEmpty()) {
@@ -1277,7 +1294,7 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 			PreviewSlabLabels.Add({ OverviewCentre(PreviewSlabOverviewCorners, SlabIndex), SiteImport::FormatFloorHeight(Slab.BottomCentre.Z + Slab.Size.Z) });
 		}
 	}
-	// Escalators whose top end is a guess, or reaches its floor only across a gap
+	// Escalators whose top end is a guess, or reaches its floor only across a gap; stairs laid flat or not sure of
 	for (int32 ObjectIndex = 0; ObjectIndex < Preview.Objects.Num() && ObjectIndex * 4 + 3 < PreviewObjectOverviewCorners.Num(); ++ObjectIndex) {
 		const FDxfObject& Object = Preview.Objects[ObjectIndex];
 		if (Object.bDirectionUnknown) {
@@ -1444,7 +1461,7 @@ bool USiteImportSubsystem::BuildDrawingObjects(int32 AreaIndex, const FDxfSettin
 		return false;
 	}
 	if (ObjectBuild.bTooMany) {
-		OutFloorMessage = FString::Printf(TEXT("more than %d objects from its object layers (Barriers, Boxes, Pillars, Gantries, Escalators): give those roles only to layers of such objects"),
+		OutFloorMessage = FString::Printf(TEXT("more than %d objects from its object layers (Barriers, Boxes, Pillars, Gantries, Escalators, Stairs): give those roles only to layers of such objects"),
 			SiteImport::MaxObjectsPerFloor);
 		return false;
 	}
@@ -1539,7 +1556,7 @@ bool USiteImportSubsystem::BuildFloors(FString& OutMessage, FSiteImportBuild& Ou
 			return false;
 		}
 		if (Out.Objects.Num() > MaxObjects) {
-			OutMessage = FString::Printf(TEXT("The floors would make more than %d objects (barriers, boxes, pillars, gantries, escalators) in all: give those roles only to layers of such objects"),
+			OutMessage = FString::Printf(TEXT("The floors would make more than %d objects (barriers, boxes, pillars, gantries, escalators, stairs) in all: give those roles only to layers of such objects"),
 				MaxObjects);
 			return false;
 		}
@@ -1552,6 +1569,8 @@ bool USiteImportSubsystem::BuildFloors(FString& OutMessage, FSiteImportBuild& Ou
 	}
 	Out.EscalatorResolveCounts = SiteImport::ResolveEscalators(Out.Objects, Out.ObjectAreaIndices, Out.Slabs, FloorHeights,
 		DrawingSettings.TopFloorEscalatorRise);
+	// Each stair from the floor or landing at one end up to the one it arrives at (the platform's to its 3 m landing)
+	Out.StairResolveCounts = SiteImport::ResolveStairs(Out.Objects, Out.ObjectAreaIndices, Out.Slabs);
 	// Named before the wells are cut out of the slabs: the gaps' slab indices are into the uncut slabs
 	Out.EscalatorGapFloorName = GetGapFloorName(Out, Areas);
 	for (FSiteImportFloor& Floor : Out.Floors) {
@@ -1877,9 +1896,9 @@ bool USiteImportSubsystem::Generate(FString& OutMessage) {
 	OutMessage = FString::Printf(TEXT("Placed %s %s"), *DescribeCounts(Placed.Walls, Placed.Objects, Placed.Slabs, Placed.Spawners, Placed.Waypoints),
 		*Built.Summary);
 	AppendPlacementNotes(OutMessage, Built, Placed.Walls, Placed.Removed);
-	const FString EscalatorNotes = DescribeEscalatorNotes(Built);
-	if (!EscalatorNotes.IsEmpty()) {
-		OutMessage += FString::Printf(TEXT(". %s"), *EscalatorNotes);
+	const FString SettlingNotes = DescribeSettlingNotes(Built);
+	if (!SettlingNotes.IsEmpty()) {
+		OutMessage += FString::Printf(TEXT(". %s"), *SettlingNotes);
 	}
 	if (Placed.Slabs < Built.Slabs.Num()) {
 		OutMessage += Layout->FindObjectType(TEXT("Floor")) == INDEX_NONE ? FString(TEXT(". The layout has no Floor type: no slabs placed"))
@@ -1947,11 +1966,16 @@ USiteImportSubsystem::FPlacedCounts USiteImportSubsystem::PlaceGenerated(const F
 		}
 		return Actor != nullptr;
 	};
-	// A type by name, placed only if the layout has it with a size (a mesh type)
+	// A type by name, if the layout has it with a size (a mesh type): its index and default size (metres)
+	auto FindSizedType = [&Layout](const TCHAR* TypeName, int32& OutType, FVector& OutTypeSize) {
+		OutType = Layout->FindObjectType(TypeName);
+		OutTypeSize = OutType != INDEX_NONE ? Layout->GetDefaultSize(OutType) : FVector::ZeroVector;
+		return OutTypeSize.GetMin() > 0.0;
+	};
 	auto PlaceAs = [&](const TCHAR* TypeName, const FWallBox& Box) {
-		const int32 Type = Layout->FindObjectType(TypeName);
-		const FVector TypeSize = Type != INDEX_NONE ? Layout->GetDefaultSize(Type) : FVector::ZeroVector;
-		return TypeSize.GetMin() > 0.0 && Place(Type, Box, TypeSize);
+		int32 Type = INDEX_NONE;
+		FVector TypeSize;
+		return FindSizedType(TypeName, Type, TypeSize) && Place(Type, Box, TypeSize);
 	};
 	for (const FWallBox& Wall : Built.Walls) {
 		Counts.Walls += Place(WallType, Wall, WallDefaultSize) ? 1 : 0;
@@ -1986,9 +2010,28 @@ USiteImportSubsystem::FPlacedCounts USiteImportSubsystem::PlaceGenerated(const F
 		}
 		return Actor != nullptr;
 	};
+	// A stair: a Box tipped up its run, its top face from its foot to the floor or landing it arrives at, as the team's
+	// stairs are. Spawned at once where it goes (the Box mesh's pivot is its middle), flagged before BeginPlay as loading
+	// does: SetFromFloorplan judges the navmesh under it by its height
+	auto PlaceStair = [&](const FDxfObject& Object) {
+		int32 Type = INDEX_NONE;
+		FVector TypeSize;
+		if (!FindSizedType(GetObjectTypeName(ESiteImportObjectKind::Stair), Type, TypeSize)) {
+			return false;
+		}
+		const FStairPlacement Stair = SiteImport::GetStairPlacement(Object.Box);
+		const FTransform Transform(FRotator(Stair.PitchDegrees, Object.Box.Yaw, 0.0), Stair.CentreMetres * 100.0,
+			Layout->GetObjectTypes()[Type].Scale * (Stair.SizeMetres / TypeSize));
+		AActor* Actor = Layout->SpawnObjectAt(Type, Transform, [](AActor& New) { FLayoutObjectState::SetFromFloorplan(New, true); });
+		if (Actor) {
+			Placed.Add(Actor);
+		}
+		return Actor != nullptr;
+	};
 	for (const FDxfObject& Object : Built.Objects) {
 		const ESiteImportObjectKind Kind = GetObjectKind(Object);
-		if (Object.HasDirection() ? PlaceActor(Layout->FindObjectType(GetObjectTypeName(Kind)), Object) : PlaceAs(GetObjectTypeName(Kind), Object.Box)) {
+		if (Kind == ESiteImportObjectKind::Stair ? PlaceStair(Object)
+			: Object.HasDirection() ? PlaceActor(Layout->FindObjectType(GetObjectTypeName(Kind)), Object) : PlaceAs(GetObjectTypeName(Kind), Object.Box)) {
 			Counts.Objects.Add(Kind);
 		}
 	}
@@ -2092,4 +2135,23 @@ int32 USiteImportSubsystem::GetGeneratedCount() const {
 		}
 	}
 	return Count;
+}
+
+TArray<ASpawnerWaypoint*> USiteImportSubsystem::GetGeneratedSpawners() const {
+	TArray<ASpawnerWaypoint*> Spawners;
+	if (const ULayoutEditorSystem* Layout = GetLayout()) {
+		for (const FLayoutObject& Object : Layout->GetObjects()) {
+			ASpawnerWaypoint* Spawner = Cast<ASpawnerWaypoint>(Object.Actor);
+			if (IsValid(Spawner) && FLayoutObjectState::IsFromFloorplan(*Spawner)) {
+				Spawners.Add(Spawner);
+			}
+		}
+	}
+	return Spawners;
+}
+
+bool USiteImportSubsystem::HasWalkStep(const ASpawnerWaypoint& Spawner) {
+	return Spawner.controllers.ContainsByPredicate([](const FControllerEntry& Step) {
+		return Step.IsStep<FControllerFloorFragment>() && Step.HasTarget();
+	});
 }

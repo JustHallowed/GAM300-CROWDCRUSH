@@ -43,21 +43,33 @@ namespace SiteImport {
 		if (!Nearest) {
 			return false;
 		}
+		OutY = GetSlabTopY(Lines, *Nearest, MetresPerUnit);
+		return true;
+	}
+
+	const FSectionLine* FindSlabTopLine(TConstArrayView<FSectionLine> Lines, const FSectionLine& Line, double MetresPerUnit) {
+		if (MetresPerUnit <= 0.0) {
+			return nullptr;
+		}
 		// A slab drawn as two lines of about the same span: its top is where people walk
 		const double MaxThicknessUnits = MaxSlabDrawnThicknessMetres / MetresPerUnit;
 		const double SameLineUnits = 0.001 / MetresPerUnit;	// a millimetre
-		double SnappedY = Nearest->Y;
-		for (const FSectionLine& Line : Lines) {
-			const double HeightAboveUnits = Line.Y - Nearest->Y;
-			if (HeightAboveUnits <= SameLineUnits || HeightAboveUnits > MaxThicknessUnits || Line.Y <= SnappedY) {
+		const FSectionLine* Top = nullptr;
+		for (const FSectionLine& Other : Lines) {
+			const double HeightAboveUnits = Other.Y - Line.Y;
+			if (HeightAboveUnits <= SameLineUnits || HeightAboveUnits > MaxThicknessUnits || (Top && Other.Y <= Top->Y)) {
 				continue;
 			}
-			const double OverlapUnits = FMath::Min(Line.MaxX, Nearest->MaxX) - FMath::Max(Line.MinX, Nearest->MinX);
-			if (OverlapUnits >= SlabLinesOverlap * Nearest->GetLength() && OverlapUnits >= SlabLinesOverlap * Line.GetLength()) {
-				SnappedY = Line.Y;
+			const double OverlapUnits = FMath::Min(Other.MaxX, Line.MaxX) - FMath::Max(Other.MinX, Line.MinX);
+			if (OverlapUnits >= SlabLinesOverlap * Line.GetLength() && OverlapUnits >= SlabLinesOverlap * Other.GetLength()) {
+				Top = &Other;
 			}
 		}
-		OutY = SnappedY;
-		return true;
+		return Top;
+	}
+
+	double GetSlabTopY(TConstArrayView<FSectionLine> Lines, const FSectionLine& Line, double MetresPerUnit) {
+		const FSectionLine* Top = FindSlabTopLine(Lines, Line, MetresPerUnit);
+		return Top ? Top->Y : Line.Y;
 	}
 }

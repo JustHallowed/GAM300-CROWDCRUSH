@@ -16,6 +16,8 @@
 #include "SceneView.h"
 #include "LayoutEditorSystem.h"
 #include "SiteImportSubsystem.h"
+#include "CrowdSimulationSubsystem.h"
+#include "SpawnerWaypoint.h"
 #include "ThirdParty/IconsFontAwesome6.h"
 
 #include <imgui.h>
@@ -103,6 +105,21 @@ struct FAreaPickerState {
 	bool bChoosingAreas = true;
 	bool bApplyOpenState = true;
 
+	/** The Simple view's picture: zoom and pan only, no box drawn or corner dragged (set while it's drawn) */
+	bool bViewOnly = false;
+
+	/** A step header (its Id) a Fix in the Simple view asked to open in All settings: opened once, then the user's */
+	const char* PendingOpenStep = nullptr;
+
+	/** Takes PendingOpenStep if it's this step's: true once (open it), else unset */
+	TOptional<bool> TakePendingOpen(const char* StepId) {
+		if (PendingOpenStep && FCStringAnsi::Strcmp(PendingOpenStep, StepId) == 0) {
+			PendingOpenStep = nullptr;
+			return true;
+		}
+		return TOptional<bool>();
+	}
+
 	/** USiteImportSubsystem::GetFloorplanRevision this state is for: another floorplan starts afresh */
 	int32 FloorplanRevision = INDEX_NONE;
 
@@ -173,6 +190,7 @@ namespace {
 	const ImU32 PreviewBoxColour = IM_COL32(105, 105, 115, 230);
 	const ImU32 PreviewGantryColour = IM_COL32(0, 170, 200, 230);
 	const ImU32 PreviewEscalatorColour = IM_COL32(215, 175, 0, 230);
+	const ImU32 PreviewStairColour = IM_COL32(160, 95, 40, 230);
 	const ImU32 PreviewSpawnerColour = IM_COL32(215, 40, 150, 230);
 	const ImU32 PreviewWaypointColour = IM_COL32(120, 60, 210, 230);
 	const ImU32 OriginColour = IM_COL32(20, 160, 60, 255);
@@ -231,6 +249,14 @@ namespace {
 		return Kind == EImportAreaKind::Side ? SideAreaColour : TopAreaColour;
 	}
 
+	/**
+	 * Whether a previewed object is drawn with its way (an outline and an arrow): gantries (through) and escalators (up),
+	 * and stairs that slope (up). Not FDxfObject::HasDirection, which also means placed as its actor
+	 */
+	bool ShowsWay(const FDxfObject& Object) {
+		return Object.HasDirection() || (Object.Role == EDxfLayerRole::Stairs && Object.Box.Size.Z > 0.0);
+	}
+
 	/** A previewed object's colour, by the kind it's placed as */
 	ImU32 PreviewObjectColour(const FDxfObject& Object) {
 		switch (USiteImportSubsystem::GetObjectKind(Object)) {
@@ -239,6 +265,7 @@ namespace {
 		case ESiteImportObjectKind::Box: return PreviewBoxColour;
 		case ESiteImportObjectKind::Gantry: case ESiteImportObjectKind::AccessibleGantry: return PreviewGantryColour;
 		case ESiteImportObjectKind::Escalator: case ESiteImportObjectKind::SingleLaneEscalator: return PreviewEscalatorColour;
+		case ESiteImportObjectKind::Stair: return PreviewStairColour;
 		}
 		return PreviewBoxColour;
 	}
@@ -393,7 +420,7 @@ namespace {
 			}
 		}
 		ImGui::SameLine();
-		ImGui::TextDisabled("Walls: its lines are walls (A-WALL). Floors: slabs under floors. Barriers ... Escalators: those objects (hover)");
+		ImGui::TextDisabled("Walls: its lines are walls (A-WALL). Floors: slabs under floors. Barriers ... Stairs: those objects (hover)");
 		ImGui::SetItemTooltip("Walls: its lines become walls (e.g. A-WALL).\n"
 			"Floors: its closed shapes become the slabs under floors (at 0 m too) and landings.\n"
 			"Barriers: its lines become barriers (railings, partitions), made as walls are.\n"
@@ -403,6 +430,8 @@ namespace {
 			"    the block's own axis; accessible ones when the passage is %.1f m or wider.\n"
 			"Escalators: its rectangles and blocks (the escalator with a %.0f m landing at each end) become escalators,\n"
 			"    up to the floor at one end; down when a text beside it says DN.\n"
+			"Stairs: its rectangles and blocks (a flight's outline) become sloping slabs, from the floor or landing at one\n"
+			"    end up to the one it arrives at the other (e.g. A-STAIR, RAMP).\n"
 			"Labels: its texts become spawners (SPAWN <name>, on the rectangle beside it: its spawn area) and\n"
 			"    waypoints (any other text, named by it, on the small cross or circle beside it). Spawners come\n"
 			"    with no steps: give them steps after Generate (kept when you generate again)."),
@@ -488,6 +517,60 @@ namespace {
 		}
 		const FString Label = FString::Printf(TEXT("%s  %s###%s"), UTF8_TO_TCHAR(Icon), UTF8_TO_TCHAR(Title), UTF8_TO_TCHAR(Id));
 		return ImGui::CollapsingHeader(TCHAR_TO_UTF8(*Label), bDefaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None);
+	}
+
+	/** What Generate and Clear (and Make the layout) say while the timeline shows a past moment */
+	constexpr const char* ShowingPastTip = "The timeline shows a past moment: press Live (or Run from Here) first";
+
+	/** The step headers' IDs (StepHeader); a Fix in the Simple view opens a step by its ID (FAreaPickerState::PendingOpenStep) */
+	namespace SiteImportStepIds {
+		constexpr const char* Areas = "Areas";
+		constexpr const char* Layers = "Layers";
+		constexpr const char* Scale = "Scale";
+		constexpr const char* Filters = "Filters";
+		constexpr const char* Generate = "Generate";
+	}
+
+	/** The preview's colours, each a small square in its colour before what it outlines, wrapped to the panel's width */
+	void DrawPreviewLegend() {
+		struct FLegendEntry {
+			ImU32 Colour;
+			const char* Label;
+		};
+		const FLegendEntry Entries[] = {
+			{ PreviewWallColour, "walls" }, { PreviewSlabColour, "floors" }, { PreviewBarrierColour, "barriers" },
+			{ PreviewPillarColour, "pillars" }, { PreviewBoxColour, "boxes" }, { PreviewGantryColour, "gantries" },
+			{ PreviewEscalatorColour, "escalators" }, { PreviewStairColour, "stairs" }, { PreviewSpawnerColour, "spawners" },
+			{ PreviewWaypointColour, "waypoints" },
+		};
+		const float LineHeight = ImGui::GetTextLineHeight();
+		const float SquareSize = LineHeight * 0.7f;
+		const ImGuiStyle& Style = ImGui::GetStyle();
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Entries); ++Index) {
+			const FLegendEntry& Entry = Entries[Index];
+			if (Index > 0) {
+				ImGui::SameLine(0.f, Style.ItemSpacing.x * 2.f);
+				if (ImGui::GetContentRegionAvail().x < SquareSize + Style.ItemInnerSpacing.x + ImGui::CalcTextSize(Entry.Label).x) {
+					ImGui::NewLine();
+				}
+			}
+			const ImVec2 Corner = ImGui::GetCursorScreenPos();
+			const float Inset = (LineHeight - SquareSize) * 0.5f;
+			ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(Corner.x, Corner.y + Inset), ImVec2(Corner.x + SquareSize, Corner.y + Inset + SquareSize), Entry.Colour);
+			ImGui::Dummy(ImVec2(SquareSize, LineHeight));
+			ImGui::SameLine(0.f, Style.ItemInnerSpacing.x);
+			ImGui::TextDisabled("%s", Entry.Label);
+		}
+	}
+
+	/** The preview's floors, a bullet each, by the names their areas have now (renaming an area doesn't rebuild the preview) */
+	void DrawPreviewFloorList(const USiteImportSubsystem& Importer) {
+		for (FSiteImportFloor Floor : Importer.GetPreviewFloors()) {
+			if (Importer.GetAreas().IsValidIndex(Floor.AreaIndex)) {
+				Floor.Name = Importer.GetAreas()[Floor.AreaIndex].Name;
+			}
+			ImGui::BulletText("%s", TCHAR_TO_UTF8(*USiteImportSubsystem::DescribeFloor(Floor)));
+		}
 	}
 
 	/** An area's box (source coordinates) as a rectangle of the overview picture (fractions; a drawing's Y is flipped) */
@@ -1265,7 +1348,7 @@ namespace {
 				const FVector2D* BoxCorners = &ObjectCorners[Index * 4];
 				const ImVec2 Quad[4] = { View.ToScreen(BoxCorners[0]), View.ToScreen(BoxCorners[1]), View.ToScreen(BoxCorners[2]), View.ToScreen(BoxCorners[3]) };
 				const ImU32 Colour = PreviewObjectColour(Objects[Index]);
-				if (Objects[Index].HasDirection()) {
+				if (ShowsWay(Objects[Index])) {
 					// An outline with its way, so what's under it still shows
 					DrawList->AddQuadFilled(Quad[0], Quad[1], Quad[2], Quad[3], WithAlpha(Colour, 70));
 					DrawList->AddQuad(Quad[0], Quad[1], Quad[2], Quad[3], Colour, 1.5f);
@@ -1417,6 +1500,14 @@ void UImGuiSystem::OpenSiteImportWindow() {
 	ImGui::SetWindowFocus(SiteImportWindowName);
 }
 
+void UImGuiSystem::DrawSiteImportMessage() const {
+	if (!SiteImportMessage.IsEmpty()) {
+		ImGui::PushStyleColor(ImGuiCol_Text, bSiteImportFailed ? ImGuiTheme::FailureColor : ImGuiTheme::SuccessColor);
+		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*SiteImportMessage));
+		ImGui::PopStyleColor();
+	}
+}
+
 void UImGuiSystem::SetSiteImportMessage(const FString& Message, bool bFailed) {
 	SiteImportMessage = Message;
 	bSiteImportFailed = bFailed;
@@ -1437,146 +1528,502 @@ void UImGuiSystem::DrawSiteImportWindow() {
 		AreaPicker->Reset();
 		AreaPicker->FloorplanRevision = Importer->GetFloorplanRevision();
 		AreaPicker->bChoosingAreas = Importer->GetAreas().IsEmpty();
+		bShowSiteImportNextSteps = false;
 	}
 	AreaPicker->Highlight.ShowHovered(Importer->GetDrawing());
+	// The Simple view has no step 1 to continue from: its preview is built at once (and All settings shows step 1 closed),
+	// once a drawing is set up (not a whole drawing's walls for nothing)
+	if (bSimpleSiteImport && Importer->HasFloorplan() && AreaPicker->bChoosingAreas && !IsWaitingForSiteImportSetUp(*Importer)) {
+		AreaPicker->bChoosingAreas = false;
+		AreaPicker->bApplyOpenState = true;
+	}
 	// Built a moment after the last change, once the areas are chosen (a large drawing's whole set of walls isn't
 	// built for nothing while they're being chosen)
 	if (!AreaPicker->bChoosingAreas) {
 		Importer->UpdatePreview();
 	}
 
-	// A floating dialog like Save / Load: it's used once per station, not kept docked
-	ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSize(ImVec2(600.f, 0.f), ImGuiCond_Appearing);
+	// A floating dialog like Save / Load: it's used once per station, not kept docked. Most of the viewport's height from
+	// the start: fitted to the empty panel it would stay that small once a floorplan fills it (What I found, Make the
+	// layout out of sight); it scrolls when its content is taller
+	const ImGuiViewport* MainViewport = ImGui::GetMainViewport();
+	ImGui::SetNextWindowPos(MainViewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+	ImGui::SetNextWindowSize(ImVec2(640.f, MainViewport->Size.y * 0.85f), ImGuiCond_Appearing);
 	if (!ImGui::Begin(SiteImportWindowName, &bShowSiteImportWindow, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse)) {
 		ImGui::End();
 		return;
 	}
 
-	// --- The picture or drawing
-	if (ImGui::Button(ICON_FA_IMAGE "  Open floorplan (picture or DXF)...")) {
-		FString Path, Error;
-		if (Importer->OpenFileDialog(Path, Error)) {
-			if (Importer->LoadFloorplan(Path, Error)) {
-				if (Importer->IsDrawing()) {
-					SetSiteImportMessage(FString::Printf(TEXT("Opened %s: drag a box round the plan to import (Top view), and round sections (Side view)"),
-						*Importer->GetFloorplanName()), false);
-				} else {
-					// A plan drawn at an angle would give staircase walls: measure its angle straight away (0 for a straight plan)
-					FFloorplanSettings Settings = Importer->GetSettings();
-					Settings.WallAngle = Importer->DetectWallAngle();
-					Importer->SetSettings(Settings);
-					SetSiteImportMessage(FMath::IsNearlyZero(Settings.WallAngle, 0.05)
-						? FString::Printf(TEXT("Opened %s: drag a box round the plan to import, or Continue for all of it"), *Importer->GetFloorplanName())
-						: FString::Printf(TEXT("Opened %s. Its walls run at %.1f degrees: Wall angle set to that"), *Importer->GetFloorplanName(), Settings.WallAngle), false);
-				}
-				StopFloorplanClicks();
-			} else {
-				SetSiteImportMessage(Error, true);
-			}
-		} else if (!Error.IsEmpty()) {
+	DrawSiteImportModeSwitch();
+	if (bSimpleSiteImport) {
+		DrawSimpleSiteImport(*Importer);
+	} else {
+		DrawSiteImportSteps(*Importer);
+	}
+
+	// The Simple view has its message and next steps under its Make button
+	if (!bSimpleSiteImport) {
+		DrawSiteImportMessage();
+		DrawSiteImportNextSteps(*Importer);
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		ImGui::TextWrapped("The main floor is centred on the world origin, the top of the plan towards +X; every other Top "
+			"view is a floor at its height and shift. The walls are ordinary Wall objects and the slabs Floor objects: fix them with "
+			"the gizmo, add start and end points, then save; the floorplan and these settings are saved with the layout. Generating "
+			"again replaces the generated walls and slabs (also ones brought back by Ctrl+Z); one Ctrl+Z undoes a Generate or a Clear.");
+		ImGui::PopStyleColor();
+	}
+	DrawSiteImportAutoSetUpConfirmation(*Importer);
+
+	ImGui::End();
+
+	DrawFloorplanOverlay();
+}
+
+void UImGuiSystem::DrawSiteImportModeSwitch() {
+	if (ImGui::RadioButton(ICON_FA_WAND_MAGIC_SPARKLES " Simple", bSimpleSiteImport) && !bSimpleSiteImport) {
+		bSimpleSiteImport = true;
+		StopFloorplanClicks();
+		AreaPicker->ReturnToAreasMode();
+	}
+	ImGui::SetItemTooltip("Open a drawing, check what was found, make the layout. Everything is set up for you.");
+	ImGui::SameLine();
+	if (ImGui::RadioButton(ICON_FA_SLIDERS " All settings", !bSimpleSiteImport)) {
+		bSimpleSiteImport = false;
+	}
+	ImGui::SetItemTooltip("Every setting, in four steps: the areas of the drawing, its layers, filters, and the preview.");
+	ImGui::Separator();
+}
+
+void UImGuiSystem::OpenFloorplanFromDialog(USiteImportSubsystem& Importer) {
+	FString Path, Error;
+	if (!Importer.OpenFileDialog(Path, Error)) {
+		if (!Error.IsEmpty()) {
 			SetSiteImportMessage(Error, true);
 		}
+		return;
 	}
-	const bool bUnreadable = !Importer->HasFloorplan() && !Importer->GetSourceFile().IsEmpty();
+	if (!Importer.LoadFloorplan(Path, Error)) {
+		SetSiteImportMessage(Error, true);
+		return;
+	}
+	StopFloorplanClicks();
+	bShowSiteImportNextSteps = false;
+	if (Importer.IsDrawing()) {
+		if (bSimpleSiteImport) {
+			RunSiteImportAutoSetUp(Importer);
+		} else {
+			SetSiteImportMessage(FString::Printf(TEXT("Opened %s: drag a box round the plan to import (Top view), and round sections (Side view)"),
+				*Importer.GetFloorplanName()), false);
+		}
+		return;
+	}
+	// A plan drawn at an angle would give staircase walls: measure its angle straight away (0 for a straight plan)
+	FFloorplanSettings Settings = Importer.GetSettings();
+	Settings.WallAngle = Importer.DetectWallAngle();
+	Importer.SetSettings(Settings);
+	const FString Name = Importer.GetFloorplanName();
+	if (!FMath::IsNearlyZero(Settings.WallAngle, 0.05)) {
+		SetSiteImportMessage(FString::Printf(TEXT("Opened %s. Its walls run at %.1f degrees: Wall angle set to that"), *Name, Settings.WallAngle), false);
+	} else if (bSimpleSiteImport) {
+		SetSiteImportMessage(FString::Printf(TEXT("Opened %s: say how big it is, then make the layout"), *Name), false);
+	} else {
+		SetSiteImportMessage(FString::Printf(TEXT("Opened %s: drag a box round the plan to import, or Continue for all of it"), *Name), false);
+	}
+}
+
+void UImGuiSystem::DrawFloorplanInfo(USiteImportSubsystem& Importer) {
+	const bool bUnreadable = !Importer.HasFloorplan() && !Importer.GetSourceFile().IsEmpty();
 	if (bUnreadable) {
 		// The layout's floorplan couldn't be read: still saved with it until removed
-		ImGui::TextColored(ImGuiTheme::FailureColor, "%s couldn't be read", TCHAR_TO_UTF8(*Importer->GetFloorplanName()));
+		ImGui::TextColored(ImGuiTheme::FailureColor, "%s couldn't be read", TCHAR_TO_UTF8(*Importer.GetFloorplanName()));
 		ImGui::SameLine();
 		if (ImGui::SmallButton("Remove")) {
-			Importer->ClearFloorplan();
+			Importer.ClearFloorplan();
 			SetSiteImportMessage(TEXT("Floorplan removed"), false);
 		}
 		ImGui::SetItemTooltip("It's kept with the layout until removed or replaced by another floorplan.");
-	} else if (!Importer->HasFloorplan()) {
-		ImGui::TextDisabled("A PNG, JPG or BMP picture, or a DXF drawing.\nA PDF: export the page as PNG. A DWG: convert it to DXF first.");
-	} else {
-		if (Importer->IsDrawing()) {
-			const FDxfDrawing& Drawing = Importer->GetDrawing();
-			ImGui::Text("%s  (%d lines on %d layers)", TCHAR_TO_UTF8(*Importer->GetFloorplanName()), Drawing.Segments.Num(), Drawing.Layers.Num());
-		} else {
-			const FIntPoint Size = Importer->GetFloorplanSize();
-			ImGui::Text("%s  (%d x %d px)", TCHAR_TO_UTF8(*Importer->GetFloorplanName()), Size.X, Size.Y);
-		}
-		bool bShowPicture = Importer->IsShowingPicture();
-		if (ImGui::Checkbox("Show on the floor", &bShowPicture)) {
-			Importer->SetShowPicture(bShowPicture);
-		}
-		ImGui::SameLine();
-		float Opacity = Importer->GetPictureOpacity();
-		ImGui::SetNextItemWidth(120.f);
-		if (ImGui::SliderFloat("Opacity", &Opacity, 0.05f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
-			Importer->SetPictureOpacity(Opacity);
-		}
-		ImGui::SameLine();
-		if (ImGui::SmallButton("Remove")) {
-			Importer->ClearFloorplan();
-			StopFloorplanClicks();
-			SetSiteImportMessage(TEXT("Floorplan removed; the walls made from it stay"), false);
-		}
-		ImGui::SetItemTooltip("Takes the floorplan away (and out of the layout when it's next saved). The walls stay.");
+		return;
 	}
+	if (!Importer.HasFloorplan()) {
+		ImGui::TextDisabled("A PNG, JPG or BMP picture, or a DXF drawing.\nA PDF: export the page as PNG. A DWG: convert it to DXF first.");
+		return;
+	}
+	if (Importer.IsDrawing()) {
+		const FDxfDrawing& Drawing = Importer.GetDrawing();
+		ImGui::Text("%s  (%d lines on %d layers)", TCHAR_TO_UTF8(*Importer.GetFloorplanName()), Drawing.Segments.Num(), Drawing.Layers.Num());
+	} else {
+		const FIntPoint Size = Importer.GetFloorplanSize();
+		ImGui::Text("%s  (%d x %d px)", TCHAR_TO_UTF8(*Importer.GetFloorplanName()), Size.X, Size.Y);
+	}
+	bool bShowPicture = Importer.IsShowingPicture();
+	if (ImGui::Checkbox("Show on the floor", &bShowPicture)) {
+		Importer.SetShowPicture(bShowPicture);
+	}
+	ImGui::SameLine();
+	float Opacity = Importer.GetPictureOpacity();
+	ImGui::SetNextItemWidth(120.f);
+	if (ImGui::SliderFloat("Opacity", &Opacity, 0.05f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+		Importer.SetPictureOpacity(Opacity);
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Remove")) {
+		Importer.ClearFloorplan();
+		StopFloorplanClicks();
+		bShowSiteImportNextSteps = false;
+		SetSiteImportMessage(TEXT("Floorplan removed; the walls made from it stay"), false);
+	}
+	ImGui::SetItemTooltip("Takes the floorplan away (and out of the layout when it's next saved). The walls stay.");
+}
 
-	// --- 1 Choose areas (needs the floorplan's picture)
-	if (Importer->HasFloorplan()) {
-		const EStepState AreaState = Importer->GetAreas().IsValidIndex(Importer->GetImportArea()) ? EStepState::Done
-			: SiteImport::HasAreasButNoTop(Importer->GetAreas(), Importer->GetImportArea()) ? EStepState::Problem : EStepState::None;
+void UImGuiSystem::DrawSiteImportSteps(USiteImportSubsystem& Importer) {
+	FAreaPickerState& Picker = *AreaPicker;
+	// --- The picture or drawing
+	if (ImGui::Button(ICON_FA_IMAGE "  Open floorplan (picture or DXF)...")) {
+		OpenFloorplanFromDialog(Importer);
+	}
+	DrawFloorplanInfo(Importer);
+	const bool bUnreadable = !Importer.HasFloorplan() && !Importer.GetSourceFile().IsEmpty();
+
+	// --- 1 Choose areas (needs the floorplan's picture). A Fix from the Simple view opens its step whatever else
+	if (Importer.HasFloorplan()) {
+		const EStepState AreaState = Importer.GetAreas().IsValidIndex(Importer.GetImportArea()) ? EStepState::Done
+			: SiteImport::HasAreasButNoTop(Importer.GetAreas(), Importer.GetImportArea()) ? EStepState::Problem : EStepState::None;
 		TOptional<bool> ForceOpen;
-		if (AreaPicker->bApplyOpenState) {
-			ForceOpen = AreaPicker->bChoosingAreas;
-			AreaPicker->bApplyOpenState = false;
+		if (Picker.bApplyOpenState) {
+			ForceOpen = Picker.bChoosingAreas;
+			Picker.bApplyOpenState = false;
 		}
-		if (StepHeader("Areas", "1  Choose areas", AreaState, ForceOpen)) {
-			DrawAreaStep(*Importer);
+		if (const TOptional<bool> PendingOpen = Picker.TakePendingOpen(SiteImportStepIds::Areas); PendingOpen.IsSet()) {
+			ForceOpen = PendingOpen;
+		}
+		if (StepHeader(SiteImportStepIds::Areas, "1  Choose areas", AreaState, ForceOpen)) {
+			DrawAreaStep(Importer);
 		}
 	}
 
 	// --- 2 Units and wall layers / scale, 3 Filters. An unreadable drawing has no layers to show (its settings stay
 	// saved); a picture's settings are always shown
-	const bool bDrawingSettings = Importer->IsDrawing() && !bUnreadable;
+	const bool bDrawingSettings = Importer.IsDrawing() && !bUnreadable;
 	if (bDrawingSettings) {
-		const FVector2D PlanSize = Importer->GetDrawingPlanSizeMetres();
-		const bool bLayersProblem = PlanSize.GetMax() < USiteImportSubsystem::MinDrawingSizeMetres || Importer->GetDrawingSettings().WallLayers.IsEmpty();
-		if (StepHeader("Layers", "2  Units and layers", bLayersProblem ? EStepState::Problem : EStepState::Done)) {
-			DrawDrawingLayers(*Importer);
+		const FVector2D PlanSize = Importer.GetDrawingPlanSizeMetres();
+		const bool bLayersProblem = PlanSize.GetMax() < USiteImportSubsystem::MinDrawingSizeMetres || Importer.GetDrawingSettings().WallLayers.IsEmpty();
+		if (StepHeader(SiteImportStepIds::Layers, "2  Units and layers", bLayersProblem ? EStepState::Problem : EStepState::Done,
+			Picker.TakePendingOpen(SiteImportStepIds::Layers))) {
+			DrawDrawingLayers(Importer);
 		}
-		if (StepHeader("Filters", "3  Filters", EStepState::None, TOptional<bool>(), false)) {
-			DrawDrawingFilters(*Importer);
+		if (StepHeader(SiteImportStepIds::Filters, "3  Filters", EStepState::None, TOptional<bool>(), false)) {
+			DrawDrawingFilters(Importer);
 		}
-	} else if (!Importer->IsDrawing()) {
-		if (StepHeader("Scale", "2  Scale", Importer->HasFloorplan() ? EStepState::Done : EStepState::None)) {
-			DrawPictureScale(*Importer);
+	} else if (!Importer.IsDrawing()) {
+		if (StepHeader(SiteImportStepIds::Scale, "2  Scale", Importer.HasFloorplan() ? EStepState::Done : EStepState::None)) {
+			DrawPictureScale(Importer);
 		}
-		if (StepHeader("Filters", "3  Filters", EStepState::None, TOptional<bool>(), false)) {
-			DrawPictureFilters(*Importer);
+		if (StepHeader(SiteImportStepIds::Filters, "3  Filters", EStepState::None, TOptional<bool>(), false)) {
+			DrawPictureFilters(Importer);
 		}
 	}
 
 	// --- 4 Preview and Generate
 	// No preview while the areas are being chosen: nothing to wait for yet
-	const EStepState PreviewState = (!Importer->HasFloorplan() || AreaPicker->bChoosingAreas) ? EStepState::None
-		: Importer->IsPreviewPending() ? EStepState::Busy
-		: Importer->IsPreviewOk() ? EStepState::Done : EStepState::Problem;
-	if (StepHeader("Generate", "4  Preview and generate", PreviewState)) {
-		DrawGenerateStep(*Importer);
+	const EStepState PreviewState = (!Importer.HasFloorplan() || Picker.bChoosingAreas) ? EStepState::None
+		: Importer.IsPreviewPending() ? EStepState::Busy
+		: Importer.IsPreviewOk() ? EStepState::Done : EStepState::Problem;
+	if (StepHeader(SiteImportStepIds::Generate, "4  Preview and generate", PreviewState)) {
+		DrawGenerateStep(Importer);
+	}
+}
+
+void UImGuiSystem::DrawSimpleSiteImport(USiteImportSubsystem& Importer) {
+	FAreaPickerState& Picker = *AreaPicker;
+	const float BigButtonHeight = ImGui::GetFrameHeight() * 1.6f;
+
+	// --- Open
+	if (!Importer.HasFloorplan()) {
+		ImGui::TextWrapped("Turn a station drawing into a layout in two clicks: open it, check what was found, then make the layout.");
+		ImGui::Spacing();
+		if (ImGuiTheme::AccentButton(ICON_FA_FOLDER_OPEN "  Open a station drawing (DXF) or floorplan picture...", ImVec2(-FLT_MIN, BigButtonHeight))) {
+			OpenFloorplanFromDialog(Importer);
+		}
+		DrawFloorplanInfo(Importer);
+		ImGui::TextDisabled("The team's drawings are in the Floorplans folder, where the Open dialog starts.");
+		return;
+	}
+	DrawFloorplanInfo(Importer);
+	if (!Importer.HasFloorplan()) {
+		return;	// just removed
+	}
+	if (ImGui::SmallButton(ICON_FA_FOLDER_OPEN " Open another...")) {
+		OpenFloorplanFromDialog(Importer);
+	}
+	// A drawing opened in All settings (or a layout's, with no areas) isn't set up yet: the button is all there is to show
+	const bool bWaitingForSetUp = IsWaitingForSiteImportSetUp(Importer);
+	if (Importer.IsDrawing() && !bWaitingForSetUp) {
+		ImGui::SameLine();
+		if (ImGui::SmallButton(ICON_FA_ROTATE_LEFT " Start again from the drawing")) {
+			RequestSiteImportAutoSetUp(Importer);
+		}
+		ImGui::SetItemTooltip("Sets everything up from the drawing again: the plans and sections, the floors' heights and\n"
+			"the levels. What you changed in All settings is replaced (the layer roles and filters stay).");
 	}
 
-	if (!SiteImportMessage.IsEmpty()) {
-		ImGui::PushStyleColor(ImGuiCol_Text, bSiteImportFailed ? ImGuiTheme::FailureColor : ImGuiTheme::SuccessColor);
-		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*SiteImportMessage));
+	// --- A picture: how big it is is the one thing it can't say
+	if (!Importer.IsDrawing()) {
+		ImGui::SeparatorText("How big is it?");
+		ImGui::TextDisabled("Measure on the picture: click both ends of something you know the length of (a platform, a\n"
+			"wall), then type that length. The picture must be shown on the floor.");
+		DrawPictureScale(Importer);
+	}
+
+	// The drawing with what will be made on it, last: what was found and the Make button come first, without scrolling
+	auto DrawFloorplanPicture = [this, &Importer, &Picker]() {
+		ImGui::SeparatorText(Importer.IsDrawing() ? "The drawing" : "The picture");
+		Picker.bViewOnly = true;
+		DrawAreaPicker(Importer);
+		Picker.bViewOnly = false;
+	};
+	if (bWaitingForSetUp) {
+		if (ImGuiTheme::AccentButton(ICON_FA_WAND_MAGIC_SPARKLES "  Set up for me", ImVec2(-FLT_MIN, BigButtonHeight))) {
+			RunSiteImportAutoSetUp(Importer);
+		}
+		ImGui::SetItemTooltip("Finds the drawing's plans and sections, each floor's height and where the station sits.");
+		DrawFloorplanPicture();
+		return;
+	}
+
+	// --- What was found, each doubt with its fix
+	ImGui::SeparatorText("What I found");
+	const TArray<FSiteImportFinding> Findings = Importer.GetSetUpFindings();
+	for (int32 Index = 0; Index < Findings.Num(); ++Index) {
+		const FSiteImportFinding& Finding = Findings[Index];
+		ImGui::PushID(Index);
+		switch (Finding.State) {
+		case ESiteImportFindingState::Ok: ImGui::TextColored(ImGuiTheme::SuccessColor, ICON_FA_CIRCLE_CHECK); break;
+		case ESiteImportFindingState::Check: ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION); break;
+		case ESiteImportFindingState::Missing: ImGui::TextColored(ImGuiTheme::FailureColor, ICON_FA_CIRCLE_XMARK); break;
+		}
+		ImGui::SameLine();
+		if (Finding.State != ESiteImportFindingState::Ok && Finding.Fix != ESiteImportFix::None) {
+			if (ImGui::SmallButton("Fix")) {
+				ApplySiteImportFix(Importer, Finding);
+			}
+			ImGui::SetItemTooltip("Opens All settings at what to change, and says what to do.");
+			ImGui::SameLine();
+		}
+		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Finding.Text));
+		ImGui::PopID();
+	}
+
+	// --- What it will make
+	ImGui::SeparatorText("It will make");
+	if (Importer.IsPreviewPending()) {
+		ImGui::TextDisabled("Working it out...");
+	} else if (Importer.IsPreviewOk()) {
+		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Importer.GetPreviewCountsText()));
+		if (Importer.GetPreviewFloors().Num() > 1) {
+			DrawPreviewFloorList(Importer);
+		}
+	} else {
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGuiTheme::FailureColor);
+		ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Importer.GetPreviewMessage()));
 		ImGui::PopStyleColor();
 	}
 
-	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-	ImGui::TextWrapped("The main floor is centred on the world origin, the top of the plan towards +X; every other Top "
-		"view is a floor at its height and shift. The walls are ordinary Wall objects and the slabs Floor objects: fix them with "
-		"the gizmo, add start and end points, then save; the floorplan and these settings are saved with the layout. Generating "
-		"again replaces the generated walls and slabs (also ones brought back by Ctrl+Z); one Ctrl+Z undoes a Generate or a Clear.");
-	ImGui::PopStyleColor();
+	// --- Make it, as step 4's Generate (not while the timeline shows the past)
+	const bool bShowingPast = IsTimelineShowingPast();
+	const bool bReady = Importer.IsPreviewOk() && !Importer.IsPreviewPending();
+	ImGui::Spacing();
+	ImGui::BeginDisabled(!bReady || bShowingPast);
+	if (ImGuiTheme::AccentButton(ICON_FA_HAMMER "  Make the layout", ImVec2(-FLT_MIN, BigButtonHeight))) {
+		GenerateSiteImportFromPanel(Importer);
+	}
+	ImGui::EndDisabled();
+	if (bShowingPast) {
+		ImGui::SetItemTooltip("%s", ShowingPastTip);
+	} else if (!bReady) {
+		ImGui::SetItemTooltip("Waiting for what it will make (above)");
+	}
+	if (Importer.GetGeneratedCount() > 0) {
+		ImGui::TextDisabled("Making it again replaces what it made before, keeping the spawners' steps. Ctrl+Z undoes it.");
+	}
+	// What making it did, and what to do next, under the button
+	DrawSiteImportMessage();
+	DrawSiteImportNextSteps(Importer);
 
-	ImGui::End();
+	DrawFloorplanPicture();
+	DrawPreviewLegend();
+}
 
-	DrawFloorplanOverlay();
+bool UImGuiSystem::IsWaitingForSiteImportSetUp(const USiteImportSubsystem& Importer) const {
+	return Importer.IsDrawing() && Importer.GetAreas().IsEmpty() && !Importer.HasAutoSetUpRun();
+}
+
+void UImGuiSystem::RequestSiteImportAutoSetUp(USiteImportSubsystem& Importer) {
+	if (Importer.GetAreas().IsEmpty()) {
+		RunSiteImportAutoSetUp(Importer);
+	} else {
+		bConfirmSiteImportAutoSetUp = true;
+	}
+}
+
+void UImGuiSystem::RunSiteImportAutoSetUp(USiteImportSubsystem& Importer) {
+	FAreaPickerState& Picker = *AreaPicker;
+	if (!Importer.AutoSetUp()) {
+		SetSiteImportMessage(TEXT("Only a DXF drawing can be set up by itself"), true);
+		return;
+	}
+	Picker.ForgetAreas();
+	Picker.Suggestions.Reset();
+	// The preview starts; in All settings step 1 stays open, to show what was set up
+	Picker.bChoosingAreas = false;
+	Picker.bApplyOpenState = bSimpleSiteImport;
+	bShowSiteImportNextSteps = false;
+	const TArray<FSiteImportFinding> Findings = Importer.GetSetUpFindings();
+	const int32 NumDoubts = Algo::CountIf(Findings, [](const FSiteImportFinding& Finding) { return Finding.State != ESiteImportFindingState::Ok; });
+	SetSiteImportMessage(NumDoubts == 0
+		? FString::Printf(TEXT("Set up %s from the drawing: check what was found, then Make the layout"), *Importer.GetFloorplanName())
+		: FString::Printf(TEXT("Set up %s from the drawing: %s to check (Fix), then Make the layout"), *Importer.GetFloorplanName(),
+			*USiteImportSubsystem::CountOf(NumDoubts, TEXT("thing"), TEXT("things"))), false);
+}
+
+void UImGuiSystem::DrawSiteImportAutoSetUpConfirmation(USiteImportSubsystem& Importer) {
+	constexpr const char* PopupName = "Set up from the drawing?";
+	if (bConfirmSiteImportAutoSetUp) {
+		ImGui::OpenPopup(PopupName);
+		bConfirmSiteImportAutoSetUp = false;
+	}
+	if (ImGui::BeginPopupModal(PopupName, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+		ImGui::TextUnformatted("The plans and sections, the floors' heights, shifts and the levels are\n"
+			"set up from the drawing again, replacing what was marked or typed.\n"
+			"The layer roles and filters stay. Nothing in the layout changes until Make the layout.");
+		if (ImGuiTheme::AccentButton("Set up again")) {
+			RunSiteImportAutoSetUp(Importer);
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
+}
+
+void UImGuiSystem::ApplySiteImportFix(USiteImportSubsystem& Importer, const FSiteImportFinding& Finding) {
+	FAreaPickerState& Picker = *AreaPicker;
+	auto SetMessage = [this](const FString& Message, bool bFailed) { SetSiteImportMessage(Message, bFailed); };
+	bSimpleSiteImport = false;
+	Picker.ReturnToAreasMode();
+	const TArray<FImportArea>& Areas = Importer.GetAreas();
+	const bool bHasArea = Areas.IsValidIndex(Finding.AreaIndex);
+	const FString Name = bHasArea ? Areas[Finding.AreaIndex].Name : FString();
+	if (bHasArea) {
+		Picker.Selected = Finding.AreaIndex;
+	}
+	switch (Finding.Fix) {
+	case ESiteImportFix::Units:
+		Picker.PendingOpenStep = SiteImportStepIds::Layers;
+		SetMessage(TEXT("Step 2: choose the drawing's units (Drawing units), or Read as metres"), false);
+		break;
+	case ESiteImportFix::Layers:
+		Picker.PendingOpenStep = SiteImportStepIds::Layers;
+		SetMessage(TEXT("Step 2: give each layer what it holds (Walls for the walls' layer, Floors for floor outlines; hover a layer to see it)"), false);
+		break;
+	case ESiteImportFix::Levels:
+		Picker.PendingOpenStep = SiteImportStepIds::Areas;
+		SetMessage(FString::Printf(TEXT("%s is selected: check its levels under the areas (remove a wrong one; Pick levels adds one by clicking its line)"),
+			*Name), false);
+		break;
+	case ESiteImportFix::FloorHeight:
+		Picker.PendingOpenStep = SiteImportStepIds::Areas;
+		SetMessage(FString::Printf(TEXT("Type %s's height in its Height box (metres above the lowest floor), or pick a section's level there"), *Name), false);
+		break;
+	case ESiteImportFix::FloorShift:
+		Picker.PendingOpenStep = SiteImportStepIds::Areas;
+		if (bHasArea) {
+			BeginFloorAlignment(Picker, Importer, Finding.AreaIndex, SetMessage);	// says what to click
+		} else {
+			SetMessage(TEXT("Type each floor's Shift, or align it by clicks (the crosshair beside it)"), false);
+		}
+		break;
+	case ESiteImportFix::Areas:
+	case ESiteImportFix::None:
+		Picker.PendingOpenStep = SiteImportStepIds::Areas;
+		SetMessage(Importer.IsDrawing()
+			? FString(TEXT("Drag a box round each plan (New box: Top view) and each section (Side view) in the picture, or press Suggest areas"))
+			: FString(TEXT("Drag a box round each plan in the picture: each one is a floor")), false);
+		break;
+	}
+}
+
+bool UImGuiSystem::GenerateSiteImportFromPanel(USiteImportSubsystem& Importer) {
+	HideGizmoOnGeneratedObjects(Importer);
+	FString Message;
+	const bool bGenerated = Importer.Generate(Message);
+	SetSiteImportMessage(Message, !bGenerated);
+	bShowSiteImportNextSteps = bGenerated;
+	return bGenerated;
+}
+
+void UImGuiSystem::HideGizmoOnGeneratedObjects(const USiteImportSubsystem& Importer) {
+	const TArray<AActor*> Generated = Importer.GetGeneratedActors();
+	HideGizmoIf([&Generated](const AActor* GizmoTarget) { return Generated.Contains(GizmoTarget); });
+}
+
+bool UImGuiSystem::IsTimelineShowingPast() const {
+	// Play Replay only runs while scrubbing, so this covers it too
+	const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
+	return Replay && Replay->IsScrubbing();
+}
+
+void UImGuiSystem::DrawSiteImportNextSteps(USiteImportSubsystem& Importer) {
+	if (!bShowSiteImportNextSteps || Importer.GetGeneratedCount() == 0) {
+		return;
+	}
+	ImGui::SeparatorText("Next steps");
+	// 1: where the crowd goes. Spawners from a drawing have no steps, and a drawing without a Labels layer (or a
+	// picture) gives none at all
+	const TArray<ASpawnerWaypoint*> Spawners = Importer.GetGeneratedSpawners();
+	const TArray<ASpawnerWaypoint*> SpawnersWithoutSteps = Spawners.FilterByPredicate([](const ASpawnerWaypoint* Spawner) {
+		return !USiteImportSubsystem::HasWalkStep(*Spawner);
+	});
+	if (Spawners.IsEmpty()) {
+		ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION);
+		ImGui::SameLine();
+		ImGui::TextWrapped("No spawners were made: place a Spawner and the waypoints its people walk to (or give the drawing a Labels layer)");
+	} else if (!SpawnersWithoutSteps.IsEmpty()) {
+		ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION);
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Show me")) {
+			SelectWithGizmo(SpawnersWithoutSteps[0]);
+			SetSiteImportMessage(FString::Printf(TEXT("Selected %s: in its Spawner panel, add a step walking to a waypoint (or a set of them), then End"),
+				*SpawnersWithoutSteps[0]->GetWaypointName()), false);
+		}
+		ImGui::SetItemTooltip("Selects the first of them: its Spawner panel has its steps");
+		ImGui::SameLine();
+		ImGui::TextWrapped("%s: give each one steps, where its people walk to", TCHAR_TO_UTF8(*USiteImportSubsystem::CountOf(SpawnersWithoutSteps.Num(),
+			TEXT("spawner sends nobody anywhere yet"), TEXT("spawners send nobody anywhere yet"))));
+	} else {
+		ImGui::TextColored(ImGuiTheme::SuccessColor, ICON_FA_CIRCLE_CHECK);
+		ImGui::SameLine();
+		ImGui::TextUnformatted("Every spawner has somewhere to send people");
+	}
+	// 2 and 3: run it, keep it. While the timeline shows the past, running is the Simulation bar's Run from Here
+	if (UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>()) {
+		const bool bPaused = Simulation->IsPaused();
+		const bool bShowingPast = IsTimelineShowingPast();
+		ImGui::BeginDisabled(bShowingPast);
+		if (ImGui::Button(bPaused ? ICON_FA_PLAY "  Run the simulation" : ICON_FA_PAUSE "  Pause the simulation")) {
+			Simulation->SetPaused(!bPaused);
+		}
+		ImGui::EndDisabled();
+		if (bShowingPast) {
+			ImGui::SetItemTooltip("The timeline shows a past moment: use Run from Here or Live in the Simulation bar");
+		}
+		ImGui::SameLine();
+	}
+	if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save as a station...")) {
+		OpenSaveLoadWindow();
+	}
+	ImGui::TextDisabled("To count people through a gate line or an exit, place Throughput Gates yourself.");
 }
 
 void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
@@ -1612,6 +2059,12 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 		}
 		ImGui::SetItemTooltip("Finds the separate views in the drawing (plans, sections) and their titles.\n"
 			"Only suggestions: plans drawn touching come out as one.");
+		ImGui::SameLine();
+		if (ImGui::SmallButton(ICON_FA_WAND_MAGIC_SPARKLES " Set up for me")) {
+			RequestSiteImportAutoSetUp(Importer);
+		}
+		ImGui::SetItemTooltip("Sets every area up from the drawing: its views as areas, each section's floor levels, every\n"
+			"floor's height, the lowest the main one, and where the station sits. Replaces the areas marked.");
 		ImGui::SameLine();
 		const bool bSideSelected = GetSelectedSideArea(Picker, Importer) != INDEX_NONE;
 		ImGui::BeginDisabled(!bSideSelected && !Picker.IsPickingLevels());
@@ -1858,7 +2311,8 @@ void UImGuiSystem::DrawAreaPicker(USiteImportSubsystem& Importer) {
 		return;
 	}
 	const float Width = FMath::Max(ImGui::GetContentRegionAvail().x, 100.f);
-	const float Height = FMath::Clamp(Width * 0.62f, 220.f, 560.f);
+	// Shorter in the Simple view, whose What I found and Make button are above it
+	const float Height = Picker.bViewOnly ? FMath::Clamp(Width * 0.45f, 200.f, 380.f) : FMath::Clamp(Width * 0.62f, 220.f, 560.f);
 	const ImVec2 CanvasMin = ImGui::GetCursorScreenPos();
 	ImGui::InvisibleButton("##AreaPicker", ImVec2(Width, Height), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
 	const bool bHovered = ImGui::IsItemHovered();
@@ -1882,7 +2336,8 @@ void UImGuiSystem::DrawAreaPicker(USiteImportSubsystem& Importer) {
 	// What a click would pick, once a frame (painted as it was before this frame's click: a frame late after one)
 	const TOptional<double> SnapY = bHovered ? GetSnapYUnderMouse(Picker, View, Importer) : TOptional<double>();
 	const TOptional<FAlignTarget> AlignTarget = bHovered ? GetAlignTargetUnderMouse(Picker, View, Importer) : TOptional<FAlignTarget>();
-	switch (Picker.Mode) {
+	// The Simple view's picture only shows: its clicks change nothing
+	switch (Picker.bViewOnly ? EAreaPickerMode::Areas : Picker.Mode) {
 	case EAreaPickerMode::Levels:
 		HandleLevelClicks(Picker, View, Importer, bHovered, SnapY, SetMessage);
 		break;
@@ -1890,13 +2345,17 @@ void UImGuiSystem::DrawAreaPicker(USiteImportSubsystem& Importer) {
 		HandleAlignClicks(Picker, Importer, bHovered, AlignTarget, SetMessage);
 		break;
 	case EAreaPickerMode::Areas:
-		HandlePickerClicks(Picker, View, Importer, bHovered, SetMessage);
+		if (!Picker.bViewOnly) {
+			HandlePickerClicks(Picker, View, Importer, bHovered, SetMessage);
+		}
 		break;
 	}
 	PaintPicker(Picker, View, Importer, Texture, bShowWallPreview, Picker.IsPickingLevels() ? SnapY : TOptional<double>(), AlignTarget);
 
 	if (bHovered && !Picker.bPressed) {
-		if (Picker.IsPickingLevels()) {
+		if (Picker.bViewOnly) {
+			ImGui::SetTooltip("What the layout will be made of, on the drawing. Wheel: zoom. Right or middle drag: pan.");
+		} else if (Picker.IsPickingLevels()) {
 			ImGui::SetTooltip("%s", SnapY.IsSet() ? "Click: add this level (a slab's bottom line gives its top)"
 				: "Point at a floor's line in the side view. Wheel: zoom. Right drag: pan. Esc: stop picking.");
 		} else if (Picker.IsAligning()) {
@@ -2149,12 +2608,7 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 			if (Floors.Num() > 1) {
 				const FString Heading = FString::Printf(TEXT("Would place %s on %d floors:"), *Importer.GetPreviewCountsText(), Floors.Num());
 				ImGui::TextColored(ImGuiTheme::SuccessColor, "%s", TCHAR_TO_UTF8(*Heading));
-				for (FSiteImportFloor Floor : Floors) {
-					if (Importer.GetAreas().IsValidIndex(Floor.AreaIndex)) {
-						Floor.Name = Importer.GetAreas()[Floor.AreaIndex].Name;	// renamed since the preview was built
-					}
-					ImGui::BulletText("%s", TCHAR_TO_UTF8(*USiteImportSubsystem::DescribeFloor(Floor)));
-				}
+				DrawPreviewFloorList(Importer);
 			} else {
 				ImGui::PushStyleColor(ImGuiCol_Text, ImGuiTheme::SuccessColor);
 				ImGui::TextWrapped("Would place %s", TCHAR_TO_UTF8(*Importer.GetPreviewMessage()));
@@ -2165,28 +2619,18 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 			ImGui::TextWrapped("%s", TCHAR_TO_UTF8(*Importer.GetPreviewMessage()));
 			ImGui::PopStyleColor();
 		}
-		ImGui::Checkbox("Show the preview (walls red, slabs blue, barriers orange, pillars green, boxes grey, gantries cyan, escalators yellow)", &bShowWallPreview);
-		ImGui::SetItemTooltip("The walls, slabs and objects Generate would place, drawn in the picture above and on the floor.\n"
+		ImGui::Checkbox("Show the preview", &bShowWallPreview);
+		ImGui::SetItemTooltip("The walls, floors and objects Generate would place, drawn in the picture above and on the floor.\n"
 			"Nothing is placed until you press Generate walls.");
+		DrawPreviewLegend();
 	}
 
-	// --- Generate / Clear. Both may delete generated walls: take the gizmo off them first (the selection drops deleted
-	// objects by itself)
-	auto HideGizmoIfOnGeneratedWall = [this, &Importer]() {
-		const TArray<AActor*> Generated = Importer.GetGeneratedActors();
-		HideGizmoIf([&Generated](const AActor* GizmoTarget) { return Generated.Contains(GizmoTarget); });
-	};
-	// Not while the timeline shows the past (nor replay playback, which only runs then): Live would put back the walls
-	// they removed and keep the ones Generate placed alongside them (the recording doesn't know those)
-	const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
-	const bool bShowingPast = Replay && Replay->IsScrubbing();
-	constexpr const char* ShowingPastTip = "The timeline shows a past moment: press Live (or Run from Here) first";
+	// --- Generate / Clear. Not while the timeline shows the past (nor replay playback, which only runs then): Live would
+	// put back the walls they removed and keep the ones Generate placed alongside them (the recording doesn't know those)
+	const bool bShowingPast = IsTimelineShowingPast();
 	ImGui::BeginDisabled(!Importer.HasFloorplan() || bShowingPast);
 	if (ImGui::Button(ICON_FA_FILE_IMPORT "  Generate walls")) {
-		HideGizmoIfOnGeneratedWall();
-		FString Message;
-		const bool bGenerated = Importer.Generate(Message);
-		SetSiteImportMessage(Message, !bGenerated);
+		GenerateSiteImportFromPanel(Importer);
 	}
 	ImGui::EndDisabled();
 	if (bShowingPast) {
@@ -2196,7 +2640,7 @@ void UImGuiSystem::DrawGenerateStep(USiteImportSubsystem& Importer) {
 	ImGui::SameLine();
 	ImGui::BeginDisabled(NumGenerated == 0 || bShowingPast);
 	if (ImGui::Button(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s  Clear generated (%d)###ClearGenerated"), UTF8_TO_TCHAR(ICON_FA_TRASH), NumGenerated)))) {
-		HideGizmoIfOnGeneratedWall();
+		HideGizmoOnGeneratedObjects(Importer);
 		SetSiteImportMessage(FString::Printf(TEXT("Removed %d generated walls, slabs and objects"), Importer.ClearGenerated()), false);
 	}
 	ImGui::EndDisabled();
@@ -2313,7 +2757,7 @@ void UImGuiSystem::DrawFloorplanOverlay() const {
 		const TArray<FDxfObject>& Objects = Importer->GetPreviewObjects();
 		DrawBoxes(Importer->GetPreviewObjectCorners(), [&Objects](int32 BoxIndex) {
 			return Objects.IsValidIndex(BoxIndex) ? PreviewObjectColour(Objects[BoxIndex]) : PreviewBoxColour;
-		}, 1.5f, [&Objects](int32 BoxIndex) { return Objects.IsValidIndex(BoxIndex) && Objects[BoxIndex].HasDirection(); });
+		}, 1.5f, [&Objects](int32 BoxIndex) { return Objects.IsValidIndex(BoxIndex) && ShowsWay(Objects[BoxIndex]); });
 		const TArray<FDxfLabelPoint>& LabelPoints = Importer->GetPreviewLabelPoints();
 		DrawBoxes(Importer->GetPreviewLabelPointCorners(), [&LabelPoints](int32 BoxIndex) {
 			return LabelPoints.IsValidIndex(BoxIndex) ? PreviewLabelPointColour(LabelPoints[BoxIndex]) : PreviewWaypointColour;

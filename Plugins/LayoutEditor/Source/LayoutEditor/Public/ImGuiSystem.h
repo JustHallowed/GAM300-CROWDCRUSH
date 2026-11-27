@@ -29,6 +29,7 @@ class UModelImportSubsystem;
 class UProjectSystem;
 class USiteImportSubsystem;
 struct FAreaPickerState;
+struct FSiteImportFinding;
 
 //Set up and handle things to be drawn on screen, and handle what happens next when click.
 //Each of the looks like colours, fonts, icons, button styles are in ImguiTheme.h
@@ -281,8 +282,49 @@ private:
 	void DrawPictureFilters(USiteImportSubsystem& Importer);
 	void DrawGenerateStep(USiteImportSubsystem& Importer);
 
+	/**
+	 * The Import Floorplan panel's two views (ImGuiSiteImport.cpp): Simple (DrawSimpleSiteImport: open, set up by itself, what
+	 * was found with a Fix for each doubt, Make the layout) and All settings (DrawSiteImportSteps: the four steps). Both end in
+	 * the Next steps once something was made (DrawSiteImportNextSteps)
+	 */
+	void DrawSiteImportModeSwitch();
+	void DrawSimpleSiteImport(USiteImportSubsystem& Importer);
+	void DrawSiteImportSteps(USiteImportSubsystem& Importer);
+	void DrawSiteImportNextSteps(USiteImportSubsystem& Importer);
+
+	/** A drawing not set up yet in the Simple view (opened in All settings, or a layout's with no areas): only Set up for me is shown, no preview */
+	bool IsWaitingForSiteImportSetUp(const USiteImportSubsystem& Importer) const;
+
+	/** The floorplan's name with Show on the floor, Opacity and Remove; or why it couldn't be read; or what can be opened */
+	void DrawFloorplanInfo(USiteImportSubsystem& Importer);
+
+	/** The Open dialog, then the floorplan read (in the Simple view a drawing is set up by itself: USiteImportSubsystem::AutoSetUp) */
+	void OpenFloorplanFromDialog(USiteImportSubsystem& Importer);
+
+	/**
+	 * Sets a drawing up by itself: RequestSiteImportAutoSetUp runs RunSiteImportAutoSetUp (USiteImportSubsystem::AutoSetUp)
+	 * at once, or asks first (bConfirmSiteImportAutoSetUp, the popup DrawSiteImportAutoSetUpConfirmation draws) when it
+	 * would replace areas already marked
+	 */
+	void RequestSiteImportAutoSetUp(USiteImportSubsystem& Importer);
+	void RunSiteImportAutoSetUp(USiteImportSubsystem& Importer);
+	void DrawSiteImportAutoSetUpConfirmation(USiteImportSubsystem& Importer);
+
+	/** Generate from either view: the gizmo taken off generated objects first, the result in the message line. True if placed */
+	bool GenerateSiteImportFromPanel(USiteImportSubsystem& Importer);
+
+	/** Takes the gizmo off a generated object before Generate or Clear deletes it (the selection drops deleted objects by itself) */
+	void HideGizmoOnGeneratedObjects(const USiteImportSubsystem& Importer);
+
+	/** The replay timeline shows a past moment: Generate and Clear are off (Live would undo them, as it puts the past layout back) */
+	bool IsTimelineShowingPast() const;
+
+	/** A Fix in the Simple view: All settings, opened at the control that fixes it, with its area selected and what to do said */
+	void ApplySiteImportFix(USiteImportSubsystem& Importer, const FSiteImportFinding& Finding);
+
 	/** The Import Floorplan panel's result line (green, or red when bFailed) */
 	void SetSiteImportMessage(const FString& Message, bool bFailed);
+	void DrawSiteImportMessage() const;
 
 	/**
 	 * While measuring the scale or drawing the keep area on the floorplan, takes the world clicks: returns true if it did.
@@ -534,6 +576,15 @@ private:
 
 	/** Import Floorplan panel: the previewed walls are drawn in the picture and on the floor */
 	bool bShowWallPreview = true;
+
+	/** Import Floorplan panel: the Simple view (else All settings, the four steps), for the session */
+	bool bSimpleSiteImport = true;
+
+	/** Import Floorplan panel: the last Generate placed something: the Next steps are shown (until another floorplan or set-up) */
+	bool bShowSiteImportNextSteps = false;
+
+	/** Import Floorplan panel: Set up for me or Start again was asked over areas already marked: the confirmation opens */
+	bool bConfirmSiteImportAutoSetUp = false;
 
 	/** Measuring the scale on the picture: waiting for clicks, the points clicked so far (2 when done), and the result */
 	bool bMeasuringScale = false;

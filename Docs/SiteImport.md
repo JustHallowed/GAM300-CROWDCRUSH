@@ -24,13 +24,16 @@ Built in phases, each pushed on its own:
 | UI-2 | **Layer highlight**: hovering a layer in step 2 (or a block in step 3's *Leave out blocks*) shows where its lines and texts are, in a tooltip with the whole drawing and in step 1's picker | **Done** (2026-11-27), tried in the game 2026-11-27 on PunggolCoast.dxf (A-WALL, A-ANNO's texts, A-COLS's blocks, the role combo open, a gantry block in step 3) |
 | 5b | **Linking floors** (what 6c leaves): escalator wells cut out of every slab over an escalator's run (box slabs and drawn ones), escalators whose landing just misses a floor (a shift a little off) settled by it and reported | **Done** (2026-11-27), checked headless on PunggolCoast.dxf (as drawn: unchanged, no wells; concourse moved 0.6 m: settled, "0.35 m off"); tried in the game 2026-11-27 (`-game`, driven by the layout agent): a box slab over an escalator cut round its well, agents up through it; Punggol with the concourse 0.6 m off, agents up the two "m off" escalators; panel not clicked through |
 | 5c | **Floors aligned by clicks**: a point clicked on one plan and the same point on another set the first's shift (snapped to line ends, crossings and columns), with the plan's ghost drawn where it lands | **Done** (2026-11-27), checked headless on PunggolCoast.dxf with a structural grid added (Concourse −40, 0 from clicks 5 cm off); tried in the game 2026-11-27 (real mouse: toolbar and row button, the ghost, a same-floor click refused, Esc) |
+| UI-3a | **Simple import**: the panel opens in a Simple view: open a drawing, it's set up by itself (views as areas, each section's floor levels found without clicks, heights, the main floor, the origin), *What I found* with a Fix per doubt, one *Make the layout*, then Next steps (spawners without steps, run, save); the four steps stay as All settings | **Done** (2026-11-27), checked headless on PunggolCoast.dxf (areas, levels 0 / 3 / 6 / 11 / 16 m, heights, origin, the same build as by hand); panel not yet clicked through |
+| 6c-3 | **Stairs**: layer role Stairs, each flight's outline a sloping slab (a tipped Box, as the team builds them) from the floor or landing at one end up to the one it arrives at; PunggolCoast.dxf's three stairs on `A-STAIR` | **Done** (2026-11-27), checked headless on PunggolCoast.dxf (0 → 3 m twice, 3 → 6 m); seen in the game (the slopes there) |
+| UI-3b | **Floors lined up by themselves**: structural-grid labels found on both plans (else escalators drawn on both, else escalators landing on the floor above, flagged to check) give each floor's shift; `PunggolCoast.dxf` gets an `S-GRID` layer | Planned |
 
 Why 6a–6d: real station drawings put several plans and sections side by side in one file, often with no stair or
 lift layer or block names (block names are lost when a drawing is converted; 3D exports put everything on one layer),
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (all done; next: Phase 4, the `.exe` test).
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c → UI-3a** (all done; next: UI-3b, then Phase 4, the `.exe` test).
 
 **Floorplans folder:** the team's floorplans and drawings go in `Floorplans/` at the project root (in git; staged with the
 `.exe` as loose files by `LayoutEditor.Build.cs`). File → Import floorplan's Open dialog starts there
@@ -50,7 +53,8 @@ spawners' steps, which drawings don't have):
 | `A-GANTRY` blocks `GANTRY_1500x1000` / `GANTRY_1500x1500` (two cabinets and two lines; turned ±90°) | 8 + 4 | Gantry / Gantry (accessible) |
 | `A-ESCL` closed rectangles (run + 1 m landing each end: 10.5 m for 8.5 m) + `ESC UP` / `ESC DN` texts | 8 | Escalator (2 lanes), down for DN |
 | `A-FLOR` closed rectangles | 7 | Floor (platform, concourse, escalator landings, exit landings at 11 / 16 m) |
-| `A-EQPM` closed rectangles | 14 | Box |
+| `A-EQPM` closed rectangles | 11 | Box |
+| `A-STAIR` closed rectangles (5.59 m) | 3 | Stairs: Boxes tipped up from the platform to the 3 m landing (2) and from it to the concourse (6c-3) |
 | `A-ANNO` `SPAWN <name>` + the rectangle beside it | 7 | Spawner named `<name>`, that spawn area (6d) |
 | `A-ANNO` other texts (`DoorA_5`, `ExitDD`, ...), each beside a 0.6 m cross | 28 | Waypoint named by the text, on its cross (6d) |
 | `A-SECT` SECTION A-A | 74 | floor lines at 0 / 6 / 11 / 16 m (6b) |
@@ -105,6 +109,9 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
     plans and outlines inside others left out; `FEscalatorResolveCounts`), `GetEscalatorPlacement` (where its actor stands),
     the escalator constants (6c-2); `CutEscalatorWells` (the wells out of the slabs over them, `FEscalatorWellCut`) and the
     second, along-the-escalator look for a floor its landing just misses (5b).
+  - `Stairs.h`: `ResolveStairs` (each stair's foot and top by every floor's slabs, treads inside an outline and copies on two
+    plans left out, `FStairResolveCounts`), `GetStairPlacement` (`FStairPlacement`: the tipped Box's middle, size and pitch),
+    the stair constants (6c-3). `Escalators.h` also has `GetFootprintArea` / `GetFootprintOverlapArea`, which both use.
   - `Matching.h`: `MatchByLeastCost` (rows paired with columns, the most pairs at the least cost: each escalator its own
     UP / DN label; 6c-2), `MatchByLeastCostInGroups` (the same on each group of rows and columns linked by candidates:
     each label its own mark or rectangle; 6d).
@@ -118,7 +125,8 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
     `SnapToAlignmentPoint`, `GetDrawingMetresPerSourceUnit` / `GetPictureMetresPerSourceUnit`, `GetAlignedShift` (the shift
     from two clicked points), `GetShiftOffsetInSourceUnits` (where a plan's points land on another's) (5c).
   - `SectionFit.h`: `FSectionFit` (how a side view lies against the plans), `FitSectionDirection`, `MatchShapesToLevels`
-    (`FShapeLevelMatches`: the levels each Floors shape meets), `PickShapeLevel`, `FindLargestShapeLevel` (6b-2).
+    (`FShapeLevelMatches`: the levels each Floors shape meets), `PickShapeLevel`, `FindLargestShapeLevel` (6b-2);
+    `FindSectionFloorLevels` (`FSectionFloorLevels`: a section's floor levels without clicks, UI-3a).
   - `DxfViews.h`: `FindDxfViews` (the drawing's separate views with their titles, as suggestions), `GuessAreaKind`.
   - `DxfSource.h`: `LoadDxf`/`ParseDxf` → `FDxfDrawing` (`FDxfLayer`s, lines with block transforms applied, closed shapes, model-space
     inserts (`FDxfInsert`) and texts (with their layer and way), units), `BuildObjectsFromDxf` → `FDxfObjectsResult` (barriers, boxes,
@@ -137,9 +145,11 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
   layers or units change), shows it on the floor, and hands both to `FLayoutSaveLoad` to save with the layout. `Generate` builds the walls from either and
   places one `Wall` (`ULayoutEditorSystem::GetWallType`) per box, the slabs as `Floor`s and the objects as `Barrier` / `Box` / `Pillar`
   (`GetObjectTypeName`) with `ULayoutEditorSystem::SpawnObject` (`PlaceGenerated`, one undo step). `ClearGenerated` deletes everything
-  generated. See Undo below.
+  generated. See Undo below. `AutoSetUp` and `GetSetUpFindings` (the Simple view's set-up and what it found) are in
+  `SiteImportAutoSetUp.cpp`: see [Simple import](#simple-import-ui-3a).
 - **`AFloorplanUnderlay`** (LayoutEditor): the picture on the floor (see below).
-- **Panel**: File → **Import floorplan...** (`UImGuiSystem::DrawSiteImportWindow` in `ImGuiSiteImport.cpp`), in four steps, each
+- **Panel**: File → **Import floorplan...** (`UImGuiSystem::DrawSiteImportWindow` in `ImGuiSiteImport.cpp`): the **Simple** view
+  (`DrawSimpleSiteImport`, see [Simple import](#simple-import-ui-3a)) or **All settings** (`DrawSiteImportSteps`), in four steps, each
   header with a ✓ / ⚠ / ⌛ state: **1 Choose areas** (`DrawAreaStep`, `DrawAreaPicker`), **2 Units and wall layers** (`DrawDrawingLayers`)
   or **2 Scale** (`DrawPictureScale`, with the measuring), **3 Filters** (`DrawDrawingFilters` / `DrawPictureFilters`, closed at first),
   **4 Preview and generate** (`DrawGenerateStep`). Hovering a layer or block row highlights it (`PaintHighlight`, `DrawHighlightTooltip`:
@@ -902,6 +912,129 @@ Reviewed (two reviewers, agreed in one round, all agreed findings fixed: renames
 ghost's own cap and picture tint, picking stopped on Continue and closing, the cache never reallocated).
 Tests: `CrowdCrush.SiteImport.FloorAlignment.ShiftMaths`, `.Snap`, `.AlignFloor`, `.Picture`.
 
+## Simple import (UI-3a)
+
+A first-time user doesn't know the four steps. The panel now opens in a **Simple** view (*Simple | All settings* at its
+top, for the session: `UImGuiSystem::bSimpleSiteImport`): **open a drawing, check what was found, Make the layout**. The
+four steps are unchanged as **All settings**. Agreed with the user 2026-11-27: not one click (a silent wrong guess, a
+floor in the wrong place, is worse than a second click); spawners aren't given made-up steps; the four steps stay.
+- **Set up by itself** (`USiteImportSubsystem::AutoSetUp`, `SiteImportAutoSetUp.cpp`): run when a drawing is opened in the
+  Simple view, by *Start again from the drawing* there, by its *Set up for me* (a drawing opened in All settings, or a
+  layout's with no areas: no preview until then, `IsWaitingForSiteImportSetUp`), and by step 1's **Set up for me** in All
+  settings (step 1 stays open there). Each asks first when areas are already marked (`RequestSiteImportAutoSetUp`). It
+  only calls the setters the panel uses, in order:
+  1. *Read as metres* if the units can only be wrong (`ShouldSuggestMetres`)
+  2. the drawing re-centred, the areas cleared, and every view `SuggestAreas` finds added (titles as names, most lines
+     first)
+  3. each side view's floor levels found by themselves (`SiteImport::FindSectionFloorLevels`, below) and added at once;
+     then every floor is given its level (`LinkFloorsToShapeLevels`), pass after pass until one links nothing: a floor
+     whose largest shape meets two free levels waits until another floor takes one of them
+  4. the lowest floor is the main floor (of equal ones a floor with a level, then the largest plan: a floor no level was
+     found for is at 0 m only for want of one), and its level is the datum at 0 m; every other section is put on the
+     same zero by a Floors shape that meets a level of both (`AlignSectionDatums`)
+  5. the drawing's own (0, 0) is used when it lies on the main floor (a drawing exported from a layout, as Punggol's);
+     otherwise the main floor's walls are centred
+
+  Layer roles and filters stay as guessed or set. Shifts aren't found yet (UI-3b): a floor drawn beside the main one is
+  flagged. `HasAutoSetUpRun` says whether it ran on this floorplan.
+- **Floor levels by themselves** (`FindSectionFloorLevels` in `SectionFit.h`): every slab drawn as two lines is tried as a
+  level (its top: `SiteImport::FindSlabTopLine`, the rule a click uses through `GetSlabTopY`, followed up through a slab
+  drawn on a wall's top, at most `MaxStackedSlabs`), the section is fitted to the plans (`MatchShapesToLevels`, 6b-2),
+  and only the levels a Floors shape meets at both ends are kept. So a wall's top or a ceiling line, which meets no
+  floor's outline, isn't a level (the reason levels used to be picked by hand). Near candidates (within 1 cm, an
+  escalator's foot under a slab's top) merge to the longest line's height. No slab meeting a floor: single lines are
+  tried (the longest 32), and the result is flagged to check (`FSectionFloorLevels::bFromSlabs`; a wall's top spanning
+  a floor can't be told from it then).
+- **What I found** (`GetSetUpFindings`, worked out from the settings every frame, so a reopened layout or a hand change
+  shows too): one row per thing, ✓ / ⚠ / ✕, each doubt with a **Fix** button (`ESiteImportFix`: what it's about). The
+  rows:
+  - the units (a tiny drawing, walls under `MinDrawingSizeMetres`) and the wall layers
+  - the floors and heights ("2 floors: PLATFORM LEVEL PLAN 0 m, CONCOURSE LEVEL PLAN 6 m"); one plan alone in a drawing
+    is ⚠ (plans and sections drawn touching, or in a sheet's border, come out as one view); a picture with no areas is
+    "the whole picture", ✓
+  - each section's heights: ⚠ when no shape ties them to the other sections' heights (`FindUnalignedSections`), when the
+    fit is uncertain or not found, or when they're still the single-line levels AutoSetUp guessed
+    (`SingleLineLevelGuesses`: the side view's box and level Ys, so a level changed by hand, or an area removed before
+    it, ends or keeps the doubt rightly; not saved, so a reopened layout's levels count as checked)
+  - a floor with no height found (the main floor too, when the other floors' heights are from levels)
+  - a floor drawn beside the main one with no shift ("…is drawn beside…: set where it sits over it"; ✓ once shifted)
+
+  **Fix** (`ApplySiteImportFix`) switches to All settings, opens that step once (`FAreaPickerState::PendingOpenStep`,
+  by `SiteImportStepIds`), selects the area, and says what to do. For a floor's position it starts *Align floors* on it.
+- The Simple view puts first what was found, what it will make and the **Make the layout** button with its message and the
+  Next steps under it, and last the drawing with the preview outlines, view-only (`FAreaPickerState::bViewOnly`: zoom and
+  pan, no boxes; shorter than step 1's picker), the colour key (`DrawPreviewLegend`, shared with step 4), what it will make (counts, per floor:
+  `DrawPreviewFloorList`, shared too), and a big **Make the layout** (`GenerateSiteImportFromPanel`, shared with step 4's
+  Generate; off while the timeline shows the past, `IsTimelineShowingPast`). A picture gets one question first, *How big
+  is it?* (`DrawPictureScale`).
+- **Next steps** (`DrawSiteImportNextSteps`, both views, after a Generate that placed something; reset with another
+  floorplan): the generated spawners (`GetGeneratedSpawners`) with no walking step (`HasWalkStep`), with *Show me*, which
+  selects the first so its Spawner panel is open, or ⚠ when none were made; *Run the simulation* (off while the
+  timeline shows the past: the Simulation bar's Run from Here does that); *Save as a station…*; a note that throughput
+  gates are placed by hand.
+- Nothing new is saved and there's no layout version bump: the Simple view only fills in the settings All settings has. The panel opens at 85 % of
+  the window's height (fitted to the empty panel it stayed too small once a floorplan filled it: found in the game).
+  A set-up redraws the drawing on the floor a few times (each setter); fine so far.
+
+Checked headless on PunggolCoast.dxf (`CrowdCrush.SiteImport.AutoSetUp.PunggolCoast`): its three views by their titles,
+SECTION A-A's five levels 0 / 3 / 6 / 11 / 16 m, PLATFORM LEVEL PLAN the main floor at 0 m, CONCOURSE LEVEL PLAN at 6 m,
+the drawing's (0, 0). With the concourse's −40 typed, the same build as set up by hand: 17 walls, 7 slabs, 7 barriers,
+13 pillars, 14 boxes, 12 gantries, 8 escalators, 7 spawners, 28 waypoints. Reviewed (two reviewers, agreed in one round;
+the agreed findings fixed). Tried in the game 2026-11-28 hands-off (`-game`, synthetic mouse and keys, the layout agent):
+File → Import floorplan → Open → PunggolCoast.dxf set itself up (✓ walls, 2 floors 0 / 6 m, heights 0 / 3 / 6 / 11 / 16 m, ⚠
+the concourse beside), Fix opened All settings aligning the concourse, the shift −40, 0, the layout made (113 objects, the
+same counts), Next steps (6 spawners without steps after one was given steps; Show me selected ExitDD_In). Found and fixed
+there: the panel's height and the Simple view's order (both above). Not tried: Start again from the drawing, a picture.
+
+## Stairs (6c-3)
+
+The team builds stairs as **Boxes tipped up their run** (PunggolCoast's three: 10 cm thick, 6.4 m long, 30°, two from the
+platform up to the 3 m landing, one from it up to the concourse at 6 m). A drawing gives only their outlines, so before
+6c-3 they came in from a Boxes layer as flat 1 m boxes standing where the stairs should be: the landing they lead to
+couldn't be reached (agents step up 35 cm at most). Found by the user on PunggolCoast.dxf (2026-11-27).
+- **Layer role Stairs** (`EDxfLayerRole::Stairs`, at the end; **layout version 17**: an older build can't read the role's
+  name). Guessed (`IsStairName`) for STAIR in a layer's name, or RAMP / RAMPS / STRS as a part of it (`A-STAIR`,
+  `A-FLOR-STRS`, `RAMP`; not TRAMPOLINE), before equipment and escalators (`A-EQPM-STAIR`, `A-STAIR-ESC` an escape stair),
+  never with WALL in it (`A-WALL-STAIR`, a stair core's walls, stays Walls); also a layer drawn by blocks so named.
+- **Built** from its rectangles and its inserts (a flight's outline; `FObjectBuilder::AddStair`): at least
+  `MinStairRunMetres` (1 m) along its longer side and `MinStairWidthMetres` (0.6 m) along its shorter, so a tread isn't
+  one. Its X along its longer side, at its floor's height.
+- **Settled once every floor is built** (`SiteImport::ResolveStairs`, `Stairs.h`, after `ResolveEscalators`):
+  - Left out first: an outline mostly inside a larger stair's on its floor, or one at the same height (more than
+    `StairCopyOverlap` of it: treads or a landing drawn inside a flight).
+  - At each end of its run the surfaces are its floor's height and 0 m (not under a basement floor), which it stands on,
+    and the slabs (any floor's) whose footprint grown by `StairSlabReachMetres` (0.25 m) holds the end.
+  - Its **top** is an end where a slab meets it but not its run `StairRunSampleMetres` (0.5 m) in from that end: the
+    landing or floor it arrives at (one it stands on, or one passing over it, meets its run too). Its **foot** is the
+    highest surface at the other end at least `MinStairRiseMetres` below. Never steeper than `MaxStairPitchDegrees` (40°:
+    the floor above's void edge over a flight to a landing isn't its top). The highest top of both ends wins.
+  - Neither end settles it along its longer side: tried along its shorter (a flight wider than its run), turned a quarter.
+  - A surface higher than its top covering its foot end and run (an upper floor drawn without the stair's opening): kept
+    as settled but `bDirectionUnknown` ("direction?", counted `DirectionUncertain`): it may run the other way.
+  - Nothing settles it: laid flat at its floor's height (`LeftFlat`, "direction?").
+  - Then left out: the same flight drawn on two floors' plans (outlines overlapping so, the same foot and top, or the
+    upper one laid flat): the upper plan's (`CopiesLeftOut`). A flight going on up from there stays.
+  - All counted and said in the Generate message (`DescribeSettlingNotes`, which also has the escalators' notes).
+- **Placed** as a Box (`ESiteImportObjectKind::Stair`, type name `Box`) at once where it goes (`SpawnObjectAt`, as loading
+  does): `SiteImport::GetStairPlacement` gives its middle, its size (along its slope, its width, `StairSlabThicknessMetres`
+  0.1 m) and its pitch, so its top face runs from the foot to the top; flagged generated before BeginPlay (one whose
+  middle is over 35 cm up doesn't fill the navmesh under it, so the floor under a high flight keeps its navmesh). Undo,
+  copy, replay and saving keep its transform like any Box's.
+- Preview: brown, a settled stair outlined with its way up (an arrow, `ShowsWay`), counted ("3 stairs").
+- Limits: stairs need the floors where they are (a flight up to a floor drawn beside the main one, no shift yet, finds
+  nothing at its top and is laid flat). No wells are cut for stairs. A stair drawn only as tread lines (no outline, no
+  closed tread wider than 0.6 m) isn't read: draw or keep its outline on the Stairs layer.
+
+Checked headless on PunggolCoast.dxf (`CrowdCrush.SiteImport.AutoSetUp.PunggolCoast`; the three outlines moved from
+`A-EQPM` to a new `A-STAIR` layer on 2026-11-27): 11 boxes and 3 stairs, 0 → 3 m twice and 3 → 6 m (the concourse's −40 m
+shift typed), Generate placing each as a tipped Box where its slab goes. Seen in the game 2026-11-27 by the user: the
+three slopes there after Make the layout. Tried 2026-11-28 hands-off (`-game`, layout agent): a platform spawner sent to a
+waypoint on the 3 m landing and a landing spawner to one on the concourse above the stairs: validated, and in 120 s agents
+walked up both flights (on the landing at 3.0–3.2 m, one part-way up a platform flight at 2.55 m, on the concourse past the
+upper flight's top). Reviewed (two reviewers, agreed in one
+round, then a short check round; all agreed findings fixed). A flight settled only across its outline isn't flagged (a
+narrow flight's sides could meet a slab edge alongside it; the 40° cap rules out most).
+
 ## The picture on the floor (`AFloorplanUnderlay`)
 
 - A quad (`UProceduralMeshComponent`) 2 cm above Z = 0, the size of the plan at the current scale, so it lines up with the walls. UV (0, 0),
@@ -958,8 +1091,10 @@ something whose length you know (a platform, a gantry line) on the picture, type
   Fix them with the gizmo or delete them; or draw a keep area, set *Ignore lines thinner than*, raise *Ignore marks* / lower
   *Close gaps* and generate again. Furniture and hatching as thick as the walls can't be told from walls on a picture.
 - One wall angle per plan: a plan with walls in two directions that aren't at right angles gets straight walls in one and staircases in the other.
-- Levels are picked by hand on drawings only (not found by themselves: a section's wall tops are lines too); a picture's
-  floors' heights are typed. A line 0.6 m above a slab's top with the same span (a balustrade drawn as a line) would be
+- Levels are found by themselves only on drawings, and only where a Floors shape meets them (UI-3a: a section with
+  no Floors layer on the plans gets none; single lines are flagged, as a wall's top spanning a floor is taken too);
+  else picked by hand. A picture's floors' heights are typed. A line 0.6 m above a slab's top with the same span (a
+  balustrade drawn as a line) would be
   taken for its top: pick the other line, or type the height.
 - Landings get their own heights only from a section (6b-2): without a side view with levels, a floor's slabs are all at
   its height. **Walls** on a raised landing stay at their floor's height (none on Punggol's).
@@ -982,7 +1117,7 @@ something whose length you know (a platform, a gantry line) on the picture, type
   it back (choose the area's origin instead).
 - Objects (6c-1) get default heights (a drawing has none): edit them after Generate (Punggol's boxes are 0.1 – 5.8 m, its
   platform screen doors 2.2 m). They stand on their floor's height, not on a landing at another height. A ramp drawn as
-  a box comes in flat, its footprint long. A square column is a Box, not a Pillar. An insert on a Boxes or Pillars layer
+  a box comes in flat, its footprint long: give its layer the Stairs role (6c-3). A square column is a Box, not a Pillar. An insert on a Boxes or Pillars layer
   with one shape is one object round everything its block draws (a column block with a grid line or tag beside it, not a
   closed shape, comes in too large); a block of separate shapes is split into them, so a column grid's bubbles (circles)
   on a Pillars layer become pillars too. Partitions on layers not named as barriers (glass, `A-GLAZ`) still need the
@@ -1015,6 +1150,25 @@ something whose length you know (a platform, a gantry line) on the picture, type
 ## Tests
 
 `CrowdCrush.SiteImport.*`:
+- `Stairs`: the Stairs role guessed (A-STAIR, A-FLOR-STRS, RAMP, an escape stair and equipment's stair; not TRAMPOLINE nor a
+  stair core's walls); built from a rectangle and a block, not a tread; Punggol's three settled (platform to landing turned to
+  point up, landing to concourse) and one on open floor laid flat; under the floor above's void edge (not 47°); both ends
+  arriving (1 to 3 m); wider than its run (along its shorter side); a tread inside and the upper plan's copy left out; a
+  floor over it with no opening (to check); the slab's slope, size and top face from foot to top
+- `AutoSetUp.SectionLevels`: a section's floor levels found without clicks, from slabs (only the four floors: not a wall's
+  top spanning the platform, nor the slab bottom over it) and from single lines (the floors among them, flagged);
+  no Floors shape or a plan: none
+- `AutoSetUp.Station`: a two-storey drawing set up by itself: its three views by their titles (an area marked before
+  replaced), four levels, the platform the main floor at 0 m, the concourse at 6 m, the drawing's (0, 0); what was found
+  (floors, heights, the section's fit, the concourse to be placed, ✓ once shifted); single lines: heights to check, fine once a
+  level is changed by hand
+- `AutoSetUp.PunggolCoast`: `Floorplans/PunggolCoast.dxf` set up by itself, and its build with the concourse's shift
+  (see [Simple import](#simple-import-ui-3a))
+- `AutoSetUp.FloorOrder`: a larger concourse plan listed first whose floor meets both 0 m and 6 m: linked on a second pass,
+  the platform (linked) the main floor, not the larger unlinked one
+- `AutoSetUp.TwoSections`: a cross-section showing only two landings put on the main section's zero (3 m, 11 m); moved
+  off it by hand: said to check
+- `AutoSetUp.OnePlanAndPicture`: one plan alone: to check; a picture: not set up by itself, the whole picture fine
 - `Grid.Rects`: exact cover, a straight wall is one rect, the MaxRects early-out
 - `Grid.MarksGapsDownsample`: small marks, closing, edge-layer trimming, downsampling
 - `Grid.ThinAndKeep`: thin lines removed (also touching a wall) and walls kept exactly; keeping only a rectangle

@@ -37,6 +37,18 @@ struct SITEIMPORT_API FSectionFit {
 	bool IsFound() const { return Direction != ESectionDirection::Auto; }
 };
 
+/** The floor levels a side area's lines were found to hold by themselves (SiteImport::FindSectionFloorLevels). */
+struct SITEIMPORT_API FSectionFloorLevels {
+	/** Drawing Y of each level, lowest first; empty if none was found */
+	TArray<double> Ys;
+
+	/**
+	 * From slabs drawn as two lines (the usual way). False: no slab's lines met a Floors shape, so single lines that do
+	 * were taken (a wall's top can be one too): the panel says to check them
+	 */
+	bool bFromSlabs = true;
+};
+
 /** A section level a Floors shape meets (FSectionFit), and its height above 0 m (metres). */
 struct SITEIMPORT_API FShapeLevelMatch {
 	FSectionLevelLink Level;
@@ -74,6 +86,17 @@ namespace SiteImport {
 	 * offset, then AllSectionDirections' order. Not found: no levels, no Floors shape meets one, or too many pairs.
 	 */
 	SITEIMPORT_API FSectionFit FitSectionDirection(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 SideAreaIndex,
+		TConstArrayView<FSectionLine> Lines);
+
+	/**
+	 * The floor levels of a side area (Settings.Areas[SideAreaIndex]; its levels so far ignored), found without clicks:
+	 * every slab drawn as two lines (FindSlabTopLine, up through slabs on one another) is tried as a level, the side
+	 * area is fitted to the plans (MatchShapesToLevels), and the levels a Floors shape with a floor meets are kept. A
+	 * section's other lines (a wall's top, a ceiling) meet no floor's outline at both ends, so they aren't. No slab
+	 * meeting one: the single lines that do, the longest MaxSectionLevels tried (bFromSlabs false). Lines: the side
+	 * area's (FindSectionLines). Nothing found for a box that isn't a side area, unknown units, or no Floors shape.
+	 */
+	SITEIMPORT_API FSectionFloorLevels FindSectionFloorLevels(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 SideAreaIndex,
 		TConstArrayView<FSectionLine> Lines);
 
 	/**

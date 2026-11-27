@@ -293,6 +293,14 @@ namespace SiteImport {
 		}
 	}
 
+	double GetFootprintArea(const FWallBox& Box) {
+		return GetPolygonArea(Box.GetFootprintCorners());
+	}
+
+	double GetFootprintOverlapArea(const FWallBox& A, const FWallBox& B) {
+		return GetOverlapArea(A.GetFootprintCorners(), B.GetFootprintCorners());
+	}
+
 	FEscalatorResolveCounts ResolveEscalators(TArray<FDxfObject>& Objects, TArray<int32>& ObjectAreaIndices, TConstArrayView<FWallBox> Slabs,
 		TConstArrayView<double> FloorHeights, double TopFloorRise) {
 		FEscalatorResolveCounts Counts;

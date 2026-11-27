@@ -10,17 +10,19 @@
 #include "Labels.h"
 #include "SectionFit.h"
 #include "SectionLines.h"
+#include "Stairs.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "SiteImportSubsystem.generated.h"
 
 class AFloorplanUnderlay;
+class ASpawnerWaypoint;
 class ULayoutEditorSystem;
 class ULayoutUndoRedoSystem;
 class UTexture2D;
 
 /**
  * What a drawing's object (FDxfObject) is placed as: the layout editor's Barrier, Pillar (round pillars), Box (boxes,
- * square pillars), Gantry / Gantry (accessible) or Escalator (2 lanes) / Escalator (1 lane).
+ * square pillars), Gantry / Gantry (accessible), Escalator (2 lanes) / Escalator (1 lane), or a Box tipped up as a stair.
  */
 enum class ESiteImportObjectKind : uint8 {
 	Barrier,
@@ -30,6 +32,7 @@ enum class ESiteImportObjectKind : uint8 {
 	AccessibleGantry,
 	Escalator,
 	SingleLaneEscalator,
+	Stair,
 };
 
 /** How many objects of each kind (ESiteImportObjectKind): gantries and escalators of both kinds together. */
@@ -39,6 +42,7 @@ struct FSiteImportObjectCounts {
 	int32 Boxes = 0;
 	int32 Gantries = 0;
 	int32 Escalators = 0;
+	int32 Stairs = 0;
 
 	void Add(ESiteImportObjectKind Kind) {
 		switch (Kind) {
@@ -47,10 +51,11 @@ struct FSiteImportObjectCounts {
 		case ESiteImportObjectKind::Box: ++Boxes; break;
 		case ESiteImportObjectKind::Gantry: case ESiteImportObjectKind::AccessibleGantry: ++Gantries; break;
 		case ESiteImportObjectKind::Escalator: case ESiteImportObjectKind::SingleLaneEscalator: ++Escalators; break;
+		case ESiteImportObjectKind::Stair: ++Stairs; break;
 		}
 	}
 
-	int32 GetTotal() const { return Barriers + Pillars + Boxes + Gantries + Escalators; }
+	int32 GetTotal() const { return Barriers + Pillars + Boxes + Gantries + Escalators + Stairs; }
 };
 
 /** What one floor of a floorplan gave (USiteImportSubsystem::BuildFloors), for the panel's step 4. */
@@ -106,6 +111,9 @@ struct FSiteImportBuild {
 
 	/** What settling the escalators across the floors (SiteImport::ResolveEscalators) left out, guessed or settled across a gap */
 	FEscalatorResolveCounts EscalatorResolveCounts;
+
+	/** What settling the stairs across the floors (SiteImport::ResolveStairs) couldn't settle */
+	FStairResolveCounts StairResolveCounts;
 
 	/**
 	 * The floor (its area's name) every escalator settled across a gap misses, when they all miss one; empty if several,
@@ -180,6 +188,41 @@ struct FAlignmentGeometryCache {
 	FFloorAlignmentGeometry Geometry;
 	int32 FloorplanRevision = INDEX_NONE;
 	double MetresPerUnit = 0.0;
+};
+
+/** How sure the importer is of one thing it set up (FSiteImportFinding). */
+enum class ESiteImportFindingState : uint8 {
+	/** Found, nothing to do */
+	Ok,
+	/** Guessed: worth a look */
+	Check,
+	/** Not found: the layout comes out wrong without it */
+	Missing,
+};
+
+/** What a finding is about, so it can be put right (the panel opens the setting for it). */
+enum class ESiteImportFix : uint8 {
+	None,
+	/** The plans and sections marked on the floorplan */
+	Areas,
+	/** A side view's levels (AreaIndex: the side view) */
+	Levels,
+	/** A floor's height (AreaIndex: the floor) */
+	FloorHeight,
+	/** Where a floor sits over the others, its shift (AreaIndex: the floor) */
+	FloorShift,
+	/** What each layer of a drawing holds (its role) */
+	Layers,
+	/** The drawing's units */
+	Units,
+};
+
+/** One thing the importer set up, in plain words for the Simple view (USiteImportSubsystem::GetSetUpFindings). */
+struct FSiteImportFinding {
+	ESiteImportFindingState State = ESiteImportFindingState::Ok;
+	FString Text;
+	ESiteImportFix Fix = ESiteImportFix::None;
+	int32 AreaIndex = INDEX_NONE;
 };
 
 /**
@@ -448,6 +491,29 @@ public:
 	 * centred on its wall layers again. Removing the last area one by one does the same. */
 	void ClearAreas();
 
+	// --- Set up by itself (the panel's Simple view, its Set up for me), in SiteImportAutoSetUp.cpp
+	/**
+	 * Fills in a drawing's settings from what it holds, as a user would in steps 1 and 2: Read as metres if its units
+	 * can only be wrong (ShouldSuggestMetres), every view SuggestAreas finds as an area (titles as names), each side view's
+	 * floor levels (SiteImport::FindSectionFloorLevels), every floor given its level (LinkFloorsToShapeLevels), the lowest
+	 * floor the main one at 0 m (its level the datum), and the drawing's own (0, 0) when it's on the main floor (a
+	 * drawing exported from a layout), else the main floor's walls centred. Replaces the areas and levels there were
+	 * (not layer roles or filters). False, changing nothing, without a drawing.
+	 */
+	bool AutoSetUp();
+
+	/** AutoSetUp has run on this floorplan (since it was opened or loaded): its areas are what it found, even none */
+	bool HasAutoSetUpRun() const { return AutoSetUpRevision == FloorplanRevision; }
+
+	/**
+	 * What the settings are now, in plain words, each with how sure it is and what fixes it (the Simple view's What I
+	 * found): units, wall layers, the floors and their heights (one plan alone in a drawing to check), each side view's
+	 * levels (to check when AutoSetUp took them from single lines and they're unchanged, the fit is uncertain, or no shape
+	 * ties them to the other sections' heights), a floor with no height found, floors drawn beside the main one with no
+	 * shift. Worked out from the settings on every call (a layout reopened, or settings changed by hand, too).
+	 */
+	TArray<FSiteImportFinding> GetSetUpFindings() const;
+
 	/**
 	 * Views the drawing seems to hold (SiteImport::FindDxfViews), for the panel to offer as areas; none for a picture. In
 	 * metres when ShouldSuggestMetres (its units would make every line one view).
@@ -619,6 +685,12 @@ public:
 
 	/** GetGeneratedActors().Num() without building the array, for the panel's button every frame. */
 	int32 GetGeneratedCount() const;
+
+	/** The generated spawners in the layout, for the panel's Next steps. */
+	TArray<ASpawnerWaypoint*> GetGeneratedSpawners() const;
+
+	/** Whether a spawner has a step walking to a waypoint: without one it spawns nothing. */
+	static bool HasWalkStep(const ASpawnerWaypoint& Spawner);
 
 	// --- Limits
 	/** More walls than this and Generate refuses: the settings are probably wrong (scale, threshold) and it would freeze. */
@@ -834,6 +906,42 @@ private:
 
 	/** GetFloorplanRevision */
 	int32 FloorplanRevision = 0;
+
+	/**
+	 * The levels AutoSetUp took from single lines (no slab drawn as two lines met a floor: a wall's top may be among
+	 * them): the side view's box and the levels' Ys, lowest first. GetSetUpFindings flags a side view only while its box
+	 * and levels are still these, so levels changed by hand, or areas removed before it, don't keep (or move) the doubt.
+	 * Not saved (a reopened layout's levels count as checked). AutoSetUpRevision: the floorplan revision AutoSetUp last
+	 * ran for (HasAutoSetUpRun); the guesses are for it only
+	 */
+	struct FSingleLineLevelGuess {
+		FBox2D SideAreaBox = FBox2D(ForceInit);
+		TArray<double> Ys;
+	};
+	TArray<FSingleLineLevelGuess> SingleLineLevelGuesses;
+	int32 AutoSetUpRevision = INDEX_NONE;
+
+	/** Whether a side area's levels are still single-line ones AutoSetUp guessed (SingleLineLevelGuesses) */
+	bool IsSingleLineLevelGuess(const FImportArea& SideArea) const;
+
+	/**
+	 * Gives every side view but the main floor's (MainSideAreaIndex) the datum that puts its levels on the main one's: a
+	 * Floors shape meeting a level of both (SiteImport::MatchShapesToLevels) gets the main one's height. Each section's
+	 * own datum is otherwise its lowest level at 0 m, which needn't be the main floor's. One no shape meets with the main
+	 * one keeps its own (FindUnalignedSections then says so)
+	 */
+	void AlignSectionDatums(int32 MainSideAreaIndex);
+
+	/**
+	 * The side views (indices) with levels not tied, directly or through other sections, to the main floor's section (or
+	 * the first with levels): tied by a Floors shape meeting a level of each at the same height. Their heights may be
+	 * from another zero. None with fewer than two such side views. Kept (UnalignedSections) until the settings or the
+	 * drawing change: the Simple view asks every frame
+	 */
+	TArray<int32> FindUnalignedSections() const;
+	mutable TArray<int32> UnalignedSections;
+	mutable FDxfSettings UnalignedSectionsKey;
+	mutable int32 UnalignedSectionsRevision = INDEX_NONE;
 
 	/** GetSectionFit's fits (by area index; unset: not worked out yet), and the fit key (GetSectionFitKey) and floorplan revision they're for */
 	mutable TArray<TOptional<FSectionFit>> SectionFits;

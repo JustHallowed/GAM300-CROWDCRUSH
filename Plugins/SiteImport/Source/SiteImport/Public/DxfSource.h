@@ -207,16 +207,18 @@ enum class EDxfLayerRole : uint8 {
 	Escalators,
 	/** Its texts become Spawners (SPAWN <name>, the rectangle beside it their spawn area) and Waypoints (any other text, on its mark) */
 	Labels,
+	/** Its rectangles (a flight's outline) become stairs: a sloping slab between the floors or landings at their ends */
+	Stairs,
 };
 
 namespace SiteImport {
 	/**
 	 * Every role, in the order the panel offers them. Sanitize turns any other value in memory into Ignore; a layout file
 	 * with a role name a build doesn't know can't be read at all (the JSON reader refuses it), so a new role needs the
-	 * layout version raised (FLayoutSaveFile::Version 14 for Barriers, Boxes, Pillars; 15 for Gantries, Escalators; 16 for Labels).
+	 * layout version raised (FLayoutSaveFile::Version 14 for Barriers, Boxes, Pillars; 15 for Gantries, Escalators; 16 for Labels; 17 for Stairs).
 	 */
 	inline constexpr EDxfLayerRole AllLayerRoles[] = { EDxfLayerRole::Walls, EDxfLayerRole::Floors, EDxfLayerRole::Barriers, EDxfLayerRole::Boxes,
-		EDxfLayerRole::Pillars, EDxfLayerRole::Gantries, EDxfLayerRole::Escalators, EDxfLayerRole::Labels, EDxfLayerRole::Ignore };
+		EDxfLayerRole::Pillars, EDxfLayerRole::Gantries, EDxfLayerRole::Escalators, EDxfLayerRole::Stairs, EDxfLayerRole::Labels, EDxfLayerRole::Ignore };
 }
 
 /** A layer's role (FDxfSettings::LayerRoles). */
@@ -378,7 +380,7 @@ struct SITEIMPORT_API FDxfResult {
  *   foot to its top (SiteImport::ResolveEscalators settles which end that is; SiteImport::GetEscalatorPlacement where it stands).
  */
 struct SITEIMPORT_API FDxfObject {
-	/** Barriers, Boxes, Pillars, Gantries or Escalators */
+	/** Barriers, Boxes, Pillars, Gantries, Escalators or Stairs */
 	EDxfLayerRole Role = EDxfLayerRole::Ignore;
 
 	FWallBox Box;
@@ -395,7 +397,7 @@ struct SITEIMPORT_API FDxfObject {
 	/** An escalator whose way (bRunsDown) a text gave, not the default: kept when a copy of it is left out */
 	bool bRunsDownFromText = false;
 
-	/** An escalator whose ends didn't tell which is its top: its direction (and rise) is a guess, to check */
+	/** An escalator whose ends didn't tell which is its top: its direction (and rise) is a guess, to check. A stair: left flat (SiteImport::ResolveStairs) */
 	bool bDirectionUnknown = false;
 
 	/**

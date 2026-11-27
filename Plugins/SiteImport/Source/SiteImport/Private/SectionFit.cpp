@@ -261,6 +261,47 @@ namespace {
 	bool IsNearAny(double Height, TConstArrayView<double> Heights) {
 		return Heights.ContainsByPredicate([Height](double Other) { return FMath::Abs(Other - Height) < SiteImport::SameHeightMetres; });
 	}
+
+	/** A height a section level could be at (drawing Y), and the length of line that suggested it */
+	struct FLevelCandidate {
+		double Y = 0.0;
+		double Length = 0.0;
+	};
+
+	/** Most slabs followed up one on another when finding a level's top (a slab on a wall's top is two) */
+	constexpr int32 MaxStackedSlabs = 4;
+
+	/**
+	 * Candidates closer than SameSectionLevelMetres are one, at the longest line's height (a slab's top beats the foot of
+	 * an escalator a hair below it). The MaxLevels with the longest lines are kept, returned lowest first
+	 */
+	TArray<double> MergeLevelCandidates(TArray<FLevelCandidate> Candidates, double MetresPerUnit, int32 MaxLevels) {
+		Candidates.Sort([](const FLevelCandidate& A, const FLevelCandidate& B) { return A.Length > B.Length; });
+		const double SameLevelUnits = SiteImport::SameSectionLevelMetres / MetresPerUnit;
+		TArray<double> Kept;
+		for (const FLevelCandidate& Candidate : Candidates) {
+			if (Kept.Num() >= MaxLevels) {
+				break;
+			}
+			if (!Kept.ContainsByPredicate([&Candidate, SameLevelUnits](double Y) { return FMath::Abs(Y - Candidate.Y) <= SameLevelUnits; })) {
+				Kept.Add(Candidate.Y);
+			}
+		}
+		Kept.Sort();
+		return Kept;
+	}
+
+	/** Makes Ys the side area's levels, the first its datum at 0 m */
+	void SetSectionLevels(FImportArea& Side, TConstArrayView<double> Ys) {
+		Side.SectionLevels.Reset();
+		for (const double Y : Ys) {
+			FSectionLevel Level;
+			Level.Y = Y;
+			Side.SectionLevels.Add(Level);
+		}
+		Side.DatumLevelIndex = 0;
+		Side.DatumHeight = 0.0;
+	}
 }
 
 namespace SiteImport {
@@ -279,6 +320,68 @@ namespace SiteImport {
 			return Fit;
 		}
 		return FitSideArea(Context, SideAreaIndex, GatherLevelLines(Context.Settings.Areas[SideAreaIndex], Lines, Context.MetresPerUnit));
+	}
+
+	FSectionFloorLevels FindSectionFloorLevels(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 SideAreaIndex,
+		TConstArrayView<FSectionLine> Lines) {
+		FSectionFloorLevels FloorLevels;
+		FDxfSettings TrialSettings = Settings;
+		TrialSettings.Sanitize();
+		const double MetresPerUnit = GetMetresPerUnit(GetEffectiveUnits(Drawing, TrialSettings));
+		if (!TrialSettings.Areas.IsValidIndex(SideAreaIndex) || TrialSettings.Areas[SideAreaIndex].Kind != EImportAreaKind::Side || MetresPerUnit <= 0.0) {
+			return FloorLevels;
+		}
+		// The top of the slab a line is the bottom of, followed up while that top is the bottom of another (a slab drawn on
+		// a wall's top: the wall's top and the slab's bottom make a "slab" too, whose top would be taken for a floor).
+		// Null: the line is no slab's bottom
+		auto FindStackedSlabTopLine = [Lines, MetresPerUnit](const FSectionLine& Line) {
+			const FSectionLine* Top = FindSlabTopLine(Lines, Line, MetresPerUnit);
+			for (int32 Stacked = 1; Top && Stacked < MaxStackedSlabs; ++Stacked) {
+				const FSectionLine* Above = FindSlabTopLine(Lines, *Top, MetresPerUnit);
+				if (!Above) {
+					break;
+				}
+				Top = Above;
+			}
+			return Top;
+		};
+		TArray<FLevelCandidate> SlabTops;
+		TArray<FLevelCandidate> SingleLines;
+		for (const FSectionLine& Line : Lines) {
+			SingleLines.Add({ Line.Y, Line.GetLength() });
+			if (const FSectionLine* Top = FindStackedSlabTopLine(Line)) {
+				SlabTops.Add({ Top->Y, Line.GetLength() });
+			}
+		}
+		// The candidates a Floors shape meets under the fit they give (only this side area's: the others get no lines)
+		auto KeepLevelsShapesMeet = [&](TConstArrayView<double> Ys) {
+			SetSectionLevels(TrialSettings.Areas[SideAreaIndex], Ys);
+			const FShapeLevelMatches Matches = MatchShapesToLevels(Drawing, TrialSettings,
+				[SideAreaIndex, Lines](int32 Index) { return Index == SideAreaIndex ? Lines : TConstArrayView<FSectionLine>(); });
+			TSet<int32> Met;
+			for (const TPair<int32, TArray<FShapeLevelMatch>>& Shape : Matches) {
+				for (const FShapeLevelMatch& Match : Shape.Value) {
+					if (Match.Level.SideAreaIndex == SideAreaIndex) {
+						Met.Add(Match.Level.LevelIndex);
+					}
+				}
+			}
+			TArray<double> Kept;
+			for (int32 Index = 0; Index < Ys.Num(); ++Index) {
+				if (Met.Contains(Index)) {
+					Kept.Add(Ys[Index]);
+				}
+			}
+			return Kept;
+		};
+		FloorLevels.Ys = KeepLevelsShapesMeet(MergeLevelCandidates(SlabTops, MetresPerUnit, MaxSectionLevels));
+		if (FloorLevels.Ys.IsEmpty()) {
+			FloorLevels.Ys = KeepLevelsShapesMeet(MergeLevelCandidates(SingleLines, MetresPerUnit, MaxSectionLevels));
+			if (!FloorLevels.Ys.IsEmpty()) {
+				FloorLevels.bFromSlabs = false;
+			}
+		}
+		return FloorLevels;
 	}
 
 	FShapeLevelMatches MatchShapesToLevels(const FDxfDrawing& Drawing, const FDxfSettings& Settings,
