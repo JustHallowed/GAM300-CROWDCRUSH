@@ -142,6 +142,50 @@ struct SITEIMPORT_API FDxfDrawing {
 	bool IsEmpty() const { return Segments.IsEmpty(); }
 };
 
+/**
+ * One layer or one block of a drawing, to show where it is (SiteImport::FindHighlightParts: what it drew and where).
+ * Layer and Block index FDxfDrawing::Layers and Blocks; one of them is set, or neither.
+ */
+struct SITEIMPORT_API FDxfHighlight {
+	int32 Layer = INDEX_NONE;
+	int32 Block = INDEX_NONE;
+
+	static FDxfHighlight OfLayer(int32 LayerIndex) { FDxfHighlight Highlight; Highlight.Layer = LayerIndex; return Highlight; }
+	static FDxfHighlight OfBlock(int32 BlockIndex) { FDxfHighlight Highlight; Highlight.Block = BlockIndex; return Highlight; }
+
+	bool IsSet() const { return Layer != INDEX_NONE || Block != INDEX_NONE; }
+
+	/**
+	 * A line on the layer (the one it ended up on: a block's layer-0 lines are on its insert's), or drawn by the block
+	 * (nested blocks too). A layer's inserts drawn on other layers are matched by the FDxfInsert overload
+	 */
+	bool Matches(const FDxfSegment& Segment) const {
+		return Layer != INDEX_NONE ? Segment.Layer == Layer : Block != INDEX_NONE && Segment.Block == Block;
+	}
+
+	/** An insert placed on the layer (whatever layers its lines are on: the inserts object roles use), or of the block */
+	bool Matches(const FDxfInsert& Insert) const {
+		return Layer != INDEX_NONE ? Insert.Layer == Layer : Block != INDEX_NONE && Insert.Block == Block;
+	}
+
+	bool operator==(const FDxfHighlight& Other) const = default;
+};
+
+/** What a highlighted layer or block holds (SiteImport::FindHighlightParts), worked out once to be drawn often. */
+struct SITEIMPORT_API FDxfHighlightParts {
+	/** Indices into FDxfDrawing::Segments of its lines (FDxfHighlight::Matches) */
+	TArray<int32> SegmentIndices;
+
+	/** Its inserts' turned boxes (FDxfInsert's Centre, Size, way), four corners each, drawing units */
+	TArray<FVector2D> InsertCorners;
+
+	/** Indices into FDxfDrawing::Texts of a layer's texts (none for a block: texts inside blocks aren't kept) */
+	TArray<int32> TextIndices;
+
+	/** The box round all of them; invalid when it has none */
+	FBox2D Bounds = FBox2D(ForceInit);
+};
+
 /** What a drawing's layer becomes. Saved by name: add new roles at the end, to SiteImport::AllLayerRoles, and raise the layout version. */
 UENUM()
 enum class EDxfLayerRole : uint8 {
@@ -639,6 +683,14 @@ namespace SiteImport {
 	 * the drawing units the picture covers exactly (its top-left pixel at (Min.X, Max.Y)). Empty if the drawing is.
 	 */
 	SITEIMPORT_API FGrayImage RasterizeDxfOverview(const FDxfDrawing& Drawing, int32 MaxSize, FBox2D& OutBox);
+
+	/**
+	 * What Highlight shows: its lines and inserts (FDxfHighlight::Matches; a layer's inserts also when their lines are on
+	 * other layers, as a gantry block placed on A-EQPM-FARE and drawn on A-EQPM-CAB), a layer's texts (FDxfText::Layer is
+	 * a name: matched with the layer's, case ignored, as CAD names are) and the box round them all. Empty when nothing is
+	 * highlighted or its index is out of range.
+	 */
+	SITEIMPORT_API FDxfHighlightParts FindHighlightParts(const FDxfDrawing& Drawing, const FDxfHighlight& Highlight);
 
 	/**
 	 * A TEXT's or MTEXT's value as plain text. Both: %%c %%d %%p become the diameter, degree and plus-minus signs, %%nnn

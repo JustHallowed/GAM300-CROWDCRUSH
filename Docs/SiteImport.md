@@ -21,7 +21,7 @@ Built in phases, each pushed on its own:
 | 6c-1 | **Barriers, boxes and pillars from the drawing**: layer roles Barriers / Boxes / Pillars (guessed from layer names, columns also from block names), block inserts and circles read, object heights from settings and the floor above | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (7 barriers, 13 pillars, 14 boxes, each within 0.03 cm of the station's); not yet tried in PIE |
 | 6c-2 | **Gantries and escalators from the drawing**: layer roles Gantries / Escalators, gantry blocks (way through from the block), escalator outlines settled against every floor's slabs (foot, rise, copies on two plans), UP / DN labels | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (12 gantries, 8 escalators as the station's); not yet tried in PIE |
 | 6d | **Labels**: `SPAWN <name>` texts → Spawners (the rectangle beside it their spawn area), other labels → Waypoints named by them (on the cross or circle beside them), standing on the slab under them; a re-Generate keeps each one's steps and settings by name | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (7 spawners, 28 waypoints at the station's places, 0.00 cm); tried in the game 2026-11-27 (`-game`, driven by the layout agent): Generate, steps given, crowd run, Generate again (35 kept), Ctrl+Z / Ctrl+Y (names kept), saved and reopened, Generate after reopening (kept); not yet clicked through in the panel |
-| UI-2 | A layer's lines highlighted in the overview while hovering it in step 2 | Planned |
+| UI-2 | **Layer highlight**: hovering a layer in step 2 (or a block in step 3's *Leave out blocks*) shows where its lines and texts are, in a tooltip with the whole drawing and in step 1's picker | **Done** (2026-11-27), tried in the game 2026-11-27 on PunggolCoast.dxf (A-WALL, A-ANNO's texts, A-COLS's blocks, the role combo open, a gantry block in step 3) |
 | 5b | Linking floors (what 6c leaves): holes in box-fallback slabs over escalator wells, escalator ends snapped to floor heights | Planned |
 | 5c | Floors aligned by clicking matching points on two plans (instead of a typed shift) | Planned |
 
@@ -30,7 +30,7 @@ lift layer or block names (block names are lost when a drawing is converted; 3D 
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2, 6c-1, 6c-2 and 6d done).
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2, 6c-1, 6c-2, 6d and UI-2 done).
 
 **Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
 layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
@@ -64,11 +64,9 @@ see [Heights from side views (Phase 6b-1)](#heights-from-side-views-phase-6b-1).
 done: see [Heights per Floors shape (Phase 6b-2)](#heights-per-floors-shape-phase-6b-2). Phase 6c-1 (barriers, boxes,
 pillars) is done: see [Objects (Phase 6c-1)](#objects-phase-6c-1). Phase 6c-2 (gantries, escalators) is done: see
 [Gantries and escalators (Phase 6c-2)](#gantries-and-escalators-phase-6c-2). Phase 6d (labels) is done: see
-[Labels (Phase 6d)](#labels-phase-6d). Later: gantries and escalators drawn as plain symbols with no layer or block
-(treads, a box with an X, a sample the user marks); waypoint sets from the drawing (`Name [Set]`, not in 6d).
-
-### UI-2: Layer highlight
-Hovering a layer in step 2 highlights its lines in the overview picture.
+[Labels (Phase 6d)](#labels-phase-6d). UI-2 (layer highlight) is done: see
+[Layer highlight (UI-2)](#layer-highlight-ui-2). Later: gantries and escalators drawn as plain symbols with no layer or
+block (treads, a box with an X, a sample the user marks); waypoint sets from the drawing (`Name [Set]`, not in 6d).
 
 ### Phase 5b: Linking floors
 What 6c-2 leaves: holes in box-fallback slabs (floors with no Floors-layer shape) over escalator wells, and escalator ends
@@ -121,7 +119,8 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
     (wall layers, units, origin, pair gap, single-line thickness, ...; a `USTRUCT` saved with the layout), `GuessWallLayers`,
     `BuildWallsFromDxf` → `FWallBox`es, `RasterizeDxf` (the drawing as a picture for the floor), `GetDxfPlanBounds`/`GetDxfOrigin`/
     `GetDxfPlanSizeMetres`, `GetSupportedUnits`/`GetMetresPerUnit`/`GetUnitsName`, `GetDxfOverviewBounds`/`RasterizeDxfOverview`
-    (the whole drawing, every layer, to choose areas on).
+    (the whole drawing, every layer, to choose areas on), `FDxfHighlight` / `FDxfHighlightParts` / `FindHighlightParts`
+    (what a layer or block holds and where, for the panel's highlight: UI-2).
   - `FloorplanImage.h`: `CheckFloorplanFile` (which files can be read, and what to tell the user about the rest: every later reader is decided here),
     `FGrayImage`, `LoadGrayImage`/`DecodeGrayImage` (ImageWrapper; transparent pixels count as white paper; at most 100 megapixels, checked from the header before decoding),
     `FindThreshold` (Otsu), `FindWallAngle`, `BuildWallsFromImage` → `FWallBox`es (in metres, with a yaw; the subsystem converts to cm),
@@ -136,7 +135,8 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
 - **Panel**: File → **Import floorplan...** (`UImGuiSystem::DrawSiteImportWindow` in `ImGuiSiteImport.cpp`), in four steps, each
   header with a ✓ / ⚠ / ⌛ state: **1 Choose areas** (`DrawAreaStep`, `DrawAreaPicker`), **2 Units and wall layers** (`DrawDrawingLayers`)
   or **2 Scale** (`DrawPictureScale`, with the measuring), **3 Filters** (`DrawDrawingFilters` / `DrawPictureFilters`, closed at first),
-  **4 Preview and generate** (`DrawGenerateStep`).
+  **4 Preview and generate** (`DrawGenerateStep`). Hovering a layer or block row highlights it (`PaintHighlight`, `DrawHighlightTooltip`:
+  see [Layer highlight (UI-2)](#layer-highlight-ui-2)).
 
 ## How a picture becomes walls (`BuildWallsFromImage`)
 
@@ -769,6 +769,36 @@ A drawing's labels become the layout editor's **Spawner** and **Waypoint** objec
 - Checked headless on PunggolCoast.dxf (2026-11-26, drawing's own (0, 0), Concourse 6 m shift −40, SECTION A-A's levels):
   all 7 spawners and 28 waypoints at `StationLayouts/PunggolCoast.json`'s places (0.00 cm), names, spawn areas (39 × 1,
   40 × 1, 3 × 2 m) and heights (0, 11, 16 m); the ESC texts, titles, note and gate lines on `A-ANNO` made nothing.
+
+## Layer highlight (UI-2)
+
+Layer names rarely say what's on them (`0`, `A-EQPM-FARE`, `DEFPOINTS`), so step 2 shows where a layer is: hovering its
+row (or keeping its role combo open) highlights it, and step 3's *Leave out blocks* does the same for a block (where the
+doors or furniture it would leave out are).
+
+- **Tooltip**: the whole overview picture (`GetOverviewTexture`, fitted), every other line faded, the layer's lines in
+  magenta, its inserts' boxes, a small square at each of its texts (a Labels layer may have only texts), the box round
+  them all with a ring when it is too small to see, and the layer's counts under it (a block's: also the list's help on
+  dynamic and nested blocks). Shown the same frame the row is hovered; not while the role combo is open (the picker
+  still highlights).
+- **Step 1's picker**, when it's open too: the same, at its own zoom, over the preview and under the areas. Steps 2 and 3
+  are drawn after step 1, so the picker shows the row hovered last frame (`FDrawingHighlightState`: each frame starts
+  with `ShowHovered`, which also clears it when no row was hovered). A row is hovered across the list's width and down
+  to the next row, so moving between rows never drops it, and also while its checkbox is held.
+- What matches: `FDxfHighlight` (`DxfSource.h`), a layer or a block: a line on the layer it ended up on (a block's
+  layer-0 lines are on its insert's layer) or drawn by the block (`FDxfSegment::Block`, nested blocks too), and an
+  insert placed on the layer or of the block, **whatever layers its lines are on** (the inserts the object roles use:
+  a gantry block placed on `A-EQPM-FARE` and drawn on `A-EQPM-CAB` shows under `A-EQPM-FARE`, as its box). A layer's
+  texts are matched by name, case ignored. `SiteImport::FindHighlightParts` gives them all and the box
+  (`FDxfHighlightParts`), worked out once when the highlighted row changes.
+- A layer with more than 100 000 lines (or inserts, or texts) has them left out of the picker, and with more than 5 000
+  out of the tooltip: the box round them still shows where it is (a whole plan on one layer). Lines wholly off the
+  canvas are skipped.
+- Painted by `PaintHighlight` (`ImGuiSiteImport.cpp`), the tooltip by `DrawHighlightTooltip`. Pictures (PNG/JPG) have no
+  layers. Nothing is saved. Test: `CrowdCrush.SiteImport.Dxf.Highlight`.
+- Tried in the game (`-game`, real mouse) 2026-11-27 on PunggolCoast.dxf: A-WALL's walls on both plans, A-ANNO's 47 texts and
+  crosses, A-COLS's 13 column blocks, no blink between rows, the role combo open (no tooltip, the picker still highlighted),
+  GANTRY_1500x1000's 8 gantries with the blocks help under them; nothing in the log.
 
 ## The picture on the floor (`AFloorplanUnderlay`)
 

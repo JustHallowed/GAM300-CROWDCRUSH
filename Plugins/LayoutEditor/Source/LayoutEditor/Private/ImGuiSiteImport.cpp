@@ -26,8 +26,37 @@ namespace {
 }
 
 /**
+ * The layer or block hovered in steps 2 and 3 (a layer's or block's row) and what it holds, highlighted in its row's
+ * tooltip and in step 1's picker. A row hovered shows it at once (Show: its tooltip has it the same frame). Step 1 is
+ * drawn before steps 2 and 3, so the picker shows the row hovered last frame: each frame starts with ShowHovered, which
+ * also clears it when no row was hovered.
+ */
+struct FDrawingHighlightState {
+	/** Painted this frame, and what it holds (SiteImport::FindHighlightParts, worked out when it changes) */
+	FDxfHighlight Shown;
+	FDxfHighlightParts Parts;
+
+	/** The row hovered this frame so far */
+	FDxfHighlight Hovered;
+
+	void Show(const FDxfDrawing& Drawing, const FDxfHighlight& Highlight) {
+		if (Highlight != Shown) {
+			Shown = Highlight;
+			Parts = SiteImport::FindHighlightParts(Drawing, Highlight);
+		}
+	}
+
+	/** Starts a frame: shows the row hovered last frame (or nothing), and collects this frame's afresh */
+	void ShowHovered(const FDxfDrawing& Drawing) {
+		Show(Drawing, Hovered);
+		Hovered = FDxfHighlight();
+	}
+};
+
+/**
  * The area picker's state: what part of the overview picture is shown, a box being drawn or an area's corner being
- * dragged (in fractions of the picture), the area selected in the list, and the suggestions shown
+ * dragged (in fractions of the picture), the area selected in the list, the suggestions shown, and the layer or block
+ * highlighted (steps 2 and 3 set it; kept here so another floorplan clears it with the rest)
  */
 struct FAreaPickerState {
 	/** The picture's point (fractions) at the middle of the canvas, and how much it's magnified (1: it all fits) */
@@ -62,6 +91,8 @@ struct FAreaPickerState {
 
 	/** USiteImportSubsystem::GetFloorplanRevision this state is for: another floorplan starts afresh */
 	int32 FloorplanRevision = INDEX_NONE;
+
+	FDrawingHighlightState Highlight;
 
 	void Reset() {
 		*this = FAreaPickerState();
@@ -103,6 +134,37 @@ namespace {
 	const ImU32 OriginColour = IM_COL32(20, 160, 60, 255);
 	const ImU32 LevelColour = IM_COL32(0, 150, 170, 255);
 	const ImU32 LevelSnapColour = IM_COL32(255, 120, 0, 255);
+	const ImU32 HighlightColour = IM_COL32(225, 0, 225, 255);
+
+	/** How much the rest of the picture fades while a layer or block is highlighted (alpha of the white over it) */
+	constexpr uint8 HighlightFadeAlpha = 190;
+
+	/**
+	 * A highlighted layer with more lines (or inserts, or texts) than this has them left out of the picker, and with more
+	 * than the tooltip's (a small picture) out of the tooltip: the box round them still shows where they are (a whole plan
+	 * on one layer)
+	 */
+	constexpr int32 MaxPickerHighlightItems = 100000;
+	constexpr int32 MaxTooltipHighlightItems = 5000;
+
+	/** A highlighted layer's lines (whole pixels: ImGui draws those fastest) */
+	constexpr float HighlightLineThickness = 2.f;
+
+	/** Half the side of the square at each of a highlighted layer's texts, and the margin of the box round it all (pixels) */
+	constexpr float HighlightTextMarkPixels = 3.f;
+	constexpr float HighlightBoxMarginPixels = 2.f;
+
+	/**
+	 * A highlighted layer or block whose box is smaller than this on screen (pixels) gets a ring round it, to be found
+	 * zoomed out; the ring's radius is larger, so it shows round the speck
+	 */
+	constexpr float MinHighlightBoxPixels = 8.f;
+	constexpr float HighlightRingRadiusPixels = 12.f;
+
+	/** Width of the picture in the tooltip of a hovered layer or block, and the limits of its height (pixels) */
+	constexpr float HighlightTooltipWidth = 360.f;
+	constexpr float HighlightTooltipMinHeight = 120.f;
+	constexpr float HighlightTooltipMaxHeight = 300.f;
 
 	/** Grab distance of an area's corner in the picker, pixels */
 	constexpr float CornerGrabPixels = 7.f;
@@ -168,6 +230,19 @@ namespace {
 		return ImGui::DragScalar(Label, ImGuiDataType_Double, &Value, float(Speed), &Min, &Max, Format, ImGuiSliderFlags_AlwaysClamp);
 	}
 
+	/**
+	 * The mouse is over the list row just ended (a group, EndGroup): across the window's width and down to the next row
+	 * (the spacing below it included, so moving between rows never leaves both), in this window, not covered by another,
+	 * also while an item is held. IsItemHovered isn't used: a group of a checkbox and plain text forwards its hover only
+	 * while the checkbox is under the mouse
+	 */
+	bool IsRowHovered() {
+		const float Left = ImGui::GetWindowPos().x;
+		const ImVec2 Min(Left, ImGui::GetItemRectMin().y);
+		const ImVec2 Max(Left + ImGui::GetWindowWidth(), ImGui::GetItemRectMax().y + ImGui::GetStyle().ItemSpacing.y);
+		return ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseHoveringRect(Min, Max);
+	}
+
 	/** Height of a scrolling list of Num rows, at most MaxRows of them shown */
 	float GetListHeight(int32 Num, int32 MaxRows) {
 		const float RowHeight = ImGui::GetFrameHeightWithSpacing();
@@ -177,10 +252,11 @@ namespace {
 	/**
 	 * All / None buttons, a hint, and a scrolling list (at most MaxRows high) of Num names with a checkbox each and a
 	 * detail beside it, ticked when in Ticked (case ignored, as CAD names are); ticking adds the name, unticking removes it.
-	 * Id keeps the widgets of two lists apart
+	 * Id keeps the widgets of two lists apart. Returns the row under the mouse, or INDEX_NONE
 	 */
-	void DrawNameChecklist(const char* Id, const char* Hint, int32 Num, int32 MaxRows, TFunctionRef<FString(int32)> Name,
+	int32 DrawNameChecklist(const char* Id, const char* Hint, int32 Num, int32 MaxRows, TFunctionRef<FString(int32)> Name,
 		TFunctionRef<FString(int32)> Detail, TArray<FString>& Ticked) {
+		int32 HoveredRow = INDEX_NONE;
 		ImGui::PushID(Id);
 		if (ImGui::SmallButton("All")) {
 			Ticked.Reset();
@@ -199,6 +275,7 @@ namespace {
 				const FString ItemName = Name(Index);
 				auto IsThis = [&ItemName](const FString& Other) { return Other.Equals(ItemName, ESearchCase::IgnoreCase); };
 				bool bTicked = Ticked.ContainsByPredicate(IsThis);
+				ImGui::BeginGroup();
 				if (ImGui::Checkbox(TCHAR_TO_UTF8(*FString::Printf(TEXT("%s##%d"), *ItemName, Index)), &bTicked)) {
 					if (bTicked) {
 						Ticked.Add(ItemName);
@@ -208,17 +285,50 @@ namespace {
 				}
 				ImGui::SameLine();
 				ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*Detail(Index)));
+				ImGui::EndGroup();
+				if (IsRowHovered()) {
+					HoveredRow = Index;
+				}
 			}
 		}
 		ImGui::EndChild();
 		ImGui::PopID();
+		return HoveredRow;
 	}
+
+	/** What a layer holds: its lines, and its closed shapes, blocks and texts when it has any */
+	FString LayerDetail(const FDxfLayer& Layer) {
+		FString Detail = FString::Printf(TEXT("%d lines"), Layer.NumSegments);
+		if (Layer.NumShapes > 0) {
+			Detail += FString::Printf(TEXT(", %d closed shapes"), Layer.NumShapes);
+		}
+		if (Layer.NumInserts > 0) {
+			Detail += FString::Printf(TEXT(", %d blocks"), Layer.NumInserts);
+		}
+		if (Layer.NumTexts > 0) {
+			Detail += FString::Printf(TEXT(", %d texts"), Layer.NumTexts);
+		}
+		return Detail;
+	}
+
+	/** What a block is: how often it's placed and the lines it drew in all */
+	FString BlockDetail(const FDxfBlock& Block) {
+		return FString::Printf(TEXT("%d placed, %d lines"), Block.NumInserts, Block.NumSegments);
+	}
+
+	/** The layer row the user is on in the layer list: under the mouse, or with its role combo open */
+	struct FLayerRowFocus {
+		int32 LayerIndex = INDEX_NONE;
+		bool bRoleComboOpen = false;
+	};
 
 	/**
 	 * All walls / All ignored buttons, a hint, and a scrolling list of the drawing's layers, each with a combo of its role
-	 * (SiteImport::AllLayerRoles) and its lines, closed shapes and blocks. Changes the roles in Settings
+	 * (SiteImport::AllLayerRoles) and what it holds (LayerDetail). Changes the roles in Settings. Returns the row the user
+	 * is on (no layer when none)
 	 */
-	void DrawLayerRoleList(const FDxfDrawing& Drawing, FDxfSettings& Settings) {
+	FLayerRowFocus DrawLayerRoleList(const FDxfDrawing& Drawing, FDxfSettings& Settings) {
+		FLayerRowFocus Focus;
 		ImGui::PushID("LayerRoles");
 		if (ImGui::SmallButton("All walls")) {
 			for (const FDxfLayer& Layer : Drawing.Layers) {
@@ -251,8 +361,12 @@ namespace {
 				const FDxfLayer& Layer = Drawing.Layers[Index];
 				ImGui::PushID(Index);
 				const EDxfLayerRole Role = SiteImport::GetLayerRole(Settings, Layer.Name);
+				ImGui::BeginGroup();
 				ImGui::SetNextItemWidth(90.f);
 				if (ImGui::BeginCombo("##Role", TCHAR_TO_UTF8(SiteImport::GetLayerRoleName(Role)))) {
+					// Its lines stay highlighted while its role is chosen
+					Focus.LayerIndex = Index;
+					Focus.bRoleComboOpen = true;
 					for (const EDxfLayerRole Choice : SiteImport::AllLayerRoles) {
 						if (ImGui::Selectable(TCHAR_TO_UTF8(SiteImport::GetLayerRoleName(Choice)), Role == Choice) && Role != Choice) {
 							SiteImport::SetLayerRole(Settings, Layer.Name, Choice);
@@ -263,22 +377,17 @@ namespace {
 				ImGui::SameLine();
 				ImGui::TextUnformatted(TCHAR_TO_UTF8(*Layer.Name));
 				ImGui::SameLine();
-				FString Detail = FString::Printf(TEXT("%d lines"), Layer.NumSegments);
-				if (Layer.NumShapes > 0) {
-					Detail += FString::Printf(TEXT(", %d closed shapes"), Layer.NumShapes);
+				ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*LayerDetail(Layer)));
+				ImGui::EndGroup();
+				if (!Focus.bRoleComboOpen && IsRowHovered()) {
+					Focus.LayerIndex = Index;
 				}
-				if (Layer.NumInserts > 0) {
-					Detail += FString::Printf(TEXT(", %d blocks"), Layer.NumInserts);
-				}
-				if (Layer.NumTexts > 0) {
-					Detail += FString::Printf(TEXT(", %d texts"), Layer.NumTexts);
-				}
-				ImGui::TextDisabled("%s", TCHAR_TO_UTF8(*Detail));
 				ImGui::PopID();
 			}
 		}
 		ImGui::EndChild();
 		ImGui::PopID();
+		return Focus;
 	}
 
 	/**
@@ -752,9 +861,123 @@ namespace {
 		}
 	}
 
+	/** The floorplan's overview picture (GetOverviewTexture), or null when it has none to show */
+	UTexture2D* GetOverviewPicture(const USiteImportSubsystem& Importer) {
+		UTexture2D* Texture = Importer.GetOverviewTexture();
+		return Texture && Texture->GetSizeX() > 0 && Texture->GetSizeY() > 0 ? Texture : nullptr;
+	}
+
+	/** The overview picture on white across View's canvas, clipped to it: the caller pops the clip rectangle */
+	void PaintOverviewPicture(ImDrawList& DrawList, const FPickerView& View, UTexture2D* Texture) {
+		DrawList.PushClipRect(View.Min, View.Max, true);
+		DrawList.AddRectFilled(View.Min, View.Max, IM_COL32(255, 255, 255, 255));
+		DrawList.AddImage(Texture, View.ToScreen(FVector2D(0.0, 0.0)), View.ToScreen(FVector2D(1.0, 1.0)));
+	}
+
 	/**
-	 * The picture, the previewed walls, the suggestions, the areas (one being resized as it will be), the side views' levels
-	 * (and the one a click would pick, SnapY) and the box being drawn
+	 * The highlighted layer or block over the overview picture drawn in View: the rest faded, its lines, its inserts'
+	 * outlines and (a layer's) texts in HighlightColour, each kind only when it has at most MaxItems (the picker's or the
+	 * tooltip's), and the box round them all, with a ring when it's too small to see
+	 */
+	void PaintHighlight(ImDrawList& DrawList, const FPickerView& View, const USiteImportSubsystem& Importer, const FDrawingHighlightState& HighlightState,
+		int32 MaxItems) {
+		if (!HighlightState.Shown.IsSet()) {
+			return;
+		}
+		const FDxfHighlightParts& Parts = HighlightState.Parts;
+		const FDxfDrawing& Drawing = Importer.GetDrawing();
+		DrawList.AddRectFilled(View.Min, View.Max, IM_COL32(255, 255, 255, HighlightFadeAlpha));
+		auto ToScreen = [&](const FVector2D& Source) { return View.ToScreen(Importer.SourceToOverview(Source)); };
+
+		// Its lines, but not those wholly to one side of the canvas
+		if (Parts.SegmentIndices.Num() <= MaxItems) {
+			for (const int32 Index : Parts.SegmentIndices) {
+				if (!Drawing.Segments.IsValidIndex(Index)) {
+					continue;
+				}
+				const ImVec2 A = ToScreen(Drawing.Segments[Index].A), B = ToScreen(Drawing.Segments[Index].B);
+				if ((A.x < View.Min.x && B.x < View.Min.x) || (A.x > View.Max.x && B.x > View.Max.x)
+					|| (A.y < View.Min.y && B.y < View.Min.y) || (A.y > View.Max.y && B.y > View.Max.y)) {
+					continue;
+				}
+				DrawList.AddLine(A, B, HighlightColour, HighlightLineThickness);
+			}
+		}
+		// Its inserts (a layer's gantries or columns may be drawn on other layers): their boxes
+		if (Parts.InsertCorners.Num() / 4 <= MaxItems) {
+			for (int32 Index = 0; Index + 3 < Parts.InsertCorners.Num(); Index += 4) {
+				DrawList.AddQuad(ToScreen(Parts.InsertCorners[Index]), ToScreen(Parts.InsertCorners[Index + 1]), ToScreen(Parts.InsertCorners[Index + 2]),
+					ToScreen(Parts.InsertCorners[Index + 3]), HighlightColour, HighlightLineThickness);
+			}
+		}
+		// A layer's texts (a labels layer may have nothing else): a small square at each
+		if (Parts.TextIndices.Num() <= MaxItems) {
+			for (const int32 Index : Parts.TextIndices) {
+				if (!Drawing.Texts.IsValidIndex(Index)) {
+					continue;
+				}
+				const ImVec2 At = ToScreen(Drawing.Texts[Index].Position);
+				DrawList.AddRect(ImVec2(At.x - HighlightTextMarkPixels, At.y - HighlightTextMarkPixels),
+					ImVec2(At.x + HighlightTextMarkPixels, At.y + HighlightTextMarkPixels), HighlightColour, 0.f, HighlightLineThickness);
+			}
+		}
+		// The box round it all, and a ring when that is a speck at this zoom
+		if (Parts.Bounds.bIsValid) {
+			const ImVec2 P0 = ToScreen(Parts.Bounds.Min), P1 = ToScreen(Parts.Bounds.Max);
+			const ImVec2 Min(FMath::Min(P0.x, P1.x), FMath::Min(P0.y, P1.y)), Max(FMath::Max(P0.x, P1.x), FMath::Max(P0.y, P1.y));
+			DrawList.AddRect(ImVec2(Min.x - HighlightBoxMarginPixels, Min.y - HighlightBoxMarginPixels),
+				ImVec2(Max.x + HighlightBoxMarginPixels, Max.y + HighlightBoxMarginPixels), WithAlpha(HighlightColour, 120), 0.f, 1.f);
+			if (FMath::Max(Max.x - Min.x, Max.y - Min.y) < MinHighlightBoxPixels) {
+				DrawList.AddCircle(ImVec2((Min.x + Max.x) * 0.5f, (Min.y + Max.y) * 0.5f), HighlightRingRadiusPixels, HighlightColour, 0, HighlightLineThickness);
+			}
+		}
+	}
+
+	/**
+	 * A tooltip with the whole overview picture, the highlighted layer or block on it (PaintHighlight), Caption under it,
+	 * and Note (if any) under that, greyed: where the hovered row's lines are, even with step 1 (the picker) closed
+	 */
+	void DrawHighlightTooltip(const USiteImportSubsystem& Importer, const FDrawingHighlightState& HighlightState, const FString& Caption, const TCHAR* Note) {
+		UTexture2D* Texture = GetOverviewPicture(Importer);
+		if (!HighlightState.Shown.IsSet() || !Texture) {
+			return;
+		}
+		const FVector2D PictureSize(Texture->GetSizeX(), Texture->GetSizeY());
+		const float Height = FMath::Clamp(HighlightTooltipWidth * float(PictureSize.Y / PictureSize.X), HighlightTooltipMinHeight, HighlightTooltipMaxHeight);
+		ImGui::BeginTooltip();
+		const ImVec2 Min = ImGui::GetCursorScreenPos();
+		ImGui::Dummy(ImVec2(HighlightTooltipWidth, Height));
+		const FAreaPickerState WholePicture;	// centred, zoom 1: all of it fits
+		const FPickerView View(WholePicture, Min, ImVec2(Min.x + HighlightTooltipWidth, Min.y + Height), PictureSize);
+		ImDrawList* DrawList = ImGui::GetWindowDrawList();
+		PaintOverviewPicture(*DrawList, View, Texture);
+		PaintHighlight(*DrawList, View, Importer, HighlightState, MaxTooltipHighlightItems);
+		DrawList->PopClipRect();
+		DrawList->AddRect(View.Min, View.Max, ImGui::GetColorU32(ImGuiCol_Border));
+		ImGui::TextUnformatted(TCHAR_TO_UTF8(*Caption));
+		if (Note) {
+			ImGui::TextDisabled("%s", TCHAR_TO_UTF8(Note));
+		}
+		ImGui::EndTooltip();
+	}
+
+	/**
+	 * A layer or block row is hovered (steps 2 and 3): highlighted at once, in its tooltip with bShowTooltip (Caption and
+	 * Note as DrawHighlightTooltip's), and in the picker from the next frame on (FDrawingHighlightState)
+	 */
+	void HighlightHovered(FDrawingHighlightState& HighlightState, const USiteImportSubsystem& Importer, const FDxfHighlight& Hovered, bool bShowTooltip,
+		const FString& Caption, const TCHAR* Note = nullptr) {
+		HighlightState.Hovered = Hovered;
+		HighlightState.Show(Importer.GetDrawing(), Hovered);
+		if (bShowTooltip) {
+			DrawHighlightTooltip(Importer, HighlightState, Caption, Note);
+		}
+	}
+
+	/**
+	 * The picture, the previewed walls, the highlighted layer or block (PaintHighlight, over the preview and under the
+	 * areas), the suggestions, the areas (one being resized as it will be), the side views' levels (and the one a click
+	 * would pick, SnapY) and the box being drawn
 	 */
 	void PaintPicker(const FAreaPickerState& Picker, const FPickerView& View, const USiteImportSubsystem& Importer, UTexture2D* Texture, bool bShowPreview,
 		const TOptional<double>& SnapY) {
@@ -762,9 +985,7 @@ namespace {
 		const FVector2D Mouse = View.ToFraction(IO.MousePos);
 		const bool bMoved = Picker.bPressed && Picker.HasMovedSincePress(IO.MousePos);
 		ImDrawList* DrawList = ImGui::GetWindowDrawList();
-		DrawList->PushClipRect(View.Min, View.Max, true);
-		DrawList->AddRectFilled(View.Min, View.Max, IM_COL32(255, 255, 255, 255));
-		DrawList->AddImage(Texture, View.ToScreen(FVector2D(0.0, 0.0)), View.ToScreen(FVector2D(1.0, 1.0)));
+		PaintOverviewPicture(*DrawList, View, Texture);
 
 		if (bShowPreview && !Importer.IsPreviewPending() && Importer.IsPreviewOk()) {
 			// Slabs as outlines under the walls
@@ -824,6 +1045,8 @@ namespace {
 				}
 			}
 		}
+		// The layer or block hovered in steps 2 and 3, over the picture and the preview, under the areas
+		PaintHighlight(*DrawList, View, Importer, Picker.Highlight, MaxPickerHighlightItems);
 		for (const FDxfViewGuess& Guess : Picker.Suggestions) {
 			const FBox2D Rect = ToOverviewRect(Importer, Guess.Box);
 			const ImVec2 Min = View.ToScreen(Rect.Min), Max = View.ToScreen(Rect.Max);
@@ -954,6 +1177,7 @@ void UImGuiSystem::DrawSiteImportWindow() {
 		AreaPicker->FloorplanRevision = Importer->GetFloorplanRevision();
 		AreaPicker->bChoosingAreas = Importer->GetAreas().IsEmpty();
 	}
+	AreaPicker->Highlight.ShowHovered(Importer->GetDrawing());
 	// Built a moment after the last change, once the areas are chosen (a large drawing's whole set of walls isn't
 	// built for nothing while they're being chosen)
 	if (!AreaPicker->bChoosingAreas) {
@@ -1331,8 +1555,8 @@ bool UImGuiSystem::DrawReadAsMetres(USiteImportSubsystem& Importer) {
 
 void UImGuiSystem::DrawAreaPicker(USiteImportSubsystem& Importer) {
 	FAreaPickerState& Picker = *AreaPicker;
-	UTexture2D* Texture = Importer.GetOverviewTexture();
-	if (!Texture || Texture->GetSizeX() <= 0 || Texture->GetSizeY() <= 0) {
+	UTexture2D* Texture = GetOverviewPicture(Importer);
+	if (!Texture) {
 		ImGui::TextDisabled("(no picture to choose on)");
 		return;
 	}
@@ -1405,7 +1629,13 @@ void UImGuiSystem::DrawDrawingLayers(USiteImportSubsystem& Importer) {
 
 	// --- What each layer becomes
 	ImGui::SeparatorText("Layers");
-	DrawLayerRoleList(Drawing, Settings);
+	const FLayerRowFocus FocusedLayer = DrawLayerRoleList(Drawing, Settings);
+	if (Drawing.Layers.IsValidIndex(FocusedLayer.LayerIndex)) {
+		// No tooltip over the open role combo
+		const FDxfLayer& Layer = Drawing.Layers[FocusedLayer.LayerIndex];
+		HighlightHovered(AreaPicker->Highlight, Importer, FDxfHighlight::OfLayer(FocusedLayer.LayerIndex), !FocusedLayer.bRoleComboOpen,
+			FString::Printf(TEXT("%s: %s"), *Layer.Name, *LayerDetail(Layer)));
+	}
 	DrawObjectHeights(Settings);
 	if (Drawing.Layers.Num() <= 2 && Drawing.Segments.Num() > 10000) {
 		ImGui::TextColored(ImGuiTheme::WarningColor, "Nearly every line is on one layer (an export from a 3D program?):\n"
@@ -1463,12 +1693,20 @@ void UImGuiSystem::DrawDrawingFilters(USiteImportSubsystem& Importer) {
 	// --- Blocks left out, even on a wall layer (doors, furniture)
 	if (!Drawing.Blocks.IsEmpty()) {
 		ImGui::SeparatorText("Leave out blocks");
-		DrawNameChecklist("ExcludedBlocks", "Ticked blocks are never walls or objects (doors, furniture)", Drawing.Blocks.Num(), 6,
+		const int32 HoveredBlock = DrawNameChecklist("ExcludedBlocks", "Ticked blocks are never walls or objects (doors, furniture)", Drawing.Blocks.Num(), 6,
 			[&Drawing](int32 Index) { return Drawing.Blocks[Index].Name; },
-			[&Drawing](int32 Index) { return FString::Printf(TEXT("%d placed, %d lines"), Drawing.Blocks[Index].NumInserts, Drawing.Blocks[Index].NumSegments); },
+			[&Drawing](int32 Index) { return BlockDetail(Drawing.Blocks[Index]); },
 			Settings.ExcludedBlocks);
-		ImGui::SetItemTooltip("Blocks named *U... are dynamic blocks: CAD gives them no readable name. A block nested in\n"
+		const TCHAR* const BlockListHelp = TEXT("Blocks named *U... are dynamic blocks: CAD gives them no readable name. A block nested in\n"
 			"another counts as the outer one (a whole plan inserted as one block can't have its doors left out).");
+		if (Drawing.Blocks.IsValidIndex(HoveredBlock)) {
+			// Where the block is placed, with the list's own help under it
+			const FDxfBlock& Block = Drawing.Blocks[HoveredBlock];
+			HighlightHovered(AreaPicker->Highlight, Importer, FDxfHighlight::OfBlock(HoveredBlock), true,
+				FString::Printf(TEXT("%s: %s"), *Block.Name, *BlockDetail(Block)), BlockListHelp);
+		} else {
+			ImGui::SetItemTooltip("%s", TCHAR_TO_UTF8(BlockListHelp));
+		}
 	}
 
 	// --- Walls

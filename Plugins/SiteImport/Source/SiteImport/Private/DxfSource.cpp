@@ -3044,4 +3044,41 @@ namespace SiteImport {
 			FVector2D(Framed.Min.X + Image.Width * UnitsPerPixel, Framed.Max.Y));
 		return Image;
 	}
+
+	FDxfHighlightParts FindHighlightParts(const FDxfDrawing& Drawing, const FDxfHighlight& Highlight) {
+		FDxfHighlightParts Parts;
+		if (!Drawing.Layers.IsValidIndex(Highlight.Layer) && !Drawing.Blocks.IsValidIndex(Highlight.Block)) {
+			return Parts;
+		}
+		for (int32 Index = 0; Index < Drawing.Segments.Num(); ++Index) {
+			const FDxfSegment& Segment = Drawing.Segments[Index];
+			if (Highlight.Matches(Segment)) {
+				Parts.SegmentIndices.Add(Index);
+				Parts.Bounds += Segment.A;
+				Parts.Bounds += Segment.B;
+			}
+		}
+		for (const FDxfInsert& Insert : Drawing.Inserts) {
+			if (!Highlight.Matches(Insert)) {
+				continue;
+			}
+			FVector2D BlockX, BlockY;
+			GetInsertAxes(Insert, BlockX, BlockY);
+			const FVector2D HalfX = BlockX * (Insert.Size.X * 0.5), HalfY = BlockY * (Insert.Size.Y * 0.5);
+			for (const FVector2D& Corner : { Insert.Centre - HalfX - HalfY, Insert.Centre + HalfX - HalfY, Insert.Centre + HalfX + HalfY, Insert.Centre - HalfX + HalfY }) {
+				Parts.InsertCorners.Add(Corner);
+				Parts.Bounds += Corner;
+			}
+		}
+		if (Drawing.Layers.IsValidIndex(Highlight.Layer)) {
+			const FString& LayerName = Drawing.Layers[Highlight.Layer].Name;
+			for (int32 Index = 0; Index < Drawing.Texts.Num(); ++Index) {
+				if (Drawing.Texts[Index].Layer.Equals(LayerName, ESearchCase::IgnoreCase)) {
+					Parts.TextIndices.Add(Index);
+					Parts.Bounds += Drawing.Texts[Index].Position;
+				}
+			}
+		}
+		return Parts;
+	}
 }

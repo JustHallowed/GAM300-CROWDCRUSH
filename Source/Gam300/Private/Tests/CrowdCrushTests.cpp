@@ -11349,4 +11349,79 @@ bool FCrowdCrushRoutesCostSpeed::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfHighlight, "CrowdCrush.SiteImport.Dxf.Highlight", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfHighlight::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	// Two wall lines, a door block drawn on layer 0 placed on A-DOOR, a gantry block drawn on A-EQPM-CAB placed on
+	// A-EQPM-FARE (its layer has no lines of its own), and a label layer with only a text
+	FDxfDrawing Drawing;
+	FString Error;
+	const FString Blocks = DxfBlock(TEXT("DOOR"), DxfLine(TEXT("0"), 0, 0, 100, 0))
+		+ DxfBlock(TEXT("GANTRY"), DxfRectangle(TEXT("A-EQPM-CAB"), -500, -200, 500, 200));
+	const FString Entities = DxfLine(TEXT("A-WALL"), 0, 0, 1000, 0) + DxfLine(TEXT("A-WALL"), 0, 0, 0, 2000)
+		+ DxfInsert(TEXT("A-DOOR"), TEXT("DOOR"), 5000, 5000) + DxfInsert(TEXT("A-EQPM-FARE"), TEXT("GANTRY"), 8000, 1000, 90.0)
+		+ DxfLayerText(TEXT("A-ANNO"), 2000, 3000, TEXT("ExitA"));
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, Blocks), Drawing, Error))) {
+		return false;
+	}
+	auto FindLayer = [&Drawing](const TCHAR* Name) {
+		return Drawing.Layers.IndexOfByPredicate([Name](const FDxfLayer& Layer) { return Layer.Name == Name; });
+	};
+	auto FindBlock = [&Drawing](const TCHAR* Name) {
+		return Drawing.Blocks.IndexOfByPredicate([Name](const FDxfBlock& Block) { return Block.Name == Name; });
+	};
+	const int32 WallLayer = FindLayer(TEXT("A-WALL")), DoorLayer = FindLayer(TEXT("A-DOOR")), FareLayer = FindLayer(TEXT("A-EQPM-FARE"));
+	const int32 AnnoLayer = FindLayer(TEXT("A-ANNO")), DoorBlock = FindBlock(TEXT("DOOR"));
+	if (!TestTrue(TEXT("Layers and block found"), WallLayer != INDEX_NONE && DoorLayer != INDEX_NONE && FareLayer != INDEX_NONE
+		&& AnnoLayer != INDEX_NONE && DoorBlock != INDEX_NONE)) {
+		return false;
+	}
+	auto FindParts = [&Drawing](const FDxfHighlight& Highlight) { return SiteImport::FindHighlightParts(Drawing, Highlight); };
+	auto BoxIs = [](const FBox2D& Box, const FVector2D& Min, const FVector2D& Max) {
+		return Box.bIsValid && Box.Min.Equals(Min, 1e-3) && Box.Max.Equals(Max, 1e-3);
+	};
+
+	// A layer: its lines and their box
+	const FDxfHighlightParts Wall = FindParts(FDxfHighlight::OfLayer(WallLayer));
+	TestEqual(TEXT("Wall layer: its two lines"), Wall.SegmentIndices.Num(), 2);
+	TestTrue(TEXT("...their box"), BoxIs(Wall.Bounds, FVector2D(0, 0), FVector2D(1000, 2000)));
+	TestTrue(TEXT("...no inserts or texts"), Wall.InsertCorners.IsEmpty() && Wall.TextIndices.IsEmpty());
+
+	// A block's layer-0 line is on its insert's layer, and the block's too
+	const FDxfHighlightParts DoorByLayer = FindParts(FDxfHighlight::OfLayer(DoorLayer));
+	TestEqual(TEXT("Door layer: the block's layer-0 line"), DoorByLayer.SegmentIndices.Num(), 1);
+	TestEqual(TEXT("...and its insert's box"), DoorByLayer.InsertCorners.Num(), 4);
+	TestTrue(TEXT("...the box round the line"), BoxIs(DoorByLayer.Bounds, FVector2D(5000, 5000), FVector2D(5100, 5000)));
+	const FDxfHighlightParts DoorByBlock = FindParts(FDxfHighlight::OfBlock(DoorBlock));
+	TestTrue(TEXT("Door block: the same line and insert"), DoorByBlock.SegmentIndices == DoorByLayer.SegmentIndices && DoorByBlock.InsertCorners.Num() == 4);
+	TestTrue(TEXT("...a block has no texts"), DoorByBlock.TextIndices.IsEmpty());
+	if (DoorByLayer.SegmentIndices.Num() == 1) {
+		const FDxfSegment& DoorLine = Drawing.Segments[DoorByLayer.SegmentIndices[0]];
+		TestTrue(TEXT("Matches: the door line by layer and by block, not by another layer"), FDxfHighlight::OfLayer(DoorLayer).Matches(DoorLine)
+			&& FDxfHighlight::OfBlock(DoorBlock).Matches(DoorLine) && !FDxfHighlight::OfLayer(WallLayer).Matches(DoorLine));
+		TestTrue(TEXT("Nothing highlighted matches nothing"), !FDxfHighlight().Matches(DoorLine) && !FDxfHighlight().IsSet());
+	}
+
+	// An insert placed on a layer but drawn on another: the layer still shows it, as its box (the gantry turned 90 degrees)
+	const FDxfHighlightParts Fare = FindParts(FDxfHighlight::OfLayer(FareLayer));
+	TestTrue(TEXT("Fare layer: no lines of its own"), Fare.SegmentIndices.IsEmpty());
+	TestEqual(TEXT("...its gantry insert's box"), Fare.InsertCorners.Num(), 4);
+	TestTrue(TEXT("...turned: 400 wide, 1000 long"), BoxIs(Fare.Bounds, FVector2D(7800, 500), FVector2D(8200, 1500)));
+
+	// A texts-only layer: its text, matched by name whatever its case
+	TestEqual(TEXT("Label layer: its one text"), FindParts(FDxfHighlight::OfLayer(AnnoLayer)).TextIndices.Num(), 1);
+	for (FDxfText& Text : Drawing.Texts) {
+		Text.Layer = Text.Layer.ToLower();
+	}
+	const FDxfHighlightParts Anno = FindParts(FDxfHighlight::OfLayer(AnnoLayer));
+	TestEqual(TEXT("...also named in another case"), Anno.TextIndices.Num(), 1);
+	TestTrue(TEXT("...its box is the text's point"), BoxIs(Anno.Bounds, FVector2D(2000, 3000), FVector2D(2000, 3000)));
+
+	// Nothing or out of range: nothing
+	const FDxfHighlightParts NoneParts = FindParts(FDxfHighlight());
+	TestTrue(TEXT("Nothing highlighted: nothing"), !NoneParts.Bounds.bIsValid && NoneParts.SegmentIndices.IsEmpty() && NoneParts.InsertCorners.IsEmpty());
+	TestFalse(TEXT("A layer not in the drawing: no box"), FindParts(FDxfHighlight::OfLayer(Drawing.Layers.Num() + 3)).Bounds.bIsValid);
+	return true;
+}
+
 #endif	// WITH_DEV_AUTOMATION_TESTS
