@@ -1,5 +1,7 @@
 #include "CrowdAgentCostFilter.h"
 #include "CrowdLaneRouting.h"
+#include "CrowdLaneSettings.h"
+#include "CrowdLift.h"
 #include "CrowdRouteChoice.h"
 #include "NavigationData.h"
 #include "NavMesh/RecastHelpers.h"
@@ -8,6 +10,9 @@
 #include "Detour/DetourNavMeshQuery.h"
 
 namespace {
+	// Mixed into a lift's id to make an agent's misjudging of it its own (not the same factor as a zone with that number)
+	constexpr int32 LiftNoiseKeySalt{ 0x4C1F7 };
+
 	// The search's guess of what's left is this share of the cheapest a centimetre can cost: a bit less, so rounding never makes it
 	// more
 	constexpr double HeuristicSafety{ 0.999 };
@@ -59,14 +64,30 @@ FCrowdAgentCostFilter::FCrowdAgentCostFilter(const FRecastQueryFilter& Default, 
 		if (Out.bOriginInside) Out.OriginAlong = CrowdLaneRouting::DepthInZone(Zone.CentreLine, Origin, 1);
 		for (int32 Way{}; Way < 2; ++Way) {
 			Out.Ways[Way] = CrowdRouteChoice::JudgeZoneWay(Zone, Way, bOwn, Preference, Tuning, Out.Noise, Seen);
+		}
+	}
 
+	// What each lift's link is to this agent: the trip's wait, ride, crowd and reluctance as its weights feel them (in cm of its walking), a little
+	// misjudged like a zone is. Whether routes use lifts at all is a setting
+	const FCrowdLiftTuning& LiftTuning{ UCrowdLaneSettings::Get().Lift };
+	bLiftsUsable = LiftTuning.bRoutesUseLifts;
+	LiftCosts.SetNum(Snapshot->LiftLinks.Num());
+	for (int32 Index{}; Index < LiftCosts.Num(); ++Index) {
+		const FCrowdLiftLinkCost& Link{ Snapshot->LiftLinks[Index] };
+		const double Noise{ CrowdRouteChoice::NoiseFactor(Preference.Seed, Link.LiftId + LiftNoiseKeySalt, double(Preference.PerceptionNoise)) };
+		LeastNoise = FMath::Min(LeastNoise, Noise);
+		for (const CrowdLift::ELiftDirection Direction : { CrowdLift::ELiftDirection::Up, CrowdLift::ELiftDirection::Down }) {
+			const CrowdLift::FTrip& Trip{ Link.TripOf(Direction, Preference.bDisabled) };
+			const double Seconds{ Trip.bAvailable ? CrowdLift::TripCostSeconds(Trip, Preference.bDisabled, Preference, LiftTuning) : 0. };
+			LiftCosts[Index].Set(Direction, Trip.bAvailable ? Seconds * Walk * Noise : double(DT_UNWALKABLE_POLY_COST));
 		}
 	}
 
 	// The search's guess of what's left must not be more than the cheapest a centimetre can cost: a belt's way at the agent's time
 	// weight, in a zone it misjudges for the better (a bigger guess finds a path that isn't the cheapest)
 	const double Cheapest{ FMath::Min(1., double(Preference.TimeWeight) * Walk / (Walk + double(Snapshot->MaxBeltCmPerSecond))) * LeastNoise };
-	setHeuristicScale(dtReal(HeuristicSafety * Cheapest));
+	LeastCostPerCm = HeuristicSafety * Cheapest;
+	setHeuristicScale(dtReal(LeastCostPerCm));
 }
 
 FSharedConstNavQueryFilter FCrowdAgentCostFilter::Make(const ANavigationData& NavData, TSharedRef<const FCrowdZoneCostSnapshot> Snapshot, TSharedPtr<const FCrowdDensityField> Density,
@@ -116,8 +137,50 @@ int32 FCrowdAgentCostFilter::ZoneOf(dtPolyRef Ref, const dtMeshTile* Tile, const
 	return IndexOf(FoundId);
 }
 
+bool FCrowdAgentCostFilter::LiftLinkCost(const dtReal* Start, const dtMeshTile* Tile, const dtPoly* Poly, double& OutCm) const {
+	if (!Tile || !Poly || !Tile->header || Poly->getType() == DT_POLYTYPE_GROUND) return false;
+	const int32 PolyIndex{ int32(Poly - Tile->polys) };
+	for (int32 i{}; i < Tile->header->offMeshConCount; ++i) {
+		const dtOffMeshConnection& Connection{ Tile->offMeshCons[i] };
+		if (int32(Connection.poly) != PolyIndex) continue;
+		// Whose link it is: the lift whose lobbies its two ends fit best (the same rule as UCrowdLiftSubsystem::FindLeg, which says what a route rides).
+		// A scan of the few lifts' links, only for the polygon of a link: no other step comes here
+		const FVector EndA{ Recast2UnrealPoint(FVector(Connection.pos[0], Connection.pos[1], Connection.pos[2])) };
+		const FVector EndB{ Recast2UnrealPoint(FVector(Connection.pos[3], Connection.pos[4], Connection.pos[5])) };
+		int32 Best{ INDEX_NONE };
+		double BestFit{ -1. };
+		bool bBestAIsLow{ false };
+		for (int32 Index{}; Index < Snapshot->LiftLinks.Num() && LiftCosts.IsValidIndex(Index); ++Index) {
+			bool bAIsLow;
+			const double Fit{ CrowdLift::MatchLink(EndA, EndB, Snapshot->LiftLinks[Index].LowLobby, Snapshot->LiftLinks[Index].HighLobby, bAIsLow) };
+			if (Fit < 0. || (Best != INDEX_NONE && Fit >= BestFit)) continue;
+			Best = Index;
+			BestFit = Fit;
+			bBestAIsLow = bAIsLow;
+		}
+		// Not a lift's link (a level's own, say): costed like any step
+		if (Best == INDEX_NONE) return false;
+		if (!bLiftsUsable) {
+			OutCm = double(DT_UNWALKABLE_POLY_COST);
+			return true;
+		}
+		// Going up if the step starts at the lower lobby's end, down if at the upper one's
+		const bool bFromA{ dtVdistSqr(Start, &Connection.pos[0]) <= dtVdistSqr(Start, &Connection.pos[3]) };
+		const bool bGoingUp{ bFromA == bBestAIsLow };
+		OutCm = LiftCosts[Best].Of(bGoingUp ? CrowdLift::ELiftDirection::Up : CrowdLift::ELiftDirection::Down);
+		// Never less than its length at the least a centimetre costs: the link skips its distance, and a cheap trip (the cabin here, light weights)
+		// could otherwise cost less than the search's guess of getting along it
+		if (OutCm < double(DT_UNWALKABLE_POLY_COST)) OutCm = FMath::Max(OutCm, LeastCostPerCm * double(dtVdist(&Connection.pos[0], &Connection.pos[3])));
+		return true;
+	}
+	return false;
+}
+
 dtReal FCrowdAgentCostFilter::getVirtualCost(const dtReal* pa, const dtReal* pb, const dtPolyRef PrevRef, const dtMeshTile* PrevTile, const dtPoly* PrevPoly,
 	const dtPolyRef CurRef, const dtMeshTile* CurTile, const dtPoly* CurPoly, const dtPolyRef NextRef, const dtMeshTile* NextTile, const dtPoly* NextPoly) const {
+	// A lift's link: what the trip costs this agent, not what its length would
+	double LiftCm{};
+	if (LiftLinkCost(pa, CurTile, CurPoly, LiftCm)) return dtReal(LiftCm);
 	const dtReal Length{ dtVdist(pa, pb) };
 	// What the navmesh charges for a centimetre of this area: an area that costs more or less is kept (not the fixed cost of
 	// entering one, which isn't per centimetre)

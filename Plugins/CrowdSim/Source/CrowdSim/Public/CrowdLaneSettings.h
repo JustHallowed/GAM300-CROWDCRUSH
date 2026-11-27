@@ -53,6 +53,9 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Passing", meta = (ShowOnlyInnerProperties))
 	FCrowdPassingTuning Passing;
 
+	UPROPERTY(Config, EditAnywhere, Category = "Lift", meta = (ShowOnlyInnerProperties))
+	FCrowdLiftTuning Lift;
+
 	UPROPERTY(Config, EditAnywhere, Category = "Route Choice", meta = (ShowOnlyInnerProperties))
 	FCrowdRouteChoiceTuning RouteChoice;
 };

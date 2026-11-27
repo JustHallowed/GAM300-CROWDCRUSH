@@ -13,6 +13,7 @@ class ASpawnerWaypoint;
 class AStaticMeshActor;
 class AThroughputTrigger;
 class ACrowdEscalator;
+class ACrowdLift;
 class ACrowdLaneZone;
 class ADensityArea;
 class UCrowdPersonalityProfile;
@@ -312,6 +313,8 @@ private:
 	void DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone);
 	// An escalator's own settings (which way it runs), above its lane zone settings
 	void DrawSelectedEscalatorSettings(ACrowdEscalator& Escalator);
+	// A lift's floors, their spacing and its speed, and what its cabin holds, in the Place / Edit panel
+	void DrawSelectedLiftSettings(ACrowdLift& Lift);
 
 	/** The selected Density Area's kind of area (walkway, stairway, queuing), in the Place / Edit panel. In ImGuiHeatmap.cpp */
 	void DrawSelectedDensityAreaSettings(ADensityArea& DensityArea);

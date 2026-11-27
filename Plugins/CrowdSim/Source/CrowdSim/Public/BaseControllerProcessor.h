@@ -20,6 +20,7 @@
 class ANavigationData;
 class UNavigationSystemV1;
 struct FCrowdRoutePreference;
+namespace CrowdLift { struct FLeg; }
 struct FMassMoveTargetFragment;
 struct FMassNavMeshCachedPathFragment;
 struct FMassNavMeshShortPathFragment;
@@ -44,7 +45,10 @@ public:
 		float AgentRadius, float AgentHeight, float DesiredSpeed,
 		FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget,
 		const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones = true,
-		const FCrowdRoutePreference* RoutePreference = nullptr);
+		const FCrowdRoutePreference* RoutePreference = nullptr, CrowdLift::FLeg* OutLiftLeg = nullptr);
+	// OutLiftLeg: set if its path goes by a lift (Crowd Lanes → Lift: routes use lifts): the route is then to the lobby, and this says which lift,
+	// the stops and where it comes out. Nothing takes it up yet (the walk task will). A path over a lift's link is no route when lifts aren't used;
+	// a path over any other link is left as it was
 
 	// What a path from Start to each of Ends costs the agent (its search's cost, in cm of walking at its pace, as its weights see it:
 	// smart pathing's filter, made once for all of them), without planning a route: no corridor, no lane claims, nothing changed.

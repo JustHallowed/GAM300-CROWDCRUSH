@@ -643,6 +643,78 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	float SwitchWaitSeconds{ 20.f };
 };
 
+// How the lift runs and what a ride costs an agent deciding whether to take it (CrowdLift, ACrowdLift). The lift's own numbers (how many
+// people the cabin holds, how fast it travels, which floors it serves) are on the lift object
+USTRUCT()
+struct CROWDSIM_API FCrowdLiftTuning {
+	GENERATED_BODY()
+
+	// The doors opening and closing (s); the cabin never moves with them open
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float DoorOpenSeconds{ 2.5f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float DoorCloseSeconds{ 2.5f };
+
+	// The doors stay open at least this long at a stop (s) while people get out and in, and for as long as anyone is still walking
+	// in (up to MaxDwellSeconds)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float MinDwellSeconds{ 5.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float MaxDwellSeconds{ 20.f };
+
+	// How long each person takes to board (s): a queue ahead of an agent delays it this much per person
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float BoardSecondsPerPerson{ 1.f };
+
+	// Speeding up and slowing down (s added to every trip, whatever its length)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float AccelerationSeconds{ 3.f };
+
+	// A stop on the way for somebody else (doors open, close and the dwell, s)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float IntermediateStopSeconds{ 8.f };
+
+	// The share of the riders already in the cabin who get out before an agent's stop: the room it finds when it opens there
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float RidersLeavingShare{ 0.5f };
+
+	// How full the cabin (0..1) is before it feels crowded to an agent, and what a full one costs it (s of discomfort, times its
+	// Crowd weight: the nervous mind it most)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float CrowdedShare{ 0.6f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float FullCabinDiscomfortSeconds{ 25.f };
+
+	// What a lift costs an agent who could do without it, on top of the wait and ride (s): lifts are for those who need them, and
+	// people who can use an escalator or the stairs mostly do. Not for a disabled agent
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float OthersReluctanceSeconds{ 20.f };
+
+	// Whether agents' routes go by lifts. Off, a lift's link is no way for a path search, so a lift in a layout leads nobody astray (see the
+	// Lift section of Docs/MassCrowd.md for what has to exist before it goes on)
+	UPROPERTY(EditAnywhere)
+	bool bRoutesUseLifts{ false };
+
+	// How many people a cabin holds per square metre of its floor (a standing crowd: 3 is comfortable, 4 is packed)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.5"))
+	float PeoplePerSquareMetre{ 3.f };
+
+	// The lobby in front of each door (a pad of floor at every stop above the first: the lift builds it, with no navmesh under-fill so it
+	// can sit over the floor below): how far it reaches from the cabin's door (cm), and the height of the cabin drawn (cm)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "50", Units = "Centimeters"))
+	float LobbyDepthCm{ 200.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "100", Units = "Centimeters"))
+	float CabinHeightCm{ 240.f };
+
+	// A disabled agent boards before the others waiting (priority for those who need it): only the disabled ahead of it count
+	UPROPERTY(EditAnywhere)
+	bool bDisabledBoardFirst{ true };
+};
+
 // Agents walking towards each other on open floor: each steers to its own left, so they pass (UCrowdPassingProcessor, CrowdPassing)
 USTRUCT()
 struct CROWDSIM_API FCrowdPassingTuning {

@@ -1,4 +1,5 @@
 #include "AgentTools.h"
+#include "CrowdLiftActor.h"
 #include "DensityArea.h"
 
 #include "BaseWaypoint.h"
@@ -134,6 +135,14 @@ TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& La
 		Json->SetArrayField(TEXT("sets"), ToJson(Waypoint->WaypointSets));
 		Json->SetArrayField(TEXT("arrival_area"), ToJson(FVector2D(Waypoint->despawnLength, Waypoint->despawnWidth)));
 		Json->SetField(TEXT("arrival_tolerance"), Number(Waypoint->arrivalTolerance, 2));
+	}
+	if (const ACrowdLift* Lift = Cast<ACrowdLift>(Actor)) {
+		// Its scale X and Y are the cabin's length (door on +X) and width in metres
+		Json->SetArrayField(TEXT("size"), ToJson(Lift->GetActorScale3D().GetAbs()));
+		Json->SetNumberField(TEXT("stops"), Lift->StopCount);
+		Json->SetField(TEXT("stop_spacing"), Number(Lift->StopSpacingMetres, 2));
+		Json->SetField(TEXT("speed"), Number(Lift->SpeedMetresPerSecond, 2));
+		Json->SetNumberField(TEXT("capacity"), Lift->GetCapacity());
 	}
 	if (const ADensityArea* DensityArea = Cast<ADensityArea>(Actor)) {
 		// Its scale is its size in metres

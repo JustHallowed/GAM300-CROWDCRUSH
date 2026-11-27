@@ -6,6 +6,7 @@
 #include "FruinScale.h"
 
 class ACrowdLaneZone;
+class ACrowdLift;
 
 // A "photo" of one layout object: its transform and the settings the editor can change.
 // Used by undo / redo (ULayoutUndoRedoSystem), copy / paste (ULayoutClipboard) and the replay timeline (FLayoutReplayTrack).
@@ -37,6 +38,11 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	int32 MaxAgentsInside = 0;	//0: no limit
 	bool bEscalatorDown = false;	//Escalators: runs down
 
+	// Lifts (ACrowdLift): how many floors it serves, how far apart (m) and how fast the cabin goes (m/s)
+	int32 LiftStops = 2;
+	float LiftSpacing = 4.5f;
+	float LiftSpeed = 1.f;
+
 	EFruinAreaType DensityAreaType = EFruinAreaType::Queuing;	//Density Areas (ADensityArea): the kind of area it marks
 
 	// Read the object into this photo. Returns true if anything changed
@@ -57,11 +63,14 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	// (and its lane rebuild)
 	void ApplyLaneZoneSettings(ACrowdLaneZone& Zone) const;
 
+	// Gives a lift this photo's floors, spacing and speed. Only what differs is set (each setter fits its parts and links again)
+	void ApplyLiftSettings(ACrowdLift& Lift) const;
+
 	// Same photo (tiny rounding differences ignored)
 	bool operator==(const FLayoutObjectState& Other) const;
 
 	// Writes or reads every field (replay files). Steps by path (FControllerEntryPaths); a damaged count sets Ar's error.
 	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on, arrival from 3, Density Area kind from
-	// 4); writing, always the current one
+	// 4, a lift's settings from 5); writing, always the current one
 	void Serialize(FArchive& Ar, int32 FileVersion);
 };

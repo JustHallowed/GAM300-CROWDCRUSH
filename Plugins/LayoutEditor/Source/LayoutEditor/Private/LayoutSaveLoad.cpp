@@ -2,6 +2,7 @@
 
 #include "LayoutSaveLoad.h"
 #include "CrowdEscalator.h"
+#include "CrowdLiftActor.h"
 #include "CrowdLaneZone.h"
 #include "DensityArea.h"
 #include "HeatmapLayoutSubsystem.h"
@@ -325,6 +326,11 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Object.Actor)) {
 			SaveObject.EscalatorDown = Escalator->bRunsDown ? 1 : 0;
 		}
+		if (const ACrowdLift* Lift = Cast<ACrowdLift>(Object.Actor)) {
+			SaveObject.LiftStops = Lift->StopCount;
+			SaveObject.LiftSpacing = Lift->StopSpacingMetres;
+			SaveObject.LiftSpeed = Lift->SpeedMetresPerSecond;
+		}
 		if (const ADensityArea* DensityArea = Cast<ADensityArea>(Object.Actor)) {
 			SaveObject.DensityAreaType = GetFruinAreaTypeName(DensityArea->AreaType);
 		}
@@ -634,6 +640,11 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			}
 			if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&NewActor); Escalator && SaveObject.EscalatorDown >= 0) {
 				Escalator->SetRunsDown(SaveObject.EscalatorDown != 0);
+			}
+			// Before BeginPlay, so its links are first made with them
+			if (ACrowdLift* Lift = Cast<ACrowdLift>(&NewActor)) {
+				Lift->SetStops(SaveObject.LiftStops >= 0 ? SaveObject.LiftStops : Lift->StopCount, SaveObject.LiftSpacing >= 0.f ? SaveObject.LiftSpacing : Lift->StopSpacingMetres);
+				if (SaveObject.LiftSpeed >= 0.f) Lift->SetSpeed(SaveObject.LiftSpeed);
 			}
 			if (ADensityArea* DensityArea = Cast<ADensityArea>(&NewActor)) {
 				if (const TOptional<EFruinAreaType> AreaType = FindFruinAreaType(SaveObject.DensityAreaType)) {

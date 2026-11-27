@@ -104,6 +104,15 @@ struct FLayoutSaveObject {
 	int32 EscalatorDown = -1;	//Escalators only: 1 runs down, 0 up. Negative keeps the default (up)
 
 	UPROPERTY()
+	int32 LiftStops = -1;	//Lifts only (version 14): how many floors it serves. Negative keeps the default (2)
+
+	UPROPERTY()
+	float LiftSpacing = -1.f;	//Lifts only: how far apart its floors are, in m. Negative keeps the default (4.5)
+
+	UPROPERTY()
+	float LiftSpeed = -1.f;	//Lifts only: the cabin's speed in m/s. Negative keeps the default (1)
+
+	UPROPERTY()
 	bool bFromFloorplan = false;	//Walls made by the floorplan importer: generating again replaces them (USiteImportSubsystem)
 
 	UPROPERTY()
@@ -177,7 +186,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 13;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, ArrivalArea and ArrivalTolerance, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason). 13: the Density Area type and its DensityAreaType, and the Heatmap settings (the same reason)
+	int32 Version = 14;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, ArrivalArea and ArrivalTolerance, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason). 13: the Density Area type and its DensityAreaType, and the Heatmap settings (the same reason). 14: the Lift type and its LiftStops, LiftSpacing and LiftSpeed (the same reason)
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;

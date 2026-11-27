@@ -32,6 +32,7 @@
 #include "HAL/PlatformTime.h"
 #include "CrowdEscalator.h"
 #include "CrowdGantry.h"
+#include "CrowdLiftActor.h"
 #include "NavigationSystem.h"
 #include "QueueAtGateTask.h"
 #include "Algo/AllOf.h"
@@ -853,7 +854,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 13);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 14);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -956,6 +957,82 @@ bool FCrowdCrushLayoutRoundTrip::RunTest(const FString& Parameters) {
 	// Loading twice replaces the layout instead of stacking a copy on top
 	FLayoutSaveLoad::Load(*Layout, Name, Message);
 	TestEqual(TEXT("Loading again doesn't duplicate"), Layout->GetObjects().Num(), 2);
+	return true;
+}
+
+// A lift's floors, their spacing and its speed are kept by everything that keeps an object: the object's state (undo, copy), a replay file
+// and the layout file
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutLift, "CrowdCrush.Layout.Lift", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutLift::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const int32 LiftType = Layout->FindObjectType(TEXT("Lift"));
+	if (!TestTrue(TEXT("There is a Lift type"), LiftType != INDEX_NONE)) return false;
+	const FTransform Placed(FRotator(0, 90, 0), FVector(500, -200, 20), FVector(3, 2, 1));
+	ACrowdLift* Lift = Cast<ACrowdLift>(Layout->SpawnObjectAt(LiftType, Placed));
+	if (!TestNotNull(TEXT("A lift placed"), Lift)) return false;
+	TestEqual(TEXT("It starts with two floors"), Lift->StopCount, 2);
+	Lift->SetStops(4, 5.f);
+	Lift->SetSpeed(2.f);
+	Lift->SetStops(99, 4.5f);
+	TestEqual(TEXT("Floors are clamped"), Lift->StopCount, ACrowdLift::MaxStops);
+	Lift->SetStops(4, 5.f);
+
+	// The object's state: read from it, put on another lift, equal
+	FLayoutObjectState State;
+	TestTrue(TEXT("Reading it changes the state"), State.Refresh(*Lift));
+	TestTrue(TEXT("... floors, spacing and speed"), State.LiftStops == 4 && FMath::IsNearlyEqual(State.LiftSpacing, 5.f) && FMath::IsNearlyEqual(State.LiftSpeed, 2.f));
+	TestFalse(TEXT("Reading again changes nothing"), State.Refresh(*Lift));
+	ACrowdLift* Other = Cast<ACrowdLift>(Layout->SpawnObjectAt(LiftType, FTransform(FVector(3000, 0, 20))));
+	if (!TestNotNull(TEXT("A second lift"), Other)) return false;
+	State.ApplyTo(*Other);
+	TestTrue(TEXT("Put on another lift: it has them"), Other->StopCount == 4 && FMath::IsNearlyEqual(Other->StopSpacingMetres, 5.f) && FMath::IsNearlyEqual(Other->SpeedMetresPerSecond, 2.f));
+	FLayoutObjectState Different = State;
+	Different.LiftSpeed = 1.f;
+	TestFalse(TEXT("A different speed is a different state (undo sees the change)"), Different == State);
+
+	// A replay file: the current format keeps them, version 4 had none (they read as the defaults)
+	{
+		TArray<uint8> Bytes;
+		FMemoryWriter Writer(Bytes);
+		State.Serialize(Writer, FLayoutReplayTrack::Version);
+		FLayoutObjectState Read;
+		FMemoryReader Reader(Bytes);
+		Read.Serialize(Reader, FLayoutReplayTrack::Version);
+		TestFalse(TEXT("Read without error"), Reader.IsError());
+		TestTrue(TEXT("The current replay format keeps a lift's settings"), Read.LiftStops == 4 && FMath::IsNearlyEqual(Read.LiftSpacing, 5.f) && FMath::IsNearlyEqual(Read.LiftSpeed, 2.f));
+
+		TArray<uint8> OldBytes;
+		FMemoryWriter OldWriter(OldBytes);
+		State.Serialize(OldWriter, 4);
+		FLayoutObjectState OldRead;
+		FMemoryReader OldReader(OldBytes);
+		OldRead.Serialize(OldReader, 4);
+		TestFalse(TEXT("A version 4 file reads without error"), OldReader.IsError());
+		TestTrue(TEXT("... with the defaults for a lift"), OldRead.LiftStops == 2 && FMath::IsNearlyEqual(OldRead.LiftSpacing, 4.5f) && FMath::IsNearlyEqual(OldRead.LiftSpeed, 1.f));
+	}
+
+	// The layout file
+	const FString Name = TEXT("CrowdCrushTest_Lift");
+	FString Message;
+	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	Layout->DeleteAllObjects();
+	if (!TestTrue(TEXT("Load"), FLayoutSaveLoad::Load(*Layout, Name, Message))) return false;
+	ACrowdLift* Loaded = nullptr;
+	int32 Lifts{};
+	for (const FLayoutObject& Object : Layout->GetObjects()) {
+		if (ACrowdLift* Found = Cast<ACrowdLift>(Object.Actor)) {
+			++Lifts;
+			if (Found->GetActorLocation().Equals(Placed.GetLocation(), 0.5)) Loaded = Found;
+		}
+	}
+	TestEqual(TEXT("Both lifts come back"), Lifts, 2);
+	if (!TestNotNull(TEXT("The first lift is back where it was"), Loaded)) return false;
+	TestTrue(TEXT("... with its floors, spacing and speed"), Loaded->StopCount == 4 && FMath::IsNearlyEqual(Loaded->StopSpacingMetres, 5.f) && FMath::IsNearlyEqual(Loaded->SpeedMetresPerSecond, 2.f));
+	TestTrue(TEXT("... and its size and way round"), Loaded->GetActorScale3D().Equals(Placed.GetScale3D(), 0.01) && Loaded->GetActorRotation().Equals(Placed.Rotator(), 0.1));
+	TestEqual(TEXT("... so it holds what it did: 3 m by 2 m at 3 a square metre"), Loaded->GetCapacity(), 18);
 	return true;
 }
 

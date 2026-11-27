@@ -60,6 +60,19 @@ private:
 		CrowdRouteChoice::FWayJudgement Ways[2];
 	};
 
+	// What a lift's link costs this agent going through it (cm of walking at its pace), up from the lower stop and down from the upper one, for
+	// each link of the snapshot
+	struct FLiftCost {
+		double Of(CrowdLift::ELiftDirection Direction) const { return Cm[int32(Direction)]; }
+		void Set(CrowdLift::ELiftDirection Direction, double Value) { Cm[int32(Direction)] = Value; }
+
+	private:
+		double Cm[2]{};
+	};
+
+	// Whether Poly (a link) is a lift's, and what it costs the agent to go from the point Start along it; false if it is not a lift's link
+	bool LiftLinkCost(const dtReal* Start, const dtMeshTile* Tile, const dtPoly* Poly, double& OutCm) const;
+
 	// The index in the snapshot's Zones of the zone a polygon is in (a polygon is in one if its centre is), INDEX_NONE for none
 	int32 ZoneOf(dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const;
 
@@ -71,4 +84,10 @@ private:
 	// Where the agent plans from: what it sees is what is near this (FCrowdRouteChoiceTuning::VisionReachCm)
 	FVector Origin;
 	TArray<FZoneJudgement> Judged;
+	// Whether routes go by lifts (Crowd Lanes → Lift): off, a lift's link is no way at all
+	bool bLiftsUsable{ false };
+	TArray<FLiftCost> LiftCosts;
+	// The least a centimetre of any step costs (the search's heuristic scale): a lift's link, which skips its distance, costs at least that much
+	// for its length, or the search's guess of what is left could be more than what is
+	double LeastCostPerCm{ 0. };
 };

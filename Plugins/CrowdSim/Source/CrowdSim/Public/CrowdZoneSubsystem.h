@@ -425,6 +425,13 @@ public:
 	// a look that only reads (reconsidering a route), which mustn't make every claim cost a rebuild
 	TSharedRef<const FCrowdZoneCostSnapshot> GetZoneCostSnapshot(bool bMayBeStale = false);
 
+	// The next GetZoneCostSnapshot makes the costs again, whatever their age (what they depend on changed in a way the zones don't see: a lift's
+	// cabin moved, a test changed a setting)
+	void InvalidateCostSnapshot() {
+		FScopeLock Lock(&CostSnapshotLock);
+		bCostSnapshotStale = true;
+	}
+
 	// Agent arrived: it no longer waits for any zone (FCrowdZoneWaiters)
 	void StopWaiting(FMassEntityHandle Agent) { Waiters.Remove(Agent); }
 

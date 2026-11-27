@@ -11,6 +11,7 @@
 #include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
 #include "CrowdEscalator.h"
+#include "CrowdLiftActor.h"
 #include "CrowdLaneZone.h"
 #include "CrowdZoneFlow.h"
 #include "CrowdPersonalityProfile.h"
@@ -1454,6 +1455,8 @@ void UImGuiSystem::DrawSelectedBlockSection(const ULayoutEditorSystem& Layout) {
 				DrawSelectedEscalatorSettings(*Escalator);
 			}
 			DrawSelectedLaneZoneSettings(*Zone);
+		} else if (ACrowdLift* Lift = Cast<ACrowdLift>(Block)) {
+			DrawSelectedLiftSettings(*Lift);
 		} else if (ADensityArea* DensityArea = Cast<ADensityArea>(Block)) {
 			DrawSelectedDensityAreaSettings(*DensityArea);
 		}
@@ -1823,6 +1826,24 @@ void UImGuiSystem::DrawSelectedEscalatorSettings(ACrowdEscalator& Escalator) {
 		"and its lanes follow. Line its landings up with the floors (the top one over the upper floor's edge).");
 	ImGui::TextDisabled("At least %.2f m wide for its lanes", Escalator.GetMinWidth() / 100.f);
 	ImGui::SetItemTooltip("Narrower, it's put back to this. More lanes need more width.");
+}
+
+void UImGuiSystem::DrawSelectedLiftSettings(ACrowdLift& Lift) {
+	ImGuiTheme::SeparatorHeading("Lift");
+	int32 Stops = Lift.StopCount;
+	if (ImGui::InputInt("Floors", &Stops)) Lift.SetStops(Stops, Lift.StopSpacingMetres);
+	ImGui::SetItemTooltip("How many floors the lift serves (%d to %d), the first on the floor it stands on.", ACrowdLift::MinStops, ACrowdLift::MaxStops);
+	float Spacing = Lift.StopSpacingMetres;
+	if (ImGui::DragFloat("Floor spacing", &Spacing, 0.05f, ACrowdLift::MinSpacingMetres, ACrowdLift::MaxSpacingMetres, "%.2f m", ImGuiSliderFlags_AlwaysClamp)) Lift.SetStops(Lift.StopCount, Spacing);
+	ImGui::SetItemTooltip("How far apart its floors are.");
+	float Speed = Lift.SpeedMetresPerSecond;
+	if (ImGui::DragFloat("Speed", &Speed, 0.05f, ACrowdLift::MinSpeedMetresPerSecond, ACrowdLift::MaxSpeedMetresPerSecond, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp)) Lift.SetSpeed(Speed);
+	ImGui::SetItemTooltip("How fast the cabin travels between floors.");
+	ImGui::TextDisabled("The cabin holds %d people", Lift.GetCapacity());
+	ImGui::SetItemTooltip("From its floor area (scale mode, R: X is its length, Y its width, in metres; the door is on the +X end).");
+	ImGui::TextDisabled("Put an upper floor flush against each lobby");
+	ImGui::SetItemTooltip("At every floor above the first the lift builds a pad of floor in front of its door (the arrow). Place the\n"
+		"upper floor so it starts where the pad ends: a pad on its own is too small for the navmesh to keep reliably.");
 }
 
 void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {

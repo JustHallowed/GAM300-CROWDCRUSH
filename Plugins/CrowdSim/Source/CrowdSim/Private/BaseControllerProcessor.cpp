@@ -11,6 +11,9 @@
 #include "CrowdAgentFragment.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdZoneInternal.h"
+#include "CrowdLift.h"
+#include "CrowdLiftSubsystem.h"
+#include "NavMesh/NavMeshPath.h"
 
 
 // Named, not anonymous: unity builds compile this file together with CrowdAgentProcessor.cpp, which has the same names
@@ -54,6 +57,35 @@ void UBaseControllerProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 }
 
 namespace ControllerSearch {
+	// The index of the first point of a path where a navmesh link starts, INDEX_NONE if it crosses none
+	int32 FindLinkStart(const FNavigationPath& Path) {
+		const TArray<FNavPathPoint>& Points{ Path.GetPathPoints() };
+		for (int32 i{}; i < Points.Num(); ++i) {
+			if (FNavMeshNodeFlags(Points[i].Flags).IsNavLink()) return i;
+		}
+		return INDEX_NONE;
+	}
+
+	// A path over a lift's link: there is no walking it. With lifts used the route is cut at the lobby the link starts at (a search again to it, with
+	// the same costs, which must itself be a whole path over no link) and OutLeg says what rides; otherwise it is no route. A path over some other link
+	// (a level's own) is left as it is. False: no route. Result and RouteEnd are the cut route's
+	bool CutAtLiftLink(UWorld& World, UNavigationSystemV1& NavSys, const ANavigationData& NavData, const FNavAgentProperties& AgentProps, const FVector& PathStart,
+		const FSharedConstNavQueryFilter& Filter, FPathFindingResult& Result, FVector& RouteEnd, CrowdLift::FLeg* OutLeg) {
+		const int32 LinkStart{ FindLinkStart(*Result.Path) };
+		if (LinkStart == INDEX_NONE) return true;
+		const TArray<FNavPathPoint>& Points{ Result.Path->GetPathPoints() };
+		const UCrowdLiftSubsystem* Lifts{ World.GetSubsystem<UCrowdLiftSubsystem>() };
+		CrowdLift::FLeg Leg;
+		if (!Lifts || !Points.IsValidIndex(LinkStart + 1) || !Lifts->FindLeg(Points[LinkStart].Location, Points[LinkStart + 1].Location, Leg)) return true;
+		if (!UCrowdLaneSettings::Get().Lift.bRoutesUseLifts) return false;
+		RouteEnd = Points[LinkStart].Location;
+		FPathFindingResult ToLobby{ NavData.FindPath(AgentProps, FPathFindingQuery(&NavSys, NavData, PathStart, RouteEnd, Filter)) };
+		if (!ToLobby.IsSuccessful() || ToLobby.IsPartial() || ToLobby.Path->GetCost() >= double(FLT_MAX) * 0.5 || FindLinkStart(*ToLobby.Path) != INDEX_NONE) return false;
+		Result = MoveTemp(ToLobby);
+		if (OutLeg) *OutLeg = Leg;
+		return true;
+	}
+
 	// What a path search for an agent needs: its navigation data, where it starts on it and the filter of its costs
 	struct FSearch {
 		const ANavigationData* NavData{};
@@ -81,7 +113,7 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	float AgentRadius, float AgentHeight, float DesiredSpeed,
 	FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget,
 	const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones,
-	const FCrowdRoutePreference* RoutePreference) {
+	const FCrowdRoutePreference* RoutePreference, CrowdLift::FLeg* OutLiftLeg) {
 
 	// Mirrors FMassNavMeshPathFollowTask::RequestPath, without needing a StateTree
 	const FNavAgentProperties AgentProps(AgentRadius, AgentHeight);
@@ -91,11 +123,15 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	const FVector PathStart{ Search.Start };
 	const FSharedConstNavQueryFilter AgentFilter{ Search.Filter };
 	UCrowdZoneSubsystem* Zones{ World.GetSubsystem<UCrowdZoneSubsystem>() };
-	const FPathFindingQuery Query(&NavSys, *NavData, PathStart, End, AgentFilter);
-	const FPathFindingResult Result{ NavData->FindPath(AgentProps, Query) };
+	FVector RouteEnd{ End };
+	const FPathFindingQuery Query(&NavSys, *NavData, PathStart, RouteEnd, AgentFilter);
+	FPathFindingResult Result{ NavData->FindPath(AgentProps, Query) };
 	if (!Result.IsSuccessful()) return false;
 	// A goal inside a way it may not take costs FLT_MAX to reach (Detour doesn't skip a goal's step): no path
 	if (Result.Path->GetCost() >= double(FLT_MAX) * 0.5) return false;
+
+	// A path over a lift's link is cut at its lobby, or is no route
+	if (!ControllerSearch::CutAtLiftLink(World, NavSys, *NavData, AgentProps, PathStart, AgentFilter, Result, RouteEnd, OutLiftLeg)) return false;
 
 	Result.Path->RemoveOverlappingPoints(FNavCorridor::OverlappingPointTolerance);
 	if (Result.Path->GetPathPoints().Num() < 2) return false;
@@ -113,7 +149,7 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	RouteAgent.CostFilter = AgentFilter;
 	FNavPathSharedPtr RoundPath;
 	const ECrowdRouteResult Route{ bThroughZones && Zones && Zones->GetNumZones() > 0
-		? Zones->BuildRoute(*NavData, RouteAgent, *CachedPath.NavPath, End, CorridorParams, *CachedPath.Corridor, RoundPath)
+		? Zones->BuildRoute(*NavData, RouteAgent, *CachedPath.NavPath, RouteEnd, CorridorParams, *CachedPath.Corridor, RoundPath)
 		: ECrowdRouteResult::NoRoute };
 	// Its way is through a zone closed to it with no way round: no path for now (Walk To Destination fails, Retry waits)
 	if (Route == ECrowdRouteResult::Blocked) return false;

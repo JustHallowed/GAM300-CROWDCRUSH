@@ -3,6 +3,7 @@
 #include "CrowdAgentCostFilter.h"
 #include "CrowdDensityField.h"
 #include "CrowdLaneTuning.h"
+#include "CrowdLiftSubsystem.h"
 #include "CrowdRouteChoice.h"
 #include "CrowdDensitySubsystem.h"
 #include "WaypointHandlerSubsystem.h"
@@ -79,6 +80,35 @@ TSharedRef<FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::MakeZoneCostSnapshot(dou
 			}
 		}
 	}
+	// The lifts: the trip along each link, each way, as the cabin and the queues are now (nobody queues for a lift yet: its queues feed this)
+	if (const UCrowdLiftSubsystem* Lifts{ GetWorld()->GetSubsystem<UCrowdLiftSubsystem>() }) {
+		TArray<int32> Ids;
+		Lifts->GetLiftIds(Ids);
+		for (const int32 LiftId : Ids) {
+			CrowdLift::FView View;
+			const FCrowdLiftSetup* Setup{ Lifts->GetSetup(LiftId) };
+			if (!Setup || !Lifts->GetView(LiftId, View)) continue;
+			constexpr int32 NoDisabledAhead{ 0 };
+			for (int32 Low{}; Low < View.NumStops(); ++Low) {
+				for (int32 High{ Low + 1 }; High < View.NumStops(); ++High) {
+					FCrowdLiftLinkCost& Link{ Snapshot->LiftLinks.AddDefaulted_GetRef() };
+					Link.LiftId = LiftId;
+					Link.LowStop = Low;
+					Link.HighStop = High;
+					if (Setup->Lobbies.IsValidIndex(Low)) Link.LowLobby = Setup->Lobbies[Low];
+					if (Setup->Lobbies.IsValidIndex(High)) Link.HighLobby = Setup->Lobbies[High];
+					for (const CrowdLift::ELiftDirection Direction : { CrowdLift::ELiftDirection::Up, CrowdLift::ELiftDirection::Down }) {
+						const bool bUp{ Direction == CrowdLift::ELiftDirection::Up };
+						const int32 From{ bUp ? Low : High }, To{ bUp ? High : Low };
+						for (const bool bDisabled : { false, true }) {
+							// Whoever is queuing at the stop is ahead (none yet: nobody queues for a lift until its lobby queues exist), none of them disabled
+							Link.TripOf(Direction, bDisabled) = CrowdLift::EstimateTrip(View, From, To, View.WaitingAt(From), NoDisabledAhead, bDisabled, Settings.Lift);
+						}
+					}
+				}
+			}
+		}
+	}
 	return Snapshot;
 }
 
@@ -104,7 +134,9 @@ TSharedRef<const FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::GetZoneCostSnapsho
 
 FSharedConstNavQueryFilter UCrowdZoneSubsystem::MakeAgentQueryFilter(const ANavigationData& NavData, const FCrowdRoutePreference& Preference, FMassEntityHandle Agent, const FVector& Origin) {
 	const FCrowdRouteChoiceTuning& Choice{ UCrowdLaneSettings::Get().RouteChoice };
-	if (!Choice.bEnabled || GetNumZones() == 0) return nullptr;
+	// With no zone and no lift there is nothing to cost
+	const UCrowdLiftSubsystem* Lifts{ GetWorld()->GetSubsystem<UCrowdLiftSubsystem>() };
+	if (!Choice.bEnabled || (GetNumZones() == 0 && (!Lifts || Lifts->GetNumLifts() == 0))) return nullptr;
 	// The zones it already heads into: it is not its own queue there
 	TArray<int32, TInlineAllocator<4>> OwnZones;
 	for (const FCrowdLaneKey& Lane : LaneClaims.LanesOf(Agent)) OwnZones.AddUnique(Lane.ZoneId);

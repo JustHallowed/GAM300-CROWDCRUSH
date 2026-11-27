@@ -2,6 +2,7 @@
 #include "BaseWaypoint.h"
 #include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
+#include "CrowdLiftActor.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplayTypes.h"
 #include "DensityArea.h"
@@ -81,6 +82,11 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 	if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&Actor)) {
 		bChanged |= SetIfDifferent(bEscalatorDown, Escalator->bRunsDown);
 	}
+	if (const ACrowdLift* Lift = Cast<ACrowdLift>(&Actor)) {
+		bChanged |= SetIfDifferent(LiftStops, Lift->StopCount);
+		bChanged |= SetIfDifferent(LiftSpacing, Lift->StopSpacingMetres);
+		bChanged |= SetIfDifferent(LiftSpeed, Lift->SpeedMetresPerSecond);
+	}
 	if (const ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) {
 		bChanged |= SetIfDifferent(DensityAreaType, DensityArea->AreaType);
 	}
@@ -107,6 +113,9 @@ void FLayoutObjectState::ApplyTo(AActor& Actor) const {
 	if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
 		ApplyLaneZoneSettings(*Zone);
 	}
+	if (ACrowdLift* Lift = Cast<ACrowdLift>(&Actor)) {
+		ApplyLiftSettings(*Lift);
+	}
 	if (ADensityArea* DensityArea = Cast<ADensityArea>(&Actor); DensityArea && DensityArea->AreaType != DensityAreaType) {
 		DensityArea->SetAreaType(DensityAreaType);
 	}
@@ -126,8 +135,21 @@ void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
 	if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
 		ApplyLaneZoneSettings(*Zone);
 	}
+	// Before BeginPlay, so its links are first made with them
+	if (ACrowdLift* Lift = Cast<ACrowdLift>(&Actor)) {
+		ApplyLiftSettings(*Lift);
+	}
 	if (ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) {
 		DensityArea->SetAreaType(DensityAreaType);
+	}
+}
+
+void FLayoutObjectState::ApplyLiftSettings(ACrowdLift& Lift) const {
+	if (Lift.StopCount != LiftStops || !FMath::IsNearlyEqual(Lift.StopSpacingMetres, LiftSpacing)) {
+		Lift.SetStops(LiftStops, LiftSpacing);
+	}
+	if (!FMath::IsNearlyEqual(Lift.SpeedMetresPerSecond, LiftSpeed)) {
+		Lift.SetSpeed(LiftSpeed);
 	}
 }
 
@@ -204,6 +226,10 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 			DensityAreaType = EFruinAreaType(FMath::Min<uint8>(AreaType, uint8(FruinAreaTypeCount - 1)));
 		}
 	}
+	// Format 5: lifts' floors, spacing and speed (older files keep the defaults)
+	if (FileVersion >= 5) {
+		Ar << LiftStops << LiftSpacing << LiftSpeed;
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
@@ -215,5 +241,5 @@ bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
 		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown
-		&& DensityAreaType == Other.DensityAreaType;
+		&& LiftStops == Other.LiftStops && LiftSpacing == Other.LiftSpacing && LiftSpeed == Other.LiftSpeed && DensityAreaType == Other.DensityAreaType;
 }
