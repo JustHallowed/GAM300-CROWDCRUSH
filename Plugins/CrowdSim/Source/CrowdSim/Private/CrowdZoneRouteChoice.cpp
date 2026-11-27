@@ -80,7 +80,7 @@ TSharedRef<FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::MakeZoneCostSnapshot(dou
 			}
 		}
 	}
-	// The lifts: the trip along each link, each way, as the cabin and the queues are now (nobody queues for a lift yet: its queues feed this)
+	// The lifts: the trip along each link, each way, as the cabin and the queues are now (the lobby queues feed this)
 	if (const UCrowdLiftSubsystem* Lifts{ GetWorld()->GetSubsystem<UCrowdLiftSubsystem>() }) {
 		TArray<int32> Ids;
 		Lifts->GetLiftIds(Ids);
@@ -88,7 +88,6 @@ TSharedRef<FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::MakeZoneCostSnapshot(dou
 			CrowdLift::FView View;
 			const FCrowdLiftSetup* Setup{ Lifts->GetSetup(LiftId) };
 			if (!Setup || !Lifts->GetView(LiftId, View)) continue;
-			constexpr int32 NoDisabledAhead{ 0 };
 			for (int32 Low{}; Low < View.NumStops(); ++Low) {
 				for (int32 High{ Low + 1 }; High < View.NumStops(); ++High) {
 					FCrowdLiftLinkCost& Link{ Snapshot->LiftLinks.AddDefaulted_GetRef() };
@@ -101,8 +100,8 @@ TSharedRef<FCrowdZoneCostSnapshot> UCrowdZoneSubsystem::MakeZoneCostSnapshot(dou
 						const bool bUp{ Direction == CrowdLift::ELiftDirection::Up };
 						const int32 From{ bUp ? Low : High }, To{ bUp ? High : Low };
 						for (const bool bDisabled : { false, true }) {
-							// Whoever is queuing at the stop is ahead (none yet: nobody queues for a lift until its lobby queues exist), none of them disabled
-							Link.TripOf(Direction, bDisabled) = CrowdLift::EstimateTrip(View, From, To, View.WaitingAt(From), NoDisabledAhead, bDisabled, Settings.Lift);
+							// Whoever is queuing at the stop is ahead, the disabled among them first
+							Link.TripOf(Direction, bDisabled) = CrowdLift::EstimateTrip(View, From, To, View.WaitingAt(From), View.DisabledWaitingAt(From), bDisabled, Settings.Lift);
 						}
 					}
 				}

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "CrowdLiftCabin.h"
+#include "CrowdLiftQueue.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "CrowdLiftSubsystem.generated.h"
 
@@ -16,6 +17,8 @@ struct CROWDSIM_API FCrowdLiftSetup {
 	TArray<FVector> Lobbies;
 	float SpeedCmPerSecond{ 100.f };
 	int32 Capacity{ 8 };
+	// The way into the cabin from its lobbies (world, horizontal, unit): the queue at a lobby stands back along it
+	FVector Inward{ -1., 0., 0. };
 	bool bInService{ true };
 
 	bool operator==(const FCrowdLiftSetup&) const = default;
@@ -62,6 +65,26 @@ public:
 	bool Call(int32 LiftId, int32 Stop);
 	bool Request(int32 LiftId, int32 Stop);
 
+	/**
+	 * An agent wants to ride from Stop: true if it may board (let in already, or the doors are open here with room and nobody is queued).
+	 * False: it queues (the cabin is called) until it is let in or stops asking, and OutSpot is its place (cm along from the door, negative
+	 * back from it, and beside its line). The queue is FCrowdQueue's, as the gantries'; Ask.Priority is CrowdLift::DisabledPriority for a
+	 * disabled agent. False with OutSpot zero too when there is no such lift or stop, or it is out of service (nothing is queued then). Game thread only
+	 */
+	bool AskToBoard(int32 LiftId, int32 Stop, FMassEntityHandle Agent, const FCrowdQueueAsk& Ask, FCrowdQueueSpot& OutSpot);
+
+	// Agent got aboard or no longer wants the lift from Stop
+	void LeaveQueue(int32 LiftId, int32 Stop, FMassEntityHandle Agent);
+
+	// Whether Agent was let in at Stop and hasn't boarded yet
+	bool IsAdmitted(int32 LiftId, int32 Stop, FMassEntityHandle Agent) const;
+
+	// A queued agent's place in the world (on the lobby's floor) and the way in from it (towards the door); false if it isn't queued at Stop
+	bool GetQueuePlace(int32 LiftId, int32 Stop, FMassEntityHandle Agent, FVector& OutPlace, FVector& OutInward) const;
+
+	// The agents to wake (their StateTrees) since the last call, added to Out: joined, place moved, let in, at any lift
+	void TakeAgentsToWake(TArray<FMassEntityHandle>& Out);
+
 	// What an agent sees of a lift now: the cabin and the people waiting at each stop and riding (Waiting empty: nobody)
 	bool GetView(int32 LiftId, CrowdLift::FView& OutView) const;
 
@@ -69,6 +92,8 @@ private:
 	struct FLift {
 		FCrowdLiftSetup Setup;
 		CrowdLift::FCabin Cabin;
+		// The queue at each stop, indexed like the stops
+		TArray<FCrowdLiftStopQueue> Queues;
 	};
 	TMap<int32, FLift> Lifts;
 	int32 NextId{ 0 };

@@ -1,39 +1,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Mass/EntityHandle.h"
-#include "Math/RandomStream.h"
+#include "CrowdQueue.h"
 
 struct FCrowdGateTuning;
-
-// An agent's own random numbers (Seed: its entity's hash), one stream per Salt (what they're for, e.g. a queue it joined, its
-// n-th step up): the same agent draws the same numbers for the same thing each time
-inline FRandomStream CrowdRandom(uint32 Seed, uint32 Salt) {
-	return FRandomStream(int32(HashCombine(Seed, Salt)));
-}
-
-// An agent asking to go into a zone with a Max inside (FCrowdZoneGate::AskToEnter): where it is and who it is
-struct FCrowdGateAsk {
-	// How far in from the mouth it goes in by (cm, negative before it)
-	double Along{};
-	// The end it goes in by: +1 along the zone's line, -1 against
-	int32 Direction{ 1 };
-	// Its personal space (body radius kept clear, cm) and walking speed (cm/s), from its personality
-	float PersonalSpace{};
-	float Speed{};
-	// Its personality's Patience and Pace (0..1): its gap in the queue, and whether it cuts in
-	float Patience{ 0.5f };
-	float Pace{ 0.5f };
-	// Its own random numbers (the same agent queues the same way each time it asks): its entity's hash
-	uint32 Seed{};
-};
-
-// A queued agent's place (FCrowdZoneGate::AskToEnter, GetPlace): cm along the zone from the mouth it goes in by (negative:
-// before it) and to the left of its way in
-struct FCrowdQueueSpot {
-	double Along{};
-	double Beside{};
-};
 
 // An agent in a zone with a Max inside (FCrowdZoneGate::Update): how far it is from either end, along the zone (cm)
 struct FCrowdGateOccupant {
@@ -77,9 +47,12 @@ struct FCrowdGateOccupant {
  * emptying. The agent then stops counting as waiting its turn, so Walk To Destination's stuck check sends it round another
  * way.
  *
+ * The queueing itself (turns, places, cutting in, giving a turn back) is the generic FCrowdQueue, shared with the lift; this class says what a zone
+ * lets in: its room (Max inside, Load) and the spacing behind the one let in ahead.
+ *
  * Needs no world: the time is passed in. Not thread-safe: UCrowdZoneSubsystem calls it under its FlowLock.
  */
-class CROWDSIM_API FCrowdZoneGate {
+class CROWDSIM_API FCrowdZoneGate : public FCrowdQueue {
 public:
 	// Agent wants to go in at Now: true if it may (let in already, or there's room and nobody queued). False: it's in the
 	// queue until it's let in or stops asking, and OutSpot is its place in it. MaxInside 0: no limit
@@ -107,39 +80,22 @@ public:
 	bool IsFull(int32 MaxInside) const { return MaxInside > 0 && Load >= MaxInside; }
 
 	// Whether Agent was let in and hasn't been through yet
-	bool IsAdmitted(FMassEntityHandle Agent) const { return Admitted.Contains(Agent); }
-
-	// Whether Agent is waiting to be let in
-	bool IsQueued(FMassEntityHandle Agent) const { return Queue.Contains(Agent); }
-
-	// The way a queued agent goes in (as it last asked); unset if it isn't queued
-	TOptional<int32> GetQueuedDirection(FMassEntityHandle Agent) const;
-
-	// A queued agent's place; false if it isn't queued
-	bool GetPlace(FMassEntityHandle Agent, FCrowdQueueSpot& OutPlace) const;
-
-	// The agents to wake (their StateTrees) since the last call, added to Out: joined, place moved, let in
-	void TakeAgentsToWake(TArray<FMassEntityHandle>& Out);
-
-	// How far before the mouth the back of the queue reaches (cm; 0 with nobody queued)
-	double GetQueueDepth() const { return QueueDepth; }
-
-	// How many queued agents are ahead of Agent (all of them if it isn't queued)
-	int32 CountAhead(FMassEntityHandle Agent) const;
+	bool IsAdmitted(FMassEntityHandle Agent) const override { return Admitted.Contains(Agent); }
 
 	// How long (s) an agent with Ahead others before it in the queue waits to be let in: the turns before it, each taking
 	// the time it measured between letting queued agents in (FCrowdGateTuning::ServiceSmoothing), or Fallback (s; the
 	// asker's own walk through the zone) before it has measured any
 	double EstimateWait(int32 Ahead, int32 MaxInside, double Fallback) const;
 
-	// Whether its queue hasn't moved for GiveUpSeconds (an agent's patience, FCrowdGateTuning::GiveUpAfter)
-	bool IsJammed(double Now, double GiveUpSeconds) const { return Now - LastMoved > GiveUpSeconds; }
-
 	// Agent no longer goes in (its route changed, or its walk ended): out of the queue, and a place it was given is free
 	void Leave(FMassEntityHandle Agent);
 
 	// Forgets everyone (its Max inside was turned off)
 	void Reset();
+
+protected:
+	bool CanAdmit(const FCrowdQueueAsk& AskedAs, const FCrowdGateTuning& Tuning) const override;
+	void Admit(FMassEntityHandle Agent, const FCrowdQueueAsk& AskedAs, double Joined, double Now, const FCrowdGateTuning& Tuning) override;
 
 private:
 	struct FAdmission {
@@ -150,66 +106,15 @@ private:
 		double FirstAsked{};
 		int32 Direction{ 1 };
 	};
-	struct FWaiting {
-		double FirstAsked{};
-		double LastAsked{};
-		// Its turn: when it joined, earlier if it cut in; joined together (a spawner's batch), the one nearer the mouth then
-		// first (its Along when it joined: a live one would swap them as they jostle)
-		double Turn{};
-		double JoinedAlong{};
-		// As it last asked
-		FCrowdGateAsk Ask;
-		// Its place in the queue (cm along from the mouth, and to the left of the way in; PlaceQueue)
-		double PlaceAlong{};
-		double PlaceBeside{};
-		// Its own sideways lean (-1..1), and its gap's own share of the gap its personality keeps
-		// (FCrowdGateTuning::GapByPatience)
-		double Sway{};
-		double GapShare{ 1. };
-	};
 
 	TMap<FMassEntityHandle, FAdmission> Admitted;
-	TMap<FMassEntityHandle, FWaiting> Queue;
-	// Agents whose place let in lapsed: asking again within AskLapseSeconds (still at the mouth), they keep their turn
-	struct FLapsedTurn {
-		// When it joined the queue, and when its place lapsed
-		double FirstAsked{};
-		double Since{};
-	};
-	TMap<FMassEntityHandle, FLapsedTurn> Lapsed;
 	// The agents in it at the last Update
 	TSet<FMassEntityHandle> Inside;
 	int32 Load{};
-	double QueueDepth{};
-	// When its queue last moved: someone let in or come out, or the first agent started waiting
-	double LastMoved{};
+	// The zone's Max inside as of the last AskToEnter or Update (what CanAdmit judges by)
+	int32 MaxInsideNow{};
 	// How deep (cm, from the end each went in by) the agent let in that's least far in is, per way in (WayIndex), as of the
 	// last Update; none: no agent let in is in it
 	TOptional<double> NearestInside[2];
 	static int32 WayIndex(int32 Direction) { return Direction >= 0 ? 0 : 1; }
-	// The time between letting queued agents in, smoothed (0: not measured yet)
-	double ServiceSeconds{};
-	// When a queued agent was last let in with others still waiting: the start of the next turn measured. 0 whenever the
-	// queue empties (let in, left, gave up), so idle time is never measured as a turn
-	double LastAdmittedWithQueue{};
-	// Agents to wake since TakeAgentsToWake (joined, place moved, let in)
-	TArray<FMassEntityHandle> ToWake;
-
-	// Lets Agent (in the queue since Joined) in now; it has as long as it takes to walk to the mouth from where it asked,
-	// plus AdmitSeconds
-	void Admit(FMassEntityHandle Agent, const FCrowdGateAsk& Ask, double Joined, double Now, const FCrowdGateTuning& Tuning);
-	// Whether one asking as Ask is EntrySpacing behind the agent let in ahead of it (its way in), or there's none
-	bool HasSpacing(const FCrowdGateAsk& Ask, const FCrowdGateTuning& Tuning) const;
-
-	// A new agent in the queue at Now (joined at FirstAsked: earlier if it had a turn that lapsed): its turn (cutting in,
-	// FCrowdGateTuning::CutChance, unless it's taking up a lapsed turn), its sway and gap
-	FWaiting Join(double FirstAsked, double Now, bool bLapsedTurn, const FCrowdGateAsk& Ask, const FCrowdGateTuning& Tuning) const;
-
-	// Whether A is ahead of B in the queue: its turn is earlier; the same (a spawner's batch), nearer the mouth when they joined
-	static bool IsAhead(const FWaiting& A, const FWaiting& B);
-
-	// Gives every queued agent its place, in turn: along (each behind the one ahead by both their personal spaces and its
-	// gap) and to the side (its sway, leaning towards the one ahead's, more the further back). Agents whose place moved are
-	// woken
-	void PlaceQueue(const FCrowdGateTuning& Tuning);
 };

@@ -35,6 +35,9 @@ namespace CrowdLift {
 		DoorsOpening,
 	};
 
+	// The priority a disabled agent asks with in a lift's queue (FCrowdQueueAsk::Priority): let in before any other
+	constexpr int32 DisabledPriority{ 1 };
+
 	// What an agent can see of the lift now
 	struct CROWDSIM_API FView {
 		// The floors it serves (cm, ascending)
@@ -50,11 +53,14 @@ namespace CrowdLift {
 		float SpeedCmPerSecond{ 100.f };
 		// People waiting at each stop (any destination), indexed like StopHeightsCm; empty: nobody
 		TArray<int32> Waiting;
+		// How many of them are disabled (they board first), indexed the same
+		TArray<int32> DisabledWaiting;
 		// Out of service: nobody can use it
 		bool bInService{ true };
 
 		int32 NumStops() const { return StopHeightsCm.Num(); }
 		int32 WaitingAt(int32 Stop) const { return Waiting.IsValidIndex(Stop) ? Waiting[Stop] : 0; }
+		int32 DisabledWaitingAt(int32 Stop) const { return DisabledWaiting.IsValidIndex(Stop) ? DisabledWaiting[Stop] : 0; }
 		bool IsValidStop(int32 Stop) const { return StopHeightsCm.IsValidIndex(Stop); }
 	};
 
