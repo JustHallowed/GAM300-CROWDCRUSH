@@ -78,7 +78,10 @@ struct FSiteImportFloor {
 	TArray<double> OtherSlabHeights;
 };
 
-/** Text over the preview in the picker: a slab at another height than its floor's (that height), an escalator whose direction is a guess. */
+/**
+ * Text over the preview in the picker: a slab at another height than its floor's (that height), an escalator whose
+ * direction is a guess ("direction?") or that reaches its floor only across a gap (how far: "0.35 m off").
+ */
 struct FSiteImportPreviewLabel {
 	/** Its middle in the overview picture (0 - 1) */
 	FVector2D OverviewCentre = FVector2D::ZeroVector;
@@ -99,8 +102,23 @@ struct FSiteImportBuild {
 	 */
 	TArray<FDxfObject> Objects;
 
-	/** What settling the escalators across the floors (SiteImport::ResolveEscalators) left out or guessed */
+	/** What settling the escalators across the floors (SiteImport::ResolveEscalators) left out, guessed or settled across a gap */
 	FEscalatorResolveCounts EscalatorResolveCounts;
+
+	/**
+	 * The floor (its area's name) every escalator settled across a gap misses, when they all miss one; empty if several,
+	 * none or no areas
+	 */
+	FString EscalatorGapFloorName;
+
+	/** Escalators whose wells were cut out of the slabs over them (SiteImport::CutEscalatorWells) */
+	int32 EscalatorWellsCut = 0;
+
+	/**
+	 * Per slab, once wells are cut out of them: the index of the slab it is a piece of (pieces of one slab follow each
+	 * other); empty if no well cut a slab
+	 */
+	TArray<int32> SlabSourceIndices;
 
 	/**
 	 * Spawners and waypoints from the Labels layers' texts (FDxfLabelPoint), on their floors: Location at the top of the slab

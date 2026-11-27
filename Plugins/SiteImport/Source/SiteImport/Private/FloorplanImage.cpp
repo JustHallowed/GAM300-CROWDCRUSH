@@ -103,6 +103,14 @@ bool FWallBox::IsOnFootprint(const FVector2D& Point, double Margin) const {
 		&& FMath::Abs(FVector2D::DotProduct(Offset, FVector2D(-U.Y, U.X))) <= Size.Y * 0.5 + Margin;
 }
 
+double FWallBox::GetDistanceToFootprint(const FVector2D& Point) const {
+	const FVector2D U = GetDirection();
+	const FVector2D Offset = Point - FVector2D(BottomCentre.X, BottomCentre.Y);
+	const double OutAlong = FMath::Max(FMath::Abs(FVector2D::DotProduct(Offset, U)) - Size.X * 0.5, 0.0);
+	const double OutAcross = FMath::Max(FMath::Abs(FVector2D::DotProduct(Offset, FVector2D(-U.Y, U.X))) - Size.Y * 0.5, 0.0);
+	return FVector2D(OutAlong, OutAcross).Size();
+}
+
 namespace SiteImport {
 	bool IsUsableArea(const FBox2D& Box) {
 		return Box.bIsValid && FMath::IsFinite(Box.Min.X) && FMath::IsFinite(Box.Min.Y) && FMath::IsFinite(Box.Max.X) && FMath::IsFinite(Box.Max.Y)

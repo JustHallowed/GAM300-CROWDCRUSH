@@ -210,9 +210,24 @@ namespace {
 		});
 	}
 
-	/** What settling the escalators left out or guessed (SiteImport::ResolveEscalators), or empty */
-	FString DescribeEscalatorNotes(const FEscalatorResolveCounts& Counts) {
+	/** What settling the escalators left out, guessed or settled across a gap (SiteImport::ResolveEscalators), and the wells cut, or empty */
+	FString DescribeEscalatorNotes(const FSiteImportBuild& Built) {
+		const FEscalatorResolveCounts& Counts = Built.EscalatorResolveCounts;
+		auto ItOrThem = [](int32 Count) { return Count == 1 ? TEXT("it") : TEXT("them"); };
+		auto ItsOrTheir = [](int32 Count) { return Count == 1 ? TEXT("its") : TEXT("their"); };
 		TArray<FString> Notes;
+		if (Built.EscalatorWellsCut > 0) {
+			Notes.Add(FString::Printf(TEXT("%s cut out of the slabs over %s"),
+				*USiteImportSubsystem::CountOf(Built.EscalatorWellsCut, TEXT("escalator's well"), TEXT("escalators' wells")), ItOrThem(Built.EscalatorWellsCut)));
+		}
+		const int32 GapCount = Counts.GapSlabIndices.Num();
+		if (GapCount > 0) {
+			const bool bOneFloor = !Built.EscalatorGapFloorName.IsEmpty();
+			const FString FloorName = bOneFloor ? Built.EscalatorGapFloorName : FString(TEXT("the floors at their ends"));
+			Notes.Add(FString::Printf(TEXT("%s %s (by up to %.2f m from %s middle): taken as reaching %s, check %s direction and the floors' shifts (\"m off\" in the picture)"),
+				*USiteImportSubsystem::CountOf(GapCount, TEXT("escalator's landing misses"), TEXT("escalators' landings miss")), *FloorName, Counts.MaxGapMetres,
+				ItsOrTheir(GapCount), bOneFloor ? TEXT("it") : TEXT("them"), ItsOrTheir(GapCount)));
+		}
 		if (Counts.CopiesLeftOut > 0) {
 			Notes.Add(FString::Printf(TEXT("%s drawn on two floors' plans: the upper plan's left out"),
 				*USiteImportSubsystem::CountOf(Counts.CopiesLeftOut, TEXT("escalator"), TEXT("escalators"))));
@@ -223,9 +238,69 @@ namespace {
 		}
 		if (Counts.DirectionGuesses > 0) {
 			Notes.Add(FString::Printf(TEXT("%s with no other floor at either end: placed going up from one end, check %s after Generate (\"direction?\" in the picture)"),
-				*USiteImportSubsystem::CountOf(Counts.DirectionGuesses, TEXT("escalator"), TEXT("escalators")), Counts.DirectionGuesses == 1 ? TEXT("it") : TEXT("them")));
+				*USiteImportSubsystem::CountOf(Counts.DirectionGuesses, TEXT("escalator"), TEXT("escalators")), ItOrThem(Counts.DirectionGuesses)));
 		}
 		return FString::Join(Notes, TEXT("; "));
+	}
+
+	/**
+	 * The floor (its area's name) every escalator settled across a gap misses, if they all miss one; empty if several or
+	 * none, or without areas. Before the wells are cut: GapSlabIndices index the slabs as they were then
+	 */
+	FString GetGapFloorName(const FSiteImportBuild& Built, TConstArrayView<FImportArea> Areas) {
+		TSet<int32> GapAreaIndices;
+		for (const int32 SlabIndex : Built.EscalatorResolveCounts.GapSlabIndices) {
+			GapAreaIndices.Add(Built.SlabAreaIndices.IsValidIndex(SlabIndex) ? Built.SlabAreaIndices[SlabIndex] : INDEX_NONE);
+		}
+		const int32 OnlyAreaIndex = GapAreaIndices.Num() == 1 ? *GapAreaIndices.CreateConstIterator() : INDEX_NONE;
+		return Areas.IsValidIndex(OnlyAreaIndex) ? Areas[OnlyAreaIndex].Name : FString();
+	}
+
+	/**
+	 * Cuts the settled escalators' wells out of the slabs over them (SiteImport::CutEscalatorWells), every floor's: the
+	 * slabs' floors and height flags follow their pieces (SlabSourceIndices: which slab each is a piece of), and the
+	 * floors' slab counts and other heights are counted again. False (OutMessage says why) if that would make too many slabs
+	 */
+	bool CutEscalatorWellsInBuild(FSiteImportBuild& Out, FString& OutMessage) {
+		const int32 MaxSlabs = SiteImport::MaxSlabsPerFloor * FMath::Max(1, Out.Floors.Num());
+		FEscalatorWellsResult WellsResult = SiteImport::CutEscalatorWells(Out.Slabs, Out.Objects, MaxSlabs);
+		if (WellsResult.bTooMany) {
+			OutMessage = FString::Printf(TEXT("The escalators' wells would cut the slabs into more than %d pieces: give the Escalators role only to layers of escalators' outlines"),
+				MaxSlabs);
+			return false;
+		}
+		Out.EscalatorWellsCut = WellsResult.WellsCut;
+		if (WellsResult.SlabsCut == 0) {
+			return true;
+		}
+		TArray<int32> SlabAreaIndices;
+		TArray<bool> SlabAtOtherHeightFlags;
+		for (const int32 Source : WellsResult.SourceSlabIndices) {
+			SlabAreaIndices.Add(Out.SlabAreaIndices.IsValidIndex(Source) ? Out.SlabAreaIndices[Source] : INDEX_NONE);
+			SlabAtOtherHeightFlags.Add(Out.SlabAtOtherHeightFlags.IsValidIndex(Source) && Out.SlabAtOtherHeightFlags[Source]);
+		}
+		Out.Slabs = MoveTemp(WellsResult.Slabs);
+		Out.SlabSourceIndices = MoveTemp(WellsResult.SourceSlabIndices);
+		Out.SlabAreaIndices = MoveTemp(SlabAreaIndices);
+		Out.SlabAtOtherHeightFlags = MoveTemp(SlabAtOtherHeightFlags);
+		for (FSiteImportFloor& Floor : Out.Floors) {
+			Floor.SlabCount = 0;
+			Floor.OtherHeightSlabCount = 0;
+			Floor.OtherSlabHeights.Reset();
+			for (int32 SlabIndex = 0; SlabIndex < Out.Slabs.Num(); ++SlabIndex) {
+				if (Out.SlabAreaIndices[SlabIndex] != Floor.AreaIndex) {
+					continue;
+				}
+				++Floor.SlabCount;
+				if (Out.SlabAtOtherHeightFlags[SlabIndex]) {
+					++Floor.OtherHeightSlabCount;
+					const FWallBox& Slab = Out.Slabs[SlabIndex];
+					Floor.OtherSlabHeights.AddUnique(Slab.BottomCentre.Z + Slab.Size.Z);
+				}
+			}
+			Floor.OtherSlabHeights.Sort();
+		}
+		return true;
 	}
 
 	/** Most distance (metres) from the world centre to a corner of any of the walls */
@@ -1061,7 +1136,7 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 		return;
 	}
 	PreviewMessage = FString::Printf(TEXT("%s %s"), *DescribeBuildCounts(Preview), *Preview.Summary);
-	const FString EscalatorNotes = DescribeEscalatorNotes(Preview.EscalatorResolveCounts);
+	const FString EscalatorNotes = DescribeEscalatorNotes(Preview);
 	if (!EscalatorNotes.IsEmpty()) {
 		PreviewMessage += FString::Printf(TEXT(". %s"), *EscalatorNotes);
 	}
@@ -1106,17 +1181,22 @@ void USiteImportSubsystem::UpdatePreview(bool bNow) {
 		}
 		return Centre;
 	};
-	// Slabs at another height than their floor's (landings): labelled with it in the picker
+	// Slabs at another height than their floor's (landings): labelled with it in the picker, once for the pieces a well left of one
 	for (int32 SlabIndex = 0; SlabIndex < Preview.Slabs.Num() && SlabIndex * 4 + 3 < PreviewSlabOverviewCorners.Num(); ++SlabIndex) {
-		if (Preview.SlabAtOtherHeightFlags.IsValidIndex(SlabIndex) && Preview.SlabAtOtherHeightFlags[SlabIndex]) {
+		const TArray<int32>& Sources = Preview.SlabSourceIndices;
+		const bool bLaterPiece = SlabIndex > 0 && Sources.IsValidIndex(SlabIndex) && Sources[SlabIndex] == Sources[SlabIndex - 1];
+		if (!bLaterPiece && Preview.SlabAtOtherHeightFlags.IsValidIndex(SlabIndex) && Preview.SlabAtOtherHeightFlags[SlabIndex]) {
 			const FWallBox& Slab = Preview.Slabs[SlabIndex];
 			PreviewSlabLabels.Add({ OverviewCentre(PreviewSlabOverviewCorners, SlabIndex), SiteImport::FormatFloorHeight(Slab.BottomCentre.Z + Slab.Size.Z) });
 		}
 	}
-	// Escalators whose top end is a guess
+	// Escalators whose top end is a guess, or reaches its floor only across a gap
 	for (int32 ObjectIndex = 0; ObjectIndex < Preview.Objects.Num() && ObjectIndex * 4 + 3 < PreviewObjectOverviewCorners.Num(); ++ObjectIndex) {
-		if (Preview.Objects[ObjectIndex].bDirectionUnknown) {
+		const FDxfObject& Object = Preview.Objects[ObjectIndex];
+		if (Object.bDirectionUnknown) {
 			PreviewObjectLabels.Add({ OverviewCentre(PreviewObjectOverviewCorners, ObjectIndex), TEXT("direction?") });
+		} else if (Object.SettledGapMetres > 0.0) {
+			PreviewObjectLabels.Add({ OverviewCentre(PreviewObjectOverviewCorners, ObjectIndex), FString::Printf(TEXT("%.2f m off"), Object.SettledGapMetres) });
 		}
 	}
 	UE_LOG(LogSiteImport, Verbose, TEXT("Preview: %s (%.0f ms)"), *PreviewMessage, (FPlatformTime::Seconds() - StartTime) * 1000.0);
@@ -1385,6 +1465,8 @@ bool USiteImportSubsystem::BuildFloors(FString& OutMessage, FSiteImportBuild& Ou
 	}
 	Out.EscalatorResolveCounts = SiteImport::ResolveEscalators(Out.Objects, Out.ObjectAreaIndices, Out.Slabs, FloorHeights,
 		DrawingSettings.TopFloorEscalatorRise);
+	// Named before the wells are cut out of the slabs: the gaps' slab indices are into the uncut slabs
+	Out.EscalatorGapFloorName = GetGapFloorName(Out, Areas);
 	for (FSiteImportFloor& Floor : Out.Floors) {
 		Floor.ObjectCounts = FSiteImportObjectCounts();
 		for (int32 Index = 0; Index < Out.Objects.Num(); ++Index) {
@@ -1393,7 +1475,10 @@ bool USiteImportSubsystem::BuildFloors(FString& OutMessage, FSiteImportBuild& Ou
 			}
 		}
 	}
-	// Spawners and waypoints last: they stand on the slabs, and the escalators' UP / DN texts aren't labels
+	if (!CutEscalatorWellsInBuild(Out, OutMessage)) {
+		return false;
+	}
+	// Spawners and waypoints last: they stand on the slabs (not in a well), and the escalators' UP / DN texts aren't labels
 	if (bIsDrawing && !BuildDrawingLabelPoints(Out, OutMessage)) {
 		return false;
 	}
@@ -1704,7 +1789,7 @@ bool USiteImportSubsystem::Generate(FString& OutMessage) {
 	OutMessage = FString::Printf(TEXT("Placed %s %s"), *DescribeCounts(Placed.Walls, Placed.Objects, Placed.Slabs, Placed.Spawners, Placed.Waypoints),
 		*Built.Summary);
 	AppendPlacementNotes(OutMessage, Built, Placed.Walls, Placed.Removed);
-	const FString EscalatorNotes = DescribeEscalatorNotes(Built.EscalatorResolveCounts);
+	const FString EscalatorNotes = DescribeEscalatorNotes(Built);
 	if (!EscalatorNotes.IsEmpty()) {
 		OutMessage += FString::Printf(TEXT(". %s"), *EscalatorNotes);
 	}

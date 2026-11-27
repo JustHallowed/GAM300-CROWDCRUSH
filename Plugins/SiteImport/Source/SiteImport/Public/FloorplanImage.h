@@ -122,6 +122,9 @@ struct SITEIMPORT_API FWallBox {
 
 	/** Whether a point (metres, world X and Y) lies on its footprint grown by Margin on every side */
 	bool IsOnFootprint(const FVector2D& Point, double Margin = 0.0) const;
+
+	/** How far (metres) a point (world X and Y) is from its footprint: 0 on it */
+	double GetDistanceToFootprint(const FVector2D& Point) const;
 };
 
 /** What BuildWallsFromImage made, and figures for the UI. */

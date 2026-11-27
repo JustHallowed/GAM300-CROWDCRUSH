@@ -22,7 +22,7 @@ Built in phases, each pushed on its own:
 | 6c-2 | **Gantries and escalators from the drawing**: layer roles Gantries / Escalators, gantry blocks (way through from the block), escalator outlines settled against every floor's slabs (foot, rise, copies on two plans), UP / DN labels | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (12 gantries, 8 escalators as the station's); not yet tried in PIE |
 | 6d | **Labels**: `SPAWN <name>` texts → Spawners (the rectangle beside it their spawn area), other labels → Waypoints named by them (on the cross or circle beside them), standing on the slab under them; a re-Generate keeps each one's steps and settings by name | **Done** (2026-11-26), checked headless on PunggolCoast.dxf (7 spawners, 28 waypoints at the station's places, 0.00 cm); tried in the game 2026-11-27 (`-game`, driven by the layout agent): Generate, steps given, crowd run, Generate again (35 kept), Ctrl+Z / Ctrl+Y (names kept), saved and reopened, Generate after reopening (kept); not yet clicked through in the panel |
 | UI-2 | **Layer highlight**: hovering a layer in step 2 (or a block in step 3's *Leave out blocks*) shows where its lines and texts are, in a tooltip with the whole drawing and in step 1's picker | **Done** (2026-11-27), tried in the game 2026-11-27 on PunggolCoast.dxf (A-WALL, A-ANNO's texts, A-COLS's blocks, the role combo open, a gantry block in step 3) |
-| 5b | Linking floors (what 6c leaves): holes in box-fallback slabs over escalator wells, escalator ends snapped to floor heights | Planned |
+| 5b | **Linking floors** (what 6c leaves): escalator wells cut out of every slab over an escalator's run (box slabs and drawn ones), escalators whose landing just misses a floor (a shift a little off) settled by it and reported | **Done** (2026-11-27), checked headless on PunggolCoast.dxf (as drawn: unchanged, no wells; concourse moved 0.6 m: settled, "0.35 m off"); tried in the game 2026-11-27 (`-game`, driven by the layout agent): a box slab over an escalator cut round its well, agents up through it; Punggol with the concourse 0.6 m off, agents up the two "m off" escalators; panel not clicked through |
 | 5c | Floors aligned by clicking matching points on two plans (instead of a typed shift) | Planned |
 
 Why 6a–6d: real station drawings put several plans and sections side by side in one file, often with no stair or
@@ -30,7 +30,7 @@ lift layer or block names (block names are lost when a drawing is converted; 3D 
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2, 6c-1, 6c-2, 6d and UI-2 done).
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (3c, 5a, 6b-1, 6b-2, 6c-1, 6c-2, 6d, UI-2 and 5b done).
 
 **Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
 layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
@@ -68,9 +68,7 @@ pillars) is done: see [Objects (Phase 6c-1)](#objects-phase-6c-1). Phase 6c-2 (g
 [Layer highlight (UI-2)](#layer-highlight-ui-2). Later: gantries and escalators drawn as plain symbols with no layer or
 block (treads, a box with an X, a sample the user marks); waypoint sets from the drawing (`Name [Set]`, not in 6d).
 
-### Phase 5b: Linking floors
-What 6c-2 leaves: holes in box-fallback slabs (floors with no Floors-layer shape) over escalator wells, and escalator ends
-snapped to the floors' heights when shifts don't quite line up.
+Phase 5b (linking floors) is done: see [Linking floors (Phase 5b)](#linking-floors-phase-5b).
 
 ### Phase 5c: Alignment by clicks
 Click matching points on two plans instead of typing the shift.
@@ -100,7 +98,8 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
     `GetPillarHeight` (a floor's pillars up to the floor above: 6c-1).
   - `Escalators.h`: `ResolveEscalators` (which end of each escalator is its top, by every floor's slabs; copies on two
     plans and outlines inside others left out; `FEscalatorResolveCounts`), `GetEscalatorPlacement` (where its actor stands),
-    the escalator constants (6c-2).
+    the escalator constants (6c-2); `CutEscalatorWells` (the wells out of the slabs over them, `FEscalatorWellCut`) and the
+    second, along-the-escalator look for a floor its landing just misses (5b).
   - `Matching.h`: `MatchByLeastCost` (rows paired with columns, the most pairs at the least cost: each escalator its own
     UP / DN label; 6c-2), `MatchByLeastCostInGroups` (the same on each group of rows and columns linked by candidates:
     each label its own mark or rectangle; 6d).
@@ -800,6 +799,58 @@ doors or furniture it would leave out are).
   crosses, A-COLS's 13 column blocks, no blink between rows, the role combo open (no tooltip, the picker still highlighted),
   GANTRY_1500x1000's 8 gantries with the blocks help under them; nothing in the log.
 
+## Linking floors (Phase 5b)
+
+What 6c-2 left between floors, both done in `BuildFloors` once every floor is built and its escalators settled
+(`ResolveEscalators`), before spawners and waypoints are stood on the slabs.
+
+**Escalator wells** (`SiteImport::CutEscalatorWells`, `Escalators.h`). A floor's slab used to roof the escalators rising
+into it: the one box slab under a floor with no Floors-layer shape always did, and so does a drawn floor outline that
+leaves out its opening. The ramp then ran up under a 20 cm slab and lost its navmesh. Now each escalator's **well** is cut
+out of every slab over it, box slabs and drawn ones alike:
+- The well is its run: its outline less both 1 m landings and `EscalatorSlabReachMetres` (0.25 m) more at each end (a
+  landing's slab drawn a few cm over the run, as PunggolCoast's 16 m landing is, isn't cut). It is 0.1 m wider each side
+  (`EscalatorWellSideMetres`: its side walls). So it's the same whichever end is the top (right for "direction?" guesses
+  too), and the top landing stays laid over the floor's edge, where the navmesh joins.
+- It cuts each slab whose top is more than 0.5 m above the escalator's foot and at most 2.5 m above its top
+  (`EscalatorHeadroomMetres`): the floor it rises to and anything just over it, not the floor at its foot or the floors
+  far above.
+- A slab is cut in its own frame. A well turned so little from it that its bounds there are at most 0.15 m wider each
+  side (`MaxWellOvercutMetres`: up to about 2° for an 8 m run; drawings' escalators are often a degree off) is cut as
+  those bounds, leaving up to four bands round them, so the slab's edges stay as drawn. One turned further is cut as the
+  0.2 m cells round it that aren't in it (`TurnedWellCellMetres`; its edge comes out stepped); one whose bounds only
+  touch a slab's corner, no cell in it, doesn't cut it. Pieces under 0.15 m across are dropped (`MinWellPieceMetres`:
+  slivers between wells side by side, or where a well ends).
+- The pieces are ordinary generated Floor objects (their floor's, at its height): placed, undone, saved and replaced by
+  the next Generate like any slab. The preview shows them (a landing's height label once, not on every piece), the
+  floor's line counts them, and the message says how many escalators' wells were cut. More than 500 slabs per floor in
+  all is refused.
+
+**Landings that just miss** (`ResolveEscalators`). An escalator's top is the end whose landing meets a higher floor's
+slab, within 0.25 m. A floor whose typed shift is a little off is missed, and the escalator becomes a "direction?" guess.
+When the first look settles nothing, and the escalator isn't left out as a copy (copies are told by the first look, as
+drawn), each end's landing is looked at again along the escalator outwards, up to 1.5 m past the landing's middle
+(`EscalatorLandingProbeMetres`; with the 0.25 m reach a floor up to 1.75 m from the middle, 1.25 m past the escalator's
+end, is found). Only along it, so a floor beside the run (round its well) doesn't count. The same rules then settle it,
+and if the floor that settled it is more than 0.25 m from the landing's middle, that distance is
+`FDxfObject::SettledGapMetres`: how far the floor's edge is from the landing's middle, not how far the shift is off (on
+PunggolCoast a concourse moved 0.6 m gives 0.35 m). The picker labels the escalator "0.35 m off", and the message names
+the floor (when every such escalator misses the same one) and the largest gap, and says to check their direction (both
+ends are looked at, so a floor near the foot could be taken for the top) and the floors' shifts. The escalator is **not
+moved**: the floor's walls are off by as much, and the shift is what to fix (5c: by clicks).
+
+Checked headless on PunggolCoast.dxf (2026-11-27): as drawn, the same 7 slabs and 8 escalators as before, no wells cut.
+With the concourse moved 0.6 m along its escalators, the two platform escalators whose landings miss it are settled (not
+guessed) and reported 0.35 / 0.34 m off. Moved 0.6 m the other way, the concourse landing slab lies over the other two's
+runs and is cut back to them. With A-FLOR ignored (a box slab under the concourse's walls), the four concourse escalators'
+wells are cut out of it. Tried in the game 2026-11-27 (`-game`, driven by the layout agent with a throwaway import tool): a 30 x 10 m platform with an
+escalator under a concourse with no floor drawn (box slab, 6 m): the slab in four bands round the well, the layout
+validates, agents spawned on the platform ride up through the well to a waypoint on the concourse. PunggolCoast with the
+concourse 0.6 m off: the two escalators labelled 0.35 / 0.34 m off, agents sent from the platform to the 16 m exit go up
+them (a queue on one at 2.6 m), across the concourse and up the next escalator. The panel itself not clicked through.
+Tests: `CrowdCrush.SiteImport.EscalatorWells`, `CrowdCrush.SiteImport.EscalatorWellsPlaced`,
+`CrowdCrush.SiteImport.Escalators` (gaps, a copy left out before the second look).
+
 ## The picture on the floor (`AFloorplanUnderlay`)
 
 - A quad (`UProceduralMeshComponent`) 2 cm above Z = 0, the size of the plan at the current scale, so it lines up with the walls. UV (0, 0),
@@ -864,9 +915,11 @@ something whose length you know (a platform, a gantry line) on the picture, type
   The fit needs a landing's span in the plan to match its line in the section (±0.3 m at each end): a section at another
   scale than the plans, or not along a plan's axis, isn't matched (choose the levels' heights by hand). A station
   symmetric along the section may be fitted mirrored, which gives the same heights (the panel still calls the fit
-  uncertain: the two directions tie). A box slab (a floor with no Floors-layer shape) covers
-  escalator wells until 5b. Shifts are typed (clicking matching points is 5c). Suggested areas are only suggestions: plans
-  drawn touching each other come out as one. Paper-space layouts (viewports) are still skipped.
+  uncertain: the two directions tie). The fit is by where the shapes are, so a floor's shift off by more than 0.3 m
+  along the section loses its shapes' levels, and can change the other floors' too: on PunggolCoast, moving the
+  concourse 0.6 m along the section also puts the platform's 3 m landing at 0 m. Shifts are typed (clicking matching
+  points is 5c). Suggested areas are only suggestions: plans drawn touching each other come out as one. Paper-space
+  layouts (viewports) are still skipped.
 - A picture with several top areas still shows the whole picture for the main floor (the other floors get their parts).
 - Generating is synchronous: a very large picture freezes the app for a moment (the log has the time).
 - Ctrl+Z after Generate brings the old walls back but not the panel's settings or preview.
@@ -887,11 +940,11 @@ something whose length you know (a platform, a gantry line) on the picture, type
 - Gantries and escalators (6c-2): a gantry's way through is its block's axis, not read from arrows or paddles (turn it
   after Generate if the block faces the other way); a layer named for paid areas (`A-FARE-PAID`) is still guessed
   Gantries (its blocks without a passage make none). An escalator's landings are taken as 1 m each; its rise is from
-  slabs, so a floor without Floors-layer shapes (one box slab under its walls, which also roofs its escalators and
-  covers their wells until 5b) can't tell its escalators' tops: those are copies or guesses. Its ends aren't snapped to
-  the floors (5b). A text saying UP or DN near an escalator it isn't for (a stair's) can take its place if nearer; texts
-  inside blocks aren't read, so an escalator block's own label isn't used. A TEXT's place is its insertion point (one
-  end of a long label).
+  slabs, so a floor without Floors-layer shapes (one box slab under its walls, all of it at the floor's height) can't
+  tell its escalators' tops: those are copies or guesses (an escalator drawn only on such a floor's plan is guessed
+  going up from it, not down into its well). Escalators are never moved to meet a floor (5b only reports a gap). A text
+  saying UP or DN near an escalator it isn't for (a stair's) can take its place if nearer; texts inside blocks aren't
+  read, so an escalator block's own label isn't used. A TEXT's place is its insertion point (one end of a long label).
 - `CIRCLE`s are read since 6c-1 (those under 5 cm across in the file's units skipped; a block's scale isn't looked at): a
   circle on a Walls layer gives 24 short walls, as a round polyline always did; on a Floors layer a round slab, and it
   takes part in the section fit like any Floors shape.
@@ -982,7 +1035,17 @@ something whose length you know (a platform, a gantry line) on the picture, type
   drawn only on the upper plan going down into its well, a copy on the upper plan left out, nothing at the ends (to the
   floor above, a guess; the top floor: the rise given), other objects left alone; stacked flights (0 → 6 and 6 → 12 m)
   both kept, a step band inside the outline left out and a copy's DN kept, the upper floor over the foot (the top at the
-  opening's edge), from a basement up to 0 m; one lane at 1.3 and 1.7 m, two at 2 m
+  opening's edge), from a basement up to 0 m; one lane at 1.3 and 1.7 m, two at 2 m; (5b) the floor above 0.6 m beyond
+  the top landing settles it, the gap told, not moved; 2 m beyond still a guess; within the reach no gap; a floor beside
+  the run (round its well) settles nothing; a copy on the upper plan that a floor near its end would settle still left out
+- `EscalatorWells` (5b, no world): the slabs over a run cut (at the top's height and just above it), not those at its foot or
+  far above, four bands each, the run taken out exactly, the landings still under the floor, the pieces as the slab; the
+  same turned round, on a slab turned a quarter and a degree off; a well turned 30° cut on cells (nothing over the run,
+  the floor round it kept, no pieces overlapping); a landing drawn 6 cm over the run not cut, 0.6 m over it cut back; no
+  escalators, nothing cut; too many pieces refused
+- `EscalatorWellsPlaced` (5b): in the importer, a box slab under the upper floor's walls over an escalator: cut in four, counted on
+  its floor and said, nothing over the run, its landings still under it; Generate places the pieces as Floors, one Ctrl+Z
+  removes all, redo puts them back
 - `GantriesAndEscalators` (6c-2): in the importer: counted, the guess said and labelled, placed as Gantry and Escalator (2
   lanes) actors at their scales (passage; run, width, rise), yaws and places, running down, generated, one Ctrl+Z, redo
   the same, Clear

@@ -8458,6 +8458,48 @@ bool FCrowdCrushSiteImportResolveEscalators::RunTest(const FString& Parameters) 
 		TestTrue(TEXT("From a basement: up to the landing at 0 m"), !Basement[0].bDirectionUnknown && HasDirectedYaw(Basement[0].Box, 0.0)
 			&& FMath::IsNearlyEqual(Basement[0].Box.Size.Z, 6.0, 1e-6));
 	}
+	// The upper floor shifted a little off (5b): its landing slab starting some way past the top landing's middle (x 50.25)
+	auto ResolveWithLandingFrom = [&](double LandingStartX, TArray<FDxfObject>& OutEscalators) {
+		OutEscalators = { MakeEscalator(FVector(45.5, 0.0, 0.0)) };
+		TArray<int32> Areas = { 0 };
+		const TArray<FWallBox> Landing = { MakeWorldBox(FVector(LandingStartX + 1.5, 0.0, 5.8), FVector(3.0, 12.9, 0.2)) };
+		return SiteImport::ResolveEscalators(OutEscalators, Areas, Landing, { 0.0, 6.0 }, 4.5);
+	};
+	{
+		TArray<FDxfObject> Shifted;
+		const FEscalatorResolveCounts ShiftedCounts = ResolveWithLandingFrom(50.85, Shifted);
+		TestTrue(TEXT("0.6 m short of the floor above: settled up to it, not a guess"), ShiftedCounts.DirectionGuesses == 0 && !Shifted[0].bDirectionUnknown
+			&& HasDirectedYaw(Shifted[0].Box, 0.0) && FMath::IsNearlyEqual(Shifted[0].Box.Size.Z, 6.0, 1e-6));
+		TestTrue(TEXT("...the gap told"), FMath::IsNearlyEqual(Shifted[0].SettledGapMetres, 0.6, 1e-6) && ShiftedCounts.GapSlabIndices == TArray<int32>({ 0 })
+			&& FMath::IsNearlyEqual(ShiftedCounts.MaxGapMetres, 0.6, 1e-6));
+		TestTrue(TEXT("...and the escalator not moved"), FMath::IsNearlyEqual(Shifted[0].Box.BottomCentre.X, 45.5, 1e-6) && FMath::IsNearlyEqual(Shifted[0].Box.Size.X, 10.5, 1e-6));
+		TArray<FDxfObject> Far;
+		const FEscalatorResolveCounts FarCounts = ResolveWithLandingFrom(52.25, Far);
+		TestTrue(TEXT("2 m short: still a guess"), FarCounts.DirectionGuesses == 1 && Far[0].bDirectionUnknown && FarCounts.GapSlabIndices.IsEmpty());
+		TArray<FDxfObject> Near;
+		const FEscalatorResolveCounts NearCounts = ResolveWithLandingFrom(50.4, Near);
+		TestTrue(TEXT("Within the reach: met, no gap"), !Near[0].bDirectionUnknown && Near[0].SettledGapMetres == 0.0 && NearCounts.GapSlabIndices.IsEmpty()
+			&& NearCounts.MaxGapMetres == 0.0);
+	}
+	// The floor above beside its run (round its well), not beyond its ends: no floor at its ends, a guess
+	{
+		TArray<FDxfObject> InWell = { MakeEscalator(FVector(45.5, 0.0, 0.0)) };
+		TArray<int32> InWellAreas = { 0 };
+		const TArray<FWallBox> Beside = { MakeWorldBox(FVector(45.5, 2.7, 5.8), FVector(12.0, 3.0, 0.2)), MakeWorldBox(FVector(45.5, -2.7, 5.8), FVector(12.0, 3.0, 0.2)) };
+		const FEscalatorResolveCounts InWellCounts = SiteImport::ResolveEscalators(InWell, InWellAreas, Beside, { 0.0, 6.0 }, 4.5);
+		TestTrue(TEXT("A floor beside the run doesn't settle it"), InWellCounts.DirectionGuesses == 1 && InWellCounts.GapSlabIndices.IsEmpty());
+	}
+	// A copy on the upper plan whose end only comes near a floor above it (12 m): still the same flight, left out before
+	// that look (it would have gone 6 -> 12 m and been kept as a second escalator)
+	{
+		TArray<FDxfObject> Copied = { MakeEscalator(FVector(45.5, 0.0, 0.0)), MakeEscalator(FVector(45.6, 0.0, 6.0)) };
+		TArray<int32> CopiedAreas = { 0, 1 };
+		const TArray<FWallBox> High = { MakeWorldBox(FVector(50.95 + 1.5, 0.0, 11.8), FVector(3.0, 12.9, 0.2)) };
+		const FEscalatorResolveCounts CopiedCounts = SiteImport::ResolveEscalators(Copied, CopiedAreas, High, { 0.0, 6.0, 12.0 }, 4.5);
+		TestTrue(TEXT("Copy left out before the longer look"), CopiedCounts.CopiesLeftOut == 1 && Copied.Num() == 1 && CopiedAreas == TArray<int32>({ 0 }));
+		TestTrue(TEXT("...the one kept settled by it, across its gap"), Copied.Num() == 1 && FMath::IsNearlyZero(Copied[0].Box.BottomCentre.Z)
+			&& FMath::IsNearlyEqual(Copied[0].Box.Size.Z, 12.0, 1e-6) && CopiedCounts.GapSlabIndices == TArray<int32>({ 0 }));
+	}
 	// Lanes by width: one while two don't fit (UCrowdZoneSubsystem::MinWidthFor(2)), not widened past what's drawn
 	auto KindAtWidth = [&](double Width) {
 		FDxfObject Escalator = MakeEscalator(FVector::ZeroVector);
@@ -8467,6 +8509,189 @@ bool FCrowdCrushSiteImportResolveEscalators::RunTest(const FString& Parameters) 
 	TestEqual(TEXT("1.3 m (the 1-lane type's own): one lane"), KindAtWidth(1.3), FString(TEXT("Escalator (1 lane)")));
 	TestEqual(TEXT("1.7 m: still one"), KindAtWidth(1.7), FString(TEXT("Escalator (1 lane)")));
 	TestEqual(TEXT("2 m: two"), KindAtWidth(2.0), FString(TEXT("Escalator (2 lanes)")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportEscalatorWells, "CrowdCrush.SiteImport.EscalatorWells", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportEscalatorWells::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	// A settled escalator (as ResolveEscalators leaves it): 10.5 m along its yaw from Centre, 2 m wide, rising 6 m from its foot's height
+	auto MakeSettled = [](const FVector& Centre, double Yaw) {
+		FDxfObject Escalator;
+		Escalator.Role = EDxfLayerRole::Escalators;
+		Escalator.Box = MakeWorldBox(Centre, FVector(10.5, 2.0, 6.0), Yaw);
+		return Escalator;
+	};
+	auto IsCovered = [](const TArray<FWallBox>& Slabs, const FVector2D& Point) {
+		return Slabs.ContainsByPredicate([&Point](const FWallBox& Slab) { return Slab.IsOnFootprint(Point); });
+	};
+	auto GetArea = [](const TArray<FWallBox>& Slabs) {
+		double Area = 0.0;
+		for (const FWallBox& Slab : Slabs) {
+			Area += Slab.Size.X * Slab.Size.Y;
+		}
+		return Area;
+	};
+	FDxfObject Pillar;
+	Pillar.Role = EDxfLayerRole::Pillars;
+	Pillar.Box = MakeWorldBox(FVector(30.0, 0.0, 0.0), FVector(1.0, 1.0, 6.0));	// not an escalator: cuts nothing
+	const TArray<FDxfObject> Objects = { Pillar, MakeSettled(FVector(45.5, 0.0, 0.0), 0.0) };
+	// A floor at 6 m over the whole escalator (a box slab under its walls); one at its foot's height; one far above; one just above its top
+	const FWallBox TopFloorSlab = MakeWorldBox(FVector(45.0, 0.0, 5.8), FVector(40.0, 20.0, 0.2));
+	const TArray<FWallBox> Slabs = { MakeWorldBox(FVector(45.0, 0.0, -0.2), FVector(40.0, 20.0, 0.2)), TopFloorSlab,
+		MakeWorldBox(FVector(45.0, 0.0, 11.8), FVector(40.0, 20.0, 0.2)), MakeWorldBox(FVector(45.0, 0.0, 8.2), FVector(40.0, 20.0, 0.2)) };
+	const FEscalatorWellsResult Cut = SiteImport::CutEscalatorWells(Slabs, Objects, 100);
+	TestTrue(TEXT("The slabs over the run cut (at 6 m, just above its top), not those at its foot or far above"), Cut.SlabsCut == 2 && Cut.WellsCut == 1 && !Cut.bTooMany);
+	TestTrue(TEXT("...each into four bands round the well"), Cut.Slabs.Num() == 1 + 4 + 1 + 4
+		&& Cut.SourceSlabIndices == TArray<int32>({ 0, 1, 1, 1, 1, 2, 3, 3, 3, 3 }));
+	TArray<FWallBox> AtSix;
+	for (int32 Index = 0; Index < Cut.Slabs.Num(); ++Index) {
+		if (Cut.SourceSlabIndices[Index] == 1) {
+			AtSix.Add(Cut.Slabs[Index]);
+		}
+	}
+	TestTrue(TEXT("...the run (8.5 m less 0.25 m each end: 8 m) 2.2 m wide (its side walls) taken out exactly"), FMath::IsNearlyEqual(GetArea(AtSix), 800.0 - 8.0 * 2.2, 1e-6));
+	TestFalse(TEXT("...nothing over its run"), IsCovered(AtSix, FVector2D(45.5, 0.0)) || IsCovered(AtSix, FVector2D(41.6, 1.05)) || IsCovered(AtSix, FVector2D(49.4, -1.05)));
+	TestTrue(TEXT("...its landings still under the floor (the top one laid over its edge)"), IsCovered(AtSix, FVector2D(50.25, 0.0)) && IsCovered(AtSix, FVector2D(40.75, 0.0)));
+	TestTrue(TEXT("...the pieces as the slab: its height, thickness and yaw"), !AtSix.ContainsByPredicate([&TopFloorSlab](const FWallBox& Piece) {
+		return Piece.BottomCentre.Z != TopFloorSlab.BottomCentre.Z || Piece.Size.Z != TopFloorSlab.Size.Z || Piece.Yaw != TopFloorSlab.Yaw;
+	}));
+
+	// The same whichever end is its top (a "direction?" guess turned round), and a slab turned a quarter cuts the same
+	{
+		const FEscalatorWellsResult Turned = SiteImport::CutEscalatorWells({ TopFloorSlab }, { MakeSettled(FVector(45.5, 0.0, 0.0), 180.0) }, 100);
+		TestTrue(TEXT("Turned round: the same well"), Turned.Slabs.Num() == 4 && FMath::IsNearlyEqual(GetArea(Turned.Slabs), 800.0 - 8.0 * 2.2, 1e-6));
+		FWallBox Quarter = MakeWorldBox(TopFloorSlab.BottomCentre, FVector(20.0, 40.0, 0.2), 90.0);
+		const FEscalatorWellsResult QuarterCut = SiteImport::CutEscalatorWells({ Quarter }, { MakeSettled(FVector(45.5, 0.0, 0.0), 0.0) }, 100);
+		TestTrue(TEXT("A slab turned a quarter: cut exactly too"), QuarterCut.Slabs.Num() == 4 && FMath::IsNearlyEqual(GetArea(QuarterCut.Slabs), 800.0 - 8.0 * 2.2, 1e-6)
+			&& !IsCovered(QuarterCut.Slabs, FVector2D(45.5, 0.0)));
+		// A degree off (as Punggol's): its box on the slab's axes, four bands, nothing over its run
+		const FEscalatorWellsResult DegreeOff = SiteImport::CutEscalatorWells({ TopFloorSlab }, { MakeSettled(FVector(45.5, 0.0, 0.0), 179.0) }, 100);
+		TestTrue(TEXT("A degree off: bands round its box"), DegreeOff.Slabs.Num() == 4 && !IsCovered(DegreeOff.Slabs, FVector2D(45.5, 0.0))
+			&& GetArea(DegreeOff.Slabs) < 800.0 - 8.0 * 2.2 && GetArea(DegreeOff.Slabs) > 800.0 - 8.0 * 2.2 - 1.5);
+	}
+	// The top landing's slab drawn 6 cm over the run's end (Punggol's 16 m landing): not a well, not cut
+	{
+		const FWallBox Landing = MakeWorldBox(FVector(49.69 + 1.5, 0.0, 5.8), FVector(3.0, 12.9, 0.2));
+		const FEscalatorWellsResult Touching = SiteImport::CutEscalatorWells({ Landing }, { MakeSettled(FVector(45.5, 0.0, 0.0), 0.0) }, 100);
+		TestTrue(TEXT("A landing a few cm over the run: as drawn"), Touching.SlabsCut == 0 && Touching.Slabs.Num() == 1);
+		// ...but 0.6 m over it (a floor shifted onto the run): cut back, its slivers beside the well dropped
+		const FWallBox OverRun = MakeWorldBox(FVector(49.15 + 1.5, 0.0, 5.8), FVector(3.0, 12.9, 0.2));
+		const FEscalatorWellsResult CutBack = SiteImport::CutEscalatorWells({ OverRun }, { MakeSettled(FVector(45.5, 0.0, 0.0), 0.0) }, 100);
+		TestTrue(TEXT("0.6 m over the run: cut back to it"), CutBack.SlabsCut == 1 && !IsCovered(CutBack.Slabs, FVector2D(49.3, 0.0))
+			&& IsCovered(CutBack.Slabs, FVector2D(50.25, 0.0)) && IsCovered(CutBack.Slabs, FVector2D(49.3, 3.0)));
+	}
+	// An escalator turned 30 degrees from its slab: the cells round it, none on its run, the rest of the slab kept
+	{
+		const FDxfObject Diagonal = MakeSettled(FVector(45.0, 0.0, 0.0), 30.0);
+		const FEscalatorWellsResult DiagonalCut = SiteImport::CutEscalatorWells({ TopFloorSlab }, { Diagonal }, 1000);
+		const FVector2D Along = Diagonal.Box.GetDirection();
+		bool bRunClear = true;
+		for (double Offset = -3.8; Offset <= 3.8; Offset += 0.2) {
+			for (double Across = -0.9; Across <= 0.9; Across += 0.45) {
+				bRunClear &= !IsCovered(DiagonalCut.Slabs, FVector2D(45.0, 0.0) + Along * Offset + FVector2D(-Along.Y, Along.X) * Across);
+			}
+		}
+		TestTrue(TEXT("Turned: nothing over its run"), DiagonalCut.SlabsCut == 1 && bRunClear);
+		TestTrue(TEXT("...the floor round it kept (within a cell of its edge)"), IsCovered(DiagonalCut.Slabs, FVector2D(45.0, 3.0)) && IsCovered(DiagonalCut.Slabs, FVector2D(30.0, 0.0))
+			&& IsCovered(DiagonalCut.Slabs, FVector2D(45.0, 0.0) + FVector2D(-Along.Y, Along.X) * 1.6));
+		const double WellArea = 8.0 * 2.2;
+		TestTrue(TEXT("...its area less about the well's"), FMath::Abs(GetArea(DiagonalCut.Slabs) - (800.0 - WellArea)) < 4.0);
+		// The slab, and so its pieces, on world axes: their boxes compared as such
+		TestFalse(TEXT("...no pieces overlap"), [&]() {
+			for (int32 A = 0; A < DiagonalCut.Slabs.Num(); ++A) {
+				for (int32 B = A + 1; B < DiagonalCut.Slabs.Num(); ++B) {
+					const FWallBox& First = DiagonalCut.Slabs[A];
+					const FWallBox& Second = DiagonalCut.Slabs[B];
+					const FVector2D Gap = (FVector2D(First.BottomCentre - Second.BottomCentre)).GetAbs() - (FVector2D(First.Size) + FVector2D(Second.Size)) * 0.5;
+					if (Gap.X < -1e-6 && Gap.Y < -1e-6) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}());
+	}
+	// No escalators: the slabs as they were; too many pieces: refused
+	{
+		const FEscalatorWellsResult None = SiteImport::CutEscalatorWells(Slabs, { Pillar }, 100);
+		TestTrue(TEXT("No escalators: nothing cut"), None.SlabsCut == 0 && None.WellsCut == 0 && None.Slabs.Num() == Slabs.Num()
+			&& None.SourceSlabIndices == TArray<int32>({ 0, 1, 2, 3 }));
+		TestTrue(TEXT("More pieces than allowed: refused"), SiteImport::CutEscalatorWells(Slabs, Objects, 5).bTooMany);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportPlaceEscalatorWells, "CrowdCrush.SiteImport.EscalatorWellsPlaced", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportPlaceEscalatorWells::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	SettleUndo(*UndoRedoSystem);
+	const int32 FloorType = Layout->FindObjectType(TEXT("Floor"));
+	if (!TestTrue(TEXT("The layout has floors"), FloorType != INDEX_NONE)) return false;
+
+	// Two plans side by side (mm): a 30 x 10 m platform round the drawing's (0, 0) with a 10.5 m escalator in its middle,
+	// and a concourse of the same walls 50 m to its right with no floor drawn: one box slab under its walls, 6 m up over
+	// the platform, roofing the escalator (whose ends so tell nothing: a guess, but the same well either way)
+	const FString Entities = DxfViewAt(-15000, -5000, 30000, 10000, 0) + DxfViewAt(35000, -5000, 30000, 10000, 0)
+		+ DxfRectangle(TEXT("A-ESCL"), -5250, -1000, 5250, 1000);
+	FDxfDrawing Drawing;
+	FString Error, Message;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities), Drawing, Error))) return false;
+	Importer->SetDrawing(MoveTemp(Drawing), TEXT("Wells.dxf"), FString());
+	Importer->SetUseDrawingOrigin(true);
+	const int32 Platform = Importer->AddArea(FVector2D(-16000, -6000), FVector2D(16000, 6000), EImportAreaKind::Top, TEXT("Platform"));
+	const int32 Concourse = Importer->AddArea(FVector2D(34000, -6000), FVector2D(66000, 6000), EImportAreaKind::Top, TEXT("Concourse"));
+	TestTrue(TEXT("Concourse up and over the platform"), Importer->SetFloorHeight(Concourse, 6.0) && Importer->SetFloorShift(Concourse, FVector2D(-50.0, 0.0)));
+	Importer->UpdatePreview(true);
+	if (!TestTrue(TEXT("Builds"), Importer->IsPreviewOk())) return false;
+
+	// The box slab in four bands round the well (a turned-the-same-way well), all the concourse's
+	const int32 SlabCount = Importer->GetPreviewSlabCount();
+	TestEqual(TEXT("The box slab cut into four"), SlabCount, 4);
+	TestTrue(TEXT("...said"), Importer->GetPreviewMessage().Contains(TEXT("1 escalator's well cut out of the slabs over it")));
+	const FSiteImportFloor* ConcourseFloor = Importer->GetPreviewFloors().FindByPredicate([Concourse](const FSiteImportFloor& Floor) { return Floor.AreaIndex == Concourse; });
+	const FSiteImportFloor* PlatformFloor = Importer->GetPreviewFloors().FindByPredicate([Platform](const FSiteImportFloor& Floor) { return Floor.AreaIndex == Platform; });
+	TestTrue(TEXT("...the pieces counted on the concourse"), ConcourseFloor && ConcourseFloor->SlabCount == 4 && PlatformFloor && PlatformFloor->SlabCount == 0);
+	const TArray<FVector>& Corners = Importer->GetPreviewSlabCorners();
+	bool bOverRun = false;
+	bool bOverLanding = false;
+	for (int32 SlabIndex = 0; SlabIndex * 4 + 3 < Corners.Num(); ++SlabIndex) {
+		FBox2D Footprint(ForceInit);
+		for (int32 Corner = 0; Corner < 4; ++Corner) {
+			Footprint += FVector2D(Corners[SlabIndex * 4 + Corner]) / 100.0;
+		}
+		// The escalator runs along the world's Y (the drawing's X): its run there within 4 m of the middle, its landings past 4.25 m
+		bOverRun |= Footprint.IsInside(FVector2D(0.0, 0.0)) || Footprint.IsInside(FVector2D(0.9, 3.9));
+		bOverLanding |= Footprint.IsInside(FVector2D(0.0, 4.75));
+	}
+	TestTrue(TEXT("...nothing over the run, its landings still under the floor"), !bOverRun && bOverLanding);
+	TestTrue(TEXT("The escalator still a guess, labelled"), Importer->GetPreviewObjectLabels().Num() == 1
+		&& Importer->GetPreviewObjectLabels()[0].Text == TEXT("direction?"));
+
+	// Placed as generated Floors, one undo step, and back on redo
+	if (!TestTrue(TEXT("Generates"), Importer->Generate(Message))) return false;
+	TestTrue(TEXT("...saying so"), Message.Contains(TEXT("well cut out of the slabs")));
+	auto CountGeneratedFloors = [&]() {
+		int32 Count = 0;
+		for (AActor* Actor : Importer->GetGeneratedActors()) {
+			const int32 ObjectIndex = Layout->FindObject(Actor);
+			Count += ObjectIndex != INDEX_NONE && Layout->GetObjects()[ObjectIndex].TypeIndex == FloorType ? 1 : 0;
+		}
+		return Count;
+	};
+	TestEqual(TEXT("The pieces placed as Floors"), CountGeneratedFloors(), 4);
+	SettleUndo(*UndoRedoSystem);
+	TestTrue(TEXT("Undone"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("...all gone in one step"), Layout->GetPlacedObjectCount(), 0);
+	TestTrue(TEXT("Redone"), UndoRedoSystem->Redo().bApplied);
+	TestEqual(TEXT("...the pieces back, generated"), CountGeneratedFloors(), 4);
+	Importer->ClearGenerated();
 	return true;
 }
 

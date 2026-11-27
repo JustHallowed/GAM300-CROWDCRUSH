@@ -398,6 +398,12 @@ struct SITEIMPORT_API FDxfObject {
 	/** An escalator whose ends didn't tell which is its top: its direction (and rise) is a guess, to check */
 	bool bDirectionUnknown = false;
 
+	/**
+	 * An escalator settled by a floor its landing only comes near (SiteImport::ResolveEscalators, EscalatorLandingProbeMetres):
+	 * how far (metres) that floor is from its landing's middle; 0 when it met it
+	 */
+	double SettledGapMetres = 0.0;
+
 	/** A gantry or an escalator: Box.Yaw has a way (through, up), and it's placed as its actor, not a block */
 	bool HasDirection() const { return Role == EDxfLayerRole::Gantries || Role == EDxfLayerRole::Escalators; }
 };
