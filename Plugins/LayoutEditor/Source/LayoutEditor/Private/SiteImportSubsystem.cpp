@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "FileDialogs.h"
 #include "FloorplanUnderlay.h"
+#include "HAL/FileManager.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutObjectState.h"
 #include "LayoutUndoRedoSystem.h"
@@ -463,8 +464,16 @@ ULayoutUndoRedoSystem* USiteImportSubsystem::GetUndoRedo() const {
 bool USiteImportSubsystem::OpenFileDialog(FString& OutPath, FString& OutError) const {
 	// The extensions SiteImport::CheckFloorplanFile reads; "All files" lets a PDF or DWG through, so LoadFloorplan can
 	// say what to do with it
+	// A missing folder (e.g. deleted in an install) just opens where Windows would
+	const FString StartFolder = GetFloorplanDirectory();
 	return FileDialogs::OpenFile(GetWorld(), TEXT("Open floorplan"),
-		TEXT("Floorplans (*.png, *.jpg, *.bmp, *.dxf)\0*.png;*.jpg;*.jpeg;*.bmp;*.dxf\0All files (*.*)\0*.*\0"), FString(), OutPath, OutError);
+		TEXT("Floorplans (*.png, *.jpg, *.bmp, *.dxf)\0*.png;*.jpg;*.jpeg;*.bmp;*.dxf\0All files (*.*)\0*.*\0"),
+		IFileManager::Get().DirectoryExists(*StartFolder) ? StartFolder : FString(), OutPath, OutError);
+}
+
+FString USiteImportSubsystem::GetFloorplanDirectory() {
+	// Must match the RuntimeDependencies folder in LayoutEditor.Build.cs, which puts it in the .exe
+	return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Floorplans"));
 }
 
 bool USiteImportSubsystem::LoadFloorplan(const FString& Path, FString& OutError) {

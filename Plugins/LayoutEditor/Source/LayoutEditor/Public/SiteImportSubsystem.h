@@ -194,8 +194,17 @@ class LAYOUTEDITOR_API USiteImportSubsystem : public UWorldSubsystem {
 	GENERATED_BODY()
 
 public:
-	/** Shows the Windows Open dialog for floorplans. Returns false if the user cancelled or it failed (OutError says why). */
+	/**
+	 * Shows the Windows Open dialog for floorplans, starting in GetFloorplanDirectory (Windows may start in the folder last
+	 * picked instead). Returns false if the user cancelled or it failed (OutError says why).
+	 */
 	bool OpenFileDialog(FString& OutPath, FString& OutError) const;
+
+	/**
+	 * The team's floorplans and drawings (Floorplans/ in the project, in git and staged with the .exe), where the Open
+	 * dialog starts. Only a starting place: a floorplan saved with a layout is copied to the layout's _Reference folder.
+	 */
+	static FString GetFloorplanDirectory();
 
 	/**
 	 * Reads the floorplan at Path, a picture or a DXF drawing (by its extension), replacing the one loaded before. Keeps

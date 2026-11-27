@@ -32,7 +32,13 @@ spawners and named waypoints, the drawing's contents become those objects rather
 
 Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c** (all done; next: Phase 4, the `.exe` test).
 
-**Test drawing:** `PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`, kept outside the repo). One
+**Floorplans folder:** the team's floorplans and drawings go in `Floorplans/` at the project root (in git; staged with the
+`.exe` as loose files by `LayoutEditor.Build.cs`). File → Import floorplan's Open dialog starts there
+(`USiteImportSubsystem::GetFloorplanDirectory`; Windows may reopen the folder last picked instead). It's only a starting
+place: a floorplan saved with a layout is still copied to the layout's `<name>_Reference/`. Keep each file well under
+GitHub's 50 MB warning size; drawings downloaded from the web need their licence checked before they go in.
+
+**Test drawing:** `Floorplans/PunggolCoast.dxf` (mm, made from `StationLayouts/PunggolCoast.json`). One
 layer per kind of object, so importing it should give back that station (minus its 4 Throughput Gates and the
 spawners' steps, which drawings don't have):
 

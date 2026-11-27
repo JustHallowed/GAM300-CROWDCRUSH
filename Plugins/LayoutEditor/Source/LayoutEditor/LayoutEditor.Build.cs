@@ -47,5 +47,9 @@ public class LayoutEditor : ModuleRules
 		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*.json", StagedFileType.NonUFS);
 		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*_Models/...", StagedFileType.NonUFS);
 		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*_Reference/...", StagedFileType.NonUFS);
+
+		// The team's floorplans and drawings (USiteImportSubsystem::GetFloorplanDirectory), where File -> Import floorplan's
+		// Open dialog starts: loose files too, so the .exe can import them
+		RuntimeDependencies.Add("$(ProjectDir)/Floorplans/...", StagedFileType.NonUFS);
 	}
 }
