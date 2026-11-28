@@ -1,6 +1,7 @@
 #include "CrowdGroundProcessor.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdGroundFragment.h"
+#include "CrowdLiftRiderTag.h"
 #include "MassCommonFragments.h"
 #include "MassCommonTypes.h"
 #include "MassExecutionContext.h"
@@ -122,6 +123,8 @@ void UCrowdGroundProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FCrowdGroundFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+	// Agents a lift has aboard stand in its cabin, which is not on the navmesh (UCrowdLiftRiderProcessor)
+	EntityQuery.AddTagRequirement<FCrowdLiftRiderTag>(EMassFragmentPresence::None);
 }
 
 void UCrowdGroundProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) {

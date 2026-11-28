@@ -2,43 +2,18 @@
 #include "BaseControllerProcessor.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdLaneSettings.h"
+#include "CrowdQueueOwner.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
-#include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
 #include "MassNavMeshNavigationFragments.h"
-#include "MassNavMeshNavigationUtils.h"
-#include "MassSignalSubsystem.h"
 #include "MassStateTreeDependency.h"
 #include "MassStateTreeExecutionContext.h"
-#include "NavigationSystem.h"
-#include "StateTreeLinker.h"
-
-bool FQueueAtGateTask::Link(FStateTreeLinker& Linker) {
-	Linker.LinkExternalData(CrowdHandle);
-	Linker.LinkExternalData(TransformHandle);
-	Linker.LinkExternalData(AgentRadiusHandle);
-	Linker.LinkExternalData(AgentHeightHandle);
-	Linker.LinkExternalData(MoveTargetHandle);
-	Linker.LinkExternalData(MovementParamsHandle);
-	Linker.LinkExternalData(CachedPathHandle);
-	Linker.LinkExternalData(ShortPathHandle);
-	Linker.LinkExternalData(SignalsHandle);
-	return true;
-}
 
 void FQueueAtGateTask::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const {
-	Builder.AddReadOnly<FCrowdAgentFragment>();
-	Builder.AddReadOnly<FTransformFragment>();
-	Builder.AddReadOnly<FAgentRadiusFragment>();
-	Builder.AddReadOnly<FAgentHeightFragment>();
-	Builder.AddReadOnly<FMassMovementParameters>();
-	Builder.AddReadWrite<FMassMoveTargetFragment>();
-	Builder.AddReadWrite<FMassNavMeshCachedPathFragment>();
-	Builder.AddReadWrite<FMassNavMeshShortPathFragment>();
-	Builder.AddReadWrite<UMassSignalSubsystem>();
-	// Its queue (read) and, when it gives up or switches gantry, the zones it avoids (written). A game-thread subsystem:
-	// declared, it keeps ST_Crowd's processor on the game thread. Compiled into ST_Crowd: recompile and save it after a change
+	Super::GetDependencies(Builder);
+	// The queue owners (the zones, the lifts) are game-thread world subsystems, asked through the directory: declaring the zone subsystem keeps the tree on the
+	// game thread, as it has since this task was made (the directory is not declared, or ST_Crowd's saved dependency list would change)
 	Builder.AddReadWrite<UCrowdZoneSubsystem>();
 }
 
@@ -62,58 +37,33 @@ float FQueueAtGateTask::SpeedTo(const FCrowdGateTuning& Tuning, float Pace, floa
 	return float(double(WalkSpeed) * CrowdTuning::ByTrait(Tuning.StepUpSpeedByPace, Pace));
 }
 
-float FQueueAtGateTask::GetWalkSpeed(FStateTreeExecutionContext& Context) const {
-	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
-	return Context.GetExternalData(CrowdHandle).Personality.GetWalkSpeed(Movement.DefaultDesiredSpeed, Movement.MaxSpeed);
-}
-
-void FQueueAtGateTask::WakeIn(FStateTreeExecutionContext& Context, float Seconds) const {
-	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-	Context.GetExternalData(SignalsHandle).DelaySignalEntityDeferred(MassContext.GetMassEntityExecutionContext(),
-		UE::Mass::Signals::StateTreeActivate, MassContext.GetEntity(), FMath::Max(Seconds, 0.f));
-}
-
-void FQueueAtGateTask::Stand(FStateTreeExecutionContext& Context, FInstanceDataType& Data) const {
+void FQueueAtGateTask::StopWalking(FStateTreeExecutionContext& Context, FInstanceDataType& Data) const {
 	Data.bWalking = false;
-	FMassMoveTargetFragment& MoveTarget{ Context.GetExternalData(MoveTargetHandle) };
-	MoveTarget.Center = Context.GetExternalData(TransformHandle).GetTransform().GetLocation();
-	MoveTarget.CreateNewAction(EMassMovementAction::Stand, *Context.GetWorld());
-	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-	UE::MassNavigation::ActivateActionStand(Context.GetOwner(), MassContext.GetEntity(),
-		Context.GetExternalData(MovementParamsHandle).DefaultDesiredSpeed, MoveTarget, Context.GetExternalData(ShortPathHandle));
+	Stand(Context);
 }
 
 void FQueueAtGateTask::WalkToSpot(FStateTreeExecutionContext& Context, FInstanceDataType& Data) const {
-	UWorld* World{ Context.GetWorld() };
-	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
 	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
 	const FCrowdGateTuning& Tuning{ UCrowdLaneSettings::Get().Gates };
-	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
 	const double Distance{ FVector::Dist2D(Location, Data.Spot) };
 	// There already: it stands
-	if (!World || !NavSys || Distance < double(Tuning.QueueArriveDistance)) {
-		Stand(Context, Data);
+	if (Distance < double(Tuning.QueueArriveDistance)) {
+		StopWalking(Context, Data);
 		return;
 	}
-	// A plain navmesh path (a queue place is never along a zone's lanes), at its pace for the distance; the engine's
-	// movement takes it there and slows it down as it arrives
-	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-	const float Speed{ SpeedTo(Tuning, Crowd.Personality.Pace, GetWalkSpeed(Context), Distance) };
-	Data.bWalking = UBaseControllerProcessor::RequestPath(*World, *NavSys, Location, Data.Spot,
-		Context.GetExternalData(AgentRadiusHandle).Radius, Context.GetExternalData(AgentHeightHandle).Height, Speed,
-		Context.GetExternalData(CachedPathHandle), Context.GetExternalData(ShortPathHandle), Context.GetExternalData(MoveTargetHandle),
-		FCrowdLanePreference(), MassContext.GetEntity(), /*bThroughZones*/ false);
-	if (!Data.bWalking) Stand(Context, Data);
+	// A plain navmesh path (a queue place is never along a zone's lanes), at its pace for the distance; the engine's movement takes it there and slows it down as
+	// it arrives
+	Data.bWalking = WalkTo(Context, Data.Spot, SpeedTo(Tuning, GetTraits(Context).Pace, GetWalkSpeed(Context), Distance), /*bKeepOutOfZones*/ false);
 }
 
 EStateTreeRunStatus FQueueAtGateTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
-	UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) };
-	if (!Zones) return EStateTreeRunStatus::Succeeded;
+	const UCrowdQueueDirectory* Queues{ UWorld::GetSubsystem<UCrowdQueueDirectory>(Context.GetWorld()) };
+	if (!Queues) return EStateTreeRunStatus::Succeeded;
 	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
 	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
 	FVector Place, Inward;
 	// Let in meanwhile, or in no queue (it left, or never was): on with its walk
-	if (!Zones->GetQueuePlace(MassContext.GetEntity(), Location.Z, Place, Inward)) return EStateTreeRunStatus::Succeeded;
+	if (!Queues->GetQueuePlace(MassContext.GetEntity(), Location.Z, Place, Inward)) return EStateTreeRunStatus::Succeeded;
 
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
 	Data = FInstanceDataType();
@@ -126,50 +76,55 @@ EStateTreeRunStatus FQueueAtGateTask::EnterState(FStateTreeExecutionContext& Con
 }
 
 void FQueueAtGateTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const {
-	// Let in, or switching gantry: Walk plans again at once, and its new route keeps the claims and place it needs (ClaimLanes)
+	// Let in, or going another way: Walk plans again at once, and its new route keeps the claims and place it needs (a gantry's ClaimLanes)
 	if (Transition.CurrentRunStatus == EStateTreeRunStatus::Succeeded) return;
-	if (UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) }) {
-		Zones->ReleaseLanes(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity());
-	}
+	// Gave up: out of its queue, and what it had claimed (lanes, a ride) let go
+	if (const UCrowdQueueDirectory* Queues{ UWorld::GetSubsystem<UCrowdQueueDirectory>(Context.GetWorld()) }) Queues->AbandonQueue(GetEntity(Context));
 }
 
 EStateTreeRunStatus FQueueAtGateTask::Tick(FStateTreeExecutionContext& Context, const float) const {
-	UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) };
-	if (!Zones) return EStateTreeRunStatus::Succeeded;
+	const UCrowdQueueDirectory* Queues{ UWorld::GetSubsystem<UCrowdQueueDirectory>(Context.GetWorld()) };
+	if (!Queues) return EStateTreeRunStatus::Succeeded;
 	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
 	const FMassEntityHandle Agent{ MassContext.GetEntity() };
 	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
 	FVector Place, Inward;
-	// Let in (or out of the queue): Walk takes it on, into the zone along its route
-	if (!Zones->GetQueuePlace(Agent, Location.Z, Place, Inward)) return EStateTreeRunStatus::Succeeded;
+	// Let in (or out of the queue): Walk takes it on, into the zone along its route (or aboard the lift)
+	if (!Queues->GetQueuePlace(Agent, Location.Z, Place, Inward)) return EStateTreeRunStatus::Succeeded;
 
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
 	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	// How it queues on this step: a hurried agent is briefer and less patient
+	const FCrowdPersonality Traits{ GetTraits(Context) };
 	const double Now{ Context.GetWorld()->GetTimeSeconds() };
 
-	// Now and then: a queue that doesn't move for its patience isn't worth it (it avoids the zone a while, leaves the queue
-	// and goes round: Retry, then a new route); another gantry of the bank may get it through sooner (a new route through
-	// that one)
+	// Now and then it looks at its queue (the owner knows what that means: a queue that doesn't move for its patience isn't worth it, Failed: it leaves it and
+	// Retry plans a new route; a quicker way exists, Succeeded: Walk plans again)
 	const FCrowdGateTuning& Tuning{ UCrowdLaneSettings::Get().Gates };
 	if (Now >= Data.NextLook) {
 		Data.NextLook = Now + Tuning.QueueLookSeconds;
 		WakeIn(Context, Tuning.QueueLookSeconds);
-		if (!Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience)) {
-			Zones->ReportStuck(Agent, Location);
-			return EStateTreeRunStatus::Failed;
+		FCrowdQueueLook Look;
+		Look.Location = Location;
+		Look.Patience = Traits.Patience;
+		Look.Speed = GetWalkSpeed(Context);
+		Look.BlockedZones = Crowd.Personality.GetBlockedZones();
+		switch (Queues->LookAtQueue(Agent, Look)) {
+			case ECrowdQueueLook::GiveUp: return EStateTreeRunStatus::Failed;
+			case ECrowdQueueLook::GoElsewhere: return EStateTreeRunStatus::Succeeded;
+			case ECrowdQueueLook::Stay: break;
 		}
-		if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context))) return EStateTreeRunStatus::Succeeded;
 	}
 
 	// Its place moved: does it step up (or give way)?
 	const double Ahead{ FVector::DotProduct(FVector(Place.X - Data.Spot.X, Place.Y - Data.Spot.Y, 0.), Inward) };
-	const double StepUpDistance{ CrowdTuning::ByTrait(Tuning.StepUpDistanceByPatience, Crowd.Personality.Patience) };
+	const double StepUpDistance{ CrowdTuning::ByTrait(Tuning.StepUpDistanceByPatience, Traits.Patience) };
 	switch (DecideStep(Ahead, StepUpDistance, Data.StepUpAt, Now)) {
 		case ECrowdQueueStep::Stay:
 			Data.StepUpAt = -1.;
 			break;
 		case ECrowdQueueStep::Notice: {
-			const double Reaction{ ReactionSeconds(Tuning, Crowd.Personality.Pace, GetTypeHash(Agent), Data.StepUps) };
+			const double Reaction{ ReactionSeconds(Tuning, Traits.Pace, GetTypeHash(Agent), Data.StepUps) };
 			Data.StepUpAt = Now + Reaction;
 			WakeIn(Context, float(Reaction));
 			break;
@@ -195,7 +150,7 @@ EStateTreeRunStatus FQueueAtGateTask::Tick(FStateTreeExecutionContext& Context, 
 				UBaseControllerProcessor::ContinuePath(Context.GetExternalData(AgentRadiusHandle).Radius, Context.GetExternalData(CachedPathHandle), ShortPath);
 			}
 			else {
-				Stand(Context, Data);
+				StopWalking(Context, Data);
 			}
 		}
 	}

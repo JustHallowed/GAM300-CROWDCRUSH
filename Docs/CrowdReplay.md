@@ -252,7 +252,7 @@ Agents of the old `ACrowdSpawner` (`Prototype1`) aren't recorded: they have no s
 layouts. Format (little-endian `FArchive`):
 - header: magic `CCRP`, file version (1), compressed flag, uncompressed size;
 - payload (zlib when `bCompressFiles`): recording version, level package name, start and end time, the agent track
-  (its own version first: 2 since random seeds were added, 3 since the personality's Defiance and the agent's `bLastWalkFailed` (lane zones) were added, 4 since the personality's id, name and colour (`ProfileRef` is the id; `CrowdReplay::ResolveRecordedProfile`: the personality with that id even renamed, else a stand-in with the recorded name and colour, else for an older file the copy of the asset path); older versions still load), then each track as `name + byte block` (its own version first; a track this build doesn't
+  (its own version first: 2 since random seeds were added, 3 since the personality's Defiance and the agent's `bLastWalkFailed` (lane zones) were added, 4 since the personality's id, name and colour (`ProfileRef` is the id; `CrowdReplay::ResolveRecordedProfile`: the personality with that id even renamed, else a stand-in with the recorded name and colour, else for an older file the copy of the asset path), 5 since the personality's `bDisabled`, 6 since its `BlockedZones`, 7 since `bAboardLift`/`LiftExit`: an agent in a lift's cabin is recorded as getting out at its stop and restored there, the cabin's own state is the lift track's; older versions still load), then each track as `name + byte block` (its own version first; a track this build doesn't
   have is skipped).
 
 Every version is checked: a file with a newer one is refused. Steps are stored by path with the mode by name
@@ -290,7 +290,7 @@ the same choices again:
 
 | Random choice | Where | Stream | In the replay |
 |---|---|---|---|
-| Waypoint of a set | `ChooseRandomWaypoint` (Claim Waypoint) | Agent | Result in the state (class + name); the same pick again after a resume |
+| Waypoint of a set | `CrowdDestinationChoice::ChooseWaypoint` (Claim Waypoint; the old `ChooseRandomWaypoint` when it can't weigh) | Agent: one draw when it weighs, one more for the fallback | Result in the state (class + name), kept on a resume (Claim Waypoint returns early when it has a target). The pick weighs live costs (queues, crowds, vision), not only the seed, so a resumed agent that claims again may pick another member |
 | Point inside the waypoint's area | `GetWalkDestination` (Claim Waypoint) | Agent | `Destination` in the state |
 | Linger and wander rolls | Personality Roll condition | Agent | Rolled again from the decision point: same results |
 | Linger and wait durations | Pick Duration | Agent | Same |
@@ -332,6 +332,7 @@ Works without replay changes:
 - Fragments added by `DA_CrowdAgent`'s traits: restored agents are spawned from the same entity config.
 - Set-up of new agents done in `ASpawnerWaypoint::InitAgentSteps` or `PlaceAgent`: spawning and resuming both call
   them. **Set-up written anywhere else in `SpawnAgent` is skipped on resume**: put it in those two.
+- Smart pathing's reconsidering state (`UCrowdZoneSubsystem::Reconsidering`, a handle-keyed map: the baseline wait an agent compares its route with, when it looks next): deliberately not recorded; a restored agent starts afresh (its first look after resuming is its new baseline).
 - New step types (e.g. Loop or Queue once they do something): step lists are stored by type path.
 
 Needs replay work, or it's lost on resume:
@@ -356,6 +357,10 @@ Needs replay work, or it's lost on resume:
   `UMassVisualizationTrait::StaticMeshInstanceDesc`. If `DA_CrowdAgent` moves to skinned or animated meshes, the
   preview draws `PreviewMeshFallback` instead (nothing if it's empty), unposed: `AReplayPreviewActor` would need to
   learn the new representation.
+
+## Lifts
+
+`FLiftReplayTrack` (CrowdReplay, registered by `UCrowdReplaySubsystem` itself; track name `Lifts`, version 1) records every lift's cabin pose (`CrowdLift::FCabinPose`: phase, stop, target, direction, seconds into the phase, height, calls and requests) every 0.1 s, only when one differs from the last sample (a resting cabin costs nothing). A seek puts each lift's cabin in the pose recorded at that moment (height and phase seconds eased between two samples of the same trip); the lift actor draws it on its next tick, which runs while paused, so the cabin travels, its doors open and its arrows light in the replay, with the recorded riders (their poses are the agent track's) in it. Lifts are matched by where their cabin stands (`FCrowdLiftSetup::CabinCentre`, within 1 m), not by id, since ids are made again whenever a lift is. Run from Here carries on from the pose with riders placed where the lift would let them out (`bAboardLift`), so the cabin runs empty. Test `CrowdCrush.Replay.Lift`. Not seen by eye.
 
 ## Adding something to the recording
 

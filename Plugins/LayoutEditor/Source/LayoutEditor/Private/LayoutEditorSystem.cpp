@@ -7,6 +7,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "CrowdEscalator.h"
 #include "CrowdGantry.h"
+#include "CrowdLiftActor.h"
 #include "CrowdLaneZone.h"
 #include "DensityArea.h"
 #include "SpawnerWaypoint.h"
@@ -117,6 +118,9 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	EscalatorTypes.Add(AddObjectType(TEXT("Escalator (1 lane)"), ACrowdSingleLaneEscalator::StaticClass()));
 	GantryTypes.Add(AddObjectType(TEXT("Gantry"), ACrowdGantry::StaticClass()));
 	GantryTypes.Add(AddObjectType(TEXT("Gantry (accessible)"), ACrowdAccessibleGantry::StaticClass()));
+	// A lift: one cabin between floors, a lobby at each stop and navmesh links between them; its pivot is on the lowest floor, its scale X and Y
+	// the cabin's length (its door on the +X end) and width in metres
+	AddObjectType(TEXT("Lift"), ACrowdLift::StaticClass());
 	// Marks part of the station as a walkway, stairway or queuing area for the density heatmap's Fruin levels; its scale X,
 	// Y, Z is its size in metres
 	DensityAreaTypeIndex = AddObjectType(TEXT("Density Area"), ADensityArea::StaticClass());

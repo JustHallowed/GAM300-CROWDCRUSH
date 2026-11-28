@@ -65,6 +65,7 @@ FCrowdZoneSettings ACrowdLaneZone::GetSettings() const {
 	Settings.MaxHoldSeconds = MaxHoldSeconds;
 	Settings.MaxAgentsInside = MaxAgentsInside;
 	Settings.PassDepth = GetPassDepth();
+	Settings.bAccessible = IsAccessible();
 	return Settings;
 }
 

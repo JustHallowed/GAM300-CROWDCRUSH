@@ -1,4 +1,8 @@
 #include "CrowdRoutePreference.h"
+#include "CrowdAgentFragment.h"
+#include "CrowdLanePreference.h"
+#include "CrowdHurry.h"
+#include "CrowdLaneSettings.h"
 #include "CrowdLaneTuning.h"
 #include "CrowdPersonality.h"
 
@@ -8,6 +12,9 @@ FCrowdRoutePreference FCrowdRoutePreference::FromPersonality(const FCrowdPersona
 	FCrowdRoutePreference Preference;
 	Preference.WalkSpeedCmPerSecond = FMath::Max(WalkSpeedCmPerSecond, 1.f);
 	Preference.Seed = Seed;
+	Preference.Defiance = FMath::Clamp(Personality.Defiance, 0.f, 1.f);
+	Preference.bDisabled = Personality.bDisabled;
+	Preference.BlockedZones = Personality.GetBlockedZones();
 	Preference.bMayWalkOnBelts = bInMayWalkOnBelts;
 	// Never below 0: the ranges are user-editable, and a negative weight would make a queue or a climb a reward
 	const auto Weight = [](const FFloatInterval& Range, float Trait) { return float(FMath::Max(CrowdTuning::ByTrait(Range, Trait), 0.)); };
@@ -17,4 +24,11 @@ FCrowdRoutePreference FCrowdRoutePreference::FromPersonality(const FCrowdPersona
 	Preference.CrowdWeight = Weight(Tuning.CrowdWeightByNervousness, Personality.Nervousness);
 	Preference.PerceptionNoise = FMath::Min(Weight(Tuning.PerceptionNoiseByCuriosity, Personality.Curiosity), FCrowdRouteChoiceTuning::MaxPerceptionNoise);
 	return Preference;
+}
+
+FCrowdRoutePreference FCrowdRoutePreference::FromAgent(const FCrowdAgentFragment& Crowd, float WalkSpeedCmPerSecond, const UCrowdLaneSettings& Settings) {
+	// In a hurry on this step it weighs time and effort as the briefer, less patient agent it is now
+	const FCrowdPersonality Traits{ CrowdHurry::Effective(Settings.Hurry, Crowd.Personality, Crowd.DecisionSeed) };
+	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Traits, Settings.Flow, Settings.Belts) };
+	return FromPersonality(Traits, WalkSpeedCmPerSecond, Crowd.DecisionSeed, LanePreference.bWalksOnBelts, Settings.RouteChoice);
 }

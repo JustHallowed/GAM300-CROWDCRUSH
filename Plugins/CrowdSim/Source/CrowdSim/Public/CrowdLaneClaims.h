@@ -57,6 +57,9 @@ public:
 	// The lanes Agent's current route takes, ended claims included
 	TArray<FCrowdLaneKey> LanesOf(FMassEntityHandle Agent) const;
 
+	// Whether Agent's route has any claim (no copy: a cheap look)
+	bool HasClaims(FMassEntityHandle Agent) const;
+
 	// The agents whose current route goes through a zone's lanes, ended claims included (an agent slower than planned is
 	// still on its way): those to re-plan when the zone changes under them
 	TArray<FMassEntityHandle> AgentsRoutedThrough(int32 ZoneId) const;

@@ -92,4 +92,7 @@ class CROWDSIM_API ACrowdAccessibleGantry : public ACrowdGantry {
 public:
 	// A 1.5 m wide passage, alternating
 	ACrowdAccessibleGantry();
+
+	// The one kind of gantry a disabled agent may go through
+	virtual bool IsAccessible() const override { return true; }
 };

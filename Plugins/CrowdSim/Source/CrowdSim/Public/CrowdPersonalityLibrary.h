@@ -86,7 +86,8 @@ public:
 	// False, changing nothing, if the trimmed name is empty or another personality's. Cut to MaxNameLength
 	bool RenamePersonality(UCrowdPersonalityProfile& Profile, const FString& NewName);
 
-	// Removes it from the list; every spawner using it (in this world) gets Replacement (may be null), and so will every
+	// Removes it from the list; every spawner using it (in this world) gets Replacement (may be null; in a mix, its share goes
+	// to Replacement, or is dropped without one), and so will every
 	// station's when it's next loaded. The object is kept, unlisted, for the agents it already spawned and the replay
 	// (GetOrMakeStandIn finds it). Returns how many spawners in this world were changed
 	int32 Delete(UCrowdPersonalityProfile& Profile, UCrowdPersonalityProfile* Replacement);
@@ -101,7 +102,7 @@ public:
 	 */
 	UCrowdPersonalityProfile* GetOrMakeStandIn(const FGuid& Id, const FString& Name, const FLinearColor& Color);
 
-	// The spawners in the world using it
+	// The spawners in the world using it, as their personality or in their mix
 	TArray<ASpawnerWaypoint*> FindUsers(const UCrowdPersonalityProfile& Profile) const;
 
 	// True the first time it's asked about this id in this world: a missing personality is warned about once, not on

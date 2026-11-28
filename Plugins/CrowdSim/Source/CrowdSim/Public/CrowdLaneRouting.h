@@ -86,7 +86,18 @@ namespace CrowdLaneRouting {
 
 	// Whether Point is in a zone: within half its width of its line, on its floor (within FloorTolerance cm, measured from
 	// the line, which can slope up an escalator), between its ends
+	// How far (cm) Point is from the strip a lane zone covers (its centre Line, Width wide), beyond its sides and ends; negative inside it. Large
+	// (TNumericLimits<float>::Max) if the strip is on another floor (further than FloorToleranceCm above or below its lowest and highest point)
+	// OutAlongShare (if given): where along the line the nearest point is, 0 at its first point to 1 at its last, by length
+	CROWDSIM_API float ClearanceFromStrip(const FVector& Point, TConstArrayView<FVector> Line, float Width, float FloorToleranceCm, float* OutAlongShare = nullptr);
+
 	CROWDSIM_API bool IsInZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, double FloorTolerance);
+
+	// Whether a navmesh polygon (its corners, convex) is in the zone: its centre is (IsInZone), or the zone's line runs through it, as
+	// the polygon of a gantry's passage that is large and reaches past it has its centre outside while the passage is all in it (the
+	// middle of the line, and a quarter and three quarters along it, inside the polygon's outline, on its floor), the polygon small (no corner
+	// 5 m from that point: a big open polygon the line crosses is not in the zone)
+	CROWDSIM_API bool IsPolygonInZone(TConstArrayView<FVector> Corners, const FVector& Centre, TConstArrayView<FVector> CentreLine, float Width, double FloorTolerance);
 
 	// In a zone, or in front of one of its ends (within half its width plus NearEnd, cm)
 	CROWDSIM_API bool IsAtZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, double NearEnd, double FloorTolerance);

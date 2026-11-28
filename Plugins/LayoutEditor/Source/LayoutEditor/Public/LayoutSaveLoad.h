@@ -29,6 +29,24 @@ struct FLayoutSaveStep {
 	FString Target;
 };
 
+/** One personality of a mixed spawner's crowd, referred to as FLayoutSaveObject's Personality is (id, name and asset) */
+USTRUCT()
+struct FLayoutSaveMixEntry {
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString PersonalityId;	//Its id in the shared personalities. Empty: an asset held instead of a copy (Path)
+
+	UPROPERTY()
+	FString PersonalityName;	//Its name when saved, to find it by if the shared file doesn't have that id
+
+	UPROPERTY()
+	FString Path;	//Its PP_* asset: a copy's source, or the asset itself
+
+	UPROPERTY()
+	float Weight = 0.f;
+};
+
 /**
  * One placed object as stored in a layout file: its type and transform, plus a few per-type settings (a gate's Plane
  * Size, a waypoint's name, a spawner's batch, personality and steps). Other settings of actor classes come back with their class defaults.
@@ -86,6 +104,9 @@ struct FLayoutSaveObject {
 	FString Personality;	//Spawners only: a PP_* asset's path, e.g. "/Game/Mass/Config/Personalities/PP_Tourist.PP_Tourist". Before version 14 its personality; from 14 the asset its personality was made from (to find it by if the shared file doesn't have its id), or the asset it holds instead of a copy. Empty: none
 
 	UPROPERTY()
+	TArray<FLayoutSaveMixEntry> PersonalityMix;	//Spawners only: a mixed crowd, each personality (id, name, asset) and its relative weight. Empty: not mixed
+
+	UPROPERTY()
 	TArray<FLayoutSaveStep> Steps;	//Spawners only: the steps its agents go through
 
 	UPROPERTY()
@@ -108,6 +129,18 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	int32 EscalatorDown = -1;	//Escalators only: 1 runs down, 0 up. Negative keeps the default (up)
+
+	UPROPERTY()
+	int32 LiftStops = -1;	//Lifts only (version 14): how many floors it serves. Negative keeps the default (2)
+
+	UPROPERTY()
+	float LiftSpacing = -1.f;	//Lifts only: how far apart its floors are, in m. Negative keeps the default (4.5)
+
+	UPROPERTY()
+	float LiftSpeed = -1.f;	//Lifts only: the cabin's speed in m/s. Negative keeps the default (1)
+
+	UPROPERTY()
+	int32 LiftRearDoors = -1;	//Lifts only (version 15): a bit for each floor whose door is at the back. Negative keeps the default (none)
 
 	UPROPERTY()
 	bool bFromFloorplan = false;	//Walls made by the floorplan importer: generating again replaces them (USiteImportSubsystem)
@@ -183,7 +216,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 18;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, ArrivalArea and ArrivalTolerance, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason). 13: the Density Area type and its DensityAreaType, and the Heatmap settings (the same reason). 14 (two branches): on ui, spawners refer to the shared personalities (UCrowdPersonalityLibrary's file, not the layout) by PersonalityId; on weixuan-v2, the floorplan drawing's layer roles Barriers, Boxes and Pillars (EDxfLayerRole, saved by name: an older build's JSON reader can't read a role name it doesn't know and would call the whole file invalid), so older builds refuse the file. 15 (weixuan-v2): the roles Gantries and Escalators (the same reason). 16 (weixuan-v2): the role Labels (the same reason; the spawners and waypoints made from it are ordinary objects). 17 (weixuan-v2): the role Stairs (the same reason; its stairs are ordinary Boxes). 18: both merged (personality ids and every layer role), so builds of either branch refuse the file
+	int32 Version = 19;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, ArrivalArea and ArrivalTolerance, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason). 13: the Density Area type and its DensityAreaType, and the Heatmap settings (the same reason). 14 (three branches): on improved-smart-navigation, the Lift type and its LiftStops, LiftSpacing and LiftSpeed; on ui, spawners refer to the shared personalities (UCrowdPersonalityLibrary's file, not the layout) by PersonalityId; on weixuan-v2, the floorplan drawing's layer roles Barriers, Boxes and Pillars (EDxfLayerRole, saved by name: an older build's JSON reader can't read a role name it doesn't know and would call the whole file invalid), so older builds refuse the file. 15 (two branches): on improved-smart-navigation, LiftRearDoors; on weixuan-v2, the roles Gantries and Escalators (the same reason). 16 (weixuan-v2): the role Labels (the same reason; the spawners and waypoints made from it are ordinary objects). 17 (weixuan-v2): the role Stairs (the same reason; its stairs are ordinary Boxes). 18: both merged (personality ids and every layer role), so builds of either branch refuse the file. 19: the Lift type merged in too, and a spawner's PersonalityMix entries by PersonalityId like its Personality, so builds of any of those branches refuse the file
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;

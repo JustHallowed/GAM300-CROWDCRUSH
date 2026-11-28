@@ -440,7 +440,23 @@ int32 UCrowdPersonalityLibrary::Delete(UCrowdPersonalityProfile& Profile, UCrowd
 	}
 	const TArray<ASpawnerWaypoint*> Users = FindUsers(Profile);
 	for (ASpawnerWaypoint* Spawner : Users) {
-		Spawner->personality = Replacement;
+		if (Spawner->personality == &Profile) {
+			Spawner->personality = Replacement;
+		}
+		// In a mix: its share goes to the replacement (added to the replacement's own if it's in the mix too), or is dropped
+		TArray<FPersonalityMixEntry>& Mix = Spawner->personalityMix;
+		const int32 Index = Mix.IndexOfByPredicate([&Profile](const FPersonalityMixEntry& Entry) { return Entry.Profile == &Profile; });
+		if (Index != INDEX_NONE) {
+			FPersonalityMixEntry* Existing = Replacement ? Mix.FindByPredicate([Replacement](const FPersonalityMixEntry& Entry) { return Entry.Profile == Replacement; }) : nullptr;
+			if (Existing) {
+				Existing->Weight = FMath::Min(Existing->Weight + Mix[Index].Weight, 100.f);
+			}
+			if (Replacement && !Existing) {
+				Mix[Index].Profile = Replacement;
+			} else {
+				Mix.RemoveAt(Index);
+			}
+		}
 	}
 	Profiles.Remove(&Profile);
 	// Remembered in the file: stations not open now get the replacement when they're next loaded (ResolveSaved)
@@ -531,7 +547,8 @@ TArray<ASpawnerWaypoint*> UCrowdPersonalityLibrary::FindUsers(const UCrowdPerson
 		return Users;
 	}
 	for (TActorIterator<ASpawnerWaypoint> It(World); It; ++It) {
-		if (It->personality == &Profile) {
+		// Its one personality, or one of its mix's
+		if (It->personality == &Profile || It->personalityMix.ContainsByPredicate([&Profile](const FPersonalityMixEntry& Entry) { return Entry.Profile == &Profile; })) {
 			Users.Add(*It);
 		}
 	}

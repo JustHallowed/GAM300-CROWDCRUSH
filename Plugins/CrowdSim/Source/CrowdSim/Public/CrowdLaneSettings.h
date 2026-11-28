@@ -50,6 +50,24 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Stuck", meta = (ShowOnlyInnerProperties))
 	FCrowdStuckTuning Stuck;
 
+	UPROPERTY(Config, EditAnywhere, Category = "Passing", meta = (ShowOnlyInnerProperties))
+	FCrowdPassingTuning Passing;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Lift", meta = (ShowOnlyInnerProperties))
+	FCrowdLiftTuning Lift;
+
 	UPROPERTY(Config, EditAnywhere, Category = "Route Choice", meta = (ShowOnlyInnerProperties))
 	FCrowdRouteChoiceTuning RouteChoice;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Dwell", meta = (ShowOnlyInnerProperties))
+	FCrowdDwellTuning Dwell;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Hesitate", meta = (ShowOnlyInnerProperties))
+	FCrowdHesitateTuning Hesitate;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Hurry", meta = (ShowOnlyInnerProperties))
+	FCrowdHurryTuning Hurry;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Yield", meta = (ShowOnlyInnerProperties))
+	FCrowdYieldTuning Yield;
 };

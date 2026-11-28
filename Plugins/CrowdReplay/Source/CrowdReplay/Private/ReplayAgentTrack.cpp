@@ -4,12 +4,25 @@
 
 namespace {
 	constexpr int32 LaneZonesVersion = 3;	// First FReplayAgentTrack::Version with Defiance and bLastWalkFailed
+	constexpr int32 ProfileIdVersion = 4;	// First FReplayAgentTrack::Version with the personality's id, name and colour
+	constexpr int32 DisabledVersion = 5;	// First FReplayAgentTrack::Version with the personality's bDisabled
+	constexpr int32 BlockedZonesVersion = 6;	// First one with the personality's BlockedZones (5 had only bDisabled: it blocked what a disabled agent did then)
+	constexpr int32 LiftVersion = 7;	// First one with FReplayAgentState::bAboardLift and LiftExit
 
 	FArchive& SerializePersonality(FArchive& Ar, FCrowdPersonality& Personality, int32 FileVersion) {
 		Ar << Personality.Pace << Personality.Curiosity << Personality.Sociability << Personality.Patience
 			<< Personality.Nervousness << Personality.WalkSpeed << Personality.PersonalSpace;
 		if (FileVersion >= LaneZonesVersion) {
 			Ar << Personality.Defiance;
+		}
+		if (FileVersion >= DisabledVersion) {
+			Ar << Personality.bDisabled;
+		}
+		if (FileVersion >= BlockedZonesVersion) {
+			Ar << Personality.BlockedZones;
+		} else if (Personality.bDisabled) {
+			// A version 5 file: a disabled agent kept out of standard gantries and escalators
+			Personality.BlockedZones = uint8(ECrowdZoneKind::StandardGate | ECrowdZoneKind::Escalator);
 		}
 		return Ar;
 	}
@@ -43,18 +56,20 @@ namespace {
 		ArrivedInCrowd = 2,
 		HasSeed = 4,
 		LastWalkFailed = 8,
+		AboardLift = 16,
 	};
 }
 
 bool FReplayAgentState::IsSameAs(const FReplayAgentState& Other) const {
 	return StepIndex == Other.StepIndex && WaypointRef == Other.WaypointRef && bWander == Other.bWander
 		&& bArrivedInCrowd == Other.bArrivedInCrowd && Destination.Equals(Other.Destination, 1.f)
-		&& DecisionSeed == Other.DecisionSeed && bHasSeed == Other.bHasSeed && bLastWalkFailed == Other.bLastWalkFailed;
+		&& DecisionSeed == Other.DecisionSeed && bHasSeed == Other.bHasSeed && bLastWalkFailed == Other.bLastWalkFailed
+		&& bAboardLift == Other.bAboardLift && (!bAboardLift || LiftExit.Equals(Other.LiftExit, 1.f));
 }
 
 void FReplayAgentState::Serialize(FArchive& Ar, FReplayAgentState& State, int32 FileVersion) {
 	uint8 Flags = (State.bWander ? Wander : 0) | (State.bArrivedInCrowd ? ArrivedInCrowd : 0) | (State.bHasSeed ? HasSeed : 0)
-		| (State.bLastWalkFailed ? LastWalkFailed : 0);
+		| (State.bLastWalkFailed ? LastWalkFailed : 0) | (State.bAboardLift ? AboardLift : 0);
 	Ar << State.Time << State.StepIndex << State.WaypointRef << State.Destination << Flags;
 	if (FileVersion >= SeedsVersion) {
 		Ar << State.DecisionSeed;
@@ -63,6 +78,10 @@ void FReplayAgentState::Serialize(FArchive& Ar, FReplayAgentState& State, int32 
 	State.bArrivedInCrowd = (Flags & ArrivedInCrowd) != 0;
 	State.bHasSeed = FileVersion >= SeedsVersion && (Flags & HasSeed) != 0;
 	State.bLastWalkFailed = FileVersion >= LaneZonesVersion && (Flags & LastWalkFailed) != 0;
+	State.bAboardLift = FileVersion >= LiftVersion && (Flags & AboardLift) != 0;
+	if (State.bAboardLift) {
+		Ar << State.LiftExit;
+	}
 }
 
 void FReplaySpawnerTimer::Serialize(FArchive& Ar, FReplaySpawnerTimer& Timer, int32 FileVersion) {
@@ -372,7 +391,7 @@ void FReplayAgentTrack::SerializeFields(FArchive& Ar) {
 	});
 	ReplayArchive::SerializeArray(Ar, Agents, AgentBytes, [FileVersion](FArchive& InAr, FReplayAgent& Agent) {
 		InAr << Agent.FirstSample << Agent.SpawnerRef << Agent.ConfigRef << Agent.ProfileRef << Agent.StepListRef;
-		if (FileVersion >= 4) {
+		if (FileVersion >= ProfileIdVersion) {
 			InAr << Agent.ProfileNameRef << Agent.ProfileColor;
 		}
 		SerializePersonality(InAr, Agent.Personality, FileVersion);

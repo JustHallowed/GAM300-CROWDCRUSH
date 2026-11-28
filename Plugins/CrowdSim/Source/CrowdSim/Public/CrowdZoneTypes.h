@@ -26,6 +26,21 @@ enum class ECrowdLaneFlow : uint8 {
 	Alternating,
 };
 
+/**
+ * The kinds of zone a personality can be kept out of: a profile ticks the ones its disabled agents never use
+ * (UCrowdPersonalityProfile::BlockedZones), so who may use what is data, not code. What kind a zone is comes from how it is set up
+ * (CrowdZoneFlow::KindsOf), and an accessible zone is none of them.
+ */
+UENUM(meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
+enum class ECrowdZoneKind : uint8 {
+	None = 0,
+	// A gate (it lets a few agents in at a time, a Max inside) that is not accessible: the standard fare gantry
+	StandardGate = 1 << 0,
+	// A belt that climbs (more than FCrowdRouteChoiceTuning::EscalatorMinRiseCm): an escalator, not a flat travelator
+	Escalator = 1 << 1,
+};
+ENUM_CLASS_FLAGS(ECrowdZoneKind);
+
 // How a corridor zone works: its flow and lanes, a moving walkway or escalator, and how many agents it takes at a time
 USTRUCT()
 struct FCrowdZoneSettings {
@@ -57,6 +72,11 @@ struct FCrowdZoneSettings {
 	// How many agents may be in it at a time (a gantry: 1); others wait at its mouth (FCrowdZoneGate). 0: no limit
 	UPROPERTY()
 	int32 MaxAgentsInside{ 0 };
+
+	// Built for everyone, wheelchairs included (the accessible gantry, the lift): not a standard gate or an escalator whatever its
+	// Max inside or belt (CrowdZoneFlow::KindsOf). From the zone's class (ACrowdLaneZone::IsAccessible), not saved
+	UPROPERTY()
+	bool bAccessible{ false };
 
 	// With a Max inside: how deep (cm) an agent let in goes before it makes room for the next one (FCrowdZoneGate::Update),
 	// the zone's own (ACrowdLaneZone::GetPassDepth: an object such as a gantry knows where its paddles are). 0: once it's out

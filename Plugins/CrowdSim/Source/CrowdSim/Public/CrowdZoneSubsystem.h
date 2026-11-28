@@ -11,6 +11,8 @@
 #include "CrowdLaneRouting.h"
 #include "CrowdZoneFlow.h"
 #include "CrowdZoneGate.h"
+#include "CrowdQueueOwner.h"
+#include "CrowdChoicePoint.h"
 
 
 #include "CrowdZoneSubsystem.generated.h"
@@ -94,6 +96,13 @@ struct FCrowdRouteAgent {
 	// Its lane claims are kept under this, replaced by its next route, released when its walk ends. Invalid: claims nobody
 	// can replace, which only end by time
 	FMassEntityHandle Entity;
+	// Its path was found by its own costs (smart pathing: FCrowdAgentCostFilter): a way against a zone's flow that it takes was weighed
+	// there (never where the flow is mandatory, by its Defiance where it isn't), so BuildRoute doesn't judge it again by distance
+	bool bPathByCost{ false };
+	// The filter of its costs (smart pathing: FCrowdAgentCostFilter) its path was searched with: the navmesh paths the route is made of,
+	// between and after the zones it goes along, are searched with it too, not with the shortest path's (which went through a gantry
+	// against its flow, or past its queue). Null: the shortest
+	FSharedConstNavQueryFilter CostFilter;
 };
 
 // What UCrowdZoneSubsystem::BuildRoute made of a navmesh path
@@ -152,7 +161,7 @@ struct FCrowdZoneHit {
  * CrowdLaneRouting.
  */
 UCLASS()
-class CROWDSIM_API UCrowdZoneSubsystem : public UTickableWorldSubsystem {
+class CROWDSIM_API UCrowdZoneSubsystem : public UTickableWorldSubsystem, public ICrowdQueueOwner {
 	GENERATED_BODY()
 
 public:
@@ -238,6 +247,21 @@ public:
 	bool AskToWalkOn(FMassEntityHandle Agent, const FVector& Location, float PersonalSpace, float Speed, FVector& OutPlace, FVector& OutInward,
 		float Patience = 0.5f, float Pace = 0.5f);
 
+	// ICrowdQueueOwner: the queues of zones with a Max inside (a gantry taken). Looking at the queue: not worth the wait (stuck there: the zone is avoided for a
+	// while) gives up, a quicker gantry of the bank sends it elsewhere (ChooseOtherGate); abandoning lets go of its lanes
+	virtual bool IsAgentQueued(FMassEntityHandle Agent) const override { return IsQueued(Agent); }
+	virtual bool GetAgentQueuePlace(FMassEntityHandle Agent, double Z, FVector& OutPlace, FVector& OutInward) const override { return GetQueuePlace(Agent, Z, OutPlace, OutInward); }
+	virtual ECrowdQueueLook LookAtQueue(FMassEntityHandle Agent, const FCrowdQueueLook& Look) override;
+	virtual void AbandonQueue(FMassEntityHandle Agent) override { ReleaseLanes(Agent); }
+	// The strips of the lane-only zones (a gantry, an escalator, a one-way zone: nobody stops in them)
+	virtual float GetKeepClearDistance(const FVector& Point) const override;
+
+	// The nearest lane-only zone Agent's route heads into and has not reached (its lane claimed, its strip still ahead of it), and how far (cm) from its strip
+	// Location is: Out is that zone as a choice point (where it picks a gantry or an escalator; an agent hesitating at one asks). For a zone with a direction the
+	// strip is ahead only while the agent's nearest point on it is in its entry half (a stale claim on a zone it has passed does not count). False if its route
+	// takes no such zone; the outputs are written only on success
+	bool GetChoicePointAhead(FMassEntityHandle Agent, const FVector& Location, FCrowdChoicePoint& OutPoint, float& OutDistanceCm) const;
+
 	// Whether Agent waits in the queue of a zone with a Max inside (Queued At Gate)
 	bool IsQueued(FMassEntityHandle Agent) const;
 
@@ -270,7 +294,7 @@ public:
 	// this queue once its new route doesn't come through here (ClaimLanes), and keeps its place if it does (the way round
 	// too long). False straight away for a zone it already left. Walk To Destination asks at its progress checks (once a
 	// second) while it queues: no path is searched unless it goes
-	bool ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed);
+	bool ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed, ECrowdZoneKind BlockedZones = ECrowdZoneKind::None);
 
 	// Whether Agent's route has to be planned again because a zone it goes through changed (an alternating zone turned),
 	// and forgets it (FWalkToDestinationTask asks while walking)
@@ -287,11 +311,36 @@ public:
 	 * it), OutNavPath then being the new navmesh path. Where the zone's flow isn't mandatory and the agent goes against
 	 * flows (FCrowdLanePreference::AgainstFlowDetour), it goes through the zone against its flow instead if there's no way
 	 * round or the way round is longer than it would walk. Blocked if there's no way round, or the way found still runs along a
-	 * closed zone (the navmesh is left out by polygon centres, which a large polygon can get past). Nothing is claimed
-	 * unless Planned
+	 * closed zone (the navmesh is left out by polygon centres, which a large polygon can get past). A route planned that still
+	 * goes against a mandatory flow (FindCorridorAgainstFlow) is planned again with that zone avoided like a closed one, Blocked
+	 * (and its claims dropped) if there is no way round: never a plain path. Nothing is claimed unless Planned
 	 */
 	ECrowdRouteResult BuildRoute(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,
 		const FNavCorridorParams& Params, FNavCorridor& OutCorridor, FNavPathSharedPtr& OutNavPath);
+
+	// The filter a route's corridor is widened and pulled taut with: it keeps out of every lane-only zone (a gantry, a one-way zone, an
+	// escalator) that Path doesn't run along, and of AlwaysExclude. Without it the corridor round a path (600 cm wide, pulled taut)
+	// cuts through a gantry or escalator beside the path, against its flow and ungated: the path was searched round it, the corridor the
+	// agent steers along went through. The zone filter of a zone the path does run along is not applied: its lanes are planned instead.
+	// The navmesh's default filter if there is nothing to keep out
+	FSharedConstNavQueryFilter MakeCorridorFilter(const ANavigationData& NavData, const FNavigationPath& Path, TConstArrayView<int32> AlwaysExclude = {}) const;
+
+	// Params with the corridor made tight (FCrowdRouteTuning::TightCorridorWidth)
+	FNavCorridorParams TightCorridorParams(const FNavCorridorParams& Params) const;
+
+	// Out is Path's corridor, made with Filter (MakeCorridorFilter's) and Params, and checked: one whose pulled-taut route goes through a
+	// lane-only zone Path doesn't run along is made again tight round Path (TightCorridorParams), as the filter keeps out of polygons by
+	// their centres and a gantry's polygons are not always inside it
+	// RoutedZones: the zones the route goes along (lanes planned): a piece that ends at one's mouth is not cutting it
+	void BuildCorridorKeepingOut(FNavCorridor& Out, const FNavigationPath& Path, const FSharedConstNavQueryFilter& Filter, const FNavCorridorParams& Params,
+		TConstArrayView<int32> RoutedZones = {}) const;
+
+	// BuildRoute's check after planning: the id of the first mandatory-flow one-way zone Corridor's pulled-taut route goes through against
+	// its flow (further than FCrowdRouteChoiceTuning::ZoneBackOutCm, which an agent standing in a zone may back out), INDEX_NONE if none does
+	int32 FindCorridorAgainstFlow(const FNavCorridor& Corridor) const;
+
+	// Whether Corridor's route goes through a lane-only zone that Path doesn't run along
+	bool CorridorCutsZone(const FNavCorridor& Corridor, const FNavigationPath& Path, TConstArrayView<int32> RoutedZones = {}) const;
 
 	// For a plain navmesh walk that takes no lanes (wandering, FCrowdPathFollowTask): Path as it is if it runs along no
 	// lane-only zone (CrowdZoneFlow::IsLaneOnly), otherwise the way round all of them, with OutFilter the filter it was found
@@ -349,9 +398,39 @@ public:
 	// loads and gates as they are (GetZoneCostSnapshot). Null if smart pathing is off or there are no zones: the default filter
 	// then. The path it finds is planned along lanes by BuildRoute as any other: a zone it runs along is joined, one it doesn't
 	// isn't, and nothing is forced either way
+	// Origin: where it plans from (it sees what is near it, FCrowdRouteChoiceTuning::VisionReachCm)
 	// Agent is the entity that will walk the path: the zones it already heads into (its last route's claims) don't count it as
 	// part of their queue
-	FSharedConstNavQueryFilter MakeAgentQueryFilter(const ANavigationData& NavData, const FCrowdRoutePreference& Preference, FMassEntityHandle Agent);
+	FSharedConstNavQueryFilter MakeAgentQueryFilter(const ANavigationData& NavData, const FCrowdRoutePreference& Preference, FMassEntityHandle Agent, const FVector& Origin);
+
+	// Smart pathing, reconsidering a route while walking: the seconds of waiting Agent feels getting into the zones its route still
+	// heads into, as the zone costs are now (one lookup per zone in the snapshot, no path search; its own claim not counted).
+	// False (no number) when it is within the settings' ReconsiderCommitCm of one of them, or has none: it has committed, or
+	// there is nothing to reconsider
+	// Public for the tests (ShouldReconsiderRoute is what uses it). Committed to the route as a whole: close to any one of its zones
+	bool GetRouteWaitSeconds(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference, double& OutSeconds);
+
+	// The debug view of the costs (CrowdCostDebug, console crowd.debug.costs), drawn every tick it is on: each zone's line coloured by
+	// the wait getting in and a label of what the path search sees there. Nothing in Shipping
+	void DrawCostDebug();
+
+	// A line for Agent's label in that view, standing at Location: its weights and the wait it expects at each zone its route goes
+	// through (the way GetRouteWaitSeconds judges it)
+	FString DescribeRouteCosts(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference);
+
+	// Whether a look at Agent's route is due at Now (enabled, and its next look has come or it has none yet and heads into a zone):
+	// cheap, so Walk To Destination asks it before it builds the preference ShouldReconsiderRoute needs
+	bool IsReconsiderLookDue(FMassEntityHandle Agent, double Now) const;
+
+	// Walk To Destination asks at each progress check whether Agent should plan its route again: its first look after a plan is
+	// what it later compares with, and every ReconsiderSeconds (its own, jittered by its seed) it looks again and says yes if the
+	// wait it feels at the zones it still heads into has grown by more than its margin (by Patience). One lookup per zone, no
+	// search; yes forgets what it compared with, the new plan starts afresh. No for an agent that has committed to a zone
+	// Now is the world's time (a parameter so a test can move it). Game thread only, like the state it keeps
+	bool ShouldReconsiderRoute(FMassEntityHandle Agent, const FVector& Location, const FCrowdRoutePreference& Preference, float Patience, double Now);
+
+	// What kinds of zone a built zone is (CrowdZoneFlow::KindsOf, with its climb from its line and the Route Choice's EscalatorMinRiseCm)
+	ECrowdZoneKind KindsOf(const FCrowdZone& Zone) const;
 
 	// Whether Agent queues at, or was let into, a zone with a Max inside (a gantry): its route stays as it is, which planning again
 	// mustn't change by costs that shift (ChooseOtherGate moves it when that is worth it to it)
@@ -359,7 +438,16 @@ public:
 
 	// The zones' costs as the path searches see them now: the same snapshot until FCrowdRouteChoiceTuning::ZoneCostRefreshSeconds
 	// have passed, the zones changed or the navmesh was rebuilt. Public for the tests
-	TSharedRef<const FCrowdZoneCostSnapshot> GetZoneCostSnapshot();
+	// bMayBeStale: not made again just because lanes were claimed or released since (only when its time is up or the navmesh changed): for
+	// a look that only reads (reconsidering a route), which mustn't make every claim cost a rebuild
+	TSharedRef<const FCrowdZoneCostSnapshot> GetZoneCostSnapshot(bool bMayBeStale = false);
+
+	// The next GetZoneCostSnapshot makes the costs again, whatever their age (what they depend on changed in a way the zones don't see: a lift's
+	// cabin moved, a test changed a setting)
+	void InvalidateCostSnapshot() {
+		FScopeLock Lock(&CostSnapshotLock);
+		bCostSnapshotStale = true;
+	}
 
 	// Agent arrived: it no longer waits for any zone (FCrowdZoneWaiters)
 	void StopWaiting(FMassEntityHandle Agent) { Waiters.Remove(Agent); }
@@ -413,6 +501,10 @@ private:
 
 	FNavPathSharedPtr FindWayRound(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FVector& Start, const FVector& End,
 		bool bPartialAllowed, TConstArrayView<int32> LeftOut, FSharedConstNavQueryFilter& OutFilter) const;
+	// BuildRoute's one plan: Avoid are zones the route goes round first (as zones closed to it are)
+	ECrowdRouteResult PlanRoute(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,
+		const FNavCorridorParams& Params, FNavCorridor& OutCorridor, FNavPathSharedPtr& OutNavPath, TConstArrayView<int32> Avoid);
+
 	FRouteAttempt PlanAlong(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FNavigationPath& NavPath, const FVector& End,
 		const FNavCorridorParams& Params, const FSharedConstNavQueryFilter& Filter, TConstArrayView<int32> Closed, TConstArrayView<int32> AgainstFlow,
 		double Now, FNavCorridor& OutCorridor);
@@ -497,6 +589,17 @@ private:
 	// Agents whose routes go through a zone that was rebuilt (turned): they plan again (TakeReplan), so none walks in
 	// against its new way. Their StateTrees are woken when they're added
 	TSet<FMassEntityHandle> ReplanAgents;
+
+	// What an agent compares with when it reconsiders its route while walking (ShouldReconsiderRoute): the wait it felt at its
+	// zones when it first looked after planning, when it looks next, and how many times it has looked (its jitter). Dropped when it
+	// claims a new route (ClaimLanes), releases its lanes and when the world goes. Not saved in replays: a restored agent starts afresh.
+	// Game thread only (no lock)
+	struct FReconsidering {
+		double PlannedSeconds{};
+		double NextLook{};
+		int32 Looks{};
+	};
+	TMap<FMassEntityHandle, FReconsidering> Reconsidering;
 
 	// The zones routes see. Changed only in ApplyChanges, outside Mass's processing (when routes are planned)
 	UPROPERTY()

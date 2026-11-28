@@ -19,6 +19,9 @@ struct CROWDREPLAY_API FReplayAgentState {
 	int32 DecisionSeed = 0;
 	/** False in a file from before seeds were recorded (track version 1): a restored agent gets a fresh seed */
 	bool bHasSeed = true;
+	/** Aboard a lift (track version 6): restored where the lift would let it out, LiftExit, not in the cabin (the cabin's state isn't recorded) */
+	bool bAboardLift = false;
+	FVector3f LiftExit = FVector3f::ZeroVector;
 
 	/** Same state, whenever it was (Destination within 1 cm) */
 	bool IsSameAs(const FReplayAgentState& Other) const;
@@ -99,8 +102,12 @@ public:
 	 * 2: random seeds (FReplayAgentState::DecisionSeed, FReplaySpawnerTimer::RandomSeed). Version 1 files still load.
 	 * 3: the personality's Defiance and FReplayAgentState::bLastWalkFailed (lane zones). Version 1 and 2 files still load.
 	 * 4: the personality's id, name and colour (ProfileRef is the id). Older files still load.
+	 * 5: the personality's bDisabled. Older files still load (nobody disabled).
+	 * 6: the personality's BlockedZones (the kinds of zone it never goes through). A version 5 disabled agent keeps to the standard gantry and escalator rule.
+	 * 7: FReplayAgentState::bAboardLift and LiftExit. Older files still load (nobody aboard).
+	 * (On branch improved-smart-navigation alone, 4-6 were 5-7: its files from then read wrong.)
 	 */
-	static constexpr int32 Version = 4;
+	static constexpr int32 Version = 7;
 
 	void Reset();
 

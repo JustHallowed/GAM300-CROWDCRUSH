@@ -14,6 +14,26 @@
 DECLARE_LOG_CATEGORY_EXTERN(LogCrowdZones, Log, All);
 
 namespace CrowdZones {
+	// How far along a zone's line a path must go for it to run along the zone (FCrowdRouteTuning::MinLaneStretch), at most half the zone's
+	// own length for a lane-only zone (a gantry, an escalator): a gantry is about as long as MinLaneStretch, and a path covers less of a
+	// line than its length (IsInZone leaves out its ends), so none could be run along
+	inline double MinStretchOf(const FCrowdZone& Zone, double Configured) {
+		if (!CrowdZoneFlow::IsLaneOnly(Zone.BuiltSettings)) return Configured;
+		double Length2D{};
+		for (int32 i{ 1 }; i < Zone.BuiltCentreLine.Num(); ++i) Length2D += FVector::Dist2D(Zone.BuiltCentreLine[i - 1], Zone.BuiltCentreLine[i]);
+		// Never under a few centimetres: a single sample is not a stretch
+		constexpr double LeastStretchCm{ 20. };
+		return FMath::Min(Configured, FMath::Max(Length2D * 0.5, LeastStretchCm));
+	}
+
+	// Whether Samples (a sampled path) run along Zone (CrowdLaneRouting::FindZoneRun with MinStretchOf): the one place that is asked, so no
+	// caller can pass the raw MinLaneStretch
+	inline bool RunsAlong(const FCrowdZone& Zone, TConstArrayView<FVector> Samples, FCrowdZoneRun& OutRun) {
+		const UCrowdLaneSettings& Tuning{ UCrowdLaneSettings::Get() };
+		return CrowdLaneRouting::FindZoneRun(Samples, Zone.BuiltCentreLine, Zone.BuiltWidth, MinStretchOf(Zone, Tuning.Routes.MinLaneStretch),
+			Tuning.Layout.FloorTolerance, OutRun);
+	}
+
 	// A zone's entrance depth (FCrowdRouteTuning::EntranceDepthFor its length): agents less deep in are at its entrance
 	inline double EntranceDepthOf(TConstArrayView<FVector> CentreLine) {
 		double Length2D{};

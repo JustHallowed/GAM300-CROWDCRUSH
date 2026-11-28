@@ -30,6 +30,11 @@ FCrowdPersonality UCrowdPersonalityProfile::Roll(const FRandomStream& Random) co
 	// m to cm
 	P.WalkSpeed = Random.FRandRange(WalkSpeed.Min, WalkSpeed.Max) * 100.f;
 	P.PersonalSpace = Random.FRandRange(PersonalSpace.Min, PersonalSpace.Max) * 100.f;
+	// Drawn last and only when it can be: a profile without the chance rolls exactly as it did
+	if (DisabledChance > 0.f) {
+		P.bDisabled = Random.FRand() < DisabledChance;
+		if (P.bDisabled) P.BlockedZones = BlockedZones;
+	}
 	return P;
 }
 
@@ -82,6 +87,17 @@ bool UCrowdPersonalityProfile::ClampValues() {
 	}
 	bChanged |= ClampRange(WalkSpeed, MinWalkSpeed, MaxWalkSpeed);
 	bChanged |= ClampRange(PersonalSpace, MinPersonalSpace, MaxPersonalSpace);
+	const float Chance = FMath::IsFinite(DisabledChance) ? FMath::Clamp(DisabledChance, 0.f, 1.f) : 0.f;
+	if (Chance != DisabledChance) {
+		DisabledChance = Chance;
+		bChanged = true;
+	}
+	// Only the kinds of zone there are (a file's unknown bits dropped)
+	const uint8 KnownZones = uint8(ECrowdZoneKind::StandardGate | ECrowdZoneKind::Escalator);
+	if ((BlockedZones & ~KnownZones) != 0) {
+		BlockedZones &= KnownZones;
+		bChanged = true;
+	}
 	return bChanged;
 }
 

@@ -173,6 +173,41 @@ namespace CrowdLaneRouting {
 			&& FMath::Abs(OnLine.Location.Z - Point.Z) <= FloorTolerance;
 	}
 
+	bool IsPolygonInZone(TConstArrayView<FVector> Corners, const FVector& Centre, TConstArrayView<FVector> CentreLine, float Width, double FloorTolerance) {
+		if (CentreLine.Num() < 2) return false;
+		if (IsInZone(CentreLine, Width, Centre, FloorTolerance)) return true;
+		if (Corners.Num() < 3) return false;
+		// A passage's polygon is small: a big one (a concourse the zone's line crosses) is not in the zone for that
+		constexpr double PassagePolygonReach{ 500. };
+		const double Total{ Length2D(CentreLine) };
+		for (const double Share : { 0.5, 0.25, 0.75 }) {
+			// The point that far along the line
+			double Left{ Total * Share };
+			FVector OnLine{ CentreLine.Last() };
+			for (int32 i{ 1 }; i < CentreLine.Num(); ++i) {
+				const double Segment{ FVector::Dist2D(CentreLine[i - 1], CentreLine[i]) };
+				if (Left <= Segment || i == CentreLine.Num() - 1) {
+					OnLine = FMath::Lerp(CentreLine[i - 1], CentreLine[i], Segment > UE_SMALL_NUMBER ? FMath::Clamp(Left / Segment, 0., 1.) : 0.);
+					break;
+				}
+				Left -= Segment;
+			}
+			// Inside the outline: on the same side of every edge (either winding)
+			bool bPositive{ false }, bNegative{ false };
+			for (int32 i{}; i < Corners.Num(); ++i) {
+				const FVector2D Edge{ FVector2D(Corners[(i + 1) % Corners.Num()] - Corners[i]) };
+				const double Cross{ FVector2D::CrossProduct(Edge, FVector2D(OnLine - Corners[i])) };
+				bPositive |= Cross > 0.;
+				bNegative |= Cross < 0.;
+			}
+			if (bPositive && bNegative || FMath::Abs(Centre.Z - OnLine.Z) > FloorTolerance) continue;
+			bool bSmall{ true };
+			for (const FVector& Corner : Corners) bSmall &= FVector::Dist2D(Corner, OnLine) <= PassagePolygonReach;
+			if (bSmall) return true;
+		}
+		return false;
+	}
+
 	bool IsAtZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, double NearEnd, double FloorTolerance) {
 		if (CentreLine.Num() < 2) return false;
 		const double Reach{ Width * 0.5 + NearEnd };
@@ -438,4 +473,33 @@ namespace CrowdLaneRouting {
 		if (!MouthFrame(CentreLine, Direction, End, Into, Right)) return 0.;
 		return FVector::DotProduct(FVector(FVector2D(Point - End), 0.), Right);
 	}
+}
+
+float CrowdLaneRouting::ClearanceFromStrip(const FVector& Point, TConstArrayView<FVector> Line, float Width, float FloorToleranceCm, float* OutAlongShare) {
+	if (OutAlongShare) *OutAlongShare = 0.f;
+	if (Line.IsEmpty()) return TNumericLimits<float>::Max();
+	// Another floor: the strip is nothing to it
+	double LowZ{ Line[0].Z }, HighZ{ Line[0].Z };
+	for (const FVector& P : Line) {
+		LowZ = FMath::Min(LowZ, P.Z);
+		HighZ = FMath::Max(HighZ, P.Z);
+	}
+	if (Point.Z < LowZ - FloorToleranceCm || Point.Z > HighZ + FloorToleranceCm) return TNumericLimits<float>::Max();
+	const FVector2D P{ Point.X, Point.Y };
+	double Nearest{ FVector2D::Distance(P, FVector2D(Line[0].X, Line[0].Y)) };
+	double AlongNearest{ 0. }, Travelled{ 0. };
+	for (int32 i{}; i + 1 < Line.Num(); ++i) {
+		const FVector2D A{ Line[i].X, Line[i].Y }, B{ Line[i + 1].X, Line[i + 1].Y };
+		const FVector2D AB{ B - A };
+		const double LengthSquared{ AB.SizeSquared() };
+		const double T{ LengthSquared > UE_SMALL_NUMBER ? FMath::Clamp(FVector2D::DotProduct(P - A, AB) / LengthSquared, 0., 1.) : 0. };
+		const double Distance{ FVector2D::Distance(P, A + AB * T) };
+		if (Distance < Nearest) {
+			Nearest = Distance;
+			AlongNearest = Travelled + T * FMath::Sqrt(LengthSquared);
+		}
+		Travelled += FMath::Sqrt(LengthSquared);
+	}
+	if (OutAlongShare && Travelled > UE_SMALL_NUMBER) *OutAlongShare = float(AlongNearest / Travelled);
+	return float(Nearest - 0.5 * double(Width));
 }

@@ -1,7 +1,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CrowdZoneTypes.h"
+#include "CrowdZoneTypes.h"
 
+struct FCrowdAgentFragment;
+class UCrowdLaneSettings;
 struct FCrowdPersonality;
 struct FCrowdRouteChoiceTuning;
 
@@ -30,6 +34,15 @@ struct CROWDSIM_API FCrowdRoutePreference {
 	// of Seed and the zone): 0, it judges every zone as it is
 	float PerceptionNoise{ 0.f };
 
+	// How defiant it is (0..1, its personality's Defiance): its chance of considering going against a zone's flow where the zone allows
+	// it (FCrowdRouteChoiceTuning::AgainstFlowChanceByDefiance). 0: never
+	float Defiance{ 0.f };
+
+	// Whether it is disabled (its personality's), and the kinds of zone it never goes through (its BlockedZones): such a zone is not a way
+	// at all for it (CrowdRouteChoice::JudgeZoneWay)
+	bool bDisabled{ false };
+	ECrowdZoneKind BlockedZones{ ECrowdZoneKind::None };
+
 	// What its factors come from: its decision seed (FCrowdAgentFragment::DecisionSeed), the same all walk to a waypoint
 	int32 Seed{ 0 };
 
@@ -39,6 +52,10 @@ struct CROWDSIM_API FCrowdRoutePreference {
 
 	// Every weight 1, no misjudging: what an agent with no personality, or the tests, use
 	static FCrowdRoutePreference Default() { return FCrowdRoutePreference(); }
+
+	// From an agent's fragment: its personality, decision seed and whether its belt etiquette has it walk on belts, with the settings'
+	// tuning, at WalkSpeedCmPerSecond (its own: the task knows its movement parameters)
+	static FCrowdRoutePreference FromAgent(const FCrowdAgentFragment& Crowd, float WalkSpeedCmPerSecond, const UCrowdLaneSettings& Settings);
 
 	// From its traits (Pace, Patience, Nervousness, Curiosity), its own walking speed (cm/s), its seed and whether its belt etiquette
 	// has it walk on belts (FCrowdLanePreference::bWalksOnBelts)

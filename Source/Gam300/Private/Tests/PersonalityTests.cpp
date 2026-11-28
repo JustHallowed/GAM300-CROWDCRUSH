@@ -1350,6 +1350,8 @@ bool FCrowdCrushPersonalitiesContracts::RunTest(const FString& Parameters) {
 	Source->WalkSpeed = FFloatInterval(0.71f, 0.72f);
 	Source->PersonalSpace = FFloatInterval(0.81f, 0.82f);
 	Source->DebugColor = FLinearColor(0.1f, 0.2f, 0.3f, 1.f);
+	Source->DisabledChance = 0.91f;
+	Source->BlockedZones = uint8(ECrowdZoneKind::Escalator);
 	UCrowdPersonalityProfile* Copy = NewObject<UCrowdPersonalityProfile>();
 	Copy->CopyValuesFrom(*Source);
 	const FCrowdPersonalityFileEntry Saved = FCrowdPersonalityFileEntry::FromProfile(*Source);
@@ -1368,8 +1370,8 @@ bool FCrowdCrushPersonalitiesContracts::RunTest(const FString& Parameters) {
 		TestTrue(*FString::Printf(TEXT("%s copied"), *Name), Property->Identical_InContainer(Source, Copy));
 		TestTrue(*FString::Printf(TEXT("%s saved and loaded"), *Name), Property->Identical_InContainer(Source, Loaded));
 	}
-	TestEqual(TEXT("The nine values"), Values, 9);
-	TestEqual(TEXT("All of them and only them"), ValueProperties.Num(), 9);
+	TestEqual(TEXT("The eleven values"), Values, 11);
+	TestEqual(TEXT("All of them and only them"), ValueProperties.Num(), 11);
 	TestEqual(TEXT("The six traits"), UCrowdPersonalityProfile::GetTraitProperties().Num(), 6);
 	return true;
 }

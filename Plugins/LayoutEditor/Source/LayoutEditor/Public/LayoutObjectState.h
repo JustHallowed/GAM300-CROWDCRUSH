@@ -6,6 +6,17 @@
 #include "FruinScale.h"
 
 class ACrowdLaneZone;
+class ACrowdLift;
+
+// One personality of a spawner's mix in a FLayoutObjectState: referred to as FLayoutObjectState::Personality is (its id in
+// the shared personalities, and its asset), with its weight
+struct LAYOUTEDITOR_API FPersonalityMixRef {
+	FGuid Id;
+	FSoftObjectPath Asset;
+	float Weight = 0.f;
+
+	bool operator==(const FPersonalityMixRef& Other) const { return Id == Other.Id && Asset == Other.Asset && Weight == Other.Weight; }
+};
 
 // A "photo" of one layout object: its transform, the settings the editor can change and where it came from (made by
 // the floorplan importer).
@@ -28,6 +39,8 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	float SpawnWidth = 0.f;
 	FGuid Personality;	//Its personality's id in the shared personalities (UCrowdPersonalityLibrary): a rename keeps it. Invalid: none
 	FSoftObjectPath PersonalityAsset;	//The PP_* asset: the personality's source, or the asset itself held instead of a copy. Used when the library doesn't have the id (a personality made on another machine, or a layout track before version 5)
+	// A mixed crowd: each personality (referred to as Personality and PersonalityAsset are) and its weight (percent); empty: not mixed
+	TArray<FPersonalityMixRef> PersonalityMix;
 	TArray<FControllerEntry> Steps;
 
 	// Lane zones (ACrowdLaneZone's panel settings, as it holds them: belt speed in m/s)
@@ -38,6 +51,12 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	float MaxHoldSeconds = 10.f;	//The zone's default
 	int32 MaxAgentsInside = 0;	//0: no limit
 	bool bEscalatorDown = false;	//Escalators: runs down
+
+	// Lifts (ACrowdLift): how many floors it serves, how far apart (m) and how fast the cabin goes (m/s)
+	int32 LiftStops = 2;
+	float LiftSpacing = 4.5f;
+	float LiftSpeed = 1.5f;
+	int32 LiftRearDoors = 0;	//Lifts: a bit for each floor whose door is at the back (the cabin has doors at both ends)
 
 	EFruinAreaType DensityAreaType = EFruinAreaType::Queuing;	//Density Areas (ADensityArea): the kind of area it marks
 
@@ -84,12 +103,24 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	// asset (a copy's source, or the asset itself held instead of a copy). Both empty for none
 	static void GetPersonalityRef(const UCrowdPersonalityProfile* Profile, FGuid& OutId, FSoftObjectPath& OutAsset);
 
+	// A personality referred to by id and asset (as Personality / PersonalityAsset, or a mix entry), resolved as FindPersonality does
+	static UCrowdPersonalityProfile* ResolvePersonality(const ASpawnerWaypoint& Spawner, const FGuid& Id, const FSoftObjectPath& Asset, bool bWarn);
+
+	// The spawner's mix refs (only entries that have a profile, as saving and loading keep)
+	static TArray<FPersonalityMixRef> GetMixRefs(const ASpawnerWaypoint& Spawner);
+
+	// This photo's mix as ApplyTo would give it to Spawner (entries that no longer resolve dropped)
+	TArray<FPersonalityMixEntry> FindPersonalityMix(const ASpawnerWaypoint& Spawner, bool bWarn = true) const;
+
 	// Gives a waypoint or spawner this photo's arrival area and arrival tolerance
 	void ApplyArrivalSettings(ABaseWaypoint& Waypoint) const;
 
 	// Gives a lane zone this photo's settings. Only what differs is set, so an unchanged zone doesn't restart its settle time
 	// (and its lane rebuild)
 	void ApplyLaneZoneSettings(ACrowdLaneZone& Zone) const;
+
+	// Gives a lift this photo's floors, spacing and speed. Only what differs is set (each setter fits its parts and links again)
+	void ApplyLiftSettings(ACrowdLift& Lift) const;
 
 	// Same photo (tiny rounding differences ignored)
 	bool operator==(const FLayoutObjectState& Other) const;
@@ -99,6 +130,7 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	// Writes or reads every field (replay files). Steps by path (FControllerEntryPaths); a damaged count sets Ar's error.
 	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on, arrival from 3, Density Area kind from
-	// 4, the personality's id from 5 (before, its asset path), made by the floorplan importer from 6); writing, always the current one
+	// 4, the personality's id from 5 (before, its asset path), made by the floorplan importer from 6, a lift's settings from 7,
+	// its back doors from 8, a spawner's personality mix from 9); writing, always the current one
 	void Serialize(FArchive& Ar, int32 FileVersion);
 };

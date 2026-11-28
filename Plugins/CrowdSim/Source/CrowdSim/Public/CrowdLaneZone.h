@@ -75,6 +75,10 @@ public:
 	// A subclass that knows its own (a gantry: its paddles) gives that
 	virtual float GetPassDepth() const;
 
+	// Whether it is built for everyone, a disabled agent too (the accessible gantry, the lift); a standard gantry and an escalator
+	// are not. FCrowdZoneSettings::bAccessible
+	virtual bool IsAccessible() const { return false; }
+
 	// Whether its flow is part of what it is (an escalator: one-way), not a setting: SetSettings leaves it, and the layout
 	// editor doesn't offer it (nor turning the zone round to flip it)
 	virtual bool IsFlowFixed() const { return false; }

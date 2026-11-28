@@ -1,4 +1,6 @@
 #include "CrowdZoneAgentProcessor.h"
+#include "CrowdHurry.h"
+#include "CrowdLiftRiderTag.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdZoneSubsystem.h"
 #include "CrowdLanePreference.h"
@@ -27,6 +29,8 @@ void UCrowdZoneAgentProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 	EntityQuery.AddRequirement<FCrowdAgentFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+	// Agents a lift has aboard are not on a belt or in a lane (UCrowdLiftRiderProcessor)
+	EntityQuery.AddTagRequirement<FCrowdLiftRiderTag>(EMassFragmentPresence::None);
 	// What steering integrates and the engine's movement makes its velocity next frame: keeping to a lane on a belt edits it
 	EntityQuery.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
@@ -79,8 +83,10 @@ void UCrowdZoneAgentProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 			const float Speed{ FMath::Max(Crowd[i].Personality.WalkSpeed > 0.f ? Crowd[i].Personality.WalkSpeed
 				: (MoveTargets.IsEmpty() ? 0.f : MoveTargets[i].DesiredSpeed.Get()), MinQueueSpeed) };
 			FVector Place, Inward;
+			// A hurried agent asks as the briefer, less patient one it is now (it cuts in more readily): worked out only where there is a gate to ask
+			// (its speed here is its own baseline; Queue At Gate's walk to its place is the hurried one)
 			if (bGates && !Zones->AskToWalkOn(ChunkContext.GetEntity(i), Transform.GetLocation(), PersonalSpace, Speed, Place, Inward,
-				Crowd[i].Personality.Patience, Crowd[i].Personality.Pace)) {
+				CrowdHurry::TraitsOf(Crowd[i]).Patience, CrowdHurry::TraitsOf(Crowd[i]).Pace)) {
 				// Past it: no further in, and back out no faster than it walks (its place can jump back by a metre when someone
 				// cuts in ahead, or it joined from beside the mouth: snapped back, it would jump; Queue At Gate walks it there)
 				const double Past{ FVector::DotProduct(FVector(Transform.GetLocation().X - Place.X, Transform.GetLocation().Y - Place.Y, 0.), Inward) };

@@ -17,6 +17,8 @@ public:
 	struct FZone {
 		TArray<FVector> CentreLine;
 		float Width{};
+		// Where the zone is, with room to spare: a polygon that doesn't reach it isn't looked at (not set: every polygon is)
+		FBox Box{ ForceInit };
 	};
 
 	// The default filter's areas and costs, leaving out InExcluded except the polygons InKept (Make finds those). A polygon

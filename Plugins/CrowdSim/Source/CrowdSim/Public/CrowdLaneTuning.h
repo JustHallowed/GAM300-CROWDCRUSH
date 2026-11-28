@@ -78,15 +78,28 @@ USTRUCT()
 struct CROWDSIM_API FCrowdRouteTuning {
 	GENERATED_BODY()
 
-	// A path that runs along a zone for less than this walks the navmesh there: crossing a corridor, not going along it
+	// A path that runs along a zone for less than this walks the navmesh there: crossing a corridor, not going along it. For a lane-only
+	// zone (gantry, escalator) at most half its length (CrowdZones::MinStretchOf), or a short gantry could never be run along
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
 	float MinLaneStretch{ 150.f };
+
+	// A route's corridor keeps out of the lane-only zones it isn't routed along (a gantry, an escalator beside its path): they are kept out
+	// of by this much (cm, each side) more than the zone is wide: polygons are told apart by their centres, which a polygon reaching past a
+	// zone's edge has outside it
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float CorridorKeepOutMargin{ 60.f };
+
+	// ... and a corridor that still goes through one (its polygons are not all in the zone) is made again this wide (cm: tight round
+	// the path, which was searched round the zone), much narrower than the engine's default corridor (ControllerPath::CorridorWidth)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "10", Units = "Centimeters"))
+	float TightCorridorWidth{ 120.f };
 
 	// Zones one route goes through along their lanes at most (more are walked on the navmesh)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
 	int32 MaxZonesPerRoute{ 4 };
 
-	// Zones closed to an agent that one route goes round at most (each one more path search; more and it waits)
+	// Zones closed to an agent, or whose mandatory flow a planned route went against, that one route goes round at most (each one more path
+	// search; more and it waits)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
 	int32 MaxClosedZonesPerRoute{ 4 };
 
@@ -232,15 +245,15 @@ struct CROWDSIM_API FCrowdGateTuning {
 	// How far to either side of the zone's line a queued agent stands, at most: each its own lean, half towards the one
 	// ahead's, the front one a third of it, all of it from the third back (a queue fans out)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
-	float QueueSway{ 35.f };
+	float QueueSway{ 60.f };
 
 	// The gap a queued agent keeps behind the one ahead, on top of their personal spaces, by Patience: the impatient tailgate.
 	// Each agent's own share of it varies by GapVariation either way
 	UPROPERTY(EditAnywhere, meta = (Units = "Centimeters"))
-	FFloatInterval GapByPatience{ 5.f, 40.f };
+	FFloatInterval GapByPatience{ 5.f, 70.f };
 
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
-	float GapVariation{ 0.3f };
+	float GapVariation{ 0.6f };
 
 	// How far ahead its place must have moved before a queued agent steps up to it, by Patience: the impatient close every
 	// small gap, the patient wait for a real one
@@ -458,16 +471,35 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "CentimetersPerSecond"))
 	float UnmeasuredTurnSpeedCmPerSecond{ 150.f };
 
-	// What walking into a zone the wrong way (a one-way zone the other way, an alternating one going the other way) adds to a
-	// path, in seconds, before the weight of waiting: the path goes another way if there is one, and if not, it is planned as
-	// before (the agent goes round the zone, or waits for it)
+	// An agent that stands in a zone it may not walk against (pushed in, or recovering from a failed walk) can back out against its flow
+	// this far (cm along it) from where it is, to leave by the end it is nearest: not through the whole zone
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ZoneBackOutCm{ 80.f };
+
+	// Walking into a zone against its flow (a one-way zone the other way): a path never goes that way if the zone's flow is mandatory
+	// (Flow mandatory). Where it isn't, it is nearly as bad: an agent only ever considers it with a small chance by its Defiance (0 at
+	// Defiance 0: never; the range's other end for the most defiant). Whether it does is its own for each zone for as long as its
+	// decision seed stays (a hash of the seed and the zone, as how it misjudges a zone: the same all walk, no random numbers used, and
+	// a replay, which restores the seed, judges the same); an agent that doesn't treats the zone as a mandatory flow. (An alternating
+	// zone facing the other way is only waited for: SwitchWaitSeconds)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	FFloatInterval AgainstFlowChanceByDefiance{ 0.f, 0.03f };
+
+	// ... and when it does consider it, it costs this many seconds of waiting (before the weight of waiting): a way round that is not
+	// much longer is taken instead
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
-	float ClosedWaySeconds{ 120.f };
+	float AgainstFlowSeconds{ 120.f };
 
 	// The room one agent takes in a line (centre to centre, cm): a lane passes one agent every Headway / speed seconds, and a
 	// stretch of lane holds its length / Headway of them before the rest queue at its mouth
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "20", Units = "Centimeters"))
 	float HeadwayCm{ 80.f };
+
+	// How many of the agents heading into a lane count as ahead of an agent at its mouth, each costing it a headway's time to go in
+	// (0..1): the wait starts with the first, so a crowd spreads over escalators before the nearest is full. At 0 only the agents
+	// beyond what the lane holds make it wait
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float QueueAheadShare{ 0.75f };
 
 	// Climbing under one's own power (stairs, a ramp, walking up an escalator) costs this many seconds per metre gained, before
 	// the weight below. A belt carries part of the way, so walking on one costs the share of steps it still takes
@@ -489,6 +521,89 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 	// when it's emptier), before the weight below: the discomfort of a crowd, over and above what it delays (that is the wait)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
 	float CrowdDiscomfortShare{ 0.5f };
+
+	// Crowds on open floor (smart pathing sees them where there is no lane to count): agents are counted into a grid of cells this
+	// big (cm), each spread over the four cells round it, and a step's polygon reads the cell under it. Lanes keep their own loads
+	// (the routes' claims), not this
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "50", Units = "Centimeters"))
+	float DensityCellCm{ 200.f };
+
+	// How often the agents are counted again
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.1", Units = "Seconds"))
+	float DensitySampleSeconds{ 0.5f };
+
+	// A count older than this many sample times is not used (nobody is counted while there are no agents, so an old one would
+	// describe a crowd that has gone)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	float DensityMaxAgeSamples{ 4.f };
+
+	// Floors this far apart (cm) are not the same crowd: a concourse isn't crowded by the platform under it. Floors are centred on
+	// multiples of this, so the ground at height 0 is the middle of one
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "100", Units = "Centimeters"))
+	float DensityFloorHeightCm{ 300.f };
+
+	// The density (people per m²) at which a crowd on open floor is as uncomfortable as it gets (about Fruin's level of service
+	// C-D: a walkway where passing others is hard), and the one at which walking is slowest (a jam), where it is MinDensitySpeedShare
+	// of the agent's pace. The nervous (CrowdWeightByNervousness) feel the first more, everyone the second
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.1"))
+	float CrowdedDensityPerM2{ 2.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.2"))
+	float JamDensityPerM2{ 5.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.05", ClampMax = "1"))
+	float MinDensitySpeedShare{ 0.3f };
+
+	// Choosing among the members of a SET step (CrowdDestinationChoice): the agent weighs this many of the nearest by what getting to
+	// each costs it (one path search each), not any of them at random
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	int32 DestinationCandidates{ 4 };
+
+	// How much further away a destination counts for each cm of height it differs by, when the nearest are picked: a level up or down
+	// is a ramp or an escalator away, not a straight line. 1: straight-line distance
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	float DestinationHeightFactor{ 3.f };
+
+	// Destinations that cost no more than the cheapest times (1 + this) plus the slack are the same to it, and it takes one of them at
+	// random: a crowd spreads over them instead of all taking the one that is a little cheaper. 0 and 0: always the cheapest
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float DestinationToleranceShare{ 0.15f };
+
+	// ... in cm of walking at its pace (the unit of a path's cost): 300 cm is about two seconds of walking
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float DestinationToleranceSlackCm{ 300.f };
+
+	// Limited vision: an agent only knows the queues, lane loads and crowds it can see. Within this far (cm) of a zone, or of a stretch
+	// of open floor, it sees it as it is; over the next VisionFadeCm less and less (it guesses it empty); beyond, not at all. So an agent
+	// far from the escalators heads for the nearest as it would without knowing, and finds the queue as it comes into view (it
+	// reconsiders its route as it walks, ReconsiderSeconds). Seen from where it plans. 0: sees all of it, as every agent did before
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float VisionReachCm{ 2500.f };
+
+	// Over how far beyond VisionReachCm what it sees fades to nothing
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "Centimeters"))
+	float VisionFadeCm{ 2000.f };
+
+	// Reconsidering a route while walking: about every this many seconds (each agent its own, by a hash of its seed) an agent looks
+	// again at the queues of the zones it still heads into, one lookup each in the cost snapshot and no path search. It plans a new
+	// route only if the wait it expects there is more than when it chose, by more than its margin (by Patience: the patient put
+	// up with more); the margin is also what stops it changing its mind back and forth. Not near a zone's mouth: there it has
+	// committed (it queues, or is in)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.5", Units = "Seconds"))
+	float ReconsiderSeconds{ 5.f };
+
+	// How much each agent's interval between looks varies, either way (0..1; a hash of its seed). Looks come with the 1 s progress
+	// checks, so an interval is at least that
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float ReconsiderJitter{ 0.4f };
+
+	// How many more seconds of waiting it must expect at its zones than when it chose, at Patience 0 → 1, before it plans again
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	FFloatInterval ReconsiderMarginByPatience{ 3.f, 10.f };
+
+	// Within this far of a zone it heads into, it has committed to its route (no looks)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ReconsiderCommitCm{ 400.f };
 
 	// What a second of walking is worth to an agent, by how much of a hurry it's in (Pace × (1 - Patience))
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
@@ -516,11 +631,210 @@ struct CROWDSIM_API FCrowdRouteChoiceTuning {
 
 	static constexpr float MaxPerceptionNoise{ 0.9f };
 
+	// A belt that climbs more than this (cm) from end to end is an escalator (ECrowdZoneKind::Escalator, which a personality may be
+	// kept out of); a flatter one is a travelator
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float EscalatorMinRiseCm{ 40.f };
+
 	// How long (s) an alternating zone (an accessible gantry) is expected to take to turn to an agent's way when it faces the
-	// other way now: its hold, and the time to empty. A path through it for then costs this much waiting at its way in, not
-	// ClosedWaySeconds, which is for a way that stays closed (a one-way zone the other way)
+	// other way now: its hold, and the time to empty. A path through it for then costs this much waiting at its way in (a way that
+	// stays closed, a one-way zone the other way, is AgainstFlowChanceByDefiance's and AgainstFlowSeconds')
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
 	float SwitchWaitSeconds{ 20.f };
+};
+
+// How the lift runs and what a ride costs an agent deciding whether to take it (CrowdLift, ACrowdLift). The lift's own numbers (how many
+// people the cabin holds, how fast it travels, which floors it serves) are on the lift object
+USTRUCT()
+struct CROWDSIM_API FCrowdLiftTuning {
+	GENERATED_BODY()
+
+	// The doors opening and closing (s); the cabin never moves with them open
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float DoorOpenSeconds{ 1.5f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float DoorCloseSeconds{ 1.5f };
+
+	// The doors stay open at least this long at a stop (s) while people get out and in, and for as long as anyone is still walking
+	// in (up to MaxDwellSeconds)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float MinDwellSeconds{ 3.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float MaxDwellSeconds{ 10.f };
+
+	// How long each person takes to board (s): a queue ahead of an agent delays it this much per person
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float BoardSecondsPerPerson{ 1.f };
+
+	// Speeding up and slowing down (s added to every trip, whatever its length)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float AccelerationSeconds{ 1.5f };
+
+	// A stop on the way for somebody else (doors open, close and the dwell, s)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float IntermediateStopSeconds{ 8.f };
+
+	// The share of the riders already in the cabin who get out before an agent's stop: the room it finds when it opens there
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float RidersLeavingShare{ 0.5f };
+
+	// How full the cabin (0..1) is before it feels crowded to an agent, and what a full one costs it (s of discomfort, times its
+	// Crowd weight: the nervous mind it most)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float CrowdedShare{ 0.6f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float FullCabinDiscomfortSeconds{ 25.f };
+
+	// What a lift costs an agent who could do without it, on top of the wait and ride (s): lifts are for those who need them, and
+	// people who can use an escalator or the stairs mostly do. Not for a disabled agent
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
+	float OthersReluctanceSeconds{ 20.f };
+
+	// Whether agents' routes go by lifts: the walk task takes a route's lift leg (walk to the lobby, queue, ride, plan again from the exit). Off, a
+	// lift's link is no way for a path search and a lift in a layout leads nobody astray
+	UPROPERTY(EditAnywhere)
+	bool bRoutesUseLifts{ true };
+
+	// How many people a cabin holds per square metre of its floor (a standing crowd: 3 is comfortable, 4 is packed)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.5"))
+	float PeoplePerSquareMetre{ 3.f };
+
+	// The lobby in front of each door (a pad of floor at every stop above the first: the lift builds it, with no navmesh under-fill so it
+	// can sit over the floor below): how far it reaches from the cabin's door (cm), and the height of the cabin drawn (cm)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "50", Units = "Centimeters"))
+	float LobbyDepthCm{ 200.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "100", Units = "Centimeters"))
+	float CabinHeightCm{ 240.f };
+
+	// A disabled agent boards before the others waiting (priority for those who need it): only the disabled ahead of it count
+	UPROPERTY(EditAnywhere)
+	bool bDisabledBoardFirst{ true };
+
+	// An agent whose route goes by a lift calls the cabin once it is this close (cm) to the lobby, so it is there when it arrives instead of
+	// starting only then
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "10000"))
+	float PreCallDistanceCm{ 1500.f };
+
+	// How long (s) the doors wait at a stop for an agent that called the cabin there and is still on its way to the lobby (they are held open for it
+	// from the call, up to MaxDwellSeconds; an agent still not there by then is forgotten)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "60"))
+	float ApproachHoldSeconds{ 3.f };
+
+	// An agent walking up to a lift's lobby counts as nearly there, so the doors wait for it, once it is this close (cm: about four seconds' walk)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "3000"))
+	float DoorsWaitDistanceCm{ 700.f };
+
+	// Nobody more is let in once the doors have this little of their longest wait (MaxDwellSeconds) left: one that could not get in before they shut would be
+	// put back, so the queue waits for the cabin to come again
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "30"))
+	float AdmitCutoffSeconds{ 4.f };
+
+	// How much longer (s) than MaxDwellSeconds the doors stay open for someone already walking in or out of them, so nobody is shut out and put back
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "60"))
+	float DoorwayGraceSeconds{ 12.f };
+
+	// The chance that an agent queued at a stop goes in while some of those leaving are still in the cabin or its doorway: (1 - its Patience) times the
+	// room those leaving leave (1 less their share of the cabin), times this. So the patient mostly wait for everyone to get out, and the less patient
+	// are the likelier to push in the fewer are left inside. 1: as that says; 0: nobody pushes in
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float RushChanceScale{ 1.f };
+
+	// Those waiting for the lift stand on whatever floor there is around its door, nearest first, outside the lane between the door and the lobby that those
+	// getting out use. How far apart they stand (cm), how far from the lobby they may stand, and how long (cm from the lobby) and how much wider than the
+	// doorway (cm each side) that lane is
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "30", ClampMax = "200"))
+	float WaitingSpacingCm{ 70.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "100", ClampMax = "3000"))
+	float WaitingReachCm{ 900.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1000"))
+	float ExitLaneLengthCm{ 300.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "200"))
+	float ExitLaneMarginCm{ 30.f };
+
+	// How far beside the doorway (cm) the floor pad in front of a lift's upper door reaches on each side, for those waiting there to stand on
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "300"))
+	float WaitingSideCm{ 70.f };
+
+	// Those getting out leave one at a time, the nearest the door first: each starts walking out only once every rider nearer the door has started and this
+	// long (s) after the last one did, so eight people do not meet in the doorway at once
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "3"))
+	float LeaveStaggerSeconds{ 1.f };
+
+	// An agent whose route goes by a lift joins its queue once it is this close (cm) to the lobby, and walks to its own place beside the doorway,
+	// instead of walking to the middle of the lobby (the doorway's line) first
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "2000"))
+	float QueueJoinDistanceCm{ 500.f };
+
+	// How close (cm) a rider gets to its place in the cabin, or to the lobby it walks out to, before it counts as there
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", ClampMax = "100"))
+	float RiderReachCm{ 15.f };
+
+	// How far (cm) the places in the cabin are kept from its walls
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "100"))
+	float CabinMarginCm{ 30.f };
+};
+
+// Agents walking towards each other on open floor: each steers to its own left, so they pass (UCrowdPassingProcessor, CrowdPassing)
+USTRUCT()
+struct CROWDSIM_API FCrowdPassingTuning {
+	GENERATED_BODY()
+
+	// Off: only Mass avoidance, which is symmetric (two agents head on may mirror each other and stop)
+	UPROPERTY(EditAnywhere)
+	bool bEnabled{ true };
+
+	// The side agents pass on: their own left (as people keep left in Singapore, and as lanes do), or right
+	UPROPERTY(EditAnywhere)
+	bool bKeepLeft{ true };
+
+	// How far ahead an oncoming agent starts to ask this one to give way: linked to the agent's avoidance (DA_CrowdAgent's Obstacle
+	// Avoidance): the distance it walks in this share of the avoidance's Predictive Avoidance Time at its speed (a fast agent looks
+	// further), never more than the avoidance's Obstacle Detection Distance and never less than MinReachCm. One place to tune how far
+	// agents look when steering round people
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float HorizonShare{ 0.7f };
+
+	// ... and at least this far, for a slow agent
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float MinReachCm{ 150.f };
+
+	// Added to the width of an agent's two bodies (taken as the same size): how far to the side an oncoming agent can be and still be in the way
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float WidthMarginCm{ 40.f };
+
+	// Below this speed an agent has no heading to pass on, and one this slow isn't passed (never counted below 1)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "CentimetersPerSecond"))
+	float MinSpeedCmPerSecond{ 30.f };
+
+	// How far against each other two headings must be to count as oncoming (1: exactly opposite)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float MinOpposition{ 0.5f };
+
+	// The sideways acceleration at a full ask (one oncoming agent close and right in the way): gentle, a drift to the side rather than a
+	// shove (avoidance's own forces are of the same order)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "CentimetersPerSecondSquared"))
+	float MaxSideAccelerationCmPerSecond2{ 220.f };
+
+	// Several oncoming agents ask for more, up to this many times the single one
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float MaxAsk{ 1.5f };
+
+	// Each agent looks for oncoming agents once in this many frames (staggered by agent), with that many times the force on the frames it
+	// does: the same push on average, if the force lasts one frame (it is one frame's worth of acceleration), for a fraction of the
+	// neighbour lookups. 1: every frame. Halves the effect at 2 (measured), so only for a crowd the lookups are too much for
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", ClampMax = "4"))
+	int32 FrameStride{ 1 };
+
+	// How much less way a fully defiant agent (personality Defiance 1) gives: 0 gives the same as anyone, 1 none
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float DefianceDamping{ 0.5f };
 };
 
 // Agents that stopped making progress in or at a zone
@@ -543,4 +857,177 @@ struct CROWDSIM_API FCrowdStuckTuning {
 	// Stuck this close in front of an end (beyond half its width) of a zone its route goes through, it's stuck at it
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
 	float StuckNearZone{ 300.f };
+};
+
+// Where and for how long agents stop between steps (the Dwell task): pausing where they are, stepping aside out of the way, or going somewhere to stand.
+// All of it is judged from numbers here and from what the agent is like (Curiosity: how far it goes; Pace and Patience: how much walking is worth it, how
+// crowded a place it puts up with, how long it stays)
+USTRUCT()
+struct CROWDSIM_API FCrowdDwellTuning {
+	GENERATED_BODY()
+
+	// How many places besides where it stands an agent weighs
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "32"))
+	int32 Candidates{ 8 };
+
+	// How far (cm) from where it stands it looks for a place, by Curiosity
+	UPROPERTY(EditAnywhere, meta = (Units = "Centimeters"))
+	FFloatInterval ReachByCuriosity{ 300.f, 1200.f };
+
+	// A place is never within this (cm) of a lane-only zone's strip (a gantry, an escalator, a one-way zone) or a lift's lobby; the margin is what stands for the
+	// queue that forms at them (a lift's waiting places can reach further than this from its lobby: Crowd Lanes -> Lift -> WaitingReachCm)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float KeepClearCm{ 450.f };
+
+	// People like to stand by a wall, out of the way: a place within WallComfortCm of one has the whole of the wall's appeal, none from WallReachCm out
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float WallComfortCm{ 120.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float WallReachCm{ 600.f };
+
+	// How much each counts in a place's worth (its appeal is 0..1 for each): the wall, the crowd there (people per m² against what the agent puts up with:
+	// DensityToleranceByPatience), and the walk (against its reach), the walk's by Hurry (Pace and impatience: the hurried won't go far to stand)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float WallWeight{ 1.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float DensityWeight{ 1.5f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	FFloatInterval WalkWeightByHurry{ 0.2f, 1.2f };
+
+	// How crowded (people per m²) a place an agent will stop in may be, by Patience: more than this and it isn't a place to stand (and it leaves one that got so)
+	UPROPERTY(EditAnywhere)
+	FFloatInterval DensityToleranceByPatience{ 0.4f, 1.2f };
+
+	// Places whose score is within this of the best's are as good as it: it takes one of them at random. In score units (a place's score runs from about
+	// -(DensityWeight + WalkWeight) to WallWeight), so it moves with the weights
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float ChoiceTolerance{ 0.15f };
+
+	// It leaves a place only once the crowd there is this share more than it puts up with (a place chosen just under its limit isn't left at the first look)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float DensityLeaveMargin{ 0.25f };
+
+	// How far (cm) a random place may be snapped onto the navmesh horizontally; one with no floor that near is dropped
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ProjectionToleranceCm{ 100.f };
+
+	// How long it stays (s) at a place, by Patience, and how much that varies from agent to agent (a share of it)
+	UPROPERTY(EditAnywhere, meta = (Units = "Seconds"))
+	FFloatInterval StaySecondsByPatience{ 3.f, 20.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float StayVariation{ 0.4f };
+
+	// How fast it walks to a place, a share of its walking speed, by Pace (it isn't in a hurry: it is stopping)
+	UPROPERTY(EditAnywhere)
+	FFloatInterval WalkSpeedShareByPace{ 0.6f, 0.9f };
+
+	// Within this (cm) of its place it is there
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ArriveCm{ 80.f };
+
+	// It gives up a walk that takes longer than this many times the time it should (it was held up: it stands where it is)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	float WalkTimeoutShare{ 3.f };
+
+	// How often (s) it looks at where it stands to see whether it should go on
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.1", Units = "Seconds"))
+	float LookSeconds{ 1.5f };
+};
+
+// Stopping to look before a choice point (CrowdHesitate): an unsure agent heading for a gantry, an escalator or a lift stops a moment outside where people queue,
+// and plans again after it
+USTRUCT()
+struct CROWDSIM_API FCrowdHesitateTuning {
+	GENERATED_BODY()
+
+	// Off: nobody hesitates
+	UPROPERTY(EditAnywhere)
+	bool bEnabled{ true };
+
+	// How far (cm) from the choice point's strip an agent may stop: beyond the margin Dwell keeps clear of it (FCrowdDwellTuning::KeepClearCm, the queue's
+	// room), and no further than where it can see the choice it faces
+	UPROPERTY(EditAnywhere, meta = (Units = "Centimeters"))
+	FFloatInterval BandCm{ 600.f, 1400.f };
+
+	// The chance (0..1) an agent stops at a choice point, by Nervousness (rolled once for each choice point of a walk)
+	UPROPERTY(EditAnywhere)
+	FFloatInterval ChanceByNervousness{ 0.f, 0.6f };
+
+	// A crowd at the place makes the unsure stop: the chance rises by this share at the most crowded an agent puts up with (0: the crowd makes no difference)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float CrowdChanceGain{ 1.f };
+
+	// How long it stops (s), by Nervousness, and how much that varies from agent to agent (a share of it)
+	UPROPERTY(EditAnywhere, meta = (Units = "Seconds"))
+	FFloatInterval PauseSecondsByNervousness{ 1.f, 4.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float PauseVariation{ 0.4f };
+};
+
+// Running late (CrowdHurry): on some steps an agent is in a hurry. Who, and what it does to them, all from here and their own traits
+USTRUCT()
+struct CROWDSIM_API FCrowdHurryTuning {
+	GENERATED_BODY()
+
+	// Off: nobody hurries
+	UPROPERTY(EditAnywhere)
+	bool bEnabled{ true };
+
+	// The chance an agent is hurried on a step (decided afresh at each step, by a hash of its seed), by how hurried it is by nature: its CrowdTuning::Hurry measure,
+	// Pace x (1 - Patience), the one route choice and the belts use (not the same thing as being hurried on a step). The defaults hurry about two in five of the
+	// brisk, impatient agents that most profiles make, and almost none of the patient and slow
+	UPROPERTY(EditAnywhere)
+	FFloatInterval ChanceByHurry{ 0.05f, 0.7f };
+
+	// A hurried agent is briefer: its Pace goes this share of the way to 1 (0..1)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float PaceShareToOne{ 0.5f };
+
+	// ... and less patient: its Patience falls by this share of itself (0..1). Together they send it the quicker way, up an escalator rather than standing on it, into a
+	// queue ahead of others more readily, to a gap sooner, and away from a queue that doesn't move earlier
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float PatienceLossShare{ 0.6f };
+
+	// How many times faster it walks than it otherwise would (1 = no faster), by its Pace; never faster than the agents' top speed
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	FFloatInterval SpeedFactorByPace{ 1.1f, 1.35f };
+};
+
+// Giving way to those who need room (CrowdYield, UCrowdYieldProcessor): a wheelchair user, or someone in a great hurry, walking up to agents in its path: they
+// step aside, gently, to the side they are already on. Who needs room and how much is here; how readily an agent gives way is its own Patience
+USTRUCT()
+struct CROWDSIM_API FCrowdYieldTuning {
+	GENERATED_BODY()
+
+	// Off: nobody gives way (only Mass avoidance and passing)
+	UPROPERTY(EditAnywhere)
+	bool bEnabled{ true };
+
+	// How much room a disabled agent needs (0..1: the share of the full push it asks of those in its way), and a hurried one (0: none; it is a small ask: most
+	// agents in a hurry are walking with the crowd)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float NeedDisabled{ 1.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float NeedHurried{ 0.f };
+
+	// How far ahead of the agent that needs room it asks (cm), and how far to the side of its line an agent can be and still be in the way (added to the width
+	// of the two bodies, taken as the same size)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ReachCm{ 450.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float WidthMarginCm{ 40.f };
+
+	// Neither asks nor is asked below this speed: a standing agent has no heading, and one standing (waiting, in a queue) is not pushed about
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "CentimetersPerSecond"))
+	float MinSpeedCmPerSecond{ 30.f };
+
+	// The sideways acceleration an agent in the way is given at a full ask (gentle: a step aside, not a shove; avoidance's own forces are of the same order)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "CentimetersPerSecondSquared"))
+	float MaxSideAccelerationCmPerSecond2{ 260.f };
+
+	// How readily an agent gives way (0..1: the share of the ask it follows), by its Patience; and how much less so a defiant one (Defiance 1) does
+	UPROPERTY(EditAnywhere)
+	FFloatInterval ConsiderationByPatience{ 0.4f, 1.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float DefianceDamping{ 0.6f };
 };

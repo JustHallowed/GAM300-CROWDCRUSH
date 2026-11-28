@@ -2,6 +2,7 @@
 
 
 #include "SpawnerWaypoint.h"
+#include "CrowdAvoidanceBody.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityManager.h"
 #include "MassEntityView.h"
@@ -237,9 +238,11 @@ void ASpawnerWaypoint::SpawnAgent()
 		// Each agent rolls its own personality from this spawner's profile (neutral values if none is assigned), and gets
 		// its own random stream. All drawn from spawnRandom, so a replay's Run from Here spawns the same batches again
 		if (FCrowdAgentFragment * crowd{ entityView.GetFragmentDataPtr<FCrowdAgentFragment>() }) {
-			crowd->Personality = personality ? personality->Roll(spawnRandom) : FCrowdPersonality{};
-			crowd->PersonalityProfile = personality;
+			UCrowdPersonalityProfile* const profile{ PickPersonality(spawnRandom) };
+			crowd->Personality = profile ? profile->Roll(spawnRandom) : FCrowdPersonality{};
+			crowd->PersonalityProfile = profile;
 			crowd->SeedRandom(int32(spawnRandom.GetUnsignedInt()));
+			CrowdAvoidance::ApplyPersonalSpace(entityView, crowd->Personality, *world);
 		}
 
 		// Randomly setting spawnpoint based on spawn area width and length (two statements: argument order is unspecified)
@@ -327,4 +330,12 @@ bool ASpawnerWaypoint::HasWalkWithoutTarget() const
 		}
 	}
 	return false;
+}
+
+UCrowdPersonalityProfile* ASpawnerWaypoint::PickPersonality(FRandomStream& Random) const {
+	const TArray<float, TInlineAllocator<16>> Weights{ CrowdPersonalityMix::WeightsOf(personalityMix) };
+	// Not mixed: the one profile, and no number drawn (so a spawner without a mix spawns as it always did)
+	if (CrowdPersonalityMix::Total(Weights) <= 0.f) return personality;
+	const int32 Index{ CrowdPersonalityMix::Pick(Weights, Random.FRand()) };
+	return personalityMix.IsValidIndex(Index) ? personalityMix[Index].Profile.Get() : personality.Get();
 }

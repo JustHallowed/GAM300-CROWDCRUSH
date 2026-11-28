@@ -1,4 +1,5 @@
 #include "AgentTools.h"
+#include "CrowdLiftActor.h"
 #include "DensityArea.h"
 
 #include "BaseWaypoint.h"
@@ -141,6 +142,20 @@ TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& La
 		Json->SetArrayField(TEXT("arrival_area"), ToJson(FVector2D(Waypoint->despawnLength, Waypoint->despawnWidth)));
 		Json->SetField(TEXT("arrival_tolerance"), Number(Waypoint->arrivalTolerance, 2));
 	}
+	if (const ACrowdLift* Lift = Cast<ACrowdLift>(Actor)) {
+		// Its scale X and Y are the cabin's length (door on +X) and width in metres
+		Json->SetArrayField(TEXT("size"), ToJson(Lift->GetActorScale3D().GetAbs()));
+		Json->SetNumberField(TEXT("stops"), Lift->StopCount);
+		Json->SetField(TEXT("stop_spacing"), Number(Lift->StopSpacingMetres, 2));
+		Json->SetField(TEXT("speed"), Number(Lift->SpeedMetresPerSecond, 2));
+		Json->SetNumberField(TEXT("capacity"), Lift->GetCapacity());
+		// The floors (0 = the first) whose door is at the back of the cabin
+		TArray<TSharedPtr<FJsonValue>> Rear;
+		for (int32 Stop{}; Stop < Lift->StopCount; ++Stop) {
+			if (Lift->HasRearDoor(Stop)) Rear.Add(MakeShared<FJsonValueNumber>(Stop));
+		}
+		Json->SetArrayField(TEXT("rear_door_stops"), Rear);
+	}
 	if (const ADensityArea* DensityArea = Cast<ADensityArea>(Actor)) {
 		// Its scale is its size in metres
 		Json->SetArrayField(TEXT("size"), ToJson(DensityArea->GetActorScale3D().GetAbs()));
@@ -155,6 +170,17 @@ TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& La
 		Json->SetField(TEXT("spawn_delay"), Number(Spawner->spawnDelay, 2));
 		Json->SetArrayField(TEXT("spawn_area"), ToJson(FVector2D(Spawner->spawnLength, Spawner->spawnWidth)));
 		Json->SetStringField(TEXT("personality"), Spawner->personality ? Spawner->personality->GetDisplayName() : FString());
+		if (!Spawner->personalityMix.IsEmpty()) {
+			TArray<TSharedPtr<FJsonValue>> Mix;
+			for (const FPersonalityMixEntry& Entry : Spawner->personalityMix) {
+				if (!Entry.Profile) continue;
+				TSharedPtr<FJsonObject> EntryJson = MakeShared<FJsonObject>();
+				EntryJson->SetStringField(TEXT("personality"), Entry.Profile->GetDisplayName());
+				EntryJson->SetNumberField(TEXT("percent"), Entry.Weight);
+				Mix.Add(MakeShared<FJsonValueObject>(EntryJson));
+			}
+			Json->SetArrayField(TEXT("personality_mix"), Mix);
+		}
 		Json->SetBoolField(TEXT("spawning_paused"), Spawner->bSpawningPaused);
 		TArray<TSharedPtr<FJsonValue>> Steps;
 		for (const FControllerEntry& Step : Spawner->controllers) {

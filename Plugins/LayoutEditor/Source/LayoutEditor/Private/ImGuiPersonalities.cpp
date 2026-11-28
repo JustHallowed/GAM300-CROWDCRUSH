@@ -249,6 +249,26 @@ void UImGuiSystem::DrawPersonalityDetails(UCrowdPersonalityLibrary& Library, UCr
 		"Adults walk about 1.3 m/s, older people about 1 m/s, hurrying commuters 1.5+.\nCapped by the agent config's MaxSpeed.");
 	bValuesChanged |= DragStat("Personal space", Profile.PersonalSpace, UCrowdPersonalityProfile::MinPersonalSpace, UCrowdPersonalityProfile::MaxPersonalSpace, "%.2f m",
 		"Body radius it keeps clear of other agents. 0.28 m is about 4 people/m² packed.");
+
+	// Disabled agents (FCrowdPersonality::bDisabled): how many are, and the kinds of zone they never go through
+	ImGuiTheme::SeparatorHeading("Disabled agents");
+	bValuesChanged |= ImGui::SliderFloat("Disabled chance", &Profile.DisabledChance, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("The share (0-1) of its agents who are disabled: they use the accessible gantry and the lift instead of\n"
+		"the kinds of zone ticked below. 0: none are.");
+	ImGui::BeginDisabled(Profile.DisabledChance <= 0.f);
+	const auto BlockedZoneBox = [&Profile](const char* Label, ECrowdZoneKind Kind) {
+		bool bBlocked = (Profile.BlockedZones & uint8(Kind)) != 0;
+		if (!ImGui::Checkbox(Label, &bBlocked)) {
+			return false;
+		}
+		Profile.BlockedZones = bBlocked ? (Profile.BlockedZones | uint8(Kind)) : (Profile.BlockedZones & ~uint8(Kind));
+		return true;
+	};
+	bValuesChanged |= BlockedZoneBox("Avoid standard gantries", ECrowdZoneKind::StandardGate);
+	ImGui::SetItemTooltip("Its disabled agents use the accessible gantry instead.");
+	bValuesChanged |= BlockedZoneBox("Avoid escalators", ECrowdZoneKind::Escalator);
+	ImGui::SetItemTooltip("Its disabled agents use the lift (or another way) instead.");
+	ImGui::EndDisabled();
 	if (bValuesChanged) {
 		Library.MarkChanged();	// Saved once the drag or typing ends (DrawPersonalitiesWindow)
 	}

@@ -9,6 +9,7 @@
 #include "MassEntityTypes.h"
 #include "MassEntityConfigAsset.h"
 #include "ControllerBaseFragment.h"
+#include "CrowdPersonalityMix.h"
 #include "SpawnerWaypoint.generated.h"
 
 class UStaticMeshComponent;
@@ -132,6 +133,16 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "EntityConfig")
 	TObjectPtr<UCrowdPersonalityProfile> personality;
+
+	/**
+	 * A mixed crowd: when any entry has a weight, each agent of a batch gets one of these profiles at random, by the weights (percent: a share is a weight over their
+	 * sum), and `personality` is not used. Empty (or every weight 0): every agent is `personality`'s. Drawn from spawnRandom, so a replay spawns the same mix again
+	 */
+	UPROPERTY(EditAnywhere, Category = "EntityConfig")
+	TArray<FPersonalityMixEntry> personalityMix;
+
+	/** The profile for the next agent: from the mix by one draw of Random when it has weight, else `personality` (and then nothing is drawn) */
+	UCrowdPersonalityProfile* PickPersonality(FRandomStream& Random) const;
 
 	/** The steps every agent goes through in order. Copied into each batch when it spawns: edits apply to agents spawned after them. */
 	UPROPERTY(EditAnywhere, Category = "EntityConfig")

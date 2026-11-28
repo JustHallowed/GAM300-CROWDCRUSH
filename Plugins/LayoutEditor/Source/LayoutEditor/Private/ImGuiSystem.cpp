@@ -11,6 +11,7 @@
 #include "ControllerFloorFragment.h"
 #include "CrowdAudioSubsystem.h"
 #include "CrowdEscalator.h"
+#include "CrowdLiftActor.h"
 #include "CrowdLaneZone.h"
 #include "CrowdZoneFlow.h"
 #include "CrowdPersonalityLibrary.h"
@@ -819,6 +820,18 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 					if (ImGui::MenuItem("Personality rings", nullptr, Mode == 1)) AgentDebug->Set(1, ECVF_SetByConsole);
 					if (ImGui::MenuItem("Rings + labels", nullptr, Mode == 2)) AgentDebug->Set(2, ECVF_SetByConsole);
 					ImGui::SetItemTooltip("Labels show personality, current state (Walk, Linger, Retry, ...) and speed for agents near the camera");
+					ImGui::EndMenu();
+				}
+			}
+			// The same for the route cost view, a console variable of CrowdSim's UCrowdZoneSubsystem
+			if (IConsoleVariable* CostDebug{ IConsoleManager::Get().FindConsoleVariable(TEXT("crowd.debug.costs")) }) {
+				if (ImGui::BeginMenu("Route cost debug")) {
+					const int32 Mode{ CostDebug->GetInt() };
+					if (ImGui::MenuItem("Off", nullptr, Mode == 0)) CostDebug->Set(0, ECVF_SetByConsole);
+					if (ImGui::MenuItem("Zones", nullptr, Mode == 1)) CostDebug->Set(1, ECVF_SetByConsole);
+					ImGui::SetItemTooltip("Each zone coloured by the wait getting in (green none, red long), with its loads, gate wait and belt");
+					if (ImGui::MenuItem("Zones + agents", nullptr, Mode == 2)) CostDebug->Set(2, ECVF_SetByConsole);
+					ImGui::SetItemTooltip("Also labels agents near the camera with their weights and the waits they expect at the zones on their routes");
 					ImGui::EndMenu();
 				}
 			}
@@ -1713,6 +1726,8 @@ void UImGuiSystem::DrawSelectedBlockSection(const ULayoutEditorSystem& Layout) {
 				DrawSelectedEscalatorSettings(*Escalator);
 			}
 			DrawSelectedLaneZoneSettings(*Zone);
+		} else if (ACrowdLift* Lift = Cast<ACrowdLift>(Block)) {
+			DrawSelectedLiftSettings(*Lift);
 		} else if (ADensityArea* DensityArea = Cast<ADensityArea>(Block)) {
 			DrawSelectedDensityAreaSettings(*DensityArea);
 		}
@@ -2144,6 +2159,34 @@ void UImGuiSystem::DrawSelectedEscalatorSettings(ACrowdEscalator& Escalator) {
 	ImGui::SetItemTooltip("Narrower, it's put back to this. More lanes need more width.");
 }
 
+void UImGuiSystem::DrawSelectedLiftSettings(ACrowdLift& Lift) {
+	ImGuiTheme::SeparatorHeading("Lift");
+	int32 Stops = Lift.StopCount;
+	if (ImGui::InputInt("Floors", &Stops)) Lift.SetStops(Stops, Lift.StopSpacingMetres);
+	ImGui::SetItemTooltip("How many floors the lift serves (%d to %d), the first on the floor it stands on.", ACrowdLift::MinStops, ACrowdLift::MaxStops);
+	float Spacing = Lift.StopSpacingMetres;
+	if (ImGui::DragFloat("Floor spacing", &Spacing, 0.05f, ACrowdLift::MinSpacingMetres, ACrowdLift::MaxSpacingMetres, "%.2f m", ImGuiSliderFlags_AlwaysClamp)) Lift.SetStops(Lift.StopCount, Spacing);
+	ImGui::SetItemTooltip("How far apart its floors are.");
+	float Speed = Lift.SpeedMetresPerSecond;
+	if (ImGui::DragFloat("Speed", &Speed, 0.05f, ACrowdLift::MinSpeedMetresPerSecond, ACrowdLift::MaxSpeedMetresPerSecond, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp)) Lift.SetSpeed(Speed);
+	ImGui::SetItemTooltip("How fast the cabin travels between floors.");
+	// Which end each floor's door is at: a lift through to the other side takes people in at one floor and out at another on opposite sides, so a floor's lobby
+	// can face open ground instead of the wall of the floor above
+	for (int32 Stop{}; Stop < Lift.StopCount; ++Stop) {
+		bool bRear = Lift.HasRearDoor(Stop);
+		char Label[48];
+		FCStringAnsi::Snprintf(Label, sizeof(Label), "Floor %d: door on the back", Stop + 1);
+		if (ImGui::Checkbox(Label, &bRear)) Lift.SetRearDoor(Stop, bRear);
+		ImGui::SetItemTooltip("Which end of the cabin this floor's door is at: ticked, the back (the -X end); not, the front (the +X end, the arrow).\n"
+			"A different end at different floors makes the cabin a lift through to the other side.");
+	}
+	ImGui::TextDisabled("The cabin holds %d people", Lift.GetCapacity());
+	ImGui::SetItemTooltip("From its floor area (scale mode, R: X is its length, Y its width, in metres; the door is on the +X end).");
+	ImGui::TextDisabled("Put an upper floor flush against each lobby");
+	ImGui::SetItemTooltip("At every floor above the first the lift builds a pad of floor in front of its door (the arrow). Place the\n"
+		"upper floor so it starts where the pad ends: a pad on its own is too small for the navmesh to keep reliably.");
+}
+
 void UImGuiSystem::DrawSelectedLaneZoneSettings(ACrowdLaneZone& Zone) {
 	ImGuiTheme::SeparatorHeading("Lane zone");
 	// A zone whose flow is part of what it is (an escalator: one-way, up or down its ramp) doesn't offer it, nor turning it
@@ -2244,20 +2287,52 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, ASpawnerWaypoint::MinEditableSpawnDelay, ASpawnerWaypoint::MaxEditableSpawnDelay, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip("Seconds between batches.");
 
-	// Each agent rolls its own traits and speed from the profile when it spawns (ASpawnerWaypoint::SpawnAgent)
+	// Each agent rolls its own traits and speed from the profile when it spawns (ASpawnerWaypoint::SpawnAgent). Mixed: each agent first picks a profile by the
+	// percentages below (ASpawnerWaypoint::PickPersonality)
+	// The shared personalities (Edit > Personalities...)
+	UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(GetWorld());
+	const TArray<UCrowdPersonalityProfile*> Profiles = Library ? Library->GetAll() : TArray<UCrowdPersonalityProfile*>();
 	const UCrowdPersonalityProfile* Current = Spawner.personality;
-	if (ImGui::BeginCombo("Personality", Current ? TCHAR_TO_UTF8(*Current->GetDisplayName()) : "None")) {
-		if (ImGui::Selectable("None", !Current)) {
+	const bool bMixed = !Spawner.personalityMix.IsEmpty();
+	const FString Preview = bMixed ? TEXT("Mixed") : (Current ? Current->GetDisplayName() : FString(TEXT("None")));
+	if (ImGui::BeginCombo("Personality", TCHAR_TO_UTF8(*Preview))) {
+		if (ImGui::Selectable("None", !bMixed && !Current)) {
 			Spawner.personality = nullptr;
+			Spawner.personalityMix.Reset();
 		}
 		SetPersonalityTooltip(nullptr);
-		// The shared personalities (Edit > Personalities...)
-		UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(GetWorld());
-		const TArray<UCrowdPersonalityProfile*> Profiles = Library ? Library->GetAll() : TArray<UCrowdPersonalityProfile*>();
+		// Mixed needs profiles to mix (and is shown as picked only once the mix has entries)
+		ImGui::BeginDisabled(Profiles.IsEmpty());
+		if (ImGui::Selectable("Mixed", bMixed) && !bMixed) {
+			// Every profile in the mix: the one it had at 100, else all equal. The single profile is given up only once the mix exists
+			TArray<FPersonalityMixEntry> Mix;
+			for (UCrowdPersonalityProfile* Profile : Profiles) {
+				if (!Profile) continue;
+				FPersonalityMixEntry& Entry = Mix.AddDefaulted_GetRef();
+				Entry.Profile = Profile;
+				Entry.Weight = Current ? (Profile == Current ? 100.f : 0.f) : 100.f / FMath::Max(1, Profiles.Num());
+			}
+			// A profile that isn't in the list (a PP_* asset held instead of a copy) still keeps its share
+			if (Current && !Mix.ContainsByPredicate([Current](const FPersonalityMixEntry& Entry) { return Entry.Profile == Current; })) {
+				FPersonalityMixEntry& Entry = Mix.AddDefaulted_GetRef();
+				Entry.Profile = Spawner.personality;
+				Entry.Weight = 100.f;
+			}
+			if (!Mix.IsEmpty()) {
+				Spawner.personalityMix = MoveTemp(Mix);
+				Spawner.personality = nullptr;
+			}
+		}
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("A mix of personalities: set what share of the crowd each one is (weights, relative to each other).");
 		for (UCrowdPersonalityProfile* Profile : Profiles) {
-			ImGui::PushID(Profile);
-			if (ImGui::Selectable(TCHAR_TO_UTF8(*Profile->GetDisplayName()), Profile == Current)) {
+			if (!Profile) {
+				continue;
+			}
+			ImGui::PushID(Profile);	// Two profiles may have the same name
+			if (ImGui::Selectable(TCHAR_TO_UTF8(*Profile->GetDisplayName()), !bMixed && Profile == Current)) {
 				Spawner.personality = Profile;
+				Spawner.personalityMix.Reset();
 			}
 			SetPersonalityTooltip(Profile);
 			ImGui::PopID();
@@ -2270,6 +2345,26 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 		ImGui::EndCombo();
 	}
 	ImGui::SetItemTooltip("What kind of passengers it spawns: their walking speed, personal space and habits.\nApplies to agents spawned after the change.");
+	if (bMixed) {
+		const TArray<float, TInlineAllocator<16>> Weights{ CrowdPersonalityMix::WeightsOf(Spawner.personalityMix) };
+		const float Total = CrowdPersonalityMix::Total(Weights);
+		ImGui::Indent();
+		for (int32 Index = 0; Index < Spawner.personalityMix.Num(); ++Index) {
+			FPersonalityMixEntry& Entry = Spawner.personalityMix[Index];
+			if (!Entry.Profile) continue;
+			ImGui::PushID(Index);
+			ImGui::SetNextItemWidth(110.f);
+			ImGui::DragFloat("##Weight", &Entry.Weight, 0.5f, 0.f, 100.f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SetItemTooltip("Weight. The share of the crowd is this over the sum of all the weights, so they need not add up to 100. 0: none of this one.");
+			ImGui::SameLine();
+			ImGui::Text("%s  %.0f%%", TCHAR_TO_UTF8(*Entry.Profile->GetDisplayName()), CrowdPersonalityMix::ShareOf(Weights, Index) * 100.f);
+			ImGui::PopID();
+		}
+		if (Total <= 0.f) {
+			ImGui::TextColored(ImGuiTheme::WarningColor, "All weights are 0: the mix is not used");
+		}
+		ImGui::Unindent();
+	}
 
 	// Spawn area side by side like Position: X is along the spawner's arrow (spawnLength), Y across it (spawnWidth)
 	ImGui::TextUnformatted("Spawn area (m)");

@@ -1,15 +1,18 @@
 #include "CrowdReplaySubsystem.h"
+#include "CrowdAvoidanceBody.h"
 
 #include "BaseWaypoint.h"
 #include "ControllerEndFragment.h"
 #include "ControllerIndexFragment.h"
 #include "ControllerStorageFragment.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdLiftSubsystem.h"
 #include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplayLog.h"
 #include "CrowdReplaySettings.h"
 #include "CrowdSimulationSubsystem.h"
+#include "LiftReplayTrack.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -111,6 +114,7 @@ TStatId UCrowdReplaySubsystem::GetStatId() const {
 
 void UCrowdReplaySubsystem::OnWorldBeginPlay(UWorld& InWorld) {
 	Super::OnWorldBeginPlay(InWorld);
+	RegisterTrack(MakeShared<FLiftReplayTrack>(InWorld));
 	ResetRecording();
 }
 
@@ -122,6 +126,7 @@ void UCrowdReplaySubsystem::Deinitialize() {
 
 void UCrowdReplaySubsystem::RegisterTrack(const TSharedRef<IReplayTrack>& Track) {
 	Tracks.AddUnique(Track);
+	Tracks.StableSort([](const TSharedRef<IReplayTrack>& A, const TSharedRef<IReplayTrack>& B) { return A->GetOrder() < B->GetOrder(); });
 	Track->Reset(GetSimTimeNow());
 }
 
@@ -240,6 +245,7 @@ bool UCrowdReplaySubsystem::SampleAgents(double Time) {
 	};
 	TMap<const FControllerStorageFragment*, int32> StepListOfStorage;
 	TArray<TPair<int32, FMassEntityHandle>> NewAgents;
+	const UCrowdLiftSubsystem* Lifts = GetWorld()->GetSubsystem<UCrowdLiftSubsystem>();
 
 	FMassEntityQuery Query;
 	Query.Initialize(EntityManager.AsShared());
@@ -296,6 +302,12 @@ bool UCrowdReplaySubsystem::SampleAgents(double Time) {
 			State.bArrivedInCrowd = Crowd.bArrivedInCrowd;
 			State.bLastWalkFailed = Crowd.bLastWalkFailed;
 			State.DecisionSeed = Crowd.DecisionSeed;
+			// In a lift's cabin: recorded as getting out where it is going (see FReplayAgentState::bAboardLift)
+			FVector LiftExit;
+			if (Lifts && Lifts->GetRiderExit(Handle, LiftExit)) {
+				State.bAboardLift = true;
+				State.LiftExit = FVector3f(LiftExit);
+			}
 			AgentTrack.AddState(AgentIndex, State);
 		}
 	});
@@ -702,7 +714,10 @@ int32 UCrowdReplaySubsystem::SpawnRecordedAgents(TConstArrayView<FReplayAgentAtT
 			if (!View.IsValid()) {
 				continue;
 			}
-			ASpawnerWaypoint::PlaceAgent(View, CrowdReplay::AgentTransform(At), *World);
+			FTransform Placed = CrowdReplay::AgentTransform(At);
+			// It was in a cabin: it stands where the lift would have let it out
+			if (At.State && At.State->bAboardLift) Placed.SetLocation(FVector(At.State->LiftExit));
+			ASpawnerWaypoint::PlaceAgent(View, Placed, *World);
 			if (FControllerIndexFragment* StepIndex = View.GetFragmentDataPtr<FControllerIndexFragment>()) {
 				StepIndex->Index = At.State ? At.State->StepIndex : 0;
 			}
@@ -710,6 +725,7 @@ int32 UCrowdReplaySubsystem::SpawnRecordedAgents(TConstArrayView<FReplayAgentAtT
 			if (FCrowdAgentFragment* Crowd = View.GetFragmentDataPtr<FCrowdAgentFragment>()) {
 				Crowd->Personality = Agent.Personality;
 				Crowd->PersonalityProfile = Profile;
+				CrowdAvoidance::ApplyPersonalSpace(View, Crowd->Personality, *World);
 				// Its random stream as at its last decision point: the StateTree starts again from its root, so it makes
 				// the same choices from there as it did (a file from before seeds were recorded: a fresh one)
 				Crowd->SeedRandom(At.State && At.State->bHasSeed ? At.State->DecisionSeed : FMath::Rand32());
@@ -1213,6 +1229,10 @@ bool UCrowdReplaySubsystem::LoadFromFile(const FString& FilePath, FString& OutMe
 		FMemoryReader TrackReader(*Data.Value);
 		TrackReader.ArMaxSerializeSize = Data.Value->Num();
 		Data.Key->Serialize(TrackReader);
+	}
+	// Tracks the file has nothing for (it is older than they are) forget the run before it
+	for (const TSharedRef<IReplayTrack>& Track : Tracks) {
+		if (!TrackData.ContainsByPredicate([&Track](const TPair<TSharedRef<IReplayTrack>, const TArray<uint8>*>& Data) { return Data.Key == Track; })) Track->OnLoadedWithoutSection();
 	}
 	StartTime = Loaded.StartTime;
 	EndTime = Loaded.EndTime;

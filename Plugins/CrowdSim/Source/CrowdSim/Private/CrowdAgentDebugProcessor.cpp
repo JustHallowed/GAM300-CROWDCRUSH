@@ -1,5 +1,9 @@
 #include "CrowdAgentDebugProcessor.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdCostDebug.h"
+#include "CrowdLaneSettings.h"
+#include "CrowdRoutePreference.h"
+#include "CrowdZoneSubsystem.h"
 #include "CrowdCollisionProcessor.h"
 #include "CrowdGroundProcessor.h"
 #include "CrowdSettingsSubsystem.h"
@@ -31,6 +35,8 @@ namespace CrowdAgentDebug {
 	constexpr double RingLift{ 5. };
 	constexpr double LabelHeight{ 220. };
 	constexpr int32 RingSegments{ 16 };
+	// For an agent whose movement parameters aren't there (cm/s)
+	constexpr float FallbackWalkSpeed{ 150.f };
 	constexpr float RingThickness{ 4.f };
 }
 
@@ -55,12 +61,16 @@ void UCrowdAgentDebugProcessor::ConfigureQueries(const TSharedRef<FMassEntityMan
 	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassStateTreeInstanceFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 	EntityQuery.AddConstSharedRequirement<FMassStateTreeSharedFragment>(EMassFragmentPresence::Optional);
+	// Its walking speed limits, as Walk To Destination reads them (for the weights the cost view shows)
+	EntityQuery.AddConstSharedRequirement<FMassMovementParameters>(EMassFragmentPresence::Optional);
 }
 
 void UCrowdAgentDebugProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext) {
 #if !UE_BUILD_SHIPPING
 	const int32 Mode{ CrowdAgentDebug::CVarAgentDebug.GetValueOnGameThread() };
-	if (Mode <= 0) return;
+	// The cost view's level 2 labels the agents too (with the weights and waits of their routes)
+	const bool bCosts{ CrowdCostDebug::Mode() >= 2 };
+	if (Mode <= 0 && !bCosts) return;
 
 	UWorld* World{ EntityManager.GetWorld() };
 	if (!World) return;
@@ -71,7 +81,9 @@ void UCrowdAgentDebugProcessor::Execute(FMassEntityManager& EntityManager, FMass
 	if (const APlayerController* Player{ World->GetFirstPlayerController() }) {
 		if (Player->PlayerCameraManager) CameraLocation = Player->PlayerCameraManager->GetCameraLocation();
 	}
-	const bool bLabels{ Mode >= 2 && CameraLocation.IsSet() };
+	const bool bRings{ Mode > 0 };
+	const bool bLabels{ (Mode >= 2 || bCosts) && CameraLocation.IsSet() };
+	UCrowdZoneSubsystem* Zones{ bCosts ? World->GetSubsystem<UCrowdZoneSubsystem>() : nullptr };
 	// Body radius of agents without a personality: the live setting, as UCrowdCollisionProcessor uses
 	const UCrowdSettingsSubsystem* Settings{ World->GetSubsystem<UCrowdSettingsSubsystem>() };
 	const float DefaultBodyRadius{ (Settings ? Settings->GetSettings() : FCrowdSettings()).PersonalSpace * 100.f };
@@ -84,6 +96,7 @@ void UCrowdAgentDebugProcessor::Execute(FMassEntityManager& EntityManager, FMass
 		const auto Velocities{ Context.GetFragmentView<FMassVelocityFragment>() };
 		const auto TreeInstances{ Context.GetFragmentView<FMassStateTreeInstanceFragment>() };
 		const FMassStateTreeSharedFragment* SharedTree{ Context.GetConstSharedFragmentPtr<FMassStateTreeSharedFragment>() };
+		const FMassMovementParameters* Movement{ Context.GetConstSharedFragmentPtr<FMassMovementParameters>() };
 
 		for (int32 i{}; i < Context.GetNumEntities(); ++i) {
 			const FCrowdAgentFragment& Crowd{ Crowds[i] };
@@ -93,7 +106,7 @@ void UCrowdAgentDebugProcessor::Execute(FMassEntityManager& EntityManager, FMass
 
 			// Ring the size of its personal space
 			const float Radius{ Crowd.Personality.GetPersonalSpace(DefaultBodyRadius) };
-			DrawDebugCircle(World, Feet + FVector(0., 0., CrowdAgentDebug::RingLift), Radius, CrowdAgentDebug::RingSegments, Color, false, -1.f, SDPG_World, CrowdAgentDebug::RingThickness, FVector::XAxisVector, FVector::YAxisVector, false);
+			if (bRings) DrawDebugCircle(World, Feet + FVector(0., 0., CrowdAgentDebug::RingLift), Radius, CrowdAgentDebug::RingSegments, Color, false, -1.f, SDPG_World, CrowdAgentDebug::RingThickness, FVector::XAxisVector, FVector::YAxisVector, false);
 
 			if (!bLabels || LabelsLeft <= 0) continue;
 			if (FVector::DistSquared(*CameraLocation, Feet) > FMath::Square(LabelDistance)) continue;
@@ -110,8 +123,14 @@ void UCrowdAgentDebugProcessor::Execute(FMassEntityManager& EntityManager, FMass
 			}
 
 			const float Speed{ Velocities.IsEmpty() ? 0.f : float(Velocities[i].Value.Size2D()) / 100.f };
-			const FString Label{ FString::Printf(TEXT("%s\n%s  %.1f m/s"),
+			FString Label{ FString::Printf(TEXT("%s\n%s  %.1f m/s"),
 				Profile ? *Profile->GetDisplayName() : TEXT("(no personality)"), *State, Speed) };
+			if (Zones) {
+				// Its walking speed as Walk To Destination works it out (the weights depend on it)
+				const float WalkSpeed{ Movement ? Crowd.Personality.GetWalkSpeed(Movement->DefaultDesiredSpeed, Movement->MaxSpeed) : Crowd.Personality.GetWalkSpeed(CrowdAgentDebug::FallbackWalkSpeed, CrowdAgentDebug::FallbackWalkSpeed) };
+				const FCrowdRoutePreference Preference{ FCrowdRoutePreference::FromAgent(Crowd, WalkSpeed, UCrowdLaneSettings::Get()) };
+				Label += TEXT("\n") + Zones->DescribeRouteCosts(Context.GetEntity(i), Feet, Preference);
+			}
 			// Duration 0: shown for one frame (-1 would keep it forever)
 			DrawDebugString(World, Feet + FVector(0., 0., CrowdAgentDebug::LabelHeight), Label, nullptr, Color, 0.f, true, 1.f);
 		}

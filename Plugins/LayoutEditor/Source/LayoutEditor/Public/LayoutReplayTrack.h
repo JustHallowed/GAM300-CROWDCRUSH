@@ -53,7 +53,11 @@ public:
 	// 4: Density Areas' kind of area
 	// 5: spawners' personality by its id in the shared personalities (FLayoutObjectState::Personality) and its asset, not an asset path
 	// 6: objects made by the floorplan importer (5 was this on branch weixuan-v2 alone: its version 5 files read wrong)
-	static constexpr int32 Version = 6;
+	// 7: lifts' floors, spacing and speed
+	// 8: which of a lift's floors open at the back
+	// 9: spawners' mixed personalities, by id and asset as their personality
+	// (On branch improved-smart-navigation alone, 7-9 were 5-7: its files from then read wrong.)
+	static constexpr int32 Version = 9;
 
 	explicit FLayoutReplayTrack(UWorld& InWorld);
 

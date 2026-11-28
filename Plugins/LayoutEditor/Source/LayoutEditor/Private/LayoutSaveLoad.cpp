@@ -2,6 +2,7 @@
 
 #include "LayoutSaveLoad.h"
 #include "CrowdEscalator.h"
+#include "CrowdLiftActor.h"
 #include "CrowdLaneZone.h"
 #include "DensityArea.h"
 #include "HeatmapLayoutSubsystem.h"
@@ -509,6 +510,12 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Object.Actor)) {
 			SaveObject.EscalatorDown = Escalator->bRunsDown ? 1 : 0;
 		}
+		if (const ACrowdLift* Lift = Cast<ACrowdLift>(Object.Actor)) {
+			SaveObject.LiftStops = Lift->StopCount;
+			SaveObject.LiftSpacing = Lift->StopSpacingMetres;
+			SaveObject.LiftSpeed = Lift->SpeedMetresPerSecond;
+			SaveObject.LiftRearDoors = Lift->RearDoorStops;
+		}
 		if (const ADensityArea* DensityArea = Cast<ADensityArea>(Object.Actor)) {
 			SaveObject.DensityAreaType = GetFruinAreaTypeName(DensityArea->AreaType);
 		}
@@ -531,6 +538,20 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 				SaveObject.Personality = Personality->SourceAsset.ToString();
 			} else if (Personality) {
 				SaveObject.Personality = FSoftObjectPath(Personality).ToString();
+			}
+			// A mix: each personality referred to the same way
+			for (const FPersonalityMixEntry& Entry : Spawner->personalityMix) {
+				const UCrowdPersonalityProfile* Profile = Entry.Profile.Get();
+				if (!Profile) continue;
+				FLayoutSaveMixEntry& Saved = SaveObject.PersonalityMix.AddDefaulted_GetRef();
+				if (Profile->IsLibraryCopy()) {
+					Saved.PersonalityId = Profile->Id.ToString(EGuidFormats::DigitsWithHyphens);
+					Saved.PersonalityName = Profile->GetDisplayName();
+					Saved.Path = Profile->SourceAsset.ToString();
+				} else {
+					Saved.Path = FSoftObjectPath(Profile).ToString();
+				}
+				Saved.Weight = Entry.Weight;
 			}
 			for (const FControllerEntry& Entry : Spawner->controllers) {
 				SaveObject.Steps.Add(ToSaveStep(Entry));
@@ -791,6 +812,11 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		return PersonalityLibrary ? PersonalityLibrary->ResolveSaved(SaveObject.PersonalityId, SaveObject.PersonalityName,
 			SaveObject.Personality, GetSpawnerLabel(SaveObject)) : nullptr;
 	};
+	// A mix's entry, the same way (one saved before mix entries had ids: by asset)
+	auto LoadMixPersonality = [PersonalityLibrary](const FLayoutSaveObject& SaveObject, const FLayoutSaveMixEntry& Saved) -> UCrowdPersonalityProfile* {
+		return PersonalityLibrary ? PersonalityLibrary->ResolveSaved(Saved.PersonalityId, Saved.PersonalityName, Saved.Path,
+			GetSpawnerLabel(SaveObject)) : nullptr;
+	};
 
 	// Files saved before waypoints (version 1), throughput gates or spawners were part of the layout: keep the current
 	// ones instead of leaving none. Deleted spawners take their agents with them. Two branches both used versions 4 and 5
@@ -880,7 +906,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			TypeIndex = Layout.FindObjectType(TEXT("Escalator (2 lanes)"));
 		}
 		// A waypoint registers its name and joins its sets in BeginPlay, so they're set before that
-		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject, &LoadSpawnerPersonality](AActor& NewActor) {
+		AActor* Actor = TypeIndex != INDEX_NONE ? Layout.SpawnObjectAt(TypeIndex, Transform, [&SaveObject, &LoadSpawnerPersonality, &LoadMixPersonality](AActor& NewActor) {
 			// Made by the floorplan importer: the next Generate or Clear replaces it
 			FLayoutObjectState::SetFromFloorplan(NewActor, SaveObject.bFromFloorplan);
 			if (ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&NewActor)) {
@@ -901,6 +927,12 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			if (ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&NewActor); Escalator && SaveObject.EscalatorDown >= 0) {
 				Escalator->SetRunsDown(SaveObject.EscalatorDown != 0);
 			}
+			// Before BeginPlay, so its links are first made with them
+			if (ACrowdLift* Lift = Cast<ACrowdLift>(&NewActor)) {
+				Lift->SetStops(SaveObject.LiftStops >= 0 ? SaveObject.LiftStops : Lift->StopCount, SaveObject.LiftSpacing >= 0.f ? SaveObject.LiftSpacing : Lift->StopSpacingMetres);
+				if (SaveObject.LiftSpeed >= 0.f) Lift->SetSpeed(SaveObject.LiftSpeed);
+				if (SaveObject.LiftRearDoors >= 0) Lift->SetRearDoorStops(SaveObject.LiftRearDoors);
+			}
 			if (ADensityArea* DensityArea = Cast<ADensityArea>(&NewActor)) {
 				if (const TOptional<EFruinAreaType> AreaType = FindFruinAreaType(SaveObject.DensityAreaType)) {
 					DensityArea->SetAreaType(*AreaType);
@@ -918,6 +950,14 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 					Spawner->spawnWidth = SaveObject.SpawnArea.Y;
 				}
 				Spawner->personality = LoadSpawnerPersonality(SaveObject);
+				Spawner->personalityMix.Reset();
+				for (const FLayoutSaveMixEntry& Saved : SaveObject.PersonalityMix) {
+					if (UCrowdPersonalityProfile* Profile = LoadMixPersonality(SaveObject, Saved)) {
+						FPersonalityMixEntry& Entry = Spawner->personalityMix.AddDefaulted_GetRef();
+						Entry.Profile = Profile;
+						Entry.Weight = FMath::IsFinite(Saved.Weight) ? FMath::Clamp(Saved.Weight, 0.f, 100.f) : 0.f;
+					}
+				}
 				Spawner->controllers.Reset();
 				for (const FLayoutSaveStep& Step : SaveObject.Steps) {
 					FControllerEntry Entry;

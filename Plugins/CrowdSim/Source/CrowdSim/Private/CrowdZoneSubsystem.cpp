@@ -1,4 +1,5 @@
 #include "CrowdZoneSubsystem.h"
+#include "CrowdLaneRouting.h"
 #include "HAL/IConsoleManager.h"
 #include "CrowdZoneInternal.h"
 #include "CrowdZoneQueryFilter.h"
@@ -64,6 +65,8 @@ void UCrowdZoneSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
 	// Mass processors and StateTree tasks that declare it as a dependency (FWalkToDestinationTask::GetDependencies) need
 	// its type registered with Mass, or ST_Crowd fails to set up. Game thread only (the default traits)
 	UE::Mass::Subsystems::RegisterSubsystemType(Collection, GetClass(), UE::Mass::FSubsystemTypeTraits::Make<UCrowdZoneSubsystem>());
+	// Its queues are asked for by agent through the directory (the Queue state)
+	if (UCrowdQueueDirectory* Directory{ Collection.InitializeDependency<UCrowdQueueDirectory>() }) Directory->Register(this);
 #if WITH_EDITOR
 	LaneSettingsChangedHandle = GetMutableDefault<UCrowdLaneSettings>()->OnSettingChanged().AddUObject(this, &UCrowdZoneSubsystem::OnLaneSettingsChanged);
 #endif
@@ -79,6 +82,7 @@ void UCrowdZoneSubsystem::OnLaneSettingsChanged(UObject* Settings, FPropertyChan
 #endif
 
 void UCrowdZoneSubsystem::Deinitialize() {
+	if (UCrowdQueueDirectory* Directory{ GetWorld() ? GetWorld()->GetSubsystem<UCrowdQueueDirectory>() : nullptr }) Directory->Unregister(this);
 #if WITH_EDITOR
 	GetMutableDefault<UCrowdLaneSettings>()->OnSettingChanged().Remove(LaneSettingsChangedHandle);
 #endif
@@ -89,6 +93,7 @@ void UCrowdZoneSubsystem::Deinitialize() {
 	CostSnapshot.Reset();
 	PolygonZones.Reset();
 	ReplanAgents.Reset();
+	Reconsidering.Reset();
 	StuckMemory.Reset();
 	Waiters.Reset();
 	LaneClaims.Reset();
@@ -99,12 +104,63 @@ void UCrowdZoneSubsystem::Deinitialize() {
 	Super::Deinitialize();
 }
 
+ECrowdQueueLook UCrowdZoneSubsystem::LookAtQueue(FMassEntityHandle Agent, const FCrowdQueueLook& Look) {
+	// A queue that doesn't move for the agent's patience isn't worth it: it avoids the zone a while and leaves (Retry, then a new route)
+	if (!IsQueuedAtGate(Agent, Look.Location, Look.Patience)) {
+		ReportStuck(Agent, Look.Location);
+		return ECrowdQueueLook::GiveUp;
+	}
+	// Another gantry of the bank may get it through sooner (a new route through that one)
+	return ChooseOtherGate(Agent, Look.Location, Look.Patience, Look.Speed, Look.BlockedZones) ? ECrowdQueueLook::GoElsewhere : ECrowdQueueLook::Stay;
+}
+
+float UCrowdZoneSubsystem::GetKeepClearDistance(const FVector& Point) const {
+	float Nearest{ TNumericLimits<float>::Max() };
+	if (Zones.IsEmpty()) return Nearest;
+	FScopeLock Lock(&FlowLock);
+	const float FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.bRemoved || !CrowdZoneFlow::IsLaneOnly(Zone.BuiltSettings)) continue;
+		Nearest = FMath::Min(Nearest, CrowdLaneRouting::ClearanceFromStrip(Point, Zone.BuiltCentreLine, Zone.BuiltWidth, FloorTolerance));
+	}
+	return Nearest;
+}
+
+bool UCrowdZoneSubsystem::GetChoicePointAhead(FMassEntityHandle Agent, const FVector& Location, FCrowdChoicePoint& OutPoint, float& OutDistanceCm) const {
+	if (!LaneClaims.HasClaims(Agent)) return false;
+	const TArray<FCrowdLaneKey> Lanes{ LaneClaims.LanesOf(Agent) };
+	FScopeLock Lock(&FlowLock);
+	const float FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
+	bool bFound{ false };
+	float Nearest{ TNumericLimits<float>::Max() };
+	int32 NearestZone{ INDEX_NONE };
+	for (const FCrowdLaneKey& Lane : Lanes) {
+		const FCrowdZone* Zone{ Zones.Find(Lane.ZoneId) };
+		if (!Zone || Zone->bRemoved || !CrowdZoneFlow::IsLaneOnly(Zone->BuiltSettings)) continue;
+		float AlongShare{ 0.f };
+		const float Clear{ CrowdLaneRouting::ClearanceFromStrip(Location, Zone->BuiltCentreLine, Zone->BuiltWidth, FloorTolerance, &AlongShare) };
+		// Not in it (or past it: a claim stays until the agent is seen well inside the zone, and then it is gone): its strip is still ahead. A zone with a
+		// direction is entered at one end: ahead only while the nearest point is in that half (the start for +1, the end for -1)
+		if (Clear <= 0.f || Clear >= Nearest) continue;
+		if (CrowdZoneFlow::IsDirectional(Zone->BuiltSettings.Flow) && (Zone->BuiltDirection >= 0 ? AlongShare > 0.5f : AlongShare < 0.5f)) continue;
+		Nearest = Clear;
+		NearestZone = Lane.ZoneId;
+		bFound = true;
+	}
+	if (!bFound) return false;
+	OutPoint = FCrowdChoicePoint::Zone(NearestZone);
+	OutDistanceCm = Nearest;
+	return true;
+}
+
 TStatId UCrowdZoneSubsystem::GetStatId() const {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UCrowdZoneSubsystem, STATGROUP_Tickables);
 }
 
 void UCrowdZoneSubsystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
+	DrawCostDebug();
 	// The agents waiting for zones keep asking (so a hold lasts while they wait, and an emptied zone turns for them),
 	// whatever their own retries are doing
 	const double Now{ GetWorld()->GetTimeSeconds() };
@@ -225,6 +281,8 @@ TArray<int32> UCrowdZoneSubsystem::GetAvoidedZones(FMassEntityHandle Agent) cons
 
 void UCrowdZoneSubsystem::ClaimLanes(FMassEntityHandle Agent, TConstArrayView<FCrowdLaneClaim> Claims) {
 	LaneClaims.Claim(Agent, Claims, GetWorld()->GetTimeSeconds());
+	// A new route (whatever made it): what it compared its old one with is no longer what it compares with
+	Reconsidering.Remove(Agent);
 	// The queues changed: the next path search looks at the zones afresh, so agents planning together see each other's claims
 	// (not all go to the gantry that looked empty)
 	if (!Claims.IsEmpty()) {
@@ -244,6 +302,7 @@ void UCrowdZoneSubsystem::ReleaseLanes(FMassEntityHandle Agent) {
 	}
 	LaneClaims.Release(Agent);
 	ReplanAgents.Remove(Agent);
+	Reconsidering.Remove(Agent);
 	LeaveGates(Agent, {});
 }
 
@@ -591,7 +650,12 @@ bool UCrowdZoneSubsystem::IsAtGate(FMassEntityHandle Agent) const {
 	return false;
 }
 
-bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed) {
+ECrowdZoneKind UCrowdZoneSubsystem::KindsOf(const FCrowdZone& Zone) const {
+	const double Rise{ Zone.BuiltCentreLine.Num() >= 2 ? Zone.BuiltCentreLine.Last().Z - Zone.BuiltCentreLine[0].Z : 0. };
+	return CrowdZoneFlow::KindsOf(Zone.BuiltSettings, Rise, double(UCrowdLaneSettings::Get().RouteChoice.EscalatorMinRiseCm));
+}
+
+bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector& Location, float Patience, float Speed, ECrowdZoneKind BlockedZones) {
 	if (NumGatedZones < 2) return false;
 	FScopeLock Lock(&FlowLock);
 	const UCrowdLaneSettings& Settings{ UCrowdLaneSettings::Get() };
@@ -627,6 +691,8 @@ bool UCrowdZoneSubsystem::ChooseOtherGate(FMassEntityHandle Agent, const FVector
 	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
 		const FCrowdZone& Zone{ Pair.Value };
 		if (Pair.Key == HereId || Zone.bRemoved || Zone.BuiltSettings.MaxAgentsInside <= 0 || Avoided.Contains(Pair.Key)) continue;
+		// An agent doesn't move to a gantry it never goes through (its personality's BlockedZones)
+		if (BlockedZones != ECrowdZoneKind::None && EnumHasAnyFlags(KindsOf(Zone), BlockedZones)) continue;
 		int32 Way{};
 		FVector Mouth;
 		if (!CrowdLaneRouting::FindBankMouth(Zone.BuiltCentreLine, Offset.Inward, Offset.Mouth, Location, MinAlignment, Tuning.SwitchReach,
@@ -793,4 +859,3 @@ void UCrowdZoneSubsystem::Build(FCrowdZone& Zone) {
 	CrowdZoneFlow::OnBuilt(Zone.Alternating, Direction, Zone.BuiltDirection, GetWorld()->GetTimeSeconds());
 	Zone.BuiltDirection = Direction;
 }
-

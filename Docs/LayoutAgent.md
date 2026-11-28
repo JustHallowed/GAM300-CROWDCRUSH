@@ -28,13 +28,13 @@ also by their `name` (what spawner steps target).
 
 | Tool | What it does |
 |---|---|
-| `get_layout` | Every object: id, type, kind (block/waypoint/spawner/gate/density_area/level), location, yaw, size, name, sets, arrival_area and arrival_tolerance, gate plane size, a Density Area's area_type, spawner settings and steps, `from_floorplan` on walls made by File → Import floorplan; the layout bounds |
+| `get_layout` | Every object: id, type, kind (block/waypoint/spawner/gate/density_area/level), location, yaw, size, name, sets, arrival_area and arrival_tolerance, gate plane size, a lift's size, stops, stop_spacing, speed and capacity (read only: place_objects and update_objects can't make or change lifts yet), a Density Area's area_type, spawner settings and steps, `from_floorplan` on walls made by File → Import floorplan; the layout bounds |
 | `list_object_types` | Placeable types (Wall, Pillar, Barrier, Box, Floor, Waypoint, Throughput Gate, Spawner, imported models) with default sizes |
 | `place_objects` | Places a batch (one undo step): type, location, yaw/pitch/roll, size (blocks, Density Areas), name, sets, arrival_area, arrival_tolerance, plane_size, area_type (Density Areas: walkway/stairway/queuing) |
 | `update_objects` | Moves, rotates, resizes, renames (waypoints, spawners), changes sets, arrival area/tolerance, gate size or a Density Area's area_type by id (one undo step); `[x,y]` keeps the height. A rename takes every spawner step going to the point by name with it (those spawners are in the same undo step); a name another point of its kind has is an error. An item with an error changes nothing |
 | `delete_objects` | By id, or every placed object (`all`) |
 | `undo`, `redo` | The editor's own history |
-| `configure_spawner` | Batch count, delay, spawn area, personality, steps (`walk` NAME/SET, `end`), within the editor's limits (`ASpawnerWaypoint::MaxBatchCount` etc.); returns problems and warnings |
+| `configure_spawner` | Batch count, delay, spawn area, personality or `personality_mix` (`[{personality, percent}]`: a mixed crowd, percents are relative weights), steps (`walk` NAME/SET, `end`), within the editor's limits (`ASpawnerWaypoint::MaxBatchCount` etc.); returns problems and warnings |
 | `list_personalities` | The shared personalities (`UCrowdPersonalityLibrary`): id, name, source asset, each trait's [min, max], walk speed, personal space; `configure_spawner` takes a name, id or `PP_*` asset name |
 | `validate_layout` | Every spawner's steps: targets exist, everything is on the navmesh, and a path goes from each step's waypoints to the next |
 | `simulation` | play / pause / restart (as the Simulation bar); optional `speed` 0.25–8 (the speed slider); its state has `following_recording` (true while a Run from Here in the editor still follows the recording) |

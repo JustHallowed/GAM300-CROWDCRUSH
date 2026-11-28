@@ -83,6 +83,12 @@ TArray<FCrowdLaneKey> FCrowdLaneClaims::LanesOf(FMassEntityHandle Agent) const {
 	return Lanes ? *Lanes : TArray<FCrowdLaneKey>();
 }
 
+bool FCrowdLaneClaims::HasClaims(FMassEntityHandle Agent) const {
+	FRWScopeLock Read(Lock, SLT_ReadOnly);
+	const TArray<FCrowdLaneKey>* Lanes{ ByAgent.Find(Agent) };
+	return Lanes && !Lanes->IsEmpty();
+}
+
 TArray<FMassEntityHandle> FCrowdLaneClaims::AgentsRoutedThrough(int32 ZoneId) const {
 	FRWScopeLock Read(Lock, SLT_ReadOnly);
 	TArray<FMassEntityHandle> Agents;

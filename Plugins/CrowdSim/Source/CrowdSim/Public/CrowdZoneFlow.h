@@ -57,6 +57,9 @@ namespace CrowdZoneFlow {
 
 	// Only routes along its lanes may go through it (a plain navmesh walk, wandering, keeps out; a route none of whose lanes
 	// it can take treats it as closed): its flow is directional, it has a Max inside (a gantry) or a belt (an escalator)
+	// Agents must go its one way, whoever they are (its Flow mandatory is on): a way against it is not taken
+	inline bool IsMandatoryOneWay(const FCrowdZoneSettings& Settings) { return Settings.bFlowMandatory && Settings.Flow == ECrowdLaneFlow::OneWay; }
+
 	inline bool IsLaneOnly(const FCrowdZoneSettings& Settings) {
 		return IsDirectional(Settings.Flow) || Settings.MaxAgentsInside > 0 || Settings.BeltCmPerSecond > 0.f;
 	}
@@ -64,6 +67,19 @@ namespace CrowdZoneFlow {
 	// Lane claims on it are timed at the slowest walk (FCrowdLaneChoiceTuning::MinClaimSpeed), not the agent's own speed:
 	// claims keep it from turning while agents are on their way, so they mustn't run out before a slowed agent gets there
 	constexpr bool ClaimsAtCrowdPace(ECrowdLaneFlow Flow) { return CanTurn(Flow); }
+
+	/**
+	 * What kinds of zone this one is (ECrowdZoneKind), which a personality may be kept out of: a gate (a Max inside) that is not
+	 * accessible is a StandardGate, a belt climbing more than MinEscalatorRiseCm along its line (RiseCm, cm: an escalator; a flat
+	 * travelator is neither) an Escalator. Accessible zones (a wide gantry, a lift) are none
+	 */
+	inline ECrowdZoneKind KindsOf(const FCrowdZoneSettings& Settings, double RiseCm, double MinEscalatorRiseCm) {
+		ECrowdZoneKind Kinds{ ECrowdZoneKind::None };
+		if (Settings.bAccessible) return Kinds;
+		if (Settings.MaxAgentsInside > 0) Kinds |= ECrowdZoneKind::StandardGate;
+		if (Settings.BeltCmPerSecond > 0.f && FMath::Abs(RiseCm) > MinEscalatorRiseCm) Kinds |= ECrowdZoneKind::Escalator;
+		return Kinds;
+	}
 
 	// ---- Deciding ----
 

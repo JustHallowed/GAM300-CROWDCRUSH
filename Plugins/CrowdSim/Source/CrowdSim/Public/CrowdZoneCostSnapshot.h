@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CrowdLift.h"
+#include "CrowdZoneTypes.h"
 
 /**
  * One zone as an agent's path search sees it (FCrowdAgentCostFilter): what its cost depends on, copied from the zone subsystem
@@ -17,14 +19,22 @@ struct FCrowdZoneCost {
 	FBox Bounds{ ForceInit };
 	// The line's length (cm): the lane agents queue to fill
 	float LengthCm{};
+	// Whether agents must go its way (FCrowdZoneSettings::bFlowMandatory): off, agents with Defiance may go against it
+	bool bFlowMandatory{ true };
+
 	// How fast its belt carries along its lanes (cm/s); 0 without one
 	float BeltCmPerSecond{};
+
+	// What kinds of zone it is (CrowdZoneFlow::KindsOf): a personality may be kept out of some (FCrowdRoutePreference::BlockedZones)
+	ECrowdZoneKind Kinds{ ECrowdZoneKind::None };
 
 	// Going through it one way: 0 along its centre line, 1 against it
 	struct FWay {
 		// Not closed to that way for now. If it is closed: bClosedForNow says it will open (an alternating zone facing the other
 		// way, holding or switching: FCrowdRouteChoiceTuning::SwitchWaitSeconds), otherwise it stays closed (a one-way zone the
-		// other way, nothing gets through: ClosedWaySeconds). Either way a path through it pays that much waiting
+		// other way, nothing gets through: a path never goes that way where the zone's flow is mandatory (bFlowMandatory) and for an
+		// agent that doesn't consider it (FCrowdRouteChoiceTuning::AgainstFlowChanceByDefiance), and elsewhere pays AgainstFlowSeconds).
+		// A way closed for now pays the wait for it to turn
 		bool bOpen{ true };
 		bool bClosedForNow{ false };
 		// Whether it has lanes to walk on that way (a one-lane escalator has only standing ones)
@@ -42,6 +52,26 @@ struct FCrowdZoneCost {
 		float BeltCmPerSecond{};
 	};
 	FWay Ways[2];
+};
+
+/**
+ * One lift's link as an agent's path search sees it (a lift joins every two of its stops by a link): the trip along it each way, from the
+ * lower stop up and from the upper stop down, for an agent who is not disabled and one who is: the cabin's state and the queue now, the same
+ * for every agent; each agent's own weights are applied to it (CrowdLift::TripCostSeconds)
+ */
+struct FCrowdLiftLinkCost {
+	int32 LiftId{ INDEX_NONE };
+	int32 LowStop{ INDEX_NONE };
+	int32 HighStop{ INDEX_NONE };
+	// Where its two ends are (the lobbies, world cm): how a path's step over a link is known for this one
+	FVector LowLobby{ FVector::ZeroVector };
+	FVector HighLobby{ FVector::ZeroVector };
+	CrowdLift::FTrip& TripOf(CrowdLift::ELiftDirection Direction, bool bDisabled) { return Trips[int32(Direction)][bDisabled ? 1 : 0]; }
+	const CrowdLift::FTrip& TripOf(CrowdLift::ELiftDirection Direction, bool bDisabled) const { return Trips[int32(Direction)][bDisabled ? 1 : 0]; }
+
+private:
+	// [direction][disabled]: use TripOf
+	CrowdLift::FTrip Trips[2][2];
 };
 
 /**
@@ -69,6 +99,8 @@ struct FCrowdZoneCostSnapshot {
 	TMap<int32, int32> IndexOfZone;
 	// The fastest belt of any zone (cm/s): the search's heuristic can't assume faster than walking along it
 	float MaxBeltCmPerSecond{};
+	// The lifts' links
+	TArray<FCrowdLiftLinkCost> LiftLinks;
 	// Where polygons' zones are kept (shared with the snapshots before and after)
 	TSharedPtr<FCrowdPolygonZones> Polygons;
 };

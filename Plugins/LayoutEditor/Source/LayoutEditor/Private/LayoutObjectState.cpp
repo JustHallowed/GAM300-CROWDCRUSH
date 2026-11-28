@@ -3,6 +3,7 @@
 #include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
 #include "CrowdPersonalityLibrary.h"
+#include "CrowdLiftActor.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplayTypes.h"
 #include "DensityArea.h"
@@ -104,6 +105,8 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 		GetPersonalityRef(Spawner->personality.Get(), ProfileId, ProfileAsset);
 		bChanged |= SetIfDifferent(Personality, ProfileId);
 		bChanged |= SetIfDifferent(PersonalityAsset, ProfileAsset);
+		// Entries whose profile is gone are not kept (as saving and loading drop them), or the state would differ from itself after a round trip
+		bChanged |= SetIfDifferent(PersonalityMix, GetMixRefs(*Spawner));
 		if (!AreSameSteps(Steps, Spawner->controllers)) {
 			Steps = Spawner->controllers;
 			bChanged = true;
@@ -119,6 +122,12 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 	}
 	if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(&Actor)) {
 		bChanged |= SetIfDifferent(bEscalatorDown, Escalator->bRunsDown);
+	}
+	if (const ACrowdLift* Lift = Cast<ACrowdLift>(&Actor)) {
+		bChanged |= SetIfDifferent(LiftStops, Lift->StopCount);
+		bChanged |= SetIfDifferent(LiftSpacing, Lift->StopSpacingMetres);
+		bChanged |= SetIfDifferent(LiftSpeed, Lift->SpeedMetresPerSecond);
+		bChanged |= SetIfDifferent(LiftRearDoors, Lift->RearDoorStops);
 	}
 	if (const ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) {
 		bChanged |= SetIfDifferent(DensityAreaType, DensityArea->AreaType);
@@ -152,6 +161,9 @@ bool FLayoutObjectState::ApplyTo(AActor& Actor) const {
 	if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
 		ApplyLaneZoneSettings(*Zone);
 	}
+	if (ACrowdLift* Lift = Cast<ACrowdLift>(&Actor)) {
+		ApplyLiftSettings(*Lift);
+	}
 	if (ADensityArea* DensityArea = Cast<ADensityArea>(&Actor); DensityArea && DensityArea->AreaType != DensityAreaType) {
 		DensityArea->SetAreaType(DensityAreaType);
 	}
@@ -172,8 +184,25 @@ void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
 	if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
 		ApplyLaneZoneSettings(*Zone);
 	}
+	// Before BeginPlay, so its links are first made with them
+	if (ACrowdLift* Lift = Cast<ACrowdLift>(&Actor)) {
+		ApplyLiftSettings(*Lift);
+	}
 	if (ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) {
 		DensityArea->SetAreaType(DensityAreaType);
+	}
+}
+
+void FLayoutObjectState::ApplyLiftSettings(ACrowdLift& Lift) const {
+	if (Lift.StopCount != LiftStops || !FMath::IsNearlyEqual(Lift.StopSpacingMetres, LiftSpacing)) {
+		Lift.SetStops(LiftStops, LiftSpacing);
+	}
+	if (!FMath::IsNearlyEqual(Lift.SpeedMetresPerSecond, LiftSpeed)) {
+		Lift.SetSpeed(LiftSpeed);
+	}
+	// After its floors (the bits are for those)
+	if (Lift.RearDoorStops != LiftRearDoors) {
+		Lift.SetRearDoorStops(LiftRearDoors);
 	}
 }
 
@@ -183,20 +212,48 @@ void FLayoutObjectState::ApplyArrivalSettings(ABaseWaypoint& Waypoint) const {
 }
 
 UCrowdPersonalityProfile* FLayoutObjectState::FindPersonality(const ASpawnerWaypoint& Spawner, bool bWarn) const {
+	return ResolvePersonality(Spawner, Personality, PersonalityAsset, bWarn);
+}
+
+UCrowdPersonalityProfile* FLayoutObjectState::ResolvePersonality(const ASpawnerWaypoint& Spawner, const FGuid& Id, const FSoftObjectPath& Asset, bool bWarn) {
 	UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(&Spawner);
 	bool bDeleted = false;
-	UCrowdPersonalityProfile* Profile = Library && Personality.IsValid() ? Library->ResolveId(Personality, bDeleted) : nullptr;
-	if (!Profile && !bDeleted && !PersonalityAsset.IsNull() && Library) {
+	UCrowdPersonalityProfile* Profile = Library && Id.IsValid() ? Library->ResolveId(Id, bDeleted) : nullptr;
+	if (!Profile && !bDeleted && !Asset.IsNull() && Library) {
 		// An id the library doesn't have, or a state holding an asset: by its asset, following its copy's deletion (the asset
 		// itself only for a state that held it)
-		Profile = Library->ResolveAsset(PersonalityAsset, bDeleted, /*bAllowAsset*/ !Personality.IsValid());
+		Profile = Library->ResolveAsset(Asset, bDeleted, /*bAllowAsset*/ !Id.IsValid());
 	}
 	// Once per id: a seek or a paste may ask again and again
-	if (!Profile && Personality.IsValid() && bWarn && Library && Library->ShouldWarnMissing(Personality)) {
+	if (!Profile && Id.IsValid() && bWarn && Library && Library->ShouldWarnMissing(Id)) {
 		UE_LOG(LogLayoutObjectState, Warning, TEXT("Spawner %s: personality %s no longer exists, set to None"), *Spawner.GetWaypointName(),
-			*Personality.ToString(EGuidFormats::DigitsWithHyphens));
+			*Id.ToString(EGuidFormats::DigitsWithHyphens));
 	}
 	return Profile;
+}
+
+TArray<FPersonalityMixRef> FLayoutObjectState::GetMixRefs(const ASpawnerWaypoint& Spawner) {
+	TArray<FPersonalityMixRef> Refs;
+	for (const FPersonalityMixEntry& Entry : Spawner.personalityMix) {
+		if (Entry.Profile) {
+			FPersonalityMixRef& Ref = Refs.AddDefaulted_GetRef();
+			GetPersonalityRef(Entry.Profile.Get(), Ref.Id, Ref.Asset);
+			Ref.Weight = Entry.Weight;
+		}
+	}
+	return Refs;
+}
+
+TArray<FPersonalityMixEntry> FLayoutObjectState::FindPersonalityMix(const ASpawnerWaypoint& Spawner, bool bWarn) const {
+	TArray<FPersonalityMixEntry> Mix;
+	for (const FPersonalityMixRef& Ref : PersonalityMix) {
+		if (UCrowdPersonalityProfile* Profile = ResolvePersonality(Spawner, Ref.Id, Ref.Asset, bWarn)) {
+			FPersonalityMixEntry& Added = Mix.AddDefaulted_GetRef();
+			Added.Profile = Profile;
+			Added.Weight = FMath::IsFinite(Ref.Weight) ? FMath::Clamp(Ref.Weight, 0.f, 100.f) : 0.f;
+		}
+	}
+	return Mix;
 }
 
 void FLayoutObjectState::GetPersonalityRef(const UCrowdPersonalityProfile* Profile, FGuid& OutId, FSoftObjectPath& OutAsset) {
@@ -217,7 +274,15 @@ bool FLayoutObjectState::MatchesApplied(const FLayoutObjectState& Live, const AA
 	FGuid ResolvedId;
 	FSoftObjectPath ResolvedAsset;
 	GetPersonalityRef(FindPersonality(*Spawner, false), ResolvedId, ResolvedAsset);
-	return Live.SameExceptPersonality(*this) && Live.Personality == ResolvedId && Live.PersonalityAsset == ResolvedAsset;
+	// The mix as ApplyTo would leave it, read back as Refresh would
+	TArray<FPersonalityMixRef> ResolvedMix;
+	for (const FPersonalityMixEntry& Entry : FindPersonalityMix(*Spawner, false)) {
+		FPersonalityMixRef& Ref = ResolvedMix.AddDefaulted_GetRef();
+		GetPersonalityRef(Entry.Profile.Get(), Ref.Id, Ref.Asset);
+		Ref.Weight = Entry.Weight;
+	}
+	return Live.SameExceptPersonality(*this) && Live.Personality == ResolvedId && Live.PersonalityAsset == ResolvedAsset
+		&& Live.PersonalityMix == ResolvedMix;
 }
 
 void FLayoutObjectState::ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const {
@@ -226,6 +291,7 @@ void FLayoutObjectState::ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const {
 	Spawner.spawnLength = SpawnLength;
 	Spawner.spawnWidth = SpawnWidth;
 	Spawner.personality = FindPersonality(Spawner);
+	Spawner.personalityMix = FindPersonalityMix(Spawner);
 	Spawner.controllers = Steps;
 }
 
@@ -305,10 +371,27 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 	if (FileVersion >= 6) {
 		Ar << bFromFloorplan;
 	}
+	// Format 7: lifts' floors, spacing and speed (older files keep the defaults)
+	if (FileVersion >= 7) {
+		Ar << LiftStops << LiftSpacing << LiftSpeed;
+	}
+	// Format 8: which of a lift's floors open at the back
+	if (FileVersion >= 8) {
+		Ar << LiftRearDoors;
+	}
+	// Format 9: a spawner's mixed personalities, as Personality is (older files: not mixed)
+	if (FileVersion >= 9) {
+		ReplayArchive::SerializeArray(Ar, PersonalityMix, sizeof(FGuid) + sizeof(int32) + sizeof(float), [](FArchive& EntryAr, FPersonalityMixRef& Entry) {
+			FString Path = Entry.Asset.ToString();
+			EntryAr << Entry.Id << Path << Entry.Weight;
+			if (EntryAr.IsLoading()) Entry.Asset = FSoftObjectPath(Path);
+		});
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
-	return SameExceptPersonality(Other) && Personality == Other.Personality && PersonalityAsset == Other.PersonalityAsset;
+	return SameExceptPersonality(Other) && Personality == Other.Personality && PersonalityAsset == Other.PersonalityAsset
+		&& PersonalityMix == Other.PersonalityMix;
 }
 
 bool FLayoutObjectState::SameExceptPersonality(const FLayoutObjectState& Other) const {
@@ -320,5 +403,6 @@ bool FLayoutObjectState::SameExceptPersonality(const FLayoutObjectState& Other) 
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
 		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown
+		&& LiftStops == Other.LiftStops && LiftSpacing == Other.LiftSpacing && LiftSpeed == Other.LiftSpeed && LiftRearDoors == Other.LiftRearDoors
 		&& DensityAreaType == Other.DensityAreaType && bFromFloorplan == Other.bFromFloorplan;
 }

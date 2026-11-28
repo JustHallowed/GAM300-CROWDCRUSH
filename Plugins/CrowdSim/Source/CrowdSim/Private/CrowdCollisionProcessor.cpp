@@ -1,4 +1,5 @@
 #include "CrowdCollisionProcessor.h"
+#include "CrowdLiftRiderTag.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdGroundProcessor.h"
 #include "CrowdSettingsSubsystem.h"
@@ -460,6 +461,8 @@ void UCrowdCollisionProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FCrowdGroundFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+	// Agents a lift has aboard stand where it puts them (UCrowdLiftRiderProcessor)
+	EntityQuery.AddTagRequirement<FCrowdLiftRiderTag>(EMassFragmentPresence::None);
 	// Read once a frame in Execute, outside the chunks; declared so Mass orders this processor against their other users
 	EntityQuery.AddSubsystemRequirement<UMassNavigationSubsystem>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddSubsystemRequirement<UCrowdSettingsSubsystem>(EMassFragmentAccess::ReadOnly);
