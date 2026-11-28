@@ -1,4 +1,5 @@
 #include "CrowdZoneSubsystem.h"
+#include "CrowdLaneRouting.h"
 #include "HAL/IConsoleManager.h"
 #include "CrowdZoneInternal.h"
 #include "CrowdZoneQueryFilter.h"
@@ -111,6 +112,19 @@ ECrowdQueueLook UCrowdZoneSubsystem::LookAtQueue(FMassEntityHandle Agent, const 
 	}
 	// Another gantry of the bank may get it through sooner (a new route through that one)
 	return ChooseOtherGate(Agent, Look.Location, Look.Patience, Look.Speed, Look.BlockedZones) ? ECrowdQueueLook::GoElsewhere : ECrowdQueueLook::Stay;
+}
+
+float UCrowdZoneSubsystem::GetKeepClearDistance(const FVector& Point) const {
+	float Nearest{ TNumericLimits<float>::Max() };
+	if (Zones.IsEmpty()) return Nearest;
+	FScopeLock Lock(&FlowLock);
+	const float FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
+	for (const TPair<int32, FCrowdZone>& Pair : Zones) {
+		const FCrowdZone& Zone{ Pair.Value };
+		if (Zone.bRemoved || !CrowdZoneFlow::IsLaneOnly(Zone.BuiltSettings)) continue;
+		Nearest = FMath::Min(Nearest, CrowdLaneRouting::ClearanceFromStrip(Point, Zone.BuiltCentreLine, Zone.BuiltWidth, FloorTolerance));
+	}
+	return Nearest;
 }
 
 TStatId UCrowdZoneSubsystem::GetStatId() const {

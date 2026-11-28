@@ -30,3 +30,9 @@ void UCrowdQueueDirectory::AbandonOtherQueues(FMassEntityHandle Agent) const {
 		if (Owner != Current) Owner->AbandonQueue(Agent);
 	}
 }
+
+float UCrowdQueueDirectory::GetKeepClearDistance(const FVector& Point) const {
+	float Nearest{ TNumericLimits<float>::Max() };
+	for (const ICrowdQueueOwner* Owner : Owners) Nearest = FMath::Min(Nearest, Owner->GetKeepClearDistance(Point));
+	return Nearest;
+}

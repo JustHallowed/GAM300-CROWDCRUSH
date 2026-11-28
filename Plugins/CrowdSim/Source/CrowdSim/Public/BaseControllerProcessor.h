@@ -45,7 +45,9 @@ public:
 		float AgentRadius, float AgentHeight, float DesiredSpeed,
 		FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget,
 		const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones = true,
-		const FCrowdRoutePreference* RoutePreference = nullptr, CrowdLift::FLeg* OutLiftLeg = nullptr);
+		const FCrowdRoutePreference* RoutePreference = nullptr, CrowdLift::FLeg* OutLiftLeg = nullptr, bool bKeepOutOfZones = false);
+	// bKeepOutOfZones (with bThroughZones off): the path goes round every lane-only zone (UCrowdZoneSubsystem::KeepOutOfZones) or there is no path: for a walk
+	// that takes no lanes to somewhere that isn't along a zone (stopping to stand, Dwell), so it can't cross a gantry or an escalator without a lane
 	// OutLiftLeg: set if its path goes by a lift (Crowd Lanes → Lift: routes use lifts): the route is then to the lobby, and this says which lift,
 	// the stops and where it comes out. Nothing takes it up yet (the walk task will). A path over a lift's link is no route when lifts aren't used;
 	// a path over any other link is left as it was

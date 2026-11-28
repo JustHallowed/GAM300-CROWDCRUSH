@@ -17,6 +17,20 @@ void UCrowdLiftSubsystem::Deinitialize() {
 	Super::Deinitialize();
 }
 
+float UCrowdLiftSubsystem::GetKeepClearDistance(const FVector& Point) const {
+	float Nearest{ TNumericLimits<float>::Max() };
+	const float FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
+	for (const TPair<int32, FLift>& Pair : Lifts) {
+		const FCrowdLiftSetup& Setup{ Pair.Value.Setup };
+		for (const FVector& Lobby : Setup.Lobbies) {
+			// Its own floor only; the lobby's reach is its doorway's half width (how far round it the waiting is kept clear is the caller's margin: FCrowdDwellTuning::KeepClearCm, which the lift's waiting places can outreach)
+			if (FMath::Abs(Point.Z - Lobby.Z) > FloorTolerance) continue;
+			Nearest = FMath::Min(Nearest, float(FVector::Dist2D(Point, Lobby) - 0.5 * double(Setup.CabinSizeCm.Y)));
+		}
+	}
+	return Nearest;
+}
+
 TStatId UCrowdLiftSubsystem::GetStatId() const {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UCrowdLiftSubsystem, STATGROUP_Tickables);
 }

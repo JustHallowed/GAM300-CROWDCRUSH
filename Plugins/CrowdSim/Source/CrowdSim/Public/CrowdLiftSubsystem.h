@@ -61,6 +61,8 @@ public:
 	virtual bool GetAgentQueuePlace(FMassEntityHandle Agent, double, FVector& OutPlace, FVector& OutInward) const override { return GetRideQueuePlace(Agent, OutPlace, OutInward); }
 	virtual ECrowdQueueLook LookAtQueue(FMassEntityHandle Agent, const FCrowdQueueLook& Look) override { return IsRideQueueWorthWaiting(Agent, Look.Patience) ? ECrowdQueueLook::Stay : ECrowdQueueLook::GiveUp; }
 	virtual void AbandonQueue(FMassEntityHandle Agent) override { CancelRide(Agent); }
+	// The lobby in front of each door: those waiting, getting on and getting off use it
+	virtual float GetKeepClearDistance(const FVector& Point) const override;
 
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;

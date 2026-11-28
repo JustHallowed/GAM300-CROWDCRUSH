@@ -858,3 +858,78 @@ struct CROWDSIM_API FCrowdStuckTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
 	float StuckNearZone{ 300.f };
 };
+
+// Where and for how long agents stop between steps (the Dwell task): pausing where they are, stepping aside out of the way, or going somewhere to stand.
+// All of it is judged from numbers here and from what the agent is like (Curiosity: how far it goes; Pace and Patience: how much walking is worth it, how
+// crowded a place it puts up with, how long it stays)
+USTRUCT()
+struct CROWDSIM_API FCrowdDwellTuning {
+	GENERATED_BODY()
+
+	// How many places besides where it stands an agent weighs
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "32"))
+	int32 Candidates{ 8 };
+
+	// How far (cm) from where it stands it looks for a place, by Curiosity
+	UPROPERTY(EditAnywhere, meta = (Units = "Centimeters"))
+	FFloatInterval ReachByCuriosity{ 300.f, 1200.f };
+
+	// A place is never within this (cm) of a lane-only zone's strip (a gantry, an escalator, a one-way zone) or a lift's lobby; the margin is what stands for the
+	// queue that forms at them (a lift's waiting places can reach further than this from its lobby: Crowd Lanes -> Lift -> WaitingReachCm)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float KeepClearCm{ 450.f };
+
+	// People like to stand by a wall, out of the way: a place within WallComfortCm of one has the whole of the wall's appeal, none from WallReachCm out
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float WallComfortCm{ 120.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float WallReachCm{ 600.f };
+
+	// How much each counts in a place's worth (its appeal is 0..1 for each): the wall, the crowd there (people per m² against what the agent puts up with:
+	// DensityToleranceByPatience), and the walk (against its reach), the walk's by Hurry (Pace and impatience: the hurried won't go far to stand)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float WallWeight{ 1.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float DensityWeight{ 1.5f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	FFloatInterval WalkWeightByHurry{ 0.2f, 1.2f };
+
+	// How crowded (people per m²) a place an agent will stop in may be, by Patience: more than this and it isn't a place to stand (and it leaves one that got so)
+	UPROPERTY(EditAnywhere)
+	FFloatInterval DensityToleranceByPatience{ 0.4f, 1.2f };
+
+	// Places whose score is within this of the best's are as good as it: it takes one of them at random. In score units (a place's score runs from about
+	// -(DensityWeight + WalkWeight) to WallWeight), so it moves with the weights
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float ChoiceTolerance{ 0.15f };
+
+	// It leaves a place only once the crowd there is this share more than it puts up with (a place chosen just under its limit isn't left at the first look)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float DensityLeaveMargin{ 0.25f };
+
+	// How far (cm) a random place may be snapped onto the navmesh horizontally; one with no floor that near is dropped
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ProjectionToleranceCm{ 100.f };
+
+	// How long it stays (s) at a place, by Patience, and how much that varies from agent to agent (a share of it)
+	UPROPERTY(EditAnywhere, meta = (Units = "Seconds"))
+	FFloatInterval StaySecondsByPatience{ 3.f, 20.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float StayVariation{ 0.4f };
+
+	// How fast it walks to a place, a share of its walking speed, by Pace (it isn't in a hurry: it is stopping)
+	UPROPERTY(EditAnywhere)
+	FFloatInterval WalkSpeedShareByPace{ 0.6f, 0.9f };
+
+	// Within this (cm) of its place it is there
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ArriveCm{ 80.f };
+
+	// It gives up a walk that takes longer than this many times the time it should (it was held up: it stands where it is)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	float WalkTimeoutShare{ 3.f };
+
+	// How often (s) it looks at where it stands to see whether it should go on
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.1", Units = "Seconds"))
+	float LookSeconds{ 1.5f };
+};

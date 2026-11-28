@@ -1,0 +1,146 @@
+// Automation tests for where agents stop between steps: the judging of a place to stand (CrowdDwell, no world) and the keep-clear distances the queue owners give
+
+#include "CrowdCrushTestHelpers.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "CrowdDwell.h"
+#include "CrowdDensityField.h"
+#include "CrowdLaneRouting.h"
+#include "CrowdLiftSubsystem.h"
+#include "CrowdQueueOwner.h"
+
+namespace {
+	// A place with the wall at WallCm, the crowd at Density, DistanceCm from the agent, clear by Clear
+	CrowdDwell::FSpotFacts Facts(float DistanceCm, float WallCm, float Density, float Clear = 2000.f) {
+		CrowdDwell::FSpotFacts Spot;
+		Spot.DistanceCm = DistanceCm;
+		Spot.WallCm = WallCm;
+		Spot.DensityPerM2 = Density;
+		Spot.ClearCm = Clear;
+		return Spot;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushDwellJudging, "CrowdCrush.Dwell.Judging", CC_TEST_FLAGS)
+bool FCrowdCrushDwellJudging::RunTest(const FString& Parameters) {
+	const FCrowdDwellTuning Tuning;
+	const CrowdDwell::FWeights Calm{ CrowdDwell::WeightsFor(Tuning, 0.5f, 0.5f, 0.5f) };
+
+	// Where to stand at all: clear of what is kept clear, and not more crowded than the agent puts up with
+	TestTrue(TEXT("Clear and quiet: a place"), CrowdDwell::IsAdmissible(Facts(0.f, 100.f, 0.f), Calm, Tuning));
+	TestFalse(TEXT("Inside the margin of a queue: not"), CrowdDwell::IsAdmissible(Facts(0.f, 100.f, 0.f, Tuning.KeepClearCm - 1.f), Calm, Tuning));
+	TestFalse(TEXT("Inside a strip (negative clearance): not"), CrowdDwell::IsAdmissible(Facts(0.f, 100.f, 0.f, -50.f), Calm, Tuning));
+	TestFalse(TEXT("More crowded than it puts up with: not"), CrowdDwell::IsAdmissible(Facts(0.f, 100.f, Calm.DensityTolerance + 0.5f), Calm, Tuning));
+	const CrowdDwell::FWeights Patient{ CrowdDwell::WeightsFor(Tuning, 0.5f, 0.5f, 1.f) };
+	const CrowdDwell::FWeights Impatient{ CrowdDwell::WeightsFor(Tuning, 0.5f, 0.5f, 0.f) };
+	TestTrue(TEXT("The patient put up with a bigger crowd"), Patient.DensityTolerance > Impatient.DensityTolerance);
+
+	// What a place is worth: a wall helps, a crowd and a walk cost
+	TestTrue(TEXT("By a wall beats the open floor"), CrowdDwell::Score(Facts(0.f, 50.f, 0.f), Calm, Tuning) > CrowdDwell::Score(Facts(0.f, 2000.f, 0.f), Calm, Tuning));
+	TestTrue(TEXT("Quiet beats crowded"), CrowdDwell::Score(Facts(0.f, 50.f, 0.f), Calm, Tuning) > CrowdDwell::Score(Facts(0.f, 50.f, 0.5f), Calm, Tuning));
+	TestTrue(TEXT("Near beats far"), CrowdDwell::Score(Facts(100.f, 50.f, 0.f), Calm, Tuning) > CrowdDwell::Score(Facts(900.f, 50.f, 0.f), Calm, Tuning));
+	TestTrue(TEXT("A wall within the comfortable distance has all of the wall's appeal"),
+		FMath::IsNearlyEqual(CrowdDwell::Score(Facts(0.f, 10.f, 0.f), Calm, Tuning), CrowdDwell::Score(Facts(0.f, Tuning.WallComfortCm, 0.f), Calm, Tuning)));
+	// The hurried won't walk far to stand; the unhurried will
+	const CrowdDwell::FWeights Hurried{ CrowdDwell::WeightsFor(Tuning, 0.5f, 1.f, 0.f) };
+	const CrowdDwell::FWeights Idle{ CrowdDwell::WeightsFor(Tuning, 0.5f, 0.f, 1.f) };
+	TestTrue(TEXT("A walk costs the hurried more"), Hurried.Walk > Idle.Walk);
+	// Curiosity: how far it looks
+	TestTrue(TEXT("The curious look further"), CrowdDwell::WeightsFor(Tuning, 1.f, 0.5f, 0.5f).ReachCm > CrowdDwell::WeightsFor(Tuning, 0.f, 0.5f, 0.5f).ReachCm);
+
+	// Where it stands is fine and nothing is better: it pauses (the first place is where it stands)
+	TArray<float> Scores;
+	Scores.Add(CrowdDwell::Score(Facts(0.f, 50.f, 0.f), Calm, Tuning));
+	Scores.Add(CrowdDwell::Score(Facts(600.f, 2000.f, 0.f), Calm, Tuning));
+	TestEqual(TEXT("It stays where it is"), CrowdDwell::Choose(Scores, Tuning.ChoiceTolerance, 0.5f), 0);
+	// Where it stands is a place to keep clear: it steps aside to the one that isn't
+	Scores[0] = CrowdDwell::NotAPlace;
+	TestEqual(TEXT("It steps aside"), CrowdDwell::Choose(Scores, Tuning.ChoiceTolerance, 0.5f), 1);
+	Scores[1] = CrowdDwell::NotAPlace;
+	TestEqual(TEXT("Nowhere to stand: none"), CrowdDwell::Choose(Scores, Tuning.ChoiceTolerance, 0.5f), int32(INDEX_NONE));
+	// Places about as good as the best share the choice
+	TArray<float> Tied{ 1.f, 0.95f, 0.2f };
+	TestTrue(TEXT("The roll picks among the near-best, never the poor one"), CrowdDwell::Choose(Tied, 0.15f, 0.f) == 0 && CrowdDwell::Choose(Tied, 0.15f, 0.99f) == 1);
+
+	// How long it stays: the patient longer, varied by the roll
+	TestTrue(TEXT("The patient stay longer"), CrowdDwell::StaySeconds(Tuning, 1.f, 0.5f) > CrowdDwell::StaySeconds(Tuning, 0.f, 0.5f));
+	TestTrue(TEXT("The roll varies it"), CrowdDwell::StaySeconds(Tuning, 0.5f, 1.f) > CrowdDwell::StaySeconds(Tuning, 0.5f, 0.f));
+	TestTrue(TEXT("A walk to a place is below its walking speed"), CrowdDwell::WalkSpeed(Tuning, 0.5f, 140.f) < 140.f);
+
+	// Staying: it goes on once the place turned bad
+	TestFalse(TEXT("A quiet place: it stays"), CrowdDwell::ShouldMoveOn(Facts(0.f, 50.f, 0.f), Calm, Tuning));
+	TestFalse(TEXT("A little over what it puts up with: it stays (the leave margin)"), CrowdDwell::ShouldMoveOn(Facts(0.f, 50.f, Calm.DensityTolerance * (1.f + 0.5f * Tuning.DensityLeaveMargin)), Calm, Tuning));
+	TestTrue(TEXT("The crowd grew well past it: it goes on"), CrowdDwell::ShouldMoveOn(Facts(0.f, 50.f, Calm.DensityTolerance * (1.f + 2.f * Tuning.DensityLeaveMargin) + 0.1f), Calm, Tuning));
+	TestTrue(TEXT("A queue formed beside it: it goes on"), CrowdDwell::ShouldMoveOn(Facts(0.f, 50.f, 0.f, 100.f), Calm, Tuning));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushDwellClearance, "CrowdCrush.Dwell.Clearance", CC_TEST_FLAGS)
+bool FCrowdCrushDwellClearance::RunTest(const FString& Parameters) {
+	// A strip along x from 0 to 1000 at height 0, 200 wide
+	const TArray<FVector> Line{ FVector(0., 0., 0.), FVector(1000., 0., 0.) };
+	TestTrue(TEXT("On its line: inside by half its width"), FMath::IsNearlyEqual(CrowdLaneRouting::ClearanceFromStrip(FVector(500., 0., 0.), Line, 200.f, 100.f), -100.f, 0.01f));
+	TestTrue(TEXT("Beside it: the distance from its side"), FMath::IsNearlyEqual(CrowdLaneRouting::ClearanceFromStrip(FVector(500., 400., 0.), Line, 200.f, 100.f), 300.f, 0.01f));
+	TestTrue(TEXT("Past its end: from the end"), FMath::IsNearlyEqual(CrowdLaneRouting::ClearanceFromStrip(FVector(1300., 0., 0.), Line, 200.f, 100.f), 200.f, 0.01f));
+	TestTrue(TEXT("On another floor: nothing to keep clear of"), CrowdLaneRouting::ClearanceFromStrip(FVector(500., 0., 500.), Line, 200.f, 100.f) == CrowdDwell::NoneNear);
+	TestTrue(TEXT("No line: nothing"), CrowdLaneRouting::ClearanceFromStrip(FVector::ZeroVector, TConstArrayView<FVector>(), 200.f, 100.f) == CrowdDwell::NoneNear);
+
+	// A lift keeps its lobby clear, on its floor
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdQueueDirectory* Directory = TestWorld.World->GetSubsystem<UCrowdQueueDirectory>();
+	UCrowdLiftSubsystem* Lifts = TestWorld.World->GetSubsystem<UCrowdLiftSubsystem>();
+	if (!TestNotNull(TEXT("Directory"), Directory) || !TestNotNull(TEXT("Lift subsystem"), Lifts)) return false;
+	TestTrue(TEXT("No lift, no zone: nothing is kept clear"), Directory->GetKeepClearDistance(FVector(0., 0., 20.)) == CrowdDwell::NoneNear);
+	FCrowdLiftSetup Setup;
+	Setup.StopHeightsCm = { 20.f, 470.f };
+	Setup.Lobbies = { FVector(200., 0., 20.), FVector(200., 0., 470.) };
+	Setup.CabinSizeCm = FVector2D(200., 200.);
+	Setup.Inward = FVector(-1., 0., 0.);
+	Lifts->AddLift(Setup);
+	TestTrue(TEXT("At the lobby: inside by the doorway's half width"), FMath::IsNearlyEqual(Directory->GetKeepClearDistance(FVector(200., 0., 20.)), -100.f, 0.01f));
+	TestTrue(TEXT("Five metres from the lobby on its floor: that far less the doorway's half width"), FMath::IsNearlyEqual(Directory->GetKeepClearDistance(FVector(700., 0., 20.)), 400.f, 0.01f));
+	TestTrue(TEXT("Between the floors: the lobbies are on neither, so nothing is kept clear"), Directory->GetKeepClearDistance(FVector(200., 0., 250.)) == CrowdDwell::NoneNear);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushDwellDeciding, "CrowdCrush.Dwell.Deciding", CC_TEST_FLAGS)
+bool FCrowdCrushDwellDeciding::RunTest(const FString& Parameters) {
+	const FCrowdDwellTuning Tuning;
+	// The places round it are uniform over the disc of its reach
+	TestTrue(TEXT("No distance roll: where it stands"), CrowdDwell::CandidateOffset(0.3f, 0.f, 800.f).IsNearlyZero());
+	TestTrue(TEXT("The full distance roll: out at its reach"), FMath::IsNearlyEqual(float(CrowdDwell::CandidateOffset(0.3f, 1.f, 800.f).Size()), 800.f, 0.1f));
+	TestTrue(TEXT("A quarter of the disc's area lies within half its reach"), FMath::IsNearlyEqual(float(CrowdDwell::CandidateOffset(0.f, 0.25f, 800.f).Size()), 400.f, 0.1f));
+	TestTrue(TEXT("The angle roll turns it round: a quarter turn is up the y axis"), CrowdDwell::CandidateOffset(0.25f, 1.f, 100.f).Equals(FVector2D(0., 100.), 0.01));
+	// What it does with its choice
+	TestTrue(TEXT("None chosen: nowhere"), CrowdDwell::Decide(INDEX_NONE, 0.f, Tuning.ArriveCm) == CrowdDwell::EDecision::Nowhere);
+	TestTrue(TEXT("Its own place: it pauses"), CrowdDwell::Decide(0, 0.f, Tuning.ArriveCm) == CrowdDwell::EDecision::Pause);
+	TestTrue(TEXT("Within arriving distance: it pauses"), CrowdDwell::Decide(3, Tuning.ArriveCm * 0.5f, Tuning.ArriveCm) == CrowdDwell::EDecision::Pause);
+	TestTrue(TEXT("Further: it walks"), CrowdDwell::Decide(3, Tuning.ArriveCm * 2.f, Tuning.ArriveCm) == CrowdDwell::EDecision::Walk);
+
+	// A lone agent in the open pauses: the density it reads at its own place is its own share, which is taken off
+	const FVector Where(1030., 530., 0.);
+	const TSharedRef<FCrowdDensityField> Alone{ FCrowdDensityField::Build(TConstArrayView<FVector>(&Where, 1), 200.f, 300.f) };
+	const float Own{ Alone->OwnShareAt(Where) };
+	TestTrue(TEXT("Its own share is what the field reads at its place when it is the only one"), FMath::IsNearlyEqual(Alone->DensityAt(Where), Own, 0.0001f) && Own > 0.f);
+	const CrowdDwell::FWeights Calm{ CrowdDwell::WeightsFor(Tuning, 0.5f, 0.5f, 0.5f) };
+	CrowdDwell::FSpotFacts HereFacts;
+	HereFacts.DensityPerM2 = FMath::Max(0.f, Alone->DensityAt(Where) - Own);
+	HereFacts.WallCm = 300.f;
+	CrowdDwell::FSpotFacts ElsewhereFacts{ HereFacts };
+	ElsewhereFacts.DistanceCm = 100.f;
+	TArray<float> Scores{ CrowdDwell::Score(HereFacts, Calm, Tuning), CrowdDwell::Score(ElsewhereFacts, Calm, Tuning) };
+	TestEqual(TEXT("A lone agent with an equally empty place beside it pauses where it is"), CrowdDwell::Choose(Scores, 0.f, 0.5f), 0);
+	// With the own share left in, the same agent would step aside from a place no worse than its own: the bias this guards against
+	CrowdDwell::FSpotFacts Biased{ HereFacts };
+	Biased.DensityPerM2 = Alone->DensityAt(Where);
+	TArray<float> BiasedScores{ CrowdDwell::Score(Biased, Calm, Tuning), CrowdDwell::Score(ElsewhereFacts, Calm, Tuning) };
+	TestEqual(TEXT("Counting itself, it would not (the bias)"), CrowdDwell::Choose(BiasedScores, 0.f, 0.5f), 1);
+	// Others near it are still counted: three more in its cell raise the density by their share, whatever its own
+	TArray<FVector> Crowd{ Where, Where + FVector(20., 0., 0.), Where + FVector(0., 20., 0.), Where + FVector(20., 20., 0.) };
+	const TSharedRef<FCrowdDensityField> Busy{ FCrowdDensityField::Build(Crowd, 200.f, 300.f) };
+	TestTrue(TEXT("In a crowd the others still count after its own share is taken off"), Busy->DensityAt(Where) - Busy->OwnShareAt(Where) > Alone->DensityAt(Where) * 2.f);
+	return true;
+}
+
+#endif

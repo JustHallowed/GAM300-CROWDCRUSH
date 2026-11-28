@@ -24,6 +24,10 @@ struct CROWDSIM_API FCrowdDensityField {
 	// The density (people per m²) in the cell Location is in; 0 where nobody is near
 	float DensityAt(const FVector& Location) const;
 
+	// How much of DensityAt(Position) is an agent standing at Position itself (people per m²): its own bilinear share in the cell it stands in (an agent
+	// counts in the cells round it, so a lone one reads about a quarter of a person per m² at 200 cm cells). Subtract it to judge a place the agent is in
+	float OwnShareAt(const FVector& Position) const;
+
 	// Whether nobody is anywhere
 	bool IsEmpty() const { return People.IsEmpty(); }
 

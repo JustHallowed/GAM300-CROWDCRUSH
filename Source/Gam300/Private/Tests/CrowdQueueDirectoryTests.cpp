@@ -25,6 +25,7 @@ namespace {
 			OutInward = FVector(0., 1., 0.);
 			return true;
 		}
+		virtual float GetKeepClearDistance(const FVector&) const override { return TNumericLimits<float>::Max(); }
 		virtual ECrowdQueueLook LookAtQueue(FMassEntityHandle, const FCrowdQueueLook&) override { ++Looks; return Verdict; }
 		virtual void AbandonQueue(FMassEntityHandle Agent) override { ++Abandoned; Queued.Remove(Agent); }
 	};

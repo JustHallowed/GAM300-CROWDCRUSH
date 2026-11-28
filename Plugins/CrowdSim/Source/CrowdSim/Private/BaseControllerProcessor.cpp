@@ -113,7 +113,7 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	float AgentRadius, float AgentHeight, float DesiredSpeed,
 	FMassNavMeshCachedPathFragment& CachedPath, FMassNavMeshShortPathFragment& ShortPath, FMassMoveTargetFragment& MoveTarget,
 	const FCrowdLanePreference& LanePreference, FMassEntityHandle Entity, bool bThroughZones,
-	const FCrowdRoutePreference* RoutePreference, CrowdLift::FLeg* OutLiftLeg) {
+	const FCrowdRoutePreference* RoutePreference, CrowdLift::FLeg* OutLiftLeg, bool bKeepOutOfZones) {
 
 	// Mirrors FMassNavMeshPathFollowTask::RequestPath, without needing a StateTree
 	const FNavAgentProperties AgentProps(AgentRadius, AgentHeight);
@@ -154,8 +154,23 @@ bool UBaseControllerProcessor::RequestPath(UWorld& World, UNavigationSystemV1& N
 	// Its way is through a zone closed to it with no way round: no path for now (Walk To Destination fails, Retry waits)
 	if (Route == ECrowdRouteResult::Blocked) return false;
 	if (Route == ECrowdRouteResult::NoRoute) {
+		bool bCorridorBuilt{ false };
+		// A walk that must not cross a lane-only zone: round them all, or no path
+		if (bKeepOutOfZones && Zones && Zones->GetNumZones() > 0) {
+			FSharedConstNavQueryFilter KeepFilter;
+			const FNavPathSharedPtr Kept{ Zones->KeepOutOfZones(*NavData, AgentProps, CachedPath.NavPath, KeepFilter) };
+			if (!Kept) return false;
+			if (Kept != CachedPath.NavPath) {
+				Kept->RemoveOverlappingPoints(FNavCorridor::OverlappingPointTolerance);
+				CachedPath.NavPath = Kept;
+				// Its corridor with the filter that found it, or its portals can spread over the zones
+				CachedPath.Corridor->BuildFromPath(*Kept, KeepFilter, CorridorParams);
+				bCorridorBuilt = true;
+			}
+		}
 		// No lane to plan: the corridor round the path keeps out of the lane-only zones, which it was searched round, not through
-		if (Zones) Zones->BuildCorridorKeepingOut(*CachedPath.Corridor, *CachedPath.NavPath, Zones->MakeCorridorFilter(*NavData, *CachedPath.NavPath), CorridorParams);
+		if (bCorridorBuilt) {}
+		else if (Zones) Zones->BuildCorridorKeepingOut(*CachedPath.Corridor, *CachedPath.NavPath, Zones->MakeCorridorFilter(*NavData, *CachedPath.NavPath), CorridorParams);
 		else CachedPath.Corridor->BuildFromPath(*CachedPath.NavPath, NavData->GetDefaultQueryFilter(), CorridorParams);
 	} else if (RoundPath) {
 		// It goes round a closed zone (or to a spot beside it to wait): that's its navmesh path now

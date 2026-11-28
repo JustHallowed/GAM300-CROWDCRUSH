@@ -50,6 +50,11 @@ public:
 	// the agent gave up at is avoided for a while)
 	virtual ECrowdQueueLook LookAtQueue(FMassEntityHandle Agent, const FCrowdQueueLook& Look) = 0;
 
+	// Pure on purpose: an owner of a queue must say where its agents queue, pass or get on and off, or agents stopping to stand would choose that very place
+	// (return CrowdDwell::NoneNear for one with nothing to keep clear). How far (cm) Point is from the nearest place this owner needs kept clear: where its agents queue, pass or get on and off (a gantry's or escalator's strip, a lift's
+	// lobby); negative inside it, large if none is on Point's floor. Agents stopping to stand (the Dwell task) keep clear of them
+	virtual float GetKeepClearDistance(const FVector& Point) const = 0;
+
 	// Agent is no longer going where its queue leads (it gave up, or its walk ended some other way): out of the queue, and whatever it had claimed released
 	virtual void AbandonQueue(FMassEntityHandle Agent) = 0;
 };
@@ -73,6 +78,9 @@ public:
 	// What the tasks ask, by agent alone and over every owner: new callers go through these, not through the owning subsystem's own methods (the zone
 	// subsystem's IsQueued, the lift subsystem's IsQueuedForLift), which see only their own queues
 	bool IsQueued(FMassEntityHandle Agent) const { return FindOwnerOf(Agent) != nullptr; }
+
+	// How far (cm) Point is from the nearest place any owner needs kept clear; large if none
+	float GetKeepClearDistance(const FVector& Point) const;
 
 	// Agent's place in its queue, if it is in one
 	bool GetQueuePlace(FMassEntityHandle Agent, double Z, FVector& OutPlace, FVector& OutInward) const;

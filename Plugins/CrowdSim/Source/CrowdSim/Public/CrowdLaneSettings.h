@@ -58,4 +58,7 @@ public:
 
 	UPROPERTY(Config, EditAnywhere, Category = "Route Choice", meta = (ShowOnlyInnerProperties))
 	FCrowdRouteChoiceTuning RouteChoice;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Dwell", meta = (ShowOnlyInnerProperties))
+	FCrowdDwellTuning Dwell;
 };

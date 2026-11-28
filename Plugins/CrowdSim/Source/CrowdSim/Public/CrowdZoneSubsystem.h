@@ -252,6 +252,8 @@ public:
 	virtual bool GetAgentQueuePlace(FMassEntityHandle Agent, double Z, FVector& OutPlace, FVector& OutInward) const override { return GetQueuePlace(Agent, Z, OutPlace, OutInward); }
 	virtual ECrowdQueueLook LookAtQueue(FMassEntityHandle Agent, const FCrowdQueueLook& Look) override;
 	virtual void AbandonQueue(FMassEntityHandle Agent) override { ReleaseLanes(Agent); }
+	// The strips of the lane-only zones (a gantry, an escalator, a one-way zone: nobody stops in them)
+	virtual float GetKeepClearDistance(const FVector& Point) const override;
 
 	// Whether Agent waits in the queue of a zone with a Max inside (Queued At Gate)
 	bool IsQueued(FMassEntityHandle Agent) const;

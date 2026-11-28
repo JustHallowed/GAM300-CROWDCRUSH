@@ -11,6 +11,21 @@ float FCrowdDensityField::DensityAt(const FVector& Location) const {
 	return Found ? *Found : 0.f;
 }
 
+float FCrowdDensityField::OwnShareAt(const FVector& Position) const {
+	if (CellCm <= 0.f) return 0.f;
+	// The share Count gave the cell Position is in: of the four cells it splits over, that one's weight
+	const double X{ Position.X / CellCm - 0.5 };
+	const double Y{ Position.Y / CellCm - 0.5 };
+	const int32 CellX{ FMath::FloorToInt32(X) };
+	const int32 CellY{ FMath::FloorToInt32(Y) };
+	const float FractionX{ float(X - CellX) };
+	const float FractionY{ float(Y - CellY) };
+	const bool bInRightCell{ FMath::FloorToInt32(Position.X / CellCm) != CellX };
+	const bool bInUpperCell{ FMath::FloorToInt32(Position.Y / CellCm) != CellY };
+	const float Weight{ (bInRightCell ? FractionX : 1.f - FractionX) * (bInUpperCell ? FractionY : 1.f - FractionY) };
+	return Weight / FMath::Square(CellCm * 0.01f);
+}
+
 void FCrowdDensityField::Count(const FVector& Position) {
 	// Cell centres are half a cell in from the cell's corner: the four whose centres surround the point share it by how near
 	const double X{ Position.X / CellCm - 0.5 };
