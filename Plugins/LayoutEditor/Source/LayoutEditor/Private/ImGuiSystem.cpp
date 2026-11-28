@@ -42,6 +42,8 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/ScopeExit.h"
 #include "ModelImportSubsystem.h"
+#include "NavRefinementSubsystem.h"
+#include "NavigationSystem.h"
 #include "ProjectSystem.h"
 #include "SpawnerWaypoint.h"
 #include "StationBrowserSubsystem.h"
@@ -2449,8 +2451,78 @@ void UImGuiSystem::DrawCrowdSettingsWindow() {
 			}
 
 	}
+	DrawNavRefinementSection();
 
 	ImGui::End();
+}
+
+void UImGuiSystem::DrawNavRefinementSection() {
+	UNavRefinementSubsystem* Refinement = GetWorld()->GetSubsystem<UNavRefinementSubsystem>();
+	if (!Refinement) {
+		return;
+	}
+
+	ImGui::SeparatorText("Navmesh");
+
+	// Edited on a copy: nothing changes in the world until Apply
+	const FNavRefinementSettings Applied = Refinement->GetSettings();
+	if (!bNavSettingsLoaded) {
+		PendingNavSettings = Applied;
+		bNavSettingsLoaded = true;
+	}
+
+	const float GeneratedSlope = Refinement->GetGeneratedSlope();
+	ImGui::SliderFloat("Max slope", &PendingNavSettings.MaxSlopeDegrees, 0.f, GeneratedSlope, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("Slopes steeper than this are blocked for agents.\nThe navmesh was generated up to %.0f degrees, so that is the most it can allow.", GeneratedSlope);
+
+	ImGui::DragFloat("Default tolerance", &PendingNavSettings.DefaultTolerance, 1.f, 0.f, 500.f, "%.0f cm", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SetItemTooltip("How far agents keep from obstacles.\nThe navmesh keeps %.0f cm clear by itself, so lower values change nothing.", Refinement->GetGeneratedClearance());
+
+	// One value per kind of obstacle that is in the layout. Untouched ones follow the default
+	const TArray<FName> Categories = Refinement->GetObstacleCategories();
+	for (int32 Index{}; Index < Categories.Num(); ++Index) {
+		const FName Category = Categories[Index];
+		const float* Own = PendingNavSettings.CategoryTolerance.Find(Category);
+		float Value = Own ? *Own : PendingNavSettings.DefaultTolerance;
+
+		// ### keeps the ID the same when the "(default)" text goes, or the drag would be cut off as soon as it starts
+		const FString Label = Category.ToString() + (Own ? TEXT("") : TEXT(" (default)")) + TEXT("###Tolerance");
+
+		ImGui::PushID(Index);
+		if (ImGui::DragFloat(TCHAR_TO_UTF8(*Label), &Value, 1.f, 0.f, 500.f, "%.0f cm", ImGuiSliderFlags_AlwaysClamp)) {
+			PendingNavSettings.CategoryTolerance.Add(Category, Value);
+		}
+		ImGui::PopID();
+	}
+	if (!PendingNavSettings.CategoryTolerance.IsEmpty() && ImGui::Button("Clear type overrides")) {
+		PendingNavSettings.CategoryTolerance.Reset();
+	}
+
+	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+	const bool bBuilding = NavSys && NavSys->IsNavigationBuildInProgress();
+	const bool bDirty = PendingNavSettings != Applied;
+
+	ImGui::BeginDisabled(!bDirty || bBuilding);
+	if (ImGuiTheme::AccentButton("Apply")) {
+		Refinement->ApplySettings(PendingNavSettings);
+		PendingNavSettings = Refinement->GetSettings();	// shows what was kept, e.g. after clamping
+	}
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("Applies every change above at once and rebuilds the affected parts of the navmesh. Agents find new paths afterwards.");
+
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!bDirty);
+	if (ImGui::Button("Revert")) {
+		PendingNavSettings = Applied;
+	}
+	ImGui::EndDisabled();
+
+	if (bBuilding) {
+		ImGui::TextColored(ImGuiTheme::WarningColor, "Rebuilding navmesh: %d tasks left", NavSys->GetNumRemainingBuildTasks());
+	}
+	else if (bDirty) {
+		ImGui::TextColored(ImGuiTheme::WarningColor, "Unapplied changes");
+	}
 }
 
 void UImGuiSystem::DrawCrowdAudioWindow() {

@@ -5,6 +5,7 @@
 #include "ProjectFiles.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "ConfigStore.h"
+#include "NavRefinementSettings.h"
 #include "Avoidance/MassAvoidanceFragments.h"
 #include "ImGuiSystem.generated.h"
 
@@ -238,6 +239,9 @@ private:
 	/** "Crowd & Ambient Settings" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
 	void DrawCrowdSettingsWindow();
 
+	/** "Navmesh" section of the Crowd & Ambient Settings panel: slope cap and obstacle tolerances, applied together by the Apply button. */
+	void DrawNavRefinementSection();
+
 	/** "Performance" panel: frame rate. */
 	void DrawPerformanceWindow();
 
@@ -469,6 +473,10 @@ private:
 	FConfigStore ConfigStore;
 	int32 SelectedConfigIndex{ INDEX_NONE };
 	bool bConfigsLoaded{};
+
+	// Navmesh refinement (UNavRefinementSubsystem): edited here, and only applied to the world when Apply is pressed
+	FNavRefinementSettings PendingNavSettings;
+	bool bNavSettingsLoaded{};
 
 	/** Profiles in a spawner's Personality list, found the first time it opens. Held here so a profile no spawner uses
 	 *  any more stays loaded: its agents still walking only point to it weakly (debug view). */
