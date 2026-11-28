@@ -64,6 +64,8 @@ void UCrowdZoneSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
 	// Mass processors and StateTree tasks that declare it as a dependency (FWalkToDestinationTask::GetDependencies) need
 	// its type registered with Mass, or ST_Crowd fails to set up. Game thread only (the default traits)
 	UE::Mass::Subsystems::RegisterSubsystemType(Collection, GetClass(), UE::Mass::FSubsystemTypeTraits::Make<UCrowdZoneSubsystem>());
+	// Its queues are asked for by agent through the directory (the Queue state)
+	if (UCrowdQueueDirectory* Directory{ Collection.InitializeDependency<UCrowdQueueDirectory>() }) Directory->Register(this);
 #if WITH_EDITOR
 	LaneSettingsChangedHandle = GetMutableDefault<UCrowdLaneSettings>()->OnSettingChanged().AddUObject(this, &UCrowdZoneSubsystem::OnLaneSettingsChanged);
 #endif
@@ -79,6 +81,7 @@ void UCrowdZoneSubsystem::OnLaneSettingsChanged(UObject* Settings, FPropertyChan
 #endif
 
 void UCrowdZoneSubsystem::Deinitialize() {
+	if (UCrowdQueueDirectory* Directory{ GetWorld() ? GetWorld()->GetSubsystem<UCrowdQueueDirectory>() : nullptr }) Directory->Unregister(this);
 #if WITH_EDITOR
 	GetMutableDefault<UCrowdLaneSettings>()->OnSettingChanged().Remove(LaneSettingsChangedHandle);
 #endif
@@ -98,6 +101,16 @@ void UCrowdZoneSubsystem::Deinitialize() {
 	}
 	AddedProfiles.Reset();
 	Super::Deinitialize();
+}
+
+ECrowdQueueLook UCrowdZoneSubsystem::LookAtQueue(FMassEntityHandle Agent, const FCrowdQueueLook& Look) {
+	// A queue that doesn't move for the agent's patience isn't worth it: it avoids the zone a while and leaves (Retry, then a new route)
+	if (!IsQueuedAtGate(Agent, Look.Location, Look.Patience)) {
+		ReportStuck(Agent, Look.Location);
+		return ECrowdQueueLook::GiveUp;
+	}
+	// Another gantry of the bank may get it through sooner (a new route through that one)
+	return ChooseOtherGate(Agent, Look.Location, Look.Patience, Look.Speed, Look.BlockedZones) ? ECrowdQueueLook::GoElsewhere : ECrowdQueueLook::Stay;
 }
 
 TStatId UCrowdZoneSubsystem::GetStatId() const {

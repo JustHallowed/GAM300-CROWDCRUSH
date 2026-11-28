@@ -10,9 +10,9 @@ struct FQueuedAtGateInstanceData {
 	GENERATED_BODY()
 };
 
-// True while the agent waits in the queue of a zone with a Max inside (a gantry taken; UCrowdZoneSubsystem::IsQueued):
-// ST_Crowd's Walk goes to Queue on it. The zone agent processor signals the agent as it joins, so Walk's tree ticks and
-// tests it at once
+// True while the agent stands in a queue of any owner (ICrowdQueueOwner, through UCrowdQueueDirectory: a zone with a Max inside, a gantry taken; a lift's stop):
+// ST_Crowd's Walk goes to Queue on it. The owner signals the agent as it joins (the zone agent processor, the lift subsystem), so Walk's tree ticks and tests it
+// at once
 USTRUCT(meta = (DisplayName = "Queued At Gate"))
 struct CROWDSIM_API FQueuedAtGateCondition : public FMassStateTreeConditionBase {
 	GENERATED_BODY()

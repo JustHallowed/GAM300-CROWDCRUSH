@@ -11,6 +11,7 @@
 #include "CrowdLaneRouting.h"
 #include "CrowdZoneFlow.h"
 #include "CrowdZoneGate.h"
+#include "CrowdQueueOwner.h"
 
 
 #include "CrowdZoneSubsystem.generated.h"
@@ -159,7 +160,7 @@ struct FCrowdZoneHit {
  * CrowdLaneRouting.
  */
 UCLASS()
-class CROWDSIM_API UCrowdZoneSubsystem : public UTickableWorldSubsystem {
+class CROWDSIM_API UCrowdZoneSubsystem : public UTickableWorldSubsystem, public ICrowdQueueOwner {
 	GENERATED_BODY()
 
 public:
@@ -244,6 +245,13 @@ public:
 	// count in its load while in it
 	bool AskToWalkOn(FMassEntityHandle Agent, const FVector& Location, float PersonalSpace, float Speed, FVector& OutPlace, FVector& OutInward,
 		float Patience = 0.5f, float Pace = 0.5f);
+
+	// ICrowdQueueOwner: the queues of zones with a Max inside (a gantry taken). Looking at the queue: not worth the wait (stuck there: the zone is avoided for a
+	// while) gives up, a quicker gantry of the bank sends it elsewhere (ChooseOtherGate); abandoning lets go of its lanes
+	virtual bool IsAgentQueued(FMassEntityHandle Agent) const override { return IsQueued(Agent); }
+	virtual bool GetAgentQueuePlace(FMassEntityHandle Agent, double Z, FVector& OutPlace, FVector& OutInward) const override { return GetQueuePlace(Agent, Z, OutPlace, OutInward); }
+	virtual ECrowdQueueLook LookAtQueue(FMassEntityHandle Agent, const FCrowdQueueLook& Look) override;
+	virtual void AbandonQueue(FMassEntityHandle Agent) override { ReleaseLanes(Agent); }
 
 	// Whether Agent waits in the queue of a zone with a Max inside (Queued At Gate)
 	bool IsQueued(FMassEntityHandle Agent) const;

@@ -4,6 +4,7 @@
 #include "CrowdLiftCabin.h"
 #include "CrowdLiftQueue.h"
 #include "CrowdLiftRiding.h"
+#include "CrowdQueueOwner.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "CrowdLiftSubsystem.generated.h"
 
@@ -48,10 +49,19 @@ struct CROWDSIM_API FCrowdPlannedRide {
  * Game thread only (the queues, the riders and the rides are not locked; the walk task, the Queue state and UCrowdLiftRiderProcessor all run there).
  */
 UCLASS()
-class CROWDSIM_API UCrowdLiftSubsystem : public UTickableWorldSubsystem {
+class CROWDSIM_API UCrowdLiftSubsystem : public UTickableWorldSubsystem, public ICrowdQueueOwner {
 	GENERATED_BODY()
 
 public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+
+	// ICrowdQueueOwner: the queue at each stop. Looking at it: not worth the wait (it hasn't moved for the agent's patience) gives up; abandoning cancels the ride
+	virtual bool IsAgentQueued(FMassEntityHandle Agent) const override { return IsQueuedForLift(Agent); }
+	virtual bool GetAgentQueuePlace(FMassEntityHandle Agent, double, FVector& OutPlace, FVector& OutInward) const override { return GetRideQueuePlace(Agent, OutPlace, OutInward); }
+	virtual ECrowdQueueLook LookAtQueue(FMassEntityHandle Agent, const FCrowdQueueLook& Look) override { return IsRideQueueWorthWaiting(Agent, Look.Patience) ? ECrowdQueueLook::Stay : ECrowdQueueLook::GiveUp; }
+	virtual void AbandonQueue(FMassEntityHandle Agent) override { CancelRide(Agent); }
+
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 

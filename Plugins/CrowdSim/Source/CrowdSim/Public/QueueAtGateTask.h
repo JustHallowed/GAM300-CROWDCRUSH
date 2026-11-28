@@ -16,8 +16,6 @@ struct FMassMovementParameters;
 struct FMassNavMeshCachedPathFragment;
 struct FMassNavMeshShortPathFragment;
 
-class UCrowdZoneSubsystem;
-
 USTRUCT()
 struct FQueueAtGateInstanceData {
 	GENERATED_BODY()
@@ -58,20 +56,20 @@ enum class ECrowdQueueStep : uint8 {
 };
 
 /**
- * Queuing at a zone with a Max inside (a gantry) or at a lift's stop (the same queue, FCrowdQueue; the walk task joins it at the lobby), ST_Crowd's Queue
- * state, entered from Walk once the agent has joined a queue
- * (Queued At Gate; the zone agent processor signals it as it joins). The queue's order and places are the zone's
- * (FCrowdZoneGate); how this agent queues is this task, from its personality:
+ * Queuing at whatever keeps a queue (ICrowdQueueOwner, asked through UCrowdQueueDirectory: a zone with a Max inside, a gantry taken; a lift's stop), ST_Crowd's
+ * Queue state, entered from Walk once the agent has joined a queue (Queued At Gate; the owner signals it as it joins). The queue's order and places are the
+ * owner's (FCrowdQueue: FCrowdZoneGate, FCrowdLiftStopQueue); how this agent queues is this task, from its personality:
  * - it walks to its place (Mass's own movement, a navmesh path: steering, slowing as it arrives, avoidance), at its walking
  *   speed from further off than StepUpWalkDistance, at its step-up speed (StepUpSpeedByPace) nearer, and stands there
  * - when its place moves on (the queue moved up; it's signalled), it only steps up once its place is further ahead than its
  *   StepUpDistanceByPatience (the impatient close small gaps), after its reaction time (ReactionByPace, different each time);
  *   when its place falls behind (someone cut in ahead), it gives way at once
  * - every QueueLookSeconds it looks whether its queue is jammed for its Patience (Failed: it avoids the zone a while and
- *   leaves the queue, Retry) or another gantry of the bank gets it through sooner (UCrowdZoneSubsystem::ChooseOtherGate;
+ *   leaves the queue, Retry) or the owner finds it a better way (a gantry: another one of the bank gets it through sooner, UCrowdZoneSubsystem::ChooseOtherGate;
  *   Succeeded: Walk plans again, round this one). Walk does the same for an agent still walking up to a full queue
  * Succeeds once it's let in (Walk takes it in along its route) or is in no queue. Ticks only when signalled. Walk keeps its
- * lane claims and queue place when it hands over to this (FWalkToDestinationTask::ExitState): the queue is part of its route
+ * place in the queue it stands in when it hands over to this (the other owners let go of it: UCrowdQueueDirectory::AbandonOtherQueues, from
+ * FWalkToDestinationTask::ExitState): the queue is part of its route
  */
 USTRUCT(meta = (DisplayName = "Queue At Gate"))
 struct CROWDSIM_API FQueueAtGateTask : public FMassStateTreeTaskBase {
@@ -110,9 +108,6 @@ struct CROWDSIM_API FQueueAtGateTask : public FMassStateTreeTaskBase {
 	static float SpeedTo(const FCrowdGateTuning& Tuning, float Pace, float WalkSpeed, double Distance);
 
 private:
-	// Where Agent's queue place is (a gantry's, else a lift's) and the way in from it; false if it is in no queue
-	static bool GetPlace(FStateTreeExecutionContext& Context, const UCrowdZoneSubsystem& Zones, FMassEntityHandle Agent, double Z, FVector& OutPlace, FVector& OutInward);
-
 	// Walks it to Data.Spot (a plain navmesh path), or stands it there if it's there already
 	void WalkToSpot(FStateTreeExecutionContext& Context, FInstanceDataType& Data) const;
 

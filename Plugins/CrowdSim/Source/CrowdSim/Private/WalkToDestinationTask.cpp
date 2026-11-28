@@ -4,6 +4,7 @@
 #include "CrowdAgentFragment.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdLiftSubsystem.h"
+#include "CrowdQueueOwner.h"
 #include "CrowdRoutePreference.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
@@ -232,20 +233,17 @@ void FWalkToDestinationTask::ExitState(FStateTreeExecutionContext& Context, cons
 	// Failed: it's still trying to get there (no Linger or Wander until it does); arrived: free to again
 	if (Transition.CurrentRunStatus == EStateTreeRunStatus::Failed) Context.GetExternalData(CrowdHandle).bLastWalkFailed = true;
 	else if (Transition.CurrentRunStatus == EStateTreeRunStatus::Succeeded) Context.GetExternalData(CrowdHandle).bLastWalkFailed = false;
-	// Not handing over to a lift's queue: it asked for no ride any more (one already aboard stays aboard until it is let go)
-	if (UCrowdLiftSubsystem* Lifts{ UWorld::GetSubsystem<UCrowdLiftSubsystem>(Context.GetWorld()) }) {
-		const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
-		if (!(Transition.CurrentRunStatus == EStateTreeRunStatus::Running && Lifts->IsQueuedForLift(Entity))) Lifts->CancelRide(Entity);
+	// Handing over to the Queue state (left still running, standing in a queue on its route): the queue it stands in keeps it (its claims and its place, the queue
+	// is part of its route: letting go took it out of the queue, and Queue straight back to Walk, every frame), every other queue's owner lets go of it (a
+	// lift's queue: the route's lane claims; a gantry's: the ride). Ended any other way, every owner lets go (one already aboard a lift stays aboard until it is let go)
+	const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+	if (const UCrowdQueueDirectory* Queues{ UWorld::GetSubsystem<UCrowdQueueDirectory>(Context.GetWorld()) }) {
+		if (Transition.CurrentRunStatus == EStateTreeRunStatus::Running && Queues->IsQueued(Entity)) Queues->AbandonOtherQueues(Entity);
+		else Queues->AbandonQueue(Entity);
 	}
-	if (UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) }) {
-		const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
-		// Handing over to Queue (left still running, queued at a gate on its route): its claims and its place in the queue
-		// stay, the queue is part of its route (releasing them took it out of the queue, and Queue straight back to Walk,
-		// every frame). Ended any other way, it lets them go
-		const bool bToQueue{ Transition.CurrentRunStatus == EStateTreeRunStatus::Running && Zones->IsQueued(Entity) };
-		if (!bToQueue) Zones->ReleaseLanes(Entity);
-		// Arrived: it waits for no zone any more (failed, it still does: it's in Retry or on its way to its waiting spot)
-		if (Transition.CurrentRunStatus == EStateTreeRunStatus::Succeeded) Zones->StopWaiting(Entity);
+	// Arrived: it waits for no zone any more (failed, it still does: it's in Retry or on its way to its waiting spot)
+	if (Transition.CurrentRunStatus == EStateTreeRunStatus::Succeeded) {
+		if (UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) }) Zones->StopWaiting(Entity);
 	}
 }
 

@@ -6,6 +6,17 @@
 #include "MassSignalSubsystem.h"
 #include "MassStateTreeTypes.h"
 
+void UCrowdLiftSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
+	Super::Initialize(Collection);
+	// Its queues are asked for by agent through the directory (the Queue state)
+	if (UCrowdQueueDirectory* Directory{ Collection.InitializeDependency<UCrowdQueueDirectory>() }) Directory->Register(this);
+}
+
+void UCrowdLiftSubsystem::Deinitialize() {
+	if (UCrowdQueueDirectory* Directory{ GetWorld() ? GetWorld()->GetSubsystem<UCrowdQueueDirectory>() : nullptr }) Directory->Unregister(this);
+	Super::Deinitialize();
+}
+
 TStatId UCrowdLiftSubsystem::GetStatId() const {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UCrowdLiftSubsystem, STATGROUP_Tickables);
 }
