@@ -120,6 +120,8 @@ from under whatever is above it. The result says how much is in sight (`Visibili
 
 ## Model import (`UModelImportSubsystem`)
 
+Ready-made models ship in `ImportableModels/` (project root; `<exe folder>/Gam300/ImportableModels` in the `.exe`, staged by `LayoutEditor.Build.cs`): `UXGD/` (MRT train, whole or by car, and an escalator; not yet in metres, see CLAUDE.md) and `Samples/` (Duck, Suzanne: pick `Suzanne/glTF/Suzanne.gltf`, which reads the `.bin` and textures next to it). The Import model dialog doesn't open there yet: browse to it.
+
 Users bring their own `.gltf`/`.glb` models in with Place / Edit → **Import model...** (Win32 `GetOpenFileNameW`, works in the `.exe`) or by dragging files from Explorer onto the game window. The drop target is an invisible Slate widget at the lowest Z order of the game viewport that handles only `FExternalDragOperation` and leaves mouse input alone. glTFRuntime (`Plugins/glTFRuntime`) loads the whole first scene as one static mesh with a centred pivot and complex-as-simple collision. That mesh becomes a new type in the palette (`ULayoutEditorSystem::AddObjectType`), and placing mode starts.
 - The mesh config must keep `bAllowCPUAccess` (without it a packaged build discards the vertices before the collision is cooked, so the model can't be clicked) and `bBuildNavCollision` (without it the navmesh isn't cut and agents walk through). `Outer` (the subsystem) only stops glTFRuntime from logging an error. Files with no mesh are rejected. `/glTFRuntime` is in `DirectoriesToAlwaysCook` because the plugin loads its base materials by path.
 - **Cache:** every import is copied to `Saved/ImportedModels/<type name>/`.

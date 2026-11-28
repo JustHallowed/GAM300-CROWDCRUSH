@@ -48,5 +48,10 @@ public class LayoutEditor : ModuleRules
 		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*.json", StagedFileType.NonUFS);
 		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*_Models/...", StagedFileType.NonUFS);
 		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*_Reference/...", StagedFileType.NonUFS);
+
+		// Ready-made models to bring in with Import model (UModelImportSubsystem), shipped as plain files next to the .exe
+		// (<exe folder>/Gam300/ImportableModels): UXGD/ (the team's MRT train and escalator), Samples/ (Duck, Suzanne).
+		// Outside Content/ so the editor doesn't offer to import them as assets. Everything under it, licences included
+		RuntimeDependencies.Add("$(ProjectDir)/ImportableModels/...", StagedFileType.NonUFS);
 	}
 }
