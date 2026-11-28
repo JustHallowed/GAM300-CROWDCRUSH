@@ -5,6 +5,7 @@
 #include "ProjectFiles.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "ConfigStore.h"
+#include "NavRefinementSettings.h"
 #include "Avoidance/MassAvoidanceFragments.h"
 #include "Templates/PimplPtr.h"
 #include "ImGuiSystem.generated.h"
@@ -378,6 +379,9 @@ private:
 	/** "Crowd & Ambient Settings" panel: how many agents there are, and sliders for the live crowd settings (UCrowdSettingsSubsystem). */
 	void DrawCrowdSettingsWindow();
 
+	/** "Navmesh" section of the Crowd & Ambient Settings panel: slope cap and obstacle tolerances, applied together by the Apply button. */
+	void DrawNavRefinementSection();
+
 	/** "Performance" panel: frame rate. */
 	void DrawPerformanceWindow();
 
@@ -746,6 +750,10 @@ private:
 	FConfigStore ConfigStore;
 	int32 SelectedConfigIndex{ INDEX_NONE };
 	bool bConfigsLoaded{};
+
+	// Navmesh refinement (UNavRefinementSubsystem): edited here, and only applied to the world when Apply is pressed
+	FNavRefinementSettings PendingNavSettings;
+	bool bNavSettingsLoaded{};
 
 	/** Actors currently drawn into Custom Depth, i.e. currently outlined */
 	TArray<TWeakObjectPtr<AActor>> OutlinedActors;

@@ -5,6 +5,7 @@
 #include "MassEntitySubsystem.h"
 #include "MassNavigationFragments.h"
 #include "MassExecutionContext.h"
+#include "NavRefinementSubsystem.h"
 #include "NavigationSystem.h"
 
 // Sets default values
