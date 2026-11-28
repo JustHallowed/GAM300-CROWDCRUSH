@@ -50,7 +50,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 274 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 275 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
@@ -88,6 +88,10 @@ Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
 ## Hurry (running late)
 
 (2026-11-28, `CrowdHurry` pure, tuning Crowd Lanes → **Hurry** = `FCrowdHurryTuning`; details [Docs/MassCrowd.md](Docs/MassCrowd.md#hurry-running-late-2026-11-28).) On some steps an agent is **hurried**: a hash of its `DecisionSeed` against `ChanceByHurry` of its own Pace × (1 − Patience), so no new agent state and nothing drawn from its stream (replay-safe; decided afresh at each step). A hurried agent's personality is **shifted** for that step (`CrowdHurry::Effective`: Pace towards 1, Patience down): wherever walking, queuing and route choice read the personality they follow (the quicker route, escalators walked up, cutting in, stepping up sooner, giving up a jammed queue earlier); read it through `CrowdHurry::TraitsOf(Crowd)` (`FCrowdMovementTask::GetTraits` in a task), not `Crowd.Personality`, which is the baseline. It also walks faster (`GetWalkSpeed`, `SpeedFactorByPace`, capped at the top speed) and does not stop: Hesitate skips it and the **Personality Roll** has `bNotWhenHurried` (on by default; `ST_Crowd` recompiled for the new field).
+
+## Give way (yield)
+
+(2026-11-28, `CrowdYield` pure, `UCrowdYieldProcessor`, tuning Crowd Lanes → **Yield** = `FCrowdYieldTuning`; details [Docs/MassCrowd.md](Docs/MassCrowd.md#give-way-yield-2026-11-28).) An agent that **needs room** (a disabled one: `NeedDisabled`; optionally a hurried one: `NeedHurried`, 0 by default) asks the agents ahead of it in its way to step aside: each moving agent in its way gets a gentle sideways force (after passing and Mass's moving avoidance, in the Avoidance group) to the side of the asker's line it is already on, by passing's "in the way" geometry (`CrowdPassing::Ask`) × the need × its own **consideration** (by Patience, less for Defiance). Standing agents (queues, dwellers) and lift riders are not pushed, nor other disabled agents. No state; reads neighbours through the obstacle grid; only agents that need room query.
 
 ## Smart pathing (route choice)
 

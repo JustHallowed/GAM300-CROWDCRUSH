@@ -992,3 +992,42 @@ struct CROWDSIM_API FCrowdHurryTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
 	FFloatInterval SpeedFactorByPace{ 1.1f, 1.35f };
 };
+
+// Giving way to those who need room (CrowdYield, UCrowdYieldProcessor): a wheelchair user, or someone in a great hurry, walking up to agents in its path: they
+// step aside, gently, to the side they are already on. Who needs room and how much is here; how readily an agent gives way is its own Patience
+USTRUCT()
+struct CROWDSIM_API FCrowdYieldTuning {
+	GENERATED_BODY()
+
+	// Off: nobody gives way (only Mass avoidance and passing)
+	UPROPERTY(EditAnywhere)
+	bool bEnabled{ true };
+
+	// How much room a disabled agent needs (0..1: the share of the full push it asks of those in its way), and a hurried one (0: none; it is a small ask: most
+	// agents in a hurry are walking with the crowd)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float NeedDisabled{ 1.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float NeedHurried{ 0.f };
+
+	// How far ahead of the agent that needs room it asks (cm), and how far to the side of its line an agent can be and still be in the way (added to the width
+	// of the two bodies, taken as the same size)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float ReachCm{ 450.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float WidthMarginCm{ 40.f };
+
+	// Neither asks nor is asked below this speed: a standing agent has no heading, and one standing (waiting, in a queue) is not pushed about
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "CentimetersPerSecond"))
+	float MinSpeedCmPerSecond{ 30.f };
+
+	// The sideways acceleration an agent in the way is given at a full ask (gentle: a step aside, not a shove; avoidance's own forces are of the same order)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "CentimetersPerSecondSquared"))
+	float MaxSideAccelerationCmPerSecond2{ 260.f };
+
+	// How readily an agent gives way (0..1: the share of the ask it follows), by its Patience; and how much less so a defiant one (Defiance 1) does
+	UPROPERTY(EditAnywhere)
+	FFloatInterval ConsiderationByPatience{ 0.4f, 1.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float DefianceDamping{ 0.6f };
+};

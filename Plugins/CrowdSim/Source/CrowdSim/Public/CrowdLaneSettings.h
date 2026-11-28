@@ -67,4 +67,7 @@ public:
 
 	UPROPERTY(Config, EditAnywhere, Category = "Hurry", meta = (ShowOnlyInnerProperties))
 	FCrowdHurryTuning Hurry;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Yield", meta = (ShowOnlyInnerProperties))
+	FCrowdYieldTuning Yield;
 };
