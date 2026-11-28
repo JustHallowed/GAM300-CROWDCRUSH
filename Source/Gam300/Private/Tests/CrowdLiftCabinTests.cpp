@@ -12,7 +12,7 @@ namespace {
 	using CrowdLift::EPhase;
 	using CrowdLift::FCabin;
 
-	constexpr float Step{ 0.05f };
+	constexpr float CabinStep{ 0.05f };
 
 	// Three floors 4.5 m apart, at 1 m/s
 	FCabin MakeCabin() {
@@ -26,8 +26,8 @@ namespace {
 	float RunUntil(FCabin& Cabin, const FCrowdLiftTuning& Tuning, float Limit, PredicateType Predicate, bool bHold = false) {
 		float Time{};
 		while (Time < Limit && !Predicate()) {
-			Cabin.Tick(Step, Tuning, bHold);
-			Time += Step;
+			Cabin.Tick(CabinStep, Tuning, bHold);
+			Time += CabinStep;
 		}
 		return Time;
 	}
@@ -35,8 +35,8 @@ namespace {
 	// The stops its doors open at, in order, while it is run for Seconds (calls and requests already made)
 	TArray<int32> OpenedAt(FCabin& Cabin, const FCrowdLiftTuning& Tuning, float Seconds) {
 		TArray<int32> Stops;
-		for (float Time{}; Time < Seconds; Time += Step) {
-			if (Cabin.Tick(Step, Tuning)) Stops.Add(Cabin.Stop);
+		for (float Time{}; Time < Seconds; Time += CabinStep) {
+			if (Cabin.Tick(CabinStep, Tuning)) Stops.Add(Cabin.Stop);
 		}
 		return Stops;
 	}
@@ -48,7 +48,7 @@ bool FCrowdCrushCabinDoors::RunTest(const FString& Parameters) {
 	FCabin Cabin = MakeCabin();
 	TestEqual(TEXT("It starts at the first stop, resting"), Cabin.Phase, EPhase::Idle);
 	TestFalse(TEXT("Nothing is pending"), Cabin.HasPending());
-	for (int32 i{}; i < 100; ++i) Cabin.Tick(Step, Tuning);
+	for (int32 i{}; i < 100; ++i) Cabin.Tick(CabinStep, Tuning);
 	TestTrue(TEXT("Resting it stays: still idle at the first stop, not moved"), Cabin.Phase == EPhase::Idle && Cabin.Stop == 0 && Cabin.HeightCm == 0.f);
 
 	TestFalse(TEXT("A call at a stop it doesn't serve is refused"), Cabin.Call(7));
@@ -56,41 +56,41 @@ bool FCrowdCrushCabinDoors::RunTest(const FString& Parameters) {
 
 	// A call at the stop it stands at: the doors open, stay for the dwell, shut, and it rests
 	TestTrue(TEXT("A call at its own stop"), Cabin.Call(0));
-	Cabin.Tick(Step, Tuning);
+	Cabin.Tick(CabinStep, Tuning);
 	TestEqual(TEXT("The doors start to open"), Cabin.Phase, EPhase::DoorsOpening);
 	bool bOpened{};
 	float Time{};
 	while (Cabin.Phase != EPhase::DoorsOpen && Time < 10.f) {
-		bOpened |= Cabin.Tick(Step, Tuning);
-		Time += Step;
+		bOpened |= Cabin.Tick(CabinStep, Tuning);
+		Time += CabinStep;
 	}
 	TestTrue(TEXT("Tick said the doors just opened"), bOpened || Cabin.Phase == EPhase::DoorsOpen);
-	TestTrue(*FString::Printf(TEXT("Open after the doors' time (%.2f s)"), Time), FMath::IsNearlyEqual(Time, Tuning.DoorOpenSeconds, 2 * Step));
+	TestTrue(*FString::Printf(TEXT("Open after the doors' time (%.2f s)"), Time), FMath::IsNearlyEqual(Time, Tuning.DoorOpenSeconds, 2 * CabinStep));
 	TestTrue(TEXT("The call was answered"), !Cabin.HasPending());
 	const float Dwell{ RunUntil(Cabin, Tuning, 30.f, [&] { return Cabin.Phase != EPhase::DoorsOpen; }) };
-	TestTrue(*FString::Printf(TEXT("Open for the minimum dwell (%.2f s)"), Dwell), FMath::IsNearlyEqual(Dwell, Tuning.MinDwellSeconds, 2 * Step));
+	TestTrue(*FString::Printf(TEXT("Open for the minimum dwell (%.2f s)"), Dwell), FMath::IsNearlyEqual(Dwell, Tuning.MinDwellSeconds, 2 * CabinStep));
 	TestEqual(TEXT("Then the doors shut"), Cabin.Phase, EPhase::DoorsClosing);
 	const float Shut{ RunUntil(Cabin, Tuning, 30.f, [&] { return Cabin.Phase == EPhase::Idle; }) };
-	TestTrue(*FString::Printf(TEXT("... in the doors' time (%.2f s)"), Shut), FMath::IsNearlyEqual(Shut, Tuning.DoorCloseSeconds, 2 * Step));
+	TestTrue(*FString::Printf(TEXT("... in the doors' time (%.2f s)"), Shut), FMath::IsNearlyEqual(Shut, Tuning.DoorCloseSeconds, 2 * CabinStep));
 
 	// Held open (someone is still boarding): to the longest, then shut; released early, it shuts at once the dwell is over
 	Cabin.Call(0);
 	RunUntil(Cabin, Tuning, 30.f, [&] { return Cabin.Phase == EPhase::DoorsOpen; });
 	const float Held{ RunUntil(Cabin, Tuning, 60.f, [&] { return Cabin.Phase != EPhase::DoorsOpen; }, /*bHold*/ true) };
-	TestTrue(*FString::Printf(TEXT("Held, the doors stay to MaxDwellSeconds (%.2f s)"), Held), FMath::IsNearlyEqual(Held, Tuning.MaxDwellSeconds, 2 * Step));
+	TestTrue(*FString::Printf(TEXT("Held, the doors stay to MaxDwellSeconds (%.2f s)"), Held), FMath::IsNearlyEqual(Held, Tuning.MaxDwellSeconds, 2 * CabinStep));
 	RunUntil(Cabin, Tuning, 30.f, [&] { return Cabin.Phase == EPhase::Idle; });
 	Cabin.Call(0);
 	RunUntil(Cabin, Tuning, 30.f, [&] { return Cabin.Phase == EPhase::DoorsOpen; });
 	RunUntil(Cabin, Tuning, 8.f, [] { return false; }, /*bHold*/ true);
 	TestTrue(TEXT("Held 8 s then let go: shut at the next tick (the minimum dwell is over)"), Cabin.Phase == EPhase::DoorsOpen);
-	Cabin.Tick(Step, Tuning, false);
+	Cabin.Tick(CabinStep, Tuning, false);
 	TestEqual(TEXT("... closing"), Cabin.Phase, EPhase::DoorsClosing);
 
 	// Out of service: it stays as it is, whatever is asked
 	FCabin Off = MakeCabin();
 	Off.bInService = false;
 	Off.Call(1);
-	for (int32 i{}; i < 400; ++i) Off.Tick(Step, Tuning);
+	for (int32 i{}; i < 400; ++i) Off.Tick(CabinStep, Tuning);
 	TestTrue(TEXT("Out of service it never moves"), Off.Stop == 0 && Off.Phase == EPhase::Idle && Off.HeightCm == 0.f);
 	return true;
 }
@@ -100,7 +100,7 @@ bool FCrowdCrushCabinTrip::RunTest(const FString& Parameters) {
 	const FCrowdLiftTuning Tuning;
 	FCabin Cabin = MakeCabin();
 	Cabin.Call(1);
-	Cabin.Tick(Step, Tuning);
+	Cabin.Tick(CabinStep, Tuning);
 	TestEqual(TEXT("A call from another stop: it sets off"), Cabin.Phase, EPhase::Travelling);
 	TestEqual(TEXT("... for that stop"), Cabin.TargetStop, 1);
 
@@ -111,7 +111,7 @@ bool FCrowdCrushCabinTrip::RunTest(const FString& Parameters) {
 	float Last{ Cabin.HeightCm };
 	bool bMonotonic{ true };
 	while (Cabin.Phase == EPhase::Travelling) {
-		Cabin.Tick(Step, Tuning);
+		Cabin.Tick(CabinStep, Tuning);
 		bMonotonic &= Cabin.HeightCm >= Last - 0.001f;
 		Last = Cabin.HeightCm;
 	}
@@ -171,7 +171,7 @@ bool FCrowdCrushCabinDispatch::RunTest(const FString& Parameters) {
 		Cabin.Call(0);
 		RunUntil(Cabin, Tuning, 10.f, [&] { return Cabin.Phase == EPhase::DoorsOpen; });
 		Cabin.Call(0);
-		Cabin.Tick(Step, Tuning);
+		Cabin.Tick(CabinStep, Tuning);
 		TestFalse(TEXT("A call from the stop its doors are open at is answered"), Cabin.HasPending());
 	}
 	return true;

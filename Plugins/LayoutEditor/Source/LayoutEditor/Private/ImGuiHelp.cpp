@@ -76,8 +76,8 @@ void UImGuiSystem::DrawControlsWindow() {
 		return;
 	}
 
-	constexpr ImGuiTableFlags TableFlags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg;
-	if (ImGui::BeginTable("##Controls", 2, TableFlags)) {
+	constexpr ImGuiTableFlags ControlsTableFlags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg;
+	if (ImGui::BeginTable("##Controls", 2, ControlsTableFlags)) {
 		ImGui::TableSetupColumn("Keys", ImGuiTableColumnFlags_WidthStretch, 0.4f);
 		ImGui::TableSetupColumn("Does", ImGuiTableColumnFlags_WidthStretch, 0.6f);
 

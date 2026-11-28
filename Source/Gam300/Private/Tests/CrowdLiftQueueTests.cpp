@@ -20,7 +20,7 @@ namespace {
 		return Tuning;
 	}
 
-	FCrowdQueueAsk Asker(double Along, uint32 Seed, int32 Priority = 0) {
+	FCrowdQueueAsk QueueAsker(double Along, uint32 Seed, int32 Priority = 0) {
 		FCrowdQueueAsk Ask;
 		Ask.Along = Along;
 		Ask.PersonalSpace = 30.f;
@@ -40,9 +40,9 @@ bool FCrowdCrushLiftQueueRule::RunTest(const FString& Parameters) {
 	FCrowdQueueSpot Spot;
 
 	Queue.Update(false, 8, 0., Tuning);
-	TestFalse(TEXT("Doors shut: A queues"), Queue.Ask(A, 0.0, Asker(-300., 1), Tuning, Spot));
-	TestFalse(TEXT("... so does B, behind A"), Queue.Ask(B, 0.1, Asker(-300., 2), Tuning, Spot));
-	TestFalse(TEXT("The disabled agent arrives last"), Queue.Ask(Disabled, 0.2, Asker(-300., 4, CrowdLift::DisabledPriority), Tuning, Spot));
+	TestFalse(TEXT("Doors shut: A queues"), Queue.Ask(A, 0.0, QueueAsker(-300., 1), Tuning, Spot));
+	TestFalse(TEXT("... so does B, behind A"), Queue.Ask(B, 0.1, QueueAsker(-300., 2), Tuning, Spot));
+	TestFalse(TEXT("The disabled agent arrives last"), Queue.Ask(Disabled, 0.2, QueueAsker(-300., 4, CrowdLift::DisabledPriority), Tuning, Spot));
 	TestTrue(TEXT("... and is at the front of the queue"), Queue.CountAhead(Disabled) == 0 && Queue.CountAhead(A) == 1 && Queue.CountAhead(B) == 2);
 	TestTrue(TEXT("The queue counts them, one disabled"), Queue.NumQueued() == 3 && Queue.CountQueuedWithPriority(CrowdLift::DisabledPriority) == 1);
 
@@ -54,20 +54,20 @@ bool FCrowdCrushLiftQueueRule::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("B is still queued"), Queue.IsQueued(B) && Queue.NumBoarding() == 2 && Queue.HasBoarding());
 
 	// Those boarding keep their room: another update with the same room lets nobody else in
-	Queue.Ask(B, 0.35, Asker(-300., 2), Tuning, Spot);
+	Queue.Ask(B, 0.35, QueueAsker(-300., 2), Tuning, Spot);
 	Queue.Update(true, 2, 0.4, Tuning);
 	TestFalse(TEXT("Nobody more while two are boarding"), Queue.IsAdmitted(B));
 
 	// One boards (leaves the queue): the room is free again only when the cabin says so (it counts its riders)
 	Queue.Leave(Disabled);
-	Queue.Ask(B, 0.45, Asker(-300., 2), Tuning, Spot);
+	Queue.Ask(B, 0.45, QueueAsker(-300., 2), Tuning, Spot);
 	Queue.Update(true, 1, 0.5, Tuning);
 	TestFalse(TEXT("One aboard, the cabin has one place left but A is on its way: B waits"), Queue.IsAdmitted(B));
 	Queue.Leave(A);
-	Queue.Ask(B, 0.55, Asker(-300., 2), Tuning, Spot);
+	Queue.Ask(B, 0.55, QueueAsker(-300., 2), Tuning, Spot);
 	Queue.Update(true, 0, 0.6, Tuning);
 	TestFalse(TEXT("The cabin is full: B waits"), Queue.IsAdmitted(B));
-	Queue.Ask(B, 0.65, Asker(-300., 2), Tuning, Spot);
+	Queue.Ask(B, 0.65, QueueAsker(-300., 2), Tuning, Spot);
 	Queue.Update(true, 1, 0.7, Tuning);
 	TestTrue(TEXT("A place frees: B is let in"), Queue.IsAdmitted(B));
 	Queue.Leave(B);
@@ -76,7 +76,7 @@ bool FCrowdCrushLiftQueueRule::RunTest(const FString& Parameters) {
 	// Let in and not aboard in time: the place is given back, and its turn kept for a moment
 	Queue.Reset();
 	Queue.Update(false, 8, 1., Tuning);
-	Queue.Ask(C, 1., Asker(-200., 3), Tuning, Spot);
+	Queue.Ask(C, 1., QueueAsker(-200., 3), Tuning, Spot);
 	Queue.Update(true, 1, 1.1, Tuning);
 	TestTrue(TEXT("C is let in"), Queue.IsAdmitted(C));
 	Queue.Update(true, 1, 1.1 + 200. / 100. + Tuning.AdmitSeconds + 1., Tuning);
@@ -87,12 +87,12 @@ bool FCrowdCrushLiftQueueRule::RunTest(const FString& Parameters) {
 	const double Later{ 1.1 + 200. / 100. + Tuning.AdmitSeconds + 1. };
 	Queue.Reset();
 	Queue.Update(false, 8, 1., Tuning);
-	Queue.Ask(C, 1., Asker(-200., 3), Tuning, Spot);
+	Queue.Ask(C, 1., QueueAsker(-200., 3), Tuning, Spot);
 	Queue.Update(true, 1, 1.1, Tuning);
-	Queue.Ask(D, Later - 0.2, Asker(-200., 5), Tuning, Spot);
+	Queue.Ask(D, Later - 0.2, QueueAsker(-200., 5), Tuning, Spot);
 	Queue.Update(false, 0, Later, Tuning);
-	Queue.Ask(D, Later + 0.05, Asker(-200., 5), Tuning, Spot);
-	Queue.Ask(C, Later + 0.1, Asker(-200., 3), Tuning, Spot);
+	Queue.Ask(D, Later + 0.05, QueueAsker(-200., 5), Tuning, Spot);
+	Queue.Ask(C, Later + 0.1, QueueAsker(-200., 3), Tuning, Spot);
 	TestTrue(TEXT("A place that lapsed keeps its turn: C asks again and is ahead of D"), Queue.CountAhead(C) == 0 && Queue.CountAhead(D) == 1);
 	return true;
 }
@@ -136,7 +136,7 @@ bool FCrowdCrushLiftQueueLeavers::RunTest(const FString& Parameters) {
 	const FCrowdGateTuning Tuning{ SingleFileGates() };
 	const FMassEntityHandle Patient(1, 1), Pushy(2, 1), Unlucky(3, 1);
 	const auto Ask = [&](uint32 Seed, float Patience) {
-		FCrowdQueueAsk Result{ Asker(-300., Seed) };
+		FCrowdQueueAsk Result{ QueueAsker(-300., Seed) };
 		Result.Patience = Patience;
 		return Result;
 	};
@@ -179,11 +179,11 @@ bool FCrowdCrushLiftQueueShared::RunTest(const FString& Parameters) {
 	FCrowdLiftStopQueue Queue;
 	FCrowdQueueSpot Spot;
 	Queue.Update(false, 8, 0., Tuning);
-	Queue.Ask(A, 0., Asker(-300., 1), Tuning, Spot);
+	Queue.Ask(A, 0., QueueAsker(-300., 1), Tuning, Spot);
 	TestTrue(TEXT("The front one stands HoldDistance before the door"), FMath::IsNearlyEqual(Spot.Along, -double(Tuning.HoldDistance)));
-	Queue.Ask(B, 0.1, Asker(-300., 2), Tuning, Spot);
+	Queue.Ask(B, 0.1, QueueAsker(-300., 2), Tuning, Spot);
 	TestTrue(TEXT("The next stands behind it by both personal spaces (and a gap, none with this tuning)"), Spot.Along <= -double(Tuning.HoldDistance) - 2. * R);
-	Queue.Ask(C, 0.2, Asker(-300., 3), Tuning, Spot);
+	Queue.Ask(C, 0.2, QueueAsker(-300., 3), Tuning, Spot);
 	TestTrue(TEXT("The queue reaches back past the three of them"), Queue.GetQueueDepth() >= double(Tuning.HoldDistance) + 4. * R);
 	// A lift's queue doesn't drop agents for being quiet (they wait at their places and ask once; their own task cancels them when they give up)
 	Queue.Update(false, 8, 0.2 + Tuning.AskLapseSeconds + 1., Tuning);
@@ -212,11 +212,11 @@ bool FCrowdCrushLiftQueueSubsystem::RunTest(const FString& Parameters) {
 	FCrowdQueueSpot Spot;
 
 	// At the top, doors shut: A queues and the cabin is called
-	TestFalse(TEXT("A queues at the top"), Lifts->AskToBoard(Id, 1, A, Asker(-300., 1), Spot));
+	TestFalse(TEXT("A queues at the top"), Lifts->AskToBoard(Id, 1, A, QueueAsker(-300., 1), Spot));
 	FVector FirstPlace, FirstInward;
 	TestTrue(TEXT("A's place"), Lifts->GetQueuePlace(Id, 1, A, FirstPlace, FirstInward));
 	TestTrue(TEXT("The first in the queue stands outside the doorway (the 2 m cabin's door is within Y = 100), on the left of the way in"), FirstPlace.Y < -100.);
-	TestFalse(TEXT("... so does the disabled agent, who came later"), Lifts->AskToBoard(Id, 1, Disabled, Asker(-300., 2, CrowdLift::DisabledPriority), Spot));
+	TestFalse(TEXT("... so does the disabled agent, who came later"), Lifts->AskToBoard(Id, 1, Disabled, QueueAsker(-300., 2, CrowdLift::DisabledPriority), Spot));
 	CrowdLift::FView View;
 	Lifts->GetView(Id, View);
 	TestTrue(TEXT("The view counts the queue, one of them disabled"), View.WaitingAt(1) == 2 && View.DisabledWaitingAt(1) == 1 && View.WaitingAt(0) == 0);
@@ -244,7 +244,7 @@ bool FCrowdCrushLiftQueueSubsystem::RunTest(const FString& Parameters) {
 	Lifts->Tick(0.1f);
 	TestTrue(TEXT("The disabled agent is let in first"), Lifts->IsAdmitted(Id, 1, Disabled));
 	TestFalse(TEXT("A waits: one place"), Lifts->IsAdmitted(Id, 1, A));
-	TestTrue(TEXT("Asking again, the disabled agent may go in"), Lifts->AskToBoard(Id, 1, Disabled, Asker(-100., 2, CrowdLift::DisabledPriority), Spot));
+	TestTrue(TEXT("Asking again, the disabled agent may go in"), Lifts->AskToBoard(Id, 1, Disabled, QueueAsker(-100., 2, CrowdLift::DisabledPriority), Spot));
 
 	// Those who woke: the queue told them
 	TArray<FMassEntityHandle> Wake;
@@ -276,7 +276,7 @@ bool FCrowdCrushLiftQueueSides::RunTest(const FString& Parameters) {
 	const FMassEntityHandle Agents[4] = { FMassEntityHandle(1, 1), FMassEntityHandle(2, 1), FMassEntityHandle(3, 1), FMassEntityHandle(4, 1) };
 	FCrowdQueueSpot Spot;
 	// The cabin is away and the doors shut: all four queue, in the order they asked (the nearer the door when they came, the earlier)
-	for (int32 i{}; i < 4; ++i) Lifts->AskToBoard(Id, 1, Agents[i], Asker(-100. - 200. * i, uint32(i + 1)), Spot);
+	for (int32 i{}; i < 4; ++i) Lifts->AskToBoard(Id, 1, Agents[i], QueueAsker(-100. - 200. * i, uint32(i + 1)), Spot);
 	FVector Place[4], Inward;
 	for (int32 i{}; i < 4; ++i) {
 		if (!TestTrue(*FString::Printf(TEXT("Agent %d is queued"), i), Lifts->GetQueuePlace(Id, 1, Agents[i], Place[i], Inward))) return false;

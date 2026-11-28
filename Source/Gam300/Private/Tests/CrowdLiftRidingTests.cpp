@@ -18,9 +18,9 @@
 #include "MassProcessingContext.h"
 
 namespace {
-	constexpr float Margin{ 30.f };
+	constexpr float CabinMargin{ 30.f };
 
-	FCrowdQueueAsk Asker(double Along, uint32 Seed, int32 Priority = 0) {
+	FCrowdQueueAsk RidingAsker(double Along, uint32 Seed, int32 Priority = 0) {
 		FCrowdQueueAsk Ask;
 		Ask.Along = Along;
 		Ask.PersonalSpace = 30.f;
@@ -31,7 +31,7 @@ namespace {
 	}
 
 	// A two-stop lift at x = 0 (the cabin there, 200 cm square, the door towards +X), lobbies 200 cm in front of it
-	FCrowdLiftSetup TwoStopLift(int32 Capacity) {
+	FCrowdLiftSetup RidingTwoStopLift(int32 Capacity) {
 		FCrowdLiftSetup Setup;
 		Setup.StopHeightsCm = { 20.f, 470.f };
 		Setup.Lobbies = { FVector(200., 0., 20.), FVector(200., 0., 470.) };
@@ -63,9 +63,9 @@ bool FCrowdCrushLiftRidingSlots::RunTest(const FString& Parameters) {
 		TArray<FVector2D> Places;
 		bool bInside{ true };
 		for (int32 Slot{}; Slot < Capacity; ++Slot) {
-			const FVector2D Place{ CrowdLift::SlotOffset(Slot, Capacity, Size, Margin) };
+			const FVector2D Place{ CrowdLift::SlotOffset(Slot, Capacity, Size, CabinMargin) };
 			Places.Add(Place);
-			bInside &= FMath::Abs(Place.X) <= Size.X * 0.5 - Margin + 0.01 && FMath::Abs(Place.Y) <= Size.Y * 0.5 - Margin + 0.01;
+			bInside &= FMath::Abs(Place.X) <= Size.X * 0.5 - CabinMargin + 0.01 && FMath::Abs(Place.Y) <= Size.Y * 0.5 - CabinMargin + 0.01;
 		}
 		bool bDistinct{ true };
 		for (int32 A{}; A < Capacity; ++A) {
@@ -75,8 +75,8 @@ bool FCrowdCrushLiftRidingSlots::RunTest(const FString& Parameters) {
 		TestTrue(*FString::Printf(TEXT("%d places: no two the same"), Capacity), bDistinct);
 		if (Capacity > 2) TestTrue(*FString::Printf(TEXT("%d places: the first is at the back, the last nearer the door"), Capacity), Places[0].X < Places.Last().X);
 	}
-	const FVector2D First{ CrowdLift::SlotOffset(0, 4, Size, Margin) };
-	TestTrue(TEXT("A place past the capacity wraps round"), CrowdLift::SlotOffset(4, 4, Size, Margin).Equals(First, 0.01));
+	const FVector2D First{ CrowdLift::SlotOffset(0, 4, Size, CabinMargin) };
+	TestTrue(TEXT("A place past the capacity wraps round"), CrowdLift::SlotOffset(4, 4, Size, CabinMargin).Equals(First, 0.01));
 	return true;
 }
 
@@ -90,10 +90,10 @@ bool FCrowdCrushLiftChooseSlot::RunTest(const FString& Parameters) {
 		double Previous{ -DBL_MAX };
 		bool bFarFirst{ true };
 		for (int32 Count{}; Count < Capacity; ++Count) {
-			const int32 Slot{ CrowdLift::ChooseSlot(Taken, Capacity, Size, Margin, bRear) };
+			const int32 Slot{ CrowdLift::ChooseSlot(Taken, Capacity, Size, CabinMargin, bRear) };
 			TestTrue(TEXT("A free place is found"), Slot != INDEX_NONE && !Taken.Contains(Slot));
 			if (Slot == INDEX_NONE) return false;
-			const double X{ CrowdLift::SlotOffset(Slot, Capacity, Size, Margin).X };
+			const double X{ CrowdLift::SlotOffset(Slot, Capacity, Size, CabinMargin).X };
 			// Each one takes a place no nearer the door than the one before
 			const double Depth{ bRear ? X : -X };
 			bFarFirst &= Count == 0 || Depth <= Previous + 1.;
@@ -101,7 +101,7 @@ bool FCrowdCrushLiftChooseSlot::RunTest(const FString& Parameters) {
 			Taken.Add(Slot);
 		}
 		TestTrue(bRear ? TEXT("From the back door: fills from the front") : TEXT("From the front door: fills from the back"), bFarFirst);
-		TestEqual(TEXT("A full cabin has no place left"), CrowdLift::ChooseSlot(Taken, Capacity, Size, Margin, bRear), int32(INDEX_NONE));
+		TestEqual(TEXT("A full cabin has no place left"), CrowdLift::ChooseSlot(Taken, Capacity, Size, CabinMargin, bRear), int32(INDEX_NONE));
 	}
 	return true;
 }
@@ -257,13 +257,13 @@ bool FCrowdCrushLiftRidingOneAtATime::RunTest(const FString& Parameters) {
 	FMassEntityManager& Entities = Mass->GetMutableEntityManager();
 	const FMassArchetypeHandle Archetype = Entities.CreateArchetype(TArray<const UScriptStruct*>{ FTransformFragment::StaticStruct() });
 	const FCrowdLiftTuning& Tuning = UCrowdLaneSettings::Get().Lift;
-	const int32 Id = Lifts->AddLift(TwoStopLift(8));
+	const int32 Id = Lifts->AddLift(RidingTwoStopLift(8));
 	// Four ride up; they stand in the cabin's places in the order they boarded (the first at the back), the fourth nearest the door
 	TArray<FMassEntityHandle> Riders;
 	FCrowdQueueSpot Spot;
 	for (int32 i{}; i < 4; ++i) {
 		Riders.Add(Entities.CreateEntity(Archetype));
-		Lifts->AskToBoard(Id, 0, Riders[i], Asker(-100. - 200. * i, uint32(i + 1)), Spot);
+		Lifts->AskToBoard(Id, 0, Riders[i], RidingAsker(-100. - 200. * i, uint32(i + 1)), Spot);
 	}
 	for (int32 i{}; i < 100 && !Lifts->IsAdmitted(Id, 0, Riders[3]); ++i) Lifts->Tick(0.1f);
 	for (const FMassEntityHandle Rider : Riders) {
@@ -307,13 +307,13 @@ bool FCrowdCrushLiftRidingSubsystem::RunTest(const FString& Parameters) {
 	FMassEntityManager& Entities = Mass->GetMutableEntityManager();
 	const FMassArchetypeHandle Archetype = Entities.CreateArchetype(TArray<const UScriptStruct*>{ FTransformFragment::StaticStruct() });
 	const FMassEntityHandle A = Entities.CreateEntity(Archetype), B = Entities.CreateEntity(Archetype);
-	const int32 Id = Lifts->AddLift(TwoStopLift(1));
+	const int32 Id = Lifts->AddLift(RidingTwoStopLift(1));
 	FCrowdQueueSpot Spot;
 
 	// Not let in: it can't board
 	TestFalse(TEXT("A isn't let in yet: it can't board"), Lifts->Board(A, Id, 0, 1, 100.f));
-	Lifts->AskToBoard(Id, 0, A, Asker(-100., 1), Spot);
-	Lifts->AskToBoard(Id, 0, B, Asker(-300., 2), Spot);
+	Lifts->AskToBoard(Id, 0, A, RidingAsker(-100., 1), Spot);
+	Lifts->AskToBoard(Id, 0, B, RidingAsker(-300., 2), Spot);
 	for (int32 i{}; i < 100 && !Lifts->GetCabin(Id)->AreDoorsOpen(); ++i) Lifts->Tick(0.1f);
 	Lifts->Tick(0.1f);
 	TestTrue(TEXT("The doors are open and A (in turn) is let in, B waits (one place)"), Lifts->IsAdmitted(Id, 0, A) && !Lifts->IsAdmitted(Id, 0, B));
@@ -330,7 +330,7 @@ bool FCrowdCrushLiftRidingSubsystem::RunTest(const FString& Parameters) {
 
 	// B, still queued, is not let in while the cabin is full, however long the doors are open
 	for (int32 i{}; i < 20; ++i) {
-		Lifts->AskToBoard(Id, 0, B, Asker(-300., 2), Spot);
+		Lifts->AskToBoard(Id, 0, B, RidingAsker(-300., 2), Spot);
 		Lifts->Tick(0.1f);
 	}
 	TestFalse(TEXT("The cabin is full: B is not let in"), Lifts->IsAdmitted(Id, 0, B));
@@ -340,7 +340,7 @@ bool FCrowdCrushLiftRidingSubsystem::RunTest(const FString& Parameters) {
 	bool bRelease{ false };
 	bool bWasRiding{ false }, bRodeUp{ false };
 	for (int32 i{}; i < 800 && !bRelease; ++i) {
-		Lifts->AskToBoard(Id, 0, B, Asker(-300., 2), Spot);
+		Lifts->AskToBoard(Id, 0, B, RidingAsker(-300., 2), Spot);
 		Lifts->Tick(0.1f);
 		FVector Next;
 		if (!Lifts->StepRider(A, 0.1f, Location, Next, bRelease)) break;
@@ -369,13 +369,13 @@ bool FCrowdCrushLiftRidingEdges::RunTest(const FString& Parameters) {
 	if (!TestNotNull(TEXT("Lift subsystem"), Lifts) || !TestNotNull(TEXT("Mass"), Mass)) return false;
 	FMassEntityManager& Entities = Mass->GetMutableEntityManager();
 	const FMassArchetypeHandle Archetype = Entities.CreateArchetype(TArray<const UScriptStruct*>{ FTransformFragment::StaticStruct() });
-	const FCrowdLiftSetup Setup = TwoStopLift(2);
+	const FCrowdLiftSetup Setup = RidingTwoStopLift(2);
 	FCrowdQueueSpot Spot;
 
 	// A lift with the doors open at the bottom and the given agents let in (the first asking is nearest the door)
 	const auto Ready = [&](const TArray<FMassEntityHandle>& Agents) {
 		const int32 Id = Lifts->AddLift(Setup);
-		for (int32 i{}; i < Agents.Num(); ++i) Lifts->AskToBoard(Id, 0, Agents[i], Asker(-100. - 200. * i, uint32(i + 1)), Spot);
+		for (int32 i{}; i < Agents.Num(); ++i) Lifts->AskToBoard(Id, 0, Agents[i], RidingAsker(-100. - 200. * i, uint32(i + 1)), Spot);
 		for (int32 i{}; i < 100 && !Lifts->GetCabin(Id)->AreDoorsOpen(); ++i) Lifts->Tick(0.1f);
 		Lifts->Tick(0.1f);
 		return Id;
@@ -473,11 +473,11 @@ bool FCrowdCrushLiftRidingProcessor::RunTest(const FString& Parameters) {
 		UE::Mass::Executor::RunProcessorsView(Processors, Context);
 	};
 
-	const int32 Id = Lifts->AddLift(TwoStopLift(4));
+	const int32 Id = Lifts->AddLift(RidingTwoStopLift(4));
 	FCrowdQueueSpot Spot;
-	Lifts->AskToBoard(Id, 0, Agent, Asker(-100., 1), Spot);
+	Lifts->AskToBoard(Id, 0, Agent, RidingAsker(-100., 1), Spot);
 	for (int32 i{}; i < 100 && !Lifts->IsAdmitted(Id, 0, Agent); ++i) {
-		Lifts->AskToBoard(Id, 0, Agent, Asker(-100., 1), Spot);
+		Lifts->AskToBoard(Id, 0, Agent, RidingAsker(-100., 1), Spot);
 		Frame();
 	}
 	if (!TestTrue(TEXT("The agent is let in"), Lifts->IsAdmitted(Id, 0, Agent))) return false;
