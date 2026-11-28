@@ -1,15 +1,22 @@
 // Tests of the analysis report in a world (UCrowdReportSubsystem, LayoutEditor) and its pictures without one
 // (CrowdReportPictures): the bottleneck picture made from a density grid, the written sections' file and where it goes,
-// and when a build begins, stops and is cancelled. No GPU needed.
+// and when a build begins, stops and is cancelled, and the areas taken from a layout (CrowdReportSources). No GPU needed.
 
 #include "CrowdCrushTestHelpers.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Components/BoxComponent.h"
+#include "CrowdEscalator.h"
 #include "CrowdReportPictures.h"
+#include "CrowdReportSources.h"
 #include "CrowdReportStyle.h"
 #include "CrowdReportSubsystem.h"
+#include "DensityArea.h"
+#include "DensityHeatmap.h"
 #include "HAL/PlatformProcess.h"
+#include "HeatmapLayoutSubsystem.h"
+#include "LayoutEditorSystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportSubsystemGridPicture, "CrowdCrush.Report.Subsystem.GridPicture", CC_TEST_FLAGS)
 
@@ -160,6 +167,70 @@ bool FCrowdCrushReportSubsystemBuildLifecycle::RunTest(const FString& Parameters
 	FString Message;
 	TestTrue(TEXT("Not exported"), Reports->ExportHtml(Message).IsEmpty());
 	TestFalse(TEXT("Says why"), Message.IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportAreasFromLayout, "CrowdCrush.Report.Subsystem.AreasFromLayout", CC_TEST_FLAGS)
+bool FCrowdCrushReportAreasFromLayout::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	UHeatmapLayoutSubsystem* HeatmapLayout = TestWorld.World->GetSubsystem<UHeatmapLayoutSubsystem>();
+	if (!TestNotNull(TEXT("Layout system"), Layout) || !TestNotNull(TEXT("Heatmap layout subsystem"), HeatmapLayout)) return false;
+
+	// A 20 x 20 m heatmap from -1 m to 8 m high with two levels, a concourse at 0 and a platform at 6 m (unnamed): bands
+	// -100..300 and 300..800. Its queuing table edited, so the areas are seen to be graded by the heatmap's tables
+	ADensityHeatmap* Heatmap = TestWorld.World->SpawnActor<ADensityHeatmap>(FVector::ZeroVector, FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Heatmap spawned"), Heatmap)) return false;
+	Heatmap->SetArea(FVector(0, 0, 350), FVector(1000, 1000, 450));
+	FDensityHeatmapSettings Settings = HeatmapLayout->GetSettings();
+	Settings.Levels = HeatmapLevels::MakeLevels({ 0.0, 600.0 });
+	Settings.Levels[0].Name = TEXT("Concourse");
+	Settings.Levels[1].Name.Empty();
+	Settings.Scales.Queuing.E = 3.f;
+	HeatmapLayout->SetSettings(Settings);
+
+	// No areas yet
+	TestEqual(TEXT("None without Density Areas or escalators"), CrowdReportSources::MakeAreas(TestWorld.World).Num(), 0);
+
+	// A queuing Density Area on the concourse floor, an escalator from the concourse up 4.5 m (into the platform's band),
+	// and a Density Area outside the heatmap
+	ADensityArea* Queue = Cast<ADensityArea>(Layout->SpawnObject(Layout->GetDensityAreaType(), FVector(500, 500, 0)));
+	ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Layout->SpawnObject(Layout->FindObjectType(TEXT("Escalator (2 lanes)")), FVector(-500, -500, 0)));
+	ADensityArea* Away = Cast<ADensityArea>(Layout->SpawnObject(Layout->GetDensityAreaType(), FVector(5000, 0, 0)));
+	if (!TestNotNull(TEXT("Queue placed"), Queue) || !TestNotNull(TEXT("Escalator placed"), Escalator) || !TestNotNull(TEXT("Away placed"), Away)) return false;
+	auto NameOf = [Layout](const AActor* Actor) { return Layout->GetObjectName(Layout->GetObjects()[Layout->FindObject(Actor)]); };
+
+	const TArray<FCrowdReportArea> Areas = CrowdReportSources::MakeAreas(TestWorld.World);
+	// The heatmap's order: the escalator first (on both levels, lowest first), then the Density Area; none for the one outside
+	if (!TestEqual(TEXT("Escalator on two levels, queue on one"), Areas.Num(), 3)) return false;
+	const FCrowdReportArea& EscalatorLow = Areas[0];
+	const FCrowdReportArea& EscalatorHigh = Areas[1];
+	const FCrowdReportArea& QueueArea = Areas[2];
+
+	TestEqual(TEXT("Escalator named after the concourse"), EscalatorLow.Name, NameOf(Escalator) + TEXT(" · Concourse"));
+	TestEqual(TEXT("Unnamed level: its number"), EscalatorHigh.Name, NameOf(Escalator) + TEXT(" · Level 2"));
+	TestEqual(TEXT("Level name kept"), EscalatorHigh.LevelName, FString(TEXT("Level 2")));
+	TestTrue(TEXT("A stairway, graded by the heatmap's table"), EscalatorLow.Kind == EFruinAreaType::Stairway && EscalatorLow.Scale == Settings.Scales.Stairway);
+
+	TestEqual(TEXT("Queue named after its level"), QueueArea.Name, NameOf(Queue) + TEXT(" · Concourse"));
+	TestTrue(TEXT("Queuing, graded by the heatmap's edited table"), QueueArea.Kind == EFruinAreaType::Queuing && QueueArea.Scale.E == 3.f);
+
+	// Measured over the band, so people on the floor (and a little below it) count; level, footprint the box's
+	TestEqual(TEXT("Band bottom"), QueueArea.Transform.GetLocation().Z - QueueArea.Extent.Z, -100.0, 0.5);
+	TestEqual(TEXT("Band top"), QueueArea.Transform.GetLocation().Z + QueueArea.Extent.Z, 300.0, 0.5);
+	TestFalse(TEXT("A lower band's top isn't in it"), QueueArea.bIncludesTop);
+	TestTrue(TEXT("The top band's is"), EscalatorHigh.bIncludesTop);
+	TestTrue(TEXT("Centred on the box across the floor"), FVector2D(QueueArea.Transform.GetLocation()).Equals(FVector2D(500, 500), 0.5));
+	TestEqual(TEXT("Footprint the box's"), QueueArea.Extent.X * QueueArea.Transform.GetScale3D().X,
+		Queue->GetBox()->GetScaledBoxExtent().X, 0.5);
+	TestTrue(TEXT("No pitch or roll"), QueueArea.Transform.Rotator().Pitch == 0.0 && QueueArea.Transform.Rotator().Roll == 0.0);
+
+	// Its kind changed: graded by the new one
+	Queue->SetAreaType(EFruinAreaType::Walkway);
+	const TArray<FCrowdReportArea> Retyped = CrowdReportSources::MakeAreas(TestWorld.World);
+	if (TestEqual(TEXT("Still three"), Retyped.Num(), 3)) {
+		TestTrue(TEXT("Now a walkway, graded by its table"), Retyped[2].Kind == EFruinAreaType::Walkway && Retyped[2].Scale == Settings.Scales.Walkway);
+	}
 	return true;
 }
 

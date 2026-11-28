@@ -39,7 +39,8 @@ public:
 	static const UCrowdHeatmapSettings* Get() { return GetDefault<UCrowdHeatmapSettings>(); }
 
 	// A crowd is congested where a cell reaches this Fruin level by its kind of area's table (walkway E: 1.08 people/m²,
-	// stairway E: 1.54, queuing E: 3.59 with the standard tables)
+	// stairway E: 1.54, queuing E: 3.59 with the standard tables): the analysis report's problem areas. The replay
+	// timeline marks every level D to F in its own colour, whatever this is
 	UPROPERTY(Config, EditAnywhere, Category = "Congestion")
 	ECongestionLevel CongestionLevel = ECongestionLevel::E;
 

@@ -6,6 +6,7 @@
 
 #include "CongestionMarkerSubsystem.h"
 #include "DensityHeatmap.h"
+#include "FruinScale.h"
 #include "Kismet/GameplayStatics.h"
 #include "MassCommonFragments.h"
 
@@ -79,7 +80,7 @@ bool FCrowdCrushCongestionMarks::RunTest(const FString& Parameters) {
 	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Congestion subsystem exists"), Congestion)) return false;
 
 	if (!TestNotNull(TEXT("Heatmap spawned"), SpawnHeatmap(World))) return false;
-	Congestion->SetCongestionLevel(ECongestionLevel::E);	// Not the project setting, which may change
+	Congestion->SetLevelTicked(ECongestionLevel::E, true);	// One marker per stretch; all levels are checked below
 
 	const TArray<FMassEntityHandle> Agents = SpawnTwenty(World, Run);
 	if (!TestEqual(TEXT("Twenty agents"), Agents.Num(), 20)) return false;
@@ -99,18 +100,36 @@ bool FCrowdCrushCongestionMarks::RunTest(const FString& Parameters) {
 			TestTrue(TEXT("Focus on the cluster"), FVector::Dist2D(Marker.Focus.GetValue(), ClusterCentre) <= 100.0);
 		}
 		TestFalse(TEXT("Labelled"), Marker.Label.IsEmpty());
+		TestTrue(TEXT("In E's colour"), Marker.Color == FLinearColor(FruinLOS::GetColor(TEXT('E'))));
 	}
 
-	// F is still crossed (about 20 people in a square metre); Off clears the markers
-	Congestion->SetCongestionLevel(ECongestionLevel::F);
-	Markers = Run.Replay->GetMarkers().Find(UCongestionMarkerSubsystem::MarkerSource);
-	TestTrue(TEXT("Still marked at F"), Markers && Markers->Num() == 1);
-	Congestion->SetCongestionLevel(ECongestionLevel::Off);
-	Markers = Run.Replay->GetMarkers().Find(UCongestionMarkerSubsystem::MarkerSource);
-	TestTrue(TEXT("No markers when off"), !Markers || Markers->IsEmpty());
-	Congestion->SetCongestionLevel(ECongestionLevel::E);
-	Markers = Run.Replay->GetMarkers().Find(UCongestionMarkerSubsystem::MarkerSource);
-	TestTrue(TEXT("Back at E"), Markers && Markers->Num() == 1);
+	// Filter cleared: every level marked (about 20 people in a square metre crosses F), mildest first, each in its colour,
+	// a worse level's stretch inside the milder one's
+	Congestion->ClearLevelFilter();
+	TestTrue(TEXT("Cleared"), Congestion->IsFilterCleared());
+	TArray<FReplayTimelineMarker> All = GetMarkers(*Run.Replay);
+	if (TestEqual(TEXT("One marker per level when cleared"), All.Num(), 3)) {
+		const TCHAR Letters[] = { TEXT('D'), TEXT('E'), TEXT('F') };
+		for (int32 Index = 0; Index < 3; ++Index) {
+			TestTrue(*FString::Printf(TEXT("Marker %d in %c's colour"), Index, Letters[Index]), All[Index].Color == FLinearColor(FruinLOS::GetColor(Letters[Index])));
+		}
+		TestTrue(TEXT("E inside D"), All[1].Start >= All[0].Start && All[1].End <= All[0].End);
+		TestTrue(TEXT("F inside E"), All[2].Start >= All[1].Start && All[2].End <= All[1].End);
+		const TConstArrayView<ECongestionLevel> Levels = Congestion->GetMarkerLevels();
+		TestTrue(TEXT("Marker levels in order"), Levels.Num() == 3 && Levels[0] == ECongestionLevel::D && Levels[1] == ECongestionLevel::E
+			&& Levels[2] == ECongestionLevel::F);
+	}
+
+	// Only the ticked levels
+	Congestion->SetLevelTicked(ECongestionLevel::F, true);
+	All = GetMarkers(*Run.Replay);
+	TestTrue(TEXT("Only F"), All.Num() == 1 && All[0].Color == FLinearColor(FruinLOS::GetColor(TEXT('F'))));
+	Congestion->SetLevelTicked(ECongestionLevel::E, true);
+	TestEqual(TEXT("E and F"), GetMarkers(*Run.Replay).Num(), 2);
+	Congestion->SetLevelTicked(ECongestionLevel::E, false);
+	Congestion->SetLevelTicked(ECongestionLevel::F, false);
+	TestTrue(TEXT("Unticking all clears the filter"), Congestion->IsFilterCleared());
+	TestEqual(TEXT("All levels again"), GetMarkers(*Run.Replay).Num(), 3);
 
 	// A new recording: measured again, nothing congested in it
 	Run.Replay->ResetRecording();
@@ -130,7 +149,7 @@ bool FCrowdCrushCongestionBudget::RunTest(const FString& Parameters) {
 	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Congestion subsystem exists"), Congestion)) return false;
 	ADensityHeatmap* Heatmap = SpawnHeatmap(World);
 	if (!TestNotNull(TEXT("Heatmap spawned"), Heatmap)) return false;
-	Congestion->SetCongestionLevel(ECongestionLevel::E);
+	Congestion->SetLevelTicked(ECongestionLevel::E, true);	// One marker per stretch
 
 	const TArray<FMassEntityHandle> Agents = SpawnTwenty(World, Run);
 	if (!TestEqual(TEXT("Twenty agents"), Agents.Num(), 20)) return false;
@@ -180,7 +199,7 @@ bool FCrowdCrushCongestionNeedsHeatmap::RunTest(const FString& Parameters) {
 	CrowdCrushTests::FReplayRun Run(World);
 	UCongestionMarkerSubsystem* Congestion = World.GetSubsystem<UCongestionMarkerSubsystem>();
 	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Congestion subsystem exists"), Congestion)) return false;
-	Congestion->SetCongestionLevel(ECongestionLevel::E);
+	Congestion->SetLevelTicked(ECongestionLevel::E, true);	// One marker per stretch
 
 	const TArray<FMassEntityHandle> Agents = SpawnTwenty(World, Run);
 	if (!TestEqual(TEXT("Twenty agents"), Agents.Num(), 20)) return false;
@@ -214,7 +233,7 @@ bool FCrowdCrushCongestionKeepsBeforeCut::RunTest(const FString& Parameters) {
 	UCongestionMarkerSubsystem* Congestion = World.GetSubsystem<UCongestionMarkerSubsystem>();
 	if (!TestNotNull(TEXT("Replay exists"), Run.Replay) || !TestNotNull(TEXT("Congestion subsystem exists"), Congestion)) return false;
 	if (!TestNotNull(TEXT("Heatmap spawned"), SpawnHeatmap(World))) return false;
-	Congestion->SetCongestionLevel(ECongestionLevel::E);
+	Congestion->SetLevelTicked(ECongestionLevel::E, true);	// One marker per stretch
 
 	const TArray<FMassEntityHandle> Agents = SpawnTwenty(World, Run);
 	if (!TestEqual(TEXT("Twenty agents"), Agents.Num(), 20)) return false;

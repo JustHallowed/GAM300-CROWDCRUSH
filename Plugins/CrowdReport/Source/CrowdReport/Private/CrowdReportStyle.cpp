@@ -46,7 +46,7 @@ namespace CrowdReportStyle {
 			TEXT("Executive summary"),	// 1
 			TEXT("Key performance indicators"),
 			TEXT("Overall design assessment"),
-			TEXT("Pedestrian density per area type"),
+			TEXT("Pedestrian density per kind of area"),
 			TEXT("Pedestrian density comparison"),	// 5
 			TEXT("Bottleneck identification"),
 			TEXT("Peak and surge statistics"),
@@ -54,7 +54,7 @@ namespace CrowdReportStyle {
 			TEXT("Pedestrian density over time"),
 			TEXT("Peak period analysis"),	// 10
 			TEXT("LOS grading system"),
-			TEXT("Fruin LOS thresholds by area type"),
+			TEXT("Fruin LOS thresholds by kind of area"),
 			TEXT("Evaluation methodology"),
 			TEXT("Key findings"),
 			TEXT("Areas requiring improvement"),	// 15
@@ -68,6 +68,10 @@ namespace CrowdReportStyle {
 
 	const TCHAR* GetGalleryTitle() {
 		return TEXT("Problem areas");
+	}
+
+	const TCHAR* GetNoAreasNote() {
+		return TEXT("No areas in this layout: place Density Area objects (walkway, queuing, stairway) or escalators within a heatmap to grade them here.");
 	}
 
 	FString GetMethodologyText(const FCrowdReport& Report) {

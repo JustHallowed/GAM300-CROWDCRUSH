@@ -11,8 +11,6 @@
 namespace {
 	using CrowdReportStyle::FormatTime;
 
-	const TCHAR* WipNote = TEXT("Work in progress: area types are not available yet");
-
 	/** Escapes the five characters that matter in text and attribute values */
 	FString Escape(const FString& Text) {
 		FString Out;
@@ -81,8 +79,8 @@ namespace {
 		return FString::Printf(TEXT("<div class=\"shot img-missing\" data-missing=\"%s\">Picture not available</div>"), *Escape(Key));
 	}
 
-	FString WipBlock() {
-		return FString::Printf(TEXT("<div class=\"wip\">%s</div>\n"), WipNote);
+	FString NoAreasBlock() {
+		return FString::Printf(TEXT("<div class=\"no-areas\">%s</div>\n"), *Escape(CrowdReportStyle::GetNoAreasNote()));
 	}
 
 	/** A numbered section, titled by CrowdReportStyle::GetSectionTitle */
@@ -458,18 +456,19 @@ namespace {
 
 	void WriteAreaTypes(FString& Out, const FCrowdReport& Report) {
 		BeginSection(Out, 4);
-		if (!Report.bAreasAvailable) {
-			Out += WipBlock();
+		if (!Report.HasAreas()) {
+			Out += NoAreasBlock();
 			EndSection(Out);
 			return;
 		}
 		Out += TEXT("<div class=\"cards\">\n");
-		for (int32 Type = 0; Type < CrowdAreaTypeCount; ++Type) {
-			const ECrowdAreaType AreaType = ECrowdAreaType(Type);
-			Out.Appendf(TEXT("<div class=\"card\"><h3>%s</h3>\n"), *Escape(GetCrowdAreaTypeName(AreaType)));
+		// A card per kind of area, each area graded by the heatmap's table for its kind
+		for (int32 KindIndex = 0; KindIndex < FruinAreaTypeCount; ++KindIndex) {
+			const EFruinAreaType Kind = EFruinAreaType(KindIndex);
+			Out.Appendf(TEXT("<div class=\"card\"><h3>%s</h3>\n"), *Escape(GetFruinAreaTypeName(Kind)));
 			bool bAny = false;
 			for (const FCrowdReportAreaResult& Area : Report.Areas) {
-				if (Area.Type != AreaType) continue;
+				if (Area.Kind != Kind) continue;
 				bAny = true;
 				Out.Appendf(TEXT("<div class=\"area\"><div class=\"area-head\">%s <b>%s</b> %s</div>"), *Badge(Area.Level), *Escape(Area.Name), *FormatDensity(Area.PeakDensity));
 				// No picture per area yet (no image key in the contract): a placeholder keeps the mockup's layout
@@ -478,7 +477,7 @@ namespace {
 					*FormatDensity(Area.PeakDensity), *FormatTime(Area.PeakTime), *FormatLocation(Area.PeakLocation), *FormatDensity(Area.MeanDensity));
 			}
 			if (!bAny) {
-				Out += TEXT("<div class=\"muted\">No area of this type.</div>\n");
+				Out += TEXT("<div class=\"muted\">No area of this kind.</div>\n");
 			}
 			Out += TEXT("</div>\n");
 		}
@@ -488,10 +487,8 @@ namespace {
 
 	void WriteComparison(FString& Out, const FCrowdReport& Report) {
 		BeginSection(Out, 5);
-		if (!Report.bAreasAvailable) {
-			Out += WipBlock();
-		} else if (Report.Areas.IsEmpty()) {
-			Out += TEXT("<p class=\"muted\">No areas measured.</p>\n");
+		if (!Report.HasAreas()) {
+			Out += NoAreasBlock();
 		} else {
 			Out += AreaBarChart(Report.Areas);
 		}
@@ -539,16 +536,14 @@ namespace {
 			TArray<FLineSeries> Lines;
 			Lines.Add({ &Report.StationSeries, false, TEXT("Station peak"), GetSeriesColor(0), false });
 			Lines.Add({ &Report.StationSeries, true, TEXT("Station mean"), GetSeriesColor(0), true });
-			if (Report.bAreasAvailable) {
-				for (int32 Index = 0; Index < Report.Areas.Num(); ++Index) {
-					if (Report.Areas[Index].Series.Num() == 0) continue;
-					Lines.Add({ &Report.Areas[Index].Series, false, Report.Areas[Index].Name + TEXT(" peak"), GetSeriesColor(Index + 1), false });
-				}
+			for (int32 Index = 0; Index < Report.Areas.Num(); ++Index) {
+				if (Report.Areas[Index].Series.Num() == 0) continue;
+				Lines.Add({ &Report.Areas[Index].Series, false, Report.Areas[Index].Name + TEXT(" peak"), GetSeriesColor(Index + 1), false });
 			}
 			Out += DensityLineChart(Lines, Report.StartTime, Report.EndTime, Report.GetChartReferenceTable());
 		}
-		if (!Report.bAreasAvailable) {
-			Out += WipBlock();
+		if (!Report.HasAreas()) {
+			Out += NoAreasBlock();
 		}
 		EndSection(Out);
 	}
@@ -579,9 +574,9 @@ namespace {
 	void WriteThresholds(FString& Out, const FCrowdReport& Report) {
 		BeginSection(Out, 12);
 		Out += TEXT("<div class=\"tables\">\n");
-		for (int32 Type = 0; Type < CrowdAreaTypeCount; ++Type) {
-			const FCrowdLOSTable& Table = Report.Params.Tables[Type];
-			Out.Appendf(TEXT("<table class=\"compact\"><caption>%s</caption><tr><th>LOS</th><th>Density (p/m&sup2;)</th></tr>\n"), *Escape(GetCrowdAreaTypeName(ECrowdAreaType(Type))));
+		for (int32 Kind = 0; Kind < FruinAreaTypeCount; ++Kind) {
+			const FFruinScale& Table = Report.GetHeatmapScales().Get(EFruinAreaType(Kind));
+			Out.Appendf(TEXT("<table class=\"compact\"><caption>%s</caption><tr><th>LOS</th><th>Density (p/m&sup2;)</th></tr>\n"), *Escape(GetFruinAreaTypeName(EFruinAreaType(Kind))));
 			for (int32 Index = 0; Index < CrowdLOSLevelCount; ++Index) {
 				const TCHAR Level = GetCrowdLOSLetter(Index);
 				const float Low = Table.GetMinDensity(Level);
@@ -598,9 +593,7 @@ namespace {
 			Out += TEXT("</table>\n");
 		}
 		Out += TEXT("</div>\n");
-		if (!Report.bAreasAvailable) {
-			Out += TEXT("<p class=\"muted\">These tables grade areas once there are any; the station as a whole is graded spot by spot with its heatmaps' own tables (walkway, stairway, queuing; the layout editor's Heatmap panel).</p>\n");
-		}
+		Out += TEXT("<p class=\"muted\">The heatmap's tables per kind of area (the layout editor's Heatmap panel): they grade the station spot by spot and each area by its kind.</p>\n");
 		EndSection(Out);
 	}
 
@@ -745,7 +738,7 @@ section { margin:0 0 22px; page-break-inside:avoid; break-inside:avoid; }
 .meta-label { display:block; font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
 .muted { color:var(--muted); }
 .warning { background:#fff4e5; border:1px solid #f0c27a; padding:8px 12px; border-radius:6px; margin-bottom:16px; }
-.wip { background:var(--soft); border:1px dashed var(--muted); color:var(--muted); padding:12px; border-radius:6px; text-align:center; font-style:italic; margin:8px 0; }
+.no-areas { background:var(--soft); border:1px dashed var(--muted); color:var(--muted); padding:12px; border-radius:6px; text-align:center; font-style:italic; margin:8px 0; }
 .user-text { white-space:pre-wrap; margin:8px 0; }
 .user-text.empty { color:var(--muted); font-style:italic; }
 .generated { margin:8px 0; }

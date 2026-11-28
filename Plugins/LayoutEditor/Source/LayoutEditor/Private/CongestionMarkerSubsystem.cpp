@@ -4,12 +4,11 @@
 #include "DensityHeatmap.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "FruinScale.h"
 
 const FName UCongestionMarkerSubsystem::MarkerSource(TEXT("Congestion"));
 
 namespace CongestionMarkers {
-	const FLinearColor MarkerColor(0.9f, 0.15f, 0.1f);
-
 	/** Longest a tick spends measuring a loaded recording (the rest waits for the next tick) */
 	constexpr double TickBudgetSeconds = 0.004;
 
@@ -18,11 +17,6 @@ namespace CongestionMarkers {
 
 	/** Cells (of every level of every heatmap) measured between two budget checks at most: about a millisecond's work */
 	constexpr int64 CellsPerChunk = 500000;
-}
-
-void UCongestionMarkerSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
-	Super::Initialize(Collection);
-	CongestionLevel = UCrowdHeatmapSettings::Get()->CongestionLevel;
 }
 
 void UCongestionMarkerSubsystem::Tick(float DeltaTime) {
@@ -38,13 +32,24 @@ bool UCongestionMarkerSubsystem::DoesSupportWorldType(const EWorldType::Type Wor
 	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
 }
 
-void UCongestionMarkerSubsystem::SetCongestionLevel(ECongestionLevel Level) {
-	if (Level == CongestionLevel) {
-		return;
+void UCongestionMarkerSubsystem::SetLevelTicked(ECongestionLevel Level, bool bTicked) {
+	const uint8 Ticked = bTicked ? (TickedLevels | LevelBit(Level)) : (TickedLevels & ~LevelBit(Level));
+	if (Ticked != TickedLevels) {
+		TickedLevels = Ticked;
+		OnFilterChanged();
 	}
-	CongestionLevel = Level;
-	// Same samples, another threshold: scanned again now, so the timeline changes the same frame. While everything is
-	// being measured again, the scan when that catches up uses the new level.
+}
+
+void UCongestionMarkerSubsystem::ClearLevelFilter() {
+	if (TickedLevels != 0) {
+		TickedLevels = 0;
+		OnFilterChanged();
+	}
+}
+
+void UCongestionMarkerSubsystem::OnFilterChanged() {
+	// Same samples, other levels: scanned again now, so the timeline changes the same frame. While everything is being
+	// measured again, the scan when that catches up uses the new filter.
 	UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
 	if (Replay && !bFullMeasurePending) {
 		Rescan(*Replay);
@@ -192,20 +197,28 @@ bool UCongestionMarkerSubsystem::MeasureNewSamples(const FReplayAgentTrack& Trac
 }
 
 void UCongestionMarkerSubsystem::Rescan(UCrowdReplaySubsystem& Replay) {
+	// Mildest level first: the timeline draws in order, so a worse level's stretch covers the milder one it lies in
 	TArray<FReplayTimelineMarker> Markers;
-	if (CongestionLevel != ECongestionLevel::Off) {
-		const UCrowdHeatmapSettings* Settings = UCrowdHeatmapSettings::Get();
-		for (const FDensityBreach& Breach : FDensityBreachScanner::Scan(Samples, GetCongestionThreshold(CongestionLevel),
+	MarkerLevels.Reset();
+	const UCrowdHeatmapSettings* Settings = UCrowdHeatmapSettings::Get();
+	for (const ECongestionLevel Level : Levels) {
+		if (!IsLevelShown(Level)) {
+			continue;
+		}
+		const TCHAR Letter = GetCongestionLetter(Level);
+		const FLinearColor Color(FruinLOS::GetColor(Letter));
+		for (const FDensityBreach& Breach : FDensityBreachScanner::Scan(Samples, GetCongestionThreshold(Level),
 			Settings->MinCongestionSeconds, Settings->CongestionMergeGap)) {
 			FReplayTimelineMarker& Marker = Markers.AddDefaulted_GetRef();
 			Marker.Start = Breach.Start;
 			Marker.End = Breach.End;
-			Marker.Color = CongestionMarkers::MarkerColor;
+			Marker.Color = Color;
 			Marker.Focus = Breach.PeakLocation;
 			Marker.FocusTime = Breach.PeakTime;	// Its worst moment, for the hover picture
-			Marker.Label = FString::Printf(TEXT("Congestion: peak %.1f people/m² (%c, %s) for %.1f s"),
+			Marker.Label = FString::Printf(TEXT("LOS %c or worse: peak %.1f people/m² (%c, %s) for %.1f s"), Letter,
 				Breach.PeakDensity, FruinLOS::GetLevelFromValue(Breach.Peak), *FString(GetFruinAreaTypeName(Breach.PeakAreaType)).ToLower(),
 				Breach.End - Breach.Start);
+			MarkerLevels.Add(Level);
 		}
 	}
 

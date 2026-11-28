@@ -10,6 +10,7 @@ class ANavigationData;
 class AStaticMeshActor;
 class UMaterialInterface;
 class UStaticMesh;
+struct FLayoutObject;
 
 /**
  * The layout's side of the density heatmaps (CrowdHeatmap knows nothing of layouts, escalators or the navmesh):
@@ -58,6 +59,17 @@ public:
 
 	/** The kinds-of-area boxes given to the heatmaps: escalators (stairway), then Density Areas in layout order */
 	TArray<FDensityAreaBox> CollectAreaBoxes() const;
+
+	/** A kinds-of-area box and what gave it: an escalator (its walkway, a stairway) or a Density Area */
+	struct FAreaBoxSource {
+		const AActor* Actor = nullptr;
+		/** Its layout object, null if it isn't one; points into ULayoutEditorSystem::GetObjects, so only until the layout changes */
+		const FLayoutObject* LayoutObject = nullptr;
+		FDensityAreaBox Box;
+	};
+
+	/** CollectAreaBoxes with what gave each box, in the same order (the analysis report's areas) */
+	TArray<FAreaBoxSource> CollectAreaBoxSources() const;
 
 	/** The flat walkable patches of the navmesh within Bounds (polygons tilted under MaxFlatSlopeDegrees) */
 	static TArray<HeatmapLevels::FWalkablePatch> CollectWalkablePatches(const UWorld& World, const FBox& Bounds);

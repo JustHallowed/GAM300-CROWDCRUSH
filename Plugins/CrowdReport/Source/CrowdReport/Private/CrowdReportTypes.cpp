@@ -2,17 +2,6 @@
 #include "CrowdHeatmapSettings.h"
 #include "CrowdReportSettings.h"
 
-FString GetCrowdAreaTypeName(ECrowdAreaType Type) {
-	switch (Type) {
-	case ECrowdAreaType::Circulation: return TEXT("Circulation area");
-	case ECrowdAreaType::Waiting:     return TEXT("Waiting area");
-	case ECrowdAreaType::Staircase:   return TEXT("Staircase");
-	case ECrowdAreaType::Escalator:   return TEXT("Escalator");
-	case ECrowdAreaType::Lift:        return TEXT("Lift");
-	default:                          return TEXT("Unknown");
-	}
-}
-
 TCHAR FCrowdLOSTable::GetLevel(float Density) const {
 	if (Density >= MinF) return 'F';
 	if (Density >= MinE) return 'E';
@@ -46,20 +35,13 @@ namespace {
 }
 
 FCrowdLOSTable FCrowdLOSTable::Walkway() {
-	// The heatmap's levels, so a report graded with the default circulation table agrees with the heatmap's colours
+	// The heatmap's standard walkway levels
 	return MakeTable(FruinLOS::GetMinDensity('B'), FruinLOS::GetMinDensity('C'), FruinLOS::GetMinDensity('D'),
 		FruinLOS::GetMinDensity('E'), FruinLOS::GetMinDensity('F'));
 }
-FCrowdLOSTable FCrowdLOSTable::Queuing() { return MakeTable(0.83f, 1.08f, 1.54f, 3.57f, 5.26f); }
-FCrowdLOSTable FCrowdLOSTable::Stairway() { return MakeTable(0.54f, 0.72f, 1.08f, 1.54f, 2.70f); }
 FCrowdLOSTable FCrowdLOSTable::WalkwayFlow() { return MakeTable(23.f, 33.f, 49.f, 66.f, 82.f); }
 
 FCrowdReportParams::FCrowdReportParams() {
-	Tables[int32(ECrowdAreaType::Circulation)] = FCrowdLOSTable::Walkway();
-	Tables[int32(ECrowdAreaType::Waiting)] = FCrowdLOSTable::Queuing();
-	Tables[int32(ECrowdAreaType::Staircase)] = FCrowdLOSTable::Stairway();
-	Tables[int32(ECrowdAreaType::Escalator)] = FCrowdLOSTable::Queuing();
-	Tables[int32(ECrowdAreaType::Lift)] = FCrowdLOSTable::Queuing();
 	GateFlowTable = FCrowdLOSTable::WalkwayFlow();
 }
 
@@ -85,9 +67,6 @@ FCrowdReportParams FCrowdReportParams::FromSettings() {
 	Params.GateHeightTolerance = Report->GateHeightTolerance;
 	Params.RecrossSeconds = Report->RecrossSeconds;
 	Params.GateFlowTable = Report->GateFlowTable;
-	for (int32 Type = 0; Type < CrowdAreaTypeCount; ++Type) {
-		Params.Tables[Type] = Report->GetTable(ECrowdAreaType(Type));
-	}
 
 	const UCrowdHeatmapSettings* Heatmap = UCrowdHeatmapSettings::Get();
 	Params.CongestionLevel = Heatmap->CongestionLevel;

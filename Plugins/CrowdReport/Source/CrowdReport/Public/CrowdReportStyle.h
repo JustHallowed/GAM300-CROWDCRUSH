@@ -34,6 +34,9 @@ namespace CrowdReportStyle {
 	/** Title of the problem areas gallery (unnumbered, after section 15) */
 	CROWDREPORT_API const TCHAR* GetGalleryTitle();
 
+	/** What the per-area sections say when the report has no areas (FCrowdReport::HasAreas false), and how to add some: a full sentence */
+	CROWDREPORT_API const TCHAR* GetNoAreasNote();
+
 	/**
 	 * §13's generated paragraph (plain text that may hold non-ASCII such as the squared sign; not HTML-escaped): how the numbers were measured, with the
 	 * report's own sample rate (FCrowdReport::SampleRate), cell size, congestion level, minimum and merge gap.

@@ -66,10 +66,10 @@ namespace CrowdReportHtmlTests {
 		return Report;
 	}
 
-	FCrowdReportAreaResult MakeArea(const TCHAR* Name, ECrowdAreaType Type, float Peak, TCHAR Level) {
+	FCrowdReportAreaResult MakeArea(const TCHAR* Name, EFruinAreaType Kind, float Peak, TCHAR Level) {
 		FCrowdReportAreaResult Area;
 		Area.Name = Name;
-		Area.Type = Type;
+		Area.Kind = Kind;
 		Area.PeakDensity = Peak;
 		Area.MeanDensity = Peak * 0.4f;
 		Area.Level = Level;
@@ -81,8 +81,6 @@ namespace CrowdReportHtmlTests {
 		Area.Series.AgentCounts = { 1, 5, 2 };
 		return Area;
 	}
-
-	const TCHAR* WipText = TEXT("Work in progress: area types are not available yet");
 
 	int32 CountOf(const FString& Html, const TCHAR* Text) {
 		int32 Count = 0;
@@ -182,25 +180,26 @@ bool FCrowdCrushReportHtmlSections::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Location in metres"), Html.Contains(TEXT("(12.5, -3.4) m")));
 	TestTrue(TEXT("Problem areas table"), Html.Contains(TEXT("LOS F problem 3")) && Html.Contains(TEXT("LOS E problem 7")));
 	TestTrue(TEXT("Sustained and temporary"), Html.Contains(TEXT("sustained")) && Html.Contains(TEXT("temporary")));
-	TestTrue(TEXT("Fruin table values"), Html.Contains(TEXT("&ge; 2.17")) && Html.Contains(TEXT("&ge; 5.26")) && Html.Contains(TEXT("&ge; 2.70")));
+	// Section 12: the heatmap's tables (standard without heatmaps): walkway, queuing, stairway F
+	TestTrue(TEXT("Fruin table values"), Html.Contains(TEXT("&ge; 2.17")) && Html.Contains(TEXT("&ge; 5.38")) && Html.Contains(TEXT("&ge; 2.70")));
 	TestTrue(TEXT("Empty user text shows a placeholder"), Html.Contains(TEXT("user-text empty")));
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportHtmlWip, "CrowdCrush.Report.Html.WorkInProgressWithoutAreas", CC_TEST_FLAGS)
-bool FCrowdCrushReportHtmlWip::RunTest(const FString& Parameters) {
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReportHtmlNoAreas, "CrowdCrush.Report.Html.NoteWithoutAreas", CC_TEST_FLAGS)
+bool FCrowdCrushReportHtmlNoAreas::RunTest(const FString& Parameters) {
+	const TCHAR* NoAreasNote = CrowdReportStyle::GetNoAreasNote();
 	FCrowdReport Report = CrowdReportHtmlTests::MakeReport();
-	Report.bAreasAvailable = false;
 	const FString Without = CrowdReportHtml::Write(Report, {}, {});
-	TestTrue(TEXT("WIP note without areas"), Without.Contains(CrowdReportHtmlTests::WipText));
+	TestTrue(TEXT("Note without areas"), Without.Contains(NoAreasNote));
 
-	Report.bAreasAvailable = true;
-	Report.Areas.Add(CrowdReportHtmlTests::MakeArea(TEXT("Platform queue"), ECrowdAreaType::Waiting, 1.9f, 'D'));
-	Report.Areas.Add(CrowdReportHtmlTests::MakeArea(TEXT("Stair A"), ECrowdAreaType::Staircase, 0.8f, 'C'));
+	Report.Areas.Add(CrowdReportHtmlTests::MakeArea(TEXT("Platform queue"), EFruinAreaType::Queuing, 1.9f, 'D'));
+	Report.Areas.Add(CrowdReportHtmlTests::MakeArea(TEXT("Escalator_1"), EFruinAreaType::Stairway, 0.8f, 'C'));
 	const FString With = CrowdReportHtml::Write(Report, {}, {});
-	TestFalse(TEXT("No WIP note with areas"), With.Contains(CrowdReportHtmlTests::WipText));
-	TestTrue(TEXT("Areas listed"), With.Contains(TEXT("Platform queue")) && With.Contains(TEXT("Stair A")));
-	TestTrue(TEXT("Area type names"), With.Contains(TEXT("Waiting area")) && With.Contains(TEXT("Staircase")));
+	TestFalse(TEXT("No note with areas"), With.Contains(NoAreasNote));
+	TestTrue(TEXT("Areas listed"), With.Contains(TEXT("Platform queue")) && With.Contains(TEXT("Escalator_1")));
+	TestTrue(TEXT("A card per kind of area"), With.Contains(TEXT("<h3>Walkway</h3>")) && With.Contains(TEXT("<h3>Queuing</h3>")) && With.Contains(TEXT("<h3>Stairway</h3>")));
+	TestTrue(TEXT("Section 12 lists the heatmap's tables"), With.Contains(TEXT("<caption>Stairway</caption>")));
 	// The bar chart joins the line chart: two charts with areas
 	int32 Charts = 0;
 	for (int32 From = With.Find(TEXT("<svg")); From != INDEX_NONE; From = With.Find(TEXT("<svg"), ESearchCase::CaseSensitive, ESearchDir::FromStart, From + 4)) {

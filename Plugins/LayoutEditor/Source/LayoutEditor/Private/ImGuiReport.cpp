@@ -69,10 +69,9 @@ namespace {
 		ImGuiTheme::Heading(Label);
 	}
 
-	/** A note in place of a section that needs area types */
-	void WorkInProgress(const char* What) {
-		ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_PERSON_DIGGING "  Work in progress");
-		ImGui::TextDisabled("%s needs area types (circulation, waiting, staircase, escalator, lift), which aren't available yet.", What);
+	/** A note in place of a section that needs areas, when the layout has none */
+	void NoAreas() {
+		ImGui::TextDisabled(ICON_FA_CIRCLE_INFO "  %s", TCHAR_TO_UTF8(CrowdReportStyle::GetNoAreasNote()));
 	}
 
 	/** Text in the bold font at Size */
@@ -224,8 +223,6 @@ namespace {
 		TFunctionRef<void(const FCrowdReportProblemArea&)> ShowProblem;
 		/** The report's moments are in the recording (UCrowdReportSubsystem::IsFromCurrentRecording): pictures and jumps work */
 		bool bCanJump = false;
-
-		const FCrowdLOSTable& GetCirculation() const { return Report.Params.GetTable(ECrowdAreaType::Circulation); }
 
 		/** A written section's box; the subsystem saves it a moment after it changes */
 		void Edit(const char* Id, FString& Value, const char* Hint, float Lines = 5.f) const {
@@ -417,15 +414,15 @@ namespace {
 		View.Edit("##Assessment", View.Text.Assessment, "Explain the grade: what it means for this station.");
 	}
 
-	/** §4 and §5: density per area, as a table and a chart (work in progress until areas exist) */
+	/** §4 and §5: density per area (the layout's Density Areas and escalators), as a table and a chart */
 	void DrawAreas(const FReportView& View) {
 		const FCrowdReport& Report = View.Report;
 		SectionHeading(4);
-		if (!Report.bAreasAvailable) {
-			WorkInProgress("Density per area type");
+		if (!Report.HasAreas()) {
+			NoAreas();
 		} else if (ImGui::BeginTable("##Areas", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
 			ImGui::TableSetupColumn("Area");
-			ImGui::TableSetupColumn("Type");
+			ImGui::TableSetupColumn("Kind of area");
 			ImGui::TableSetupColumn("Peak (p/m²)");
 			ImGui::TableSetupColumn("At");
 			ImGui::TableSetupColumn("Mean (p/m²)");
@@ -436,7 +433,7 @@ namespace {
 				ImGui::TableSetColumnIndex(0);
 				ImGui::TextUnformatted(TCHAR_TO_UTF8(*Area.Name));
 				ImGui::TableSetColumnIndex(1);
-				ImGui::TextUnformatted(TCHAR_TO_UTF8(*GetCrowdAreaTypeName(Area.Type)));
+				ImGui::TextUnformatted(TCHAR_TO_UTF8(GetFruinAreaTypeName(Area.Kind)));
 				ImGui::TableSetColumnIndex(2);
 				ImGui::Text("%.2f", Area.PeakDensity);
 				ImGui::TableSetColumnIndex(3);
@@ -450,8 +447,8 @@ namespace {
 		}
 
 		SectionHeading(5);
-		if (!Report.bAreasAvailable || Report.Areas.IsEmpty()) {
-			WorkInProgress("The density chart per area");
+		if (!Report.HasAreas()) {
+			NoAreas();
 			return;
 		}
 		TArray<float> Peaks;
@@ -464,12 +461,16 @@ namespace {
 			Positions.Add(Index);
 			Labels.Add(Report.Areas[Index].Name);
 		}
-		if (ImPlot::BeginPlot("##AreaBars", ImVec2(-1.f, ImGui::GetFontSize() * 16.f), ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect)) {
-			ImPlot::SetupAxes(nullptr, "people/m²", 0, ImPlotAxisFlags_AutoFit);
-			ImPlot::SetupAxisTicks(ImAxis_X1, Positions.GetData(), Positions.Num(), Labels.Get());
-			ImPlot::SetupAxisLimits(ImAxis_X1, -0.6, Report.Areas.Num() - 0.4, ImPlotCond_Always);
-			ImPlot::PlotBars("Peak", Peaks.GetData(), Peaks.Num(), 0.35, -0.18);
-			ImPlot::PlotBars("Mean", Means.GetData(), Means.Num(), 0.35, 0.18);
+		// Horizontal bars with the names down the side (as in the HTML): area names are long, side by side under vertical bars they overlap
+		const float FontSize = ImGui::GetFontSize();
+		const float Height = FMath::Max(FontSize * 8.f, FontSize * (1.8f * Report.Areas.Num() + 4.f));
+		if (ImPlot::BeginPlot("##AreaBars", ImVec2(-1.f, Height), ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect)) {
+			ImPlot::SetupLegend(ImPlotLocation_North, ImPlotLegendFlags_Outside | ImPlotLegendFlags_Horizontal);
+			ImPlot::SetupAxes("people/m²", nullptr, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_Invert);
+			ImPlot::SetupAxisTicks(ImAxis_Y1, Positions.GetData(), Positions.Num(), Labels.Get());
+			ImPlot::SetupAxisLimits(ImAxis_Y1, -0.6, Report.Areas.Num() - 0.4, ImPlotCond_Always);
+			ImPlot::PlotBars("Peak", Peaks.GetData(), Peaks.Num(), 0.35, -0.18, {ImPlotProp_Flags, ImPlotBarsFlags_Horizontal});
+			ImPlot::PlotBars("Mean", Means.GetData(), Means.Num(), 0.35, 0.18, {ImPlotProp_Flags, ImPlotBarsFlags_Horizontal});
 			ImPlot::EndPlot();
 		}
 	}
@@ -531,7 +532,7 @@ namespace {
 		}
 	}
 
-	/** §9: the station's peak and mean density per bucket, with the congestion threshold */
+	/** §9: the station's peak and mean density per bucket and each area's peak (as the HTML), with the congestion threshold */
 	void DrawDensityOverTime(const FReportView& View) {
 		const FCrowdReport& Report = View.Report;
 		SectionHeading(9);
@@ -557,6 +558,16 @@ namespace {
 			ImPlot::SetupLegend(ImPlotLocation_NorthWest);
 			ImPlot::PlotLine("Peak density", Times.GetData(), Peaks.GetData(), Count);
 			ImPlot::PlotLine("Mean density", Times.GetData(), Means.GetData(), Count);
+			for (const FCrowdReportAreaResult& Area : Report.Areas) {
+				const FCrowdReportSeries& Series = Area.Series;
+				TArray<double> AreaTimes;
+				TArray<double> AreaPeaks;
+				for (int32 Index = 0; Index < Series.Num(); ++Index) {
+					AreaTimes.Add(Series.GetBucketTime(Index));
+					AreaPeaks.Add(Series.PeakDensity[Index]);
+				}
+				ImPlot::PlotLine(TCHAR_TO_UTF8(*(Area.Name + TEXT(" peak"))), AreaTimes.GetData(), AreaPeaks.GetData(), AreaTimes.Num());
+			}
 			// Congestion starts at another density on stairs and in queues: the line is the chart's walkway reference
 			const double Threshold = Report.GetChartReferenceTable().GetMinDensity(Report.Params.GetEffectiveCongestionLetter());
 			ImPlotSpec ThresholdSpec;
@@ -596,13 +607,13 @@ namespace {
 		View.Edit("##PeakObservations", View.Text.PeakObservations, "What happened during the peak period?");
 	}
 
-	/** §11: each level's density range in the circulation table, rating and meaning */
+	/** §11: each level's density range in the heatmap's walkway table, rating and meaning */
 	void DrawLegend(const FReportView& View) {
 		SectionHeading(11);
 		if (!ImGui::BeginTable("##Legend", 4, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
 			return;
 		}
-		const FCrowdLOSTable& Circulation = View.GetCirculation();
+		const FFruinScale& Walkway = View.Report.GetHeatmapScales().Walkway;
 		ImGui::TableSetupColumn("LOS");
 		ImGui::TableSetupColumn("Density (p/m²)");
 		ImGui::TableSetupColumn("Rating");
@@ -610,8 +621,8 @@ namespace {
 		ImGui::TableHeadersRow();
 		for (int32 Level = 0; Level < CrowdLOSLevelCount; ++Level) {
 			const TCHAR LevelLetter = GetCrowdLOSLetter(Level);
-			const float Min = Circulation.GetMinDensity(LevelLetter);
-			const FString Range = Level + 1 < CrowdLOSLevelCount ? FString::Printf(TEXT("%.2f - %.2f"), Min, Circulation.GetMinDensity(GetCrowdLOSLetter(Level + 1)))
+			const float Min = Walkway.GetMinDensity(LevelLetter);
+			const FString Range = Level + 1 < CrowdLOSLevelCount ? FString::Printf(TEXT("%.2f - %.2f"), Min, Walkway.GetMinDensity(GetCrowdLOSLetter(Level + 1)))
 				: FString::Printf(TEXT("%.2f +"), Min);
 			ImGui::TableNextRow();
 			ImGui::TableNextColumn();
@@ -626,25 +637,25 @@ namespace {
 		ImGui::EndTable();
 	}
 
-	/** §12: the lowest density of each level per area type */
+	/** §12: the lowest density of each level per kind of area, in the heatmap's tables (what the station and the areas are graded by) */
 	void DrawThresholds(const FReportView& View) {
 		SectionHeading(12);
-		ImGui::TextDisabled("Lowest density (people/m²) of each level, for areas (Project Settings > Game > Crowd Report). The station as a whole is graded spot by spot with its heatmaps' own tables (Heatmap panel).");
+		ImGui::TextDisabled("Lowest density (people/m²) of each level, per kind of area: the heatmap's tables (Heatmap panel), which grade the station spot by spot and each area by its kind.");
 		if (!ImGui::BeginTable("##Thresholds", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
 			return;
 		}
-		ImGui::TableSetupColumn("Area type");
+		ImGui::TableSetupColumn("Kind of area");
 		for (int32 Level = 1; Level < CrowdLOSLevelCount; ++Level) {
 			char Header[8];
 			FCStringAnsi::Snprintf(Header, UE_ARRAY_COUNT(Header), "%c", char(GetCrowdLOSLetter(Level)));
 			ImGui::TableSetupColumn(Header);
 		}
 		ImGui::TableHeadersRow();
-		for (int32 Type = 0; Type < CrowdAreaTypeCount; ++Type) {
-			const FCrowdLOSTable& Table = View.Report.Params.Tables[Type];
+		for (int32 Kind = 0; Kind < FruinAreaTypeCount; ++Kind) {
+			const FFruinScale& Table = View.Report.GetHeatmapScales().Get(EFruinAreaType(Kind));
 			ImGui::TableNextRow();
 			ImGui::TableSetColumnIndex(0);
-			ImGui::TextUnformatted(TCHAR_TO_UTF8(*GetCrowdAreaTypeName(ECrowdAreaType(Type))));
+			ImGui::TextUnformatted(TCHAR_TO_UTF8(GetFruinAreaTypeName(EFruinAreaType(Kind))));
 			for (int32 Level = 1; Level < CrowdLOSLevelCount; ++Level) {
 				ImGui::TableSetColumnIndex(Level);
 				ImGui::Text("%.2f", Table.GetMinDensity(GetCrowdLOSLetter(Level)));

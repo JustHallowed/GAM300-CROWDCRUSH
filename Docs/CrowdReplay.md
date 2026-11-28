@@ -163,9 +163,10 @@ they mean is up to whoever sets them:
   [LayoutEditor.md](LayoutEditor.md#camera-framing)). With no clear view, the replay message says how much of the spot
   is in sight (nothing is said when there's no pawn to move).
 - The one source today is **congestion** (`UCongestionMarkerSubsystem`, LayoutEditor): every recorded sample is
-  measured with an `FDensityProbe` per level of each heatmap (CrowdHeatmap), each cell judged by its kind of area's Fruin table, and runs above the chosen level for at least
-  `MinCongestionSeconds` become red bands with their worst spot (by its kind of area's table) as the focus. The level combo and the ◀ ▶ buttons
-  (previous / next congestion) sit after the speed slider. See [CrowdHeatmap.md](CrowdHeatmap.md).
+  measured with an `FDensityProbe` per level of each heatmap (CrowdHeatmap), each cell judged by its kind of area's Fruin table, and runs at or above each level D, E, F for at least
+  `MinCongestionSeconds` become bands in that level's LOS colour with their worst spot (by its kind of area's table) as the focus; bands are
+  drawn opaque, so the worse level covers the milder one it lies in. The Congestion filter (checkboxes per level, Clear filter = all) and the
+  ◀ ▶ buttons (previous / next shown band) sit after the speed slider. See [CrowdHeatmap.md](CrowdHeatmap.md).
 - **Pictures of a marker's moment** (`UReplaySnapshotSubsystem`, LayoutEditor; `FindOrRender(Marker)`):
   - When: once the pointer has rested on a band for `UImGuiSystem::SnapshotHoverDelay`, so sweeping across the timeline
     renders nothing. The delay is keyed on the marker's source and start, which stay while a live congestion's band
