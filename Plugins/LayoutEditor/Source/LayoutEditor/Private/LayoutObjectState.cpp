@@ -7,6 +7,10 @@
 #include "CrowdReplayTypes.h"
 #include "DensityArea.h"
 #include "ThroughputTrigger.h"
+#include "AI/NavigationSystemBase.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMeshActor.h"
+#include "LayoutEditorSystem.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogLayoutObjectState, Log, All);
 
@@ -46,8 +50,32 @@ namespace {
 	}
 }
 
+const FName FLayoutObjectState::FromFloorplanTag(TEXT("FromFloorplan"));
+
+void FLayoutObjectState::SetFromFloorplan(AActor& Actor, bool bIsFromFloorplan) {
+	if (!bIsFromFloorplan) {
+		Actor.Tags.Remove(FromFloorplanTag);
+		return;
+	}
+	Actor.Tags.AddUnique(FromFloorplanTag);
+	// Filling underneath makes everything under the block solid for the navmesh, down to its bottom: under an upper
+	// floor's wall or slab that's the floor below (checked in the game 2026-11-25: no navmesh under a Floor at 6 m)
+	UStaticMeshComponent* Mesh = Cast<AStaticMeshActor>(&Actor) ? CastChecked<AStaticMeshActor>(&Actor)->GetStaticMeshComponent() : nullptr;
+	if (!Mesh) {
+		return;
+	}
+	const double BottomCm = Actor.GetActorLocation().Z - ULayoutEditorSystem::GetPivotHeightAboveBase(Actor);
+	const bool bFillUnderneath = BottomCm <= MaxStepUpCm;
+	if (Mesh->bFillCollisionUnderneathForNavmesh != bFillUnderneath) {
+		Mesh->bFillCollisionUnderneathForNavmesh = bFillUnderneath;
+		if (Mesh->IsRegistered()) {
+			FNavigationSystem::UpdateComponentData(*Mesh);	// before registering (loading) it's read when it registers
+		}
+	}
+}
+
 bool FLayoutObjectState::Refresh(const AActor& Actor) {
-	bool bChanged = false;
+	bool bChanged = SetIfDifferent(bFromFloorplan, IsFromFloorplan(Actor));
 	const FTransform& ActorTransform = Actor.GetActorTransform();
 	if (!AreSameTransforms(Transform, ActorTransform)) {
 		Transform = ActorTransform;
@@ -101,6 +129,7 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 bool FLayoutObjectState::ApplyTo(AActor& Actor) const {
 	bool bNameApplied = true;
 	Actor.SetActorTransform(Transform);
+	SetFromFloorplan(Actor, bFromFloorplan);
 	ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor);
 	if (Waypoint) {
 		// A rename (undo / redo, a replay seek). Refused, changing nothing, while another waypoint holds the name
@@ -272,6 +301,10 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 			DensityAreaType = EFruinAreaType(FMath::Min<uint8>(AreaType, uint8(FruinAreaTypeCount - 1)));
 		}
 	}
+	// Format 6: made by the floorplan importer (older files: hand-placed)
+	if (FileVersion >= 6) {
+		Ar << bFromFloorplan;
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
@@ -287,5 +320,5 @@ bool FLayoutObjectState::SameExceptPersonality(const FLayoutObjectState& Other) 
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
 		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown
-		&& DensityAreaType == Other.DensityAreaType;
+		&& DensityAreaType == Other.DensityAreaType && bFromFloorplan == Other.bFromFloorplan;
 }

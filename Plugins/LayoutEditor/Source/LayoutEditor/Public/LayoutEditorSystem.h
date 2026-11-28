@@ -117,8 +117,17 @@ public:
 	/**
 	 * Spawns an object of the given type standing on Location. Returns the new actor, or null on failure.
 	 * SizeMultiplier scales a mesh type's default size (e.g. 2 on X makes a wall twice as long); actor-class types ignore it.
+	 * BeforeBeginPlay as SpawnObjectAt's.
 	 */
-	AActor* SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw = 0.f, const FVector& SizeMultiplier = FVector::OneVector);
+	AActor* SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw = 0.f, const FVector& SizeMultiplier = FVector::OneVector,
+		TFunction<void(AActor&)> BeforeBeginPlay = nullptr);
+
+	/**
+	 * SpawnObject for an actor-class type (null for a mesh type) at the actor's own scale (a gantry's or an escalator's is
+	 * its size in metres; SpawnObject ignores the size for them): standing on Location at that scale, a Z of 0 keeping
+	 * its class's own. BeforeBeginPlay as SpawnObjectAt's.
+	 */
+	AActor* SpawnObjectScaled(int32 TypeIndex, const FVector& Location, float Yaw, const FVector& ActorScale, TFunction<void(AActor&)> BeforeBeginPlay = nullptr);
 
 	/**
 	 * The transform SpawnObject gives a new object of the given type standing on Location (the placement ghost shows it
@@ -128,7 +137,8 @@ public:
 
 	/**
 	 * Spawns an object with an exact transform, e.g. when loading a layout. Returns the new actor, or null on failure.
-	 * BeforeBeginPlay can set up an actor-class object before its BeginPlay runs (e.g. the name a waypoint registers under).
+	 * BeforeBeginPlay sets up any object before its BeginPlay runs (e.g. the name a waypoint registers under, or a wall's
+	 * FLayoutObjectState::FromFloorplanTag).
 	 */
 	AActor* SpawnObjectAt(int32 TypeIndex, const FTransform& Transform, TFunction<void(AActor&)> BeforeBeginPlay = nullptr);
 

@@ -23,29 +23,37 @@ AFloorplanUnderlay::AFloorplanUnderlay() {
 	SetActorEnableCollision(false);
 }
 
-void AFloorplanUnderlay::SetPicture(const FGrayImage& Image) {
-	const FGrayImage Shown = SiteImport::ShrinkImage(Image, MaxTextureSize);
+UTexture2D* AFloorplanUnderlay::CreatePictureTexture(const FGrayImage& Image, int32 MaxSize) {
+	const FGrayImage Shown = SiteImport::ShrinkImage(Image, MaxSize);
 	if (Shown.IsEmpty()) {
-		return;
+		return nullptr;
 	}
-
-	// Grey in all three channels, opaque: the material's opacity comes from the tint
-	Texture = UTexture2D::CreateTransient(Shown.Width, Shown.Height, PF_B8G8R8A8);
-	if (!Texture) {
-		return;
+	// Grey in all three channels, opaque: the underlay's material takes its opacity from the tint
+	UTexture2D* NewTexture = UTexture2D::CreateTransient(Shown.Width, Shown.Height, PF_B8G8R8A8);
+	if (!NewTexture) {
+		return nullptr;
 	}
-	Texture->Filter = TF_Bilinear;
-	Texture->AddressX = TA_Clamp;
-	Texture->AddressY = TA_Clamp;
-	Texture->SRGB = true;
-	FTexture2DMipMap& Mip = Texture->GetPlatformData()->Mips[0];
+	NewTexture->Filter = TF_Bilinear;
+	NewTexture->AddressX = TA_Clamp;
+	NewTexture->AddressY = TA_Clamp;
+	NewTexture->SRGB = true;
+	FTexture2DMipMap& Mip = NewTexture->GetPlatformData()->Mips[0];
 	FColor* Pixels = static_cast<FColor*>(Mip.BulkData.Lock(LOCK_READ_WRITE));
 	for (int32 Index = 0; Index < Shown.Pixels.Num(); ++Index) {
 		const uint8 Grey = Shown.Pixels[Index];
 		Pixels[Index] = FColor(Grey, Grey, Grey, 255);
 	}
 	Mip.BulkData.Unlock();
-	Texture->UpdateResource();
+	NewTexture->UpdateResource();
+	return NewTexture;
+}
+
+void AFloorplanUnderlay::SetPicture(const FGrayImage& Image) {
+	UTexture2D* NewTexture = CreatePictureTexture(Image, MaxTextureSize);
+	if (!NewTexture) {
+		return;
+	}
+	Texture = NewTexture;
 
 	if (!Material && BaseMaterial) {
 		Material = UMaterialInstanceDynamic::Create(BaseMaterial, this);

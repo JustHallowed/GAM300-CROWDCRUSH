@@ -47,7 +47,8 @@ public:
 	void EndStepGroup();
 
 	// The object's id, given a new one the first time. The actor undo or redo makes again in its place gets the same id,
-	// so a list of ids keeps finding objects that a list of actors would lose. Ids aren't reused
+	// so a list of ids keeps finding objects that a list of actors would lose. Ids aren't reused. Replay seeks and replay
+	// files re-make objects with new ids: a mark that must survive them goes in FLayoutObjectState (as bFromFloorplan)
 	int32 GetObjectId(AActor& Actor) { return GetOrAssignId(Actor); }
 
 	// The object with this id now (the re-made actor after an undo or redo), or null if it doesn't exist (undone or

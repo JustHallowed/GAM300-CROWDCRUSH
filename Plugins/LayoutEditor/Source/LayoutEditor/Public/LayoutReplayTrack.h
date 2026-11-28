@@ -52,7 +52,8 @@ public:
 	// 3: waypoints' arrival area and arrival tolerance
 	// 4: Density Areas' kind of area
 	// 5: spawners' personality by its id in the shared personalities (FLayoutObjectState::Personality) and its asset, not an asset path
-	static constexpr int32 Version = 5;
+	// 6: objects made by the floorplan importer (5 was this on branch weixuan-v2 alone: its version 5 files read wrong)
+	static constexpr int32 Version = 6;
 
 	explicit FLayoutReplayTrack(UWorld& InWorld);
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "ImportArea.h"
 #include "OccupancyGrid.h"
 #include "FloorplanImage.generated.h"
 
@@ -76,8 +77,23 @@ struct SITEIMPORT_API FFloorplanSettings {
 	FBox2D KeepArea = FBox2D(ForceInit);
 
 	/**
+	 * Areas the user marked on the picture (fractions, like KeepArea): top views (each a floor) and side views. With areas,
+	 * KeepArea is the import area's box (SiteImport::SanitizeImportAreas)
+	 */
+	UPROPERTY()
+	TArray<FImportArea> Areas;
+
+	/**
+	 * Index into Areas of the main floor (a top view), as FDxfSettings::ImportArea; BuildWalls sets it on a copy to build
+	 * each floor in turn. INDEX_NONE if there's no top view
+	 */
+	UPROPERTY()
+	int32 ImportArea = INDEX_NONE;
+
+	/**
 	 * Clamps every field into a range the conversion can't overflow on or misread: scale 0.1 mm - 100 m per pixel, threshold
-	 * -1 (automatic) - 255, lengths 0 - 100 m (walls at least 5 cm tall), angle ±45 degrees, keep area within the picture.
+	 * -1 (automatic) - 255, lengths 0 - 100 m (walls at least 5 cm tall), angle ±45 degrees, keep area and areas within
+	 * the picture, the keep area following the import area.
 	 */
 	void Sanitize();
 
@@ -94,6 +110,21 @@ struct SITEIMPORT_API FWallBox {
 
 	/** Turn about Z, in degrees (FFloorplanSettings::WallAngle): its own X is the world X turned by this */
 	double Yaw = 0.0;
+
+	/** Its own X on world axes (unit length) */
+	FVector2D GetDirection() const;
+
+	/**
+	 * Its footprint's four corners (metres, world X and Y), counter-clockwise: 0 and 3 its back edge (along its own -X), 1
+	 * and 2 its front, so a gantry's or escalator's way runs from the middle of 0-3 to the middle of 1-2
+	 */
+	TArray<FVector2D> GetFootprintCorners() const;
+
+	/** Whether a point (metres, world X and Y) lies on its footprint grown by Margin on every side */
+	bool IsOnFootprint(const FVector2D& Point, double Margin = 0.0) const;
+
+	/** How far (metres) a point (world X and Y) is from its footprint: 0 on it */
+	double GetDistanceToFootprint(const FVector2D& Point) const;
 };
 
 /** What BuildWallsFromImage made, and figures for the UI. */
@@ -191,6 +222,16 @@ namespace SiteImport {
 	 * shown under the walls: a texture that size is enough to see by and stays in GPU limits). Smaller images are copied
 	 */
 	SITEIMPORT_API FGrayImage ShrinkImage(const FGrayImage& Image, int32 MaxSize);
+
+	/** The part of the picture in Fractions (a box in its fractions, as an area's), whole pixels; empty if that's none of it. */
+	SITEIMPORT_API FGrayImage CropGrayImage(const FGrayImage& Image, const FBox2D& Fractions);
+
+	/**
+	 * One slab over the box round Walls (world axes, metres), turned with the plan: the box is measured in the frame of the
+	 * longest wall's yaw. SlabThicknessMetres thick, standing on Z = 0. For a floor without Floors-layer shapes (and a
+	 * picture's floors).
+	 */
+	SITEIMPORT_API FWallBox MakeSlabUnderWalls(TConstArrayView<FWallBox> Walls);
 
 	/** Writes the picture as a greyscale PNG at Path (its folder is created). The floorplan saved with a layout, when there's no file to copy */
 	SITEIMPORT_API bool SaveGrayImageAsPng(const FGrayImage& Image, const FString& Path, FString& OutError);

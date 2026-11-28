@@ -37,8 +37,8 @@ void ULayoutUndoRedoSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 void ULayoutUndoRedoSystem::ClearHistory() {
 	UndoSteps.Reset();
 	RedoSteps.Reset();
-	// Objects still there keep their ids, so lists of ids (the floorplan importer's generated walls) still find them after
-	// e.g. removing a model. Ids aren't reused (NextId isn't reset), so a kept one can't name another object
+	// Objects still there keep their ids, so lists of ids still find them after e.g. removing a model. Ids aren't reused
+	// (NextId isn't reset), so a kept one can't name another object
 	for (auto It = ActorOfId.CreateIterator(); It; ++It) {
 		if (!It.Value().IsValid()) {
 			It.RemoveCurrent();
@@ -311,9 +311,16 @@ FLayoutUndoResult ULayoutUndoRedoSystem::ApplyStep(bool bUndo) {
 	TArray<TWeakObjectPtr<AActor>> Changed;
 	while (!Result.bApplied && !From.IsEmpty()) {
 		FUndoStep Step = From.Pop();
-		for (const FObjectChange& Change : Step.Changes) {
-			if (AActor* ChangedActor = ApplyChange(*Layout, Change, bUndo, Result.bApplied)) {
-				Changed.Add(ChangedActor);
+		// Deletes first, then the rest in order: a waypoint or spawner made again takes back its name only once the one
+		// holding it is gone (undoing a floorplan Generate re-makes the old ones while the new ones of those names exist)
+		for (const bool bDeletes : { true, false }) {
+			for (const FObjectChange& Change : Step.Changes) {
+				if ((bUndo ? Change.Before : Change.After).IsSet() == bDeletes) {
+					continue;
+				}
+				if (AActor* ChangedActor = ApplyChange(*Layout, Change, bUndo, Result.bApplied)) {
+					Changed.Add(ChangedActor);
+				}
 			}
 		}
 		if (Result.bApplied) {

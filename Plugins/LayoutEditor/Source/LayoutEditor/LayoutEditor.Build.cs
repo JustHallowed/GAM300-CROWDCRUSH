@@ -53,5 +53,8 @@ public class LayoutEditor : ModuleRules
 		// (<exe folder>/Gam300/ImportableModels): UXGD/ (the team's MRT train and escalator), Samples/ (Duck, Suzanne).
 		// Outside Content/ so the editor doesn't offer to import them as assets. Everything under it, licences included
 		RuntimeDependencies.Add("$(ProjectDir)/ImportableModels/...", StagedFileType.NonUFS);
+		// The team's floorplans and drawings (USiteImportSubsystem::GetFloorplanDirectory), where File -> Import floorplan's
+		// Open dialog starts: loose files too, so the .exe can import them
+		RuntimeDependencies.Add("$(ProjectDir)/Floorplans/...", StagedFileType.NonUFS);
 	}
 }

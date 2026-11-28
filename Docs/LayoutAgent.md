@@ -28,7 +28,7 @@ also by their `name` (what spawner steps target).
 
 | Tool | What it does |
 |---|---|
-| `get_layout` | Every object: id, type, kind (block/waypoint/spawner/gate/density_area/level), location, yaw, size, name, sets, arrival_area and arrival_tolerance, gate plane size, a Density Area's area_type, spawner settings and steps; the layout bounds |
+| `get_layout` | Every object: id, type, kind (block/waypoint/spawner/gate/density_area/level), location, yaw, size, name, sets, arrival_area and arrival_tolerance, gate plane size, a Density Area's area_type, spawner settings and steps, `from_floorplan` on walls made by File → Import floorplan; the layout bounds |
 | `list_object_types` | Placeable types (Wall, Pillar, Barrier, Box, Floor, Waypoint, Throughput Gate, Spawner, imported models) with default sizes |
 | `place_objects` | Places a batch (one undo step): type, location, yaw/pitch/roll, size (blocks, Density Areas), name, sets, arrival_area, arrival_tolerance, plane_size, area_type (Density Areas: walkway/stairway/queuing) |
 | `update_objects` | Moves, rotates, resizes, renames (waypoints, spawners), changes sets, arrival area/tolerance, gate size or a Density Area's area_type by id (one undo step); `[x,y]` keeps the height. A rename takes every spawner step going to the point by name with it (those spawners are in the same undo step); a name another point of its kind has is an error. An item with an error changes nothing |

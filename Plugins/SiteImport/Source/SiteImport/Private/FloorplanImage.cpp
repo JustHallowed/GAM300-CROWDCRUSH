@@ -79,6 +79,36 @@ void FFloorplanSettings::Sanitize() {
 	if (!SiteImport::IsUsableArea(KeepArea)) {
 		KeepArea = FBox2D(ForceInit);
 	}
+	SiteImport::SanitizeImportAreas(Areas, ImportArea, KeepArea, FBox2D(FVector2D(0.0, 0.0), FVector2D(1.0, 1.0)));
+}
+
+FVector2D FWallBox::GetDirection() const {
+	double Sin, Cos;
+	FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Yaw));
+	return FVector2D(Cos, Sin);
+}
+
+TArray<FVector2D> FWallBox::GetFootprintCorners() const {
+	const FVector2D Direction = GetDirection();
+	const FVector2D Along = Direction * (Size.X * 0.5);
+	const FVector2D Across = FVector2D(-Direction.Y, Direction.X) * (Size.Y * 0.5);
+	const FVector2D Centre(BottomCentre.X, BottomCentre.Y);
+	return { Centre - Along - Across, Centre + Along - Across, Centre + Along + Across, Centre - Along + Across };
+}
+
+bool FWallBox::IsOnFootprint(const FVector2D& Point, double Margin) const {
+	const FVector2D U = GetDirection();
+	const FVector2D Offset = Point - FVector2D(BottomCentre.X, BottomCentre.Y);
+	return FMath::Abs(FVector2D::DotProduct(Offset, U)) <= Size.X * 0.5 + Margin
+		&& FMath::Abs(FVector2D::DotProduct(Offset, FVector2D(-U.Y, U.X))) <= Size.Y * 0.5 + Margin;
+}
+
+double FWallBox::GetDistanceToFootprint(const FVector2D& Point) const {
+	const FVector2D U = GetDirection();
+	const FVector2D Offset = Point - FVector2D(BottomCentre.X, BottomCentre.Y);
+	const double OutAlong = FMath::Max(FMath::Abs(FVector2D::DotProduct(Offset, U)) - Size.X * 0.5, 0.0);
+	const double OutAcross = FMath::Max(FMath::Abs(FVector2D::DotProduct(Offset, FVector2D(-U.Y, U.X))) - Size.Y * 0.5, 0.0);
+	return FVector2D(OutAlong, OutAcross).Size();
 }
 
 namespace SiteImport {
@@ -96,6 +126,58 @@ namespace SiteImport {
 		const int32 X1 = FMath::Clamp(FMath::CeilToInt(KeepArea.Max.X * Image.Width), X0, Image.Width);
 		const int32 Y1 = FMath::Clamp(FMath::CeilToInt(KeepArea.Max.Y * Image.Height), Y0, Image.Height);
 		return FGridRect{ X0, Y0, X1 - X0, Y1 - Y0 };
+	}
+
+	FGrayImage CropGrayImage(const FGrayImage& Image, const FBox2D& Fractions) {
+		FGrayImage Out;
+		if (Image.IsEmpty() || !Fractions.bIsValid) {
+			return Out;
+		}
+		const FGridRect Rect = GetKeepAreaPixels(Image, Fractions);
+		if (Rect.Width <= 0 || Rect.Height <= 0) {
+			return Out;
+		}
+		Out.Width = Rect.Width;
+		Out.Height = Rect.Height;
+		Out.Pixels.SetNumUninitialized(Out.Width * Out.Height);
+		for (int32 Y = 0; Y < Out.Height; ++Y) {
+			FMemory::Memcpy(&Out.Pixels[Y * Out.Width], &Image.Pixels[(Rect.Y + Y) * Image.Width + Rect.X], Out.Width);
+		}
+		return Out;
+	}
+
+	FWallBox MakeSlabUnderWalls(TConstArrayView<FWallBox> Walls) {
+		if (Walls.IsEmpty()) {
+			return FWallBox();
+		}
+		// In the frame of the longest wall (a plan turned on the drawing gives a turned slab, not a box round it)
+		const FWallBox* LongestWall = &Walls[0];
+		for (const FWallBox& Wall : Walls) {
+			if (Wall.Size.X > LongestWall->Size.X) {
+				LongestWall = &Wall;
+			}
+		}
+		const double Yaw = FMath::DegreesToRadians(LongestWall->Yaw);
+		const FVector2D U(FMath::Cos(Yaw), FMath::Sin(Yaw));	// world axes
+		const FVector2D V(-U.Y, U.X);
+		FVector2D Min(TNumericLimits<double>::Max()), Max(TNumericLimits<double>::Lowest());
+		for (const FWallBox& Wall : Walls) {
+			const double WallYaw = FMath::DegreesToRadians(Wall.Yaw);
+			const FVector2D Along = FVector2D(FMath::Cos(WallYaw), FMath::Sin(WallYaw)) * (Wall.Size.X * 0.5);
+			const FVector2D Across = FVector2D(-FMath::Sin(WallYaw), FMath::Cos(WallYaw)) * (Wall.Size.Y * 0.5);
+			const FVector2D Centre(Wall.BottomCentre.X, Wall.BottomCentre.Y);
+			for (const FVector2D& Corner : { Centre - Along - Across, Centre + Along - Across, Centre + Along + Across, Centre - Along + Across }) {
+				const FVector2D LocalCorner(FVector2D::DotProduct(Corner, U), FVector2D::DotProduct(Corner, V));
+				Min = FVector2D::Min(Min, LocalCorner);
+				Max = FVector2D::Max(Max, LocalCorner);
+			}
+		}
+		const FVector2D Middle = U * ((Min.X + Max.X) * 0.5) + V * ((Min.Y + Max.Y) * 0.5);
+		FWallBox Slab;
+		Slab.BottomCentre = FVector(Middle.X, Middle.Y, 0.0);
+		Slab.Size = FVector(Max.X - Min.X, Max.Y - Min.Y, SlabThicknessMetres);
+		Slab.Yaw = LongestWall->Yaw;
+		return Slab;
 	}
 
 	double ClampMetresPerPixel(double MetresPerPixel) {

@@ -30,7 +30,7 @@ The Simulation bar under the 3D view has a second row: the timeline and a `time 
   at the end), and stops at the end, still viewing the past. Each frame is a seek (`StartPlayback`, then
   `AdvancePlayback` from the paused `Tick`, in real time from `FApp::GetDeltaTime`, at most `MaxPlaybackStep` a frame);
   the cumulative heatmap is rebuilt when it stops. A seek puts the layout back as recorded, so anything that edits it
-  stops playback first: selecting an object, undo/redo, paste, floorplan Generate/Clear, every layout agent tool; also dragging the timeline,
+  stops playback first: selecting an object, undo/redo, paste, every layout agent tool (floorplan Generate/Clear are disabled while viewing the past); also dragging the timeline,
   Run from Here, Live and Restart.
 - **Speed slider** (0.25×–8×, after Play Replay): `UCrowdSimulationSubsystem::SetSpeed`, the world's time dilation,
   so the live simulation runs faster or slower; Play Replay goes at the same speed. The timeline stays simulation time.
@@ -366,6 +366,6 @@ Needs replay work, or it's lost on resume:
   - fill it in `SampleAgents` and apply it in `RestoreAtHead`;
   - list the field as Recorded in `CrowdCrush.Replay.Contracts.AgentFieldsKnown`.
 - **A new layout setting**: add it to `FLayoutObjectState` (undo and copy need it anyway) and to
-  `FLayoutObjectState::Serialize`, then bump `FLayoutReplayTrack::Version` (2: lane zones' settings, read only from version 2 files; 3: waypoints' arrival area and tolerance; 4: Density Areas' kind of area; 5: a spawner's personality by id, and its asset (`PersonalityAsset`, which older files' asset path is read into)).
+  `FLayoutObjectState::Serialize`, then bump `FLayoutReplayTrack::Version` (2: lane zones' settings, read only from version 2 files; 3: waypoints' arrival area and tolerance; 4: Density Areas' kind of area; 5: a spawner's personality by id, and its asset (`PersonalityAsset`, which older files' asset path is read into); 6: made by the floorplan importer (5 on branch weixuan-v2 alone)).
 - **A new part of the world** (e.g. trains): implement `IReplayTrack` in the plugin that can see it and register it
   with `UCrowdReplaySubsystem::RegisterTrack` at BeginPlay. Give it a unique `GetTrackName`.

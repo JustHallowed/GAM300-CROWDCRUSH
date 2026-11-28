@@ -9,6 +9,7 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "FloorplanUnderlay.h"
 #include "ImGuiTextureLifetime.h"
 #include "ReplayAgentTrack.h"
 #include "ReplayPreviewActor.h"
@@ -207,11 +208,14 @@ UTexture2D* UReplaySnapshotSubsystem::Render(double Time, const FVector& Focus, 
 	const FCameraFramingRequest Request = MakePlayerFramingRequest(*World, Focus);
 	const FCameraFramingResult View = FrameCameraOn(*World, Request);
 
-	// Left out: anything showing another moment (the live crowd, the scrubbed one, the heatmaps' maps) and the player's
-	// own pawn and gizmo
+	// Left out: anything showing another moment (the live crowd, the scrubbed one, the heatmaps' maps), the floorplan
+	// picture (an editing aid, grey over the floor in the report) and the player's own pawn and gizmo
 	TArray<AActor*> Hidden;
 	Replay->GetCrowdDrawingActors(Hidden, Crowd);
 	for (TActorIterator<ADensityHeatmap> It(World); It; ++It) {
+		Hidden.Add(*It);
+	}
+	for (TActorIterator<AFloorplanUnderlay> It(World); It; ++It) {
 		Hidden.Add(*It);
 	}
 	for (const AActor* Ignored : Request.IgnoredActors) {

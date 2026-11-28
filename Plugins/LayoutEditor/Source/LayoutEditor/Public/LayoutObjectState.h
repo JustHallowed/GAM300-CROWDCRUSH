@@ -7,7 +7,8 @@
 
 class ACrowdLaneZone;
 
-// A "photo" of one layout object: its transform and the settings the editor can change.
+// A "photo" of one layout object: its transform, the settings the editor can change and where it came from (made by
+// the floorplan importer).
 // Used by undo / redo (ULayoutUndoRedoSystem), copy / paste (ULayoutClipboard) and the replay timeline (FLayoutReplayTrack).
 // Every setting the panel can edit must be here (Refresh, ApplyTo, operator==, Serialize) and in the layout file, or
 // undo, copy and replays will miss it
@@ -39,6 +40,24 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	bool bEscalatorDown = false;	//Escalators: runs down
 
 	EFruinAreaType DensityAreaType = EFruinAreaType::Queuing;	//Density Areas (ADensityArea): the kind of area it marks
+
+	// Made by the floorplan importer (USiteImportSubsystem), which replaces such objects on the next Generate or Clear.
+	// Kept on the actor as FromFloorplanTag, so undo, redo and replay seeks, which re-make objects as new actors, keep it.
+	// A paste is hand-placed: ULayoutClipboard copies with it off
+	bool bFromFloorplan = false;
+
+	static const FName FromFloorplanTag;
+	static bool IsFromFloorplan(const AActor& Actor) { return Actor.Tags.Contains(FromFloorplanTag); }
+	/**
+	 * Tags the actor as made by the floorplan importer (or not). A generated block standing more than MaxStepUpCm above the
+	 * level's floor (Z = 0: a wall or slab of an upper floor) also stops filling collision underneath for the navmesh, which
+	 * would make the floor below it unwalkable; at or near the floor it fills, as its type does. Hand-placed objects keep
+	 * their type's setting. Called with the actor at its place (Generate, undo/redo and seeks through ApplyTo, loading)
+	 */
+	static void SetFromFloorplan(AActor& Actor, bool bIsFromFloorplan);
+
+	/** How far above the level's floor a generated block's bottom may be and still fill underneath for the navmesh (cm) */
+	static constexpr double MaxStepUpCm = 35.0;
 
 	// Read the object into this photo. Returns true if anything changed
 	bool Refresh(const AActor& Actor);
@@ -80,6 +99,6 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	// Writes or reads every field (replay files). Steps by path (FControllerEntryPaths); a damaged count sets Ar's error.
 	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on, arrival from 3, Density Area kind from
-	// 4, the personality's id from 5; before, its asset path); writing, always the current one
+	// 4, the personality's id from 5 (before, its asset path), made by the floorplan importer from 6); writing, always the current one
 	void Serialize(FArchive& Ar, int32 FileVersion);
 };
