@@ -14,14 +14,26 @@ DEFINE_LOG_CATEGORY_STATIC(LogRuntimeNavigation, Log, All);
 
 namespace RuntimeNavigation {
 	constexpr float AgentRadius = 40.f;			// The radius that the agent use to stay away from walls
+	constexpr float AgentMaxSlope = 70.f;		// Generated permissively: UNavRefinementSubsystem blocks the slopes that are too steep
 	constexpr double Margin = 1000.0;			// Walkable area kept around the outermost objects (10 m)
 	constexpr double SnapSize = 1000.0;			// Box edges are rounded out to 10 m, so small moves don't resize it
 	constexpr double BelowObjects = 500.0;		// Height covered below the lowest object (5 m)
 	constexpr double AboveObjects = 1000.0;		// and above the highest (10 m)
 	constexpr float FitInterval = 0.5f;			// How often the layout is checked, in seconds
+	constexpr float CellSize = 10.f;			// Horizontal voxel size (the engine's default is about 19): finer cells give smaller polygons and truer slopes
+	constexpr float CellHeight = 5.f;			// Vertical voxel size (the default is about 10): heights, and so measured slopes, get more precise
 
 	double SnapDown(double Value) { return FMath::FloorToDouble(Value / SnapSize) * SnapSize; }
 	double SnapUp(double Value) { return FMath::CeilToDouble(Value / SnapSize) * SnapSize; }
+
+	// What the navmesh is generated with. Set when it is created and again when the engine registers it, as the engine
+	// overwrites some of these with the project's defaults at that point
+	void ApplyGenerationSettings(ARecastNavMesh& NavMesh) {
+		NavMesh.AgentRadius = AgentRadius;
+		NavMesh.AgentMaxSlope = AgentMaxSlope;
+		NavMesh.NavMeshResolutionParams[static_cast<uint8>(ENavigationDataResolution::Default)].CellSize = CellSize;
+		NavMesh.CellHeight = CellHeight;
+	}
 }
 
 void URuntimeNavigationSubsystem::Tick(float DeltaTime) {
@@ -71,7 +83,8 @@ void URuntimeNavigationSubsystem::SetUpIfMissing() {
 		return;
 	}
 	RuntimeGenerationProperty->GetUnderlyingProperty()->SetIntPropertyValue(RuntimeGenerationProperty->ContainerPtrToValuePtr<void>(NavMesh), static_cast<int64>(ERuntimeGenerationType::Dynamic));
-	NavMesh->AgentRadius = AgentRadius;
+	
+	ApplyGenerationSettings(*NavMesh);
 	NavMesh->FinishSpawning(FTransform::Identity);
 
 	// The bounds box is created by FitBoundsToLayout once there is something to cover
@@ -86,10 +99,9 @@ void URuntimeNavigationSubsystem::FinishNavMeshSetup() {
 	if (!IsValid(NavMesh) || !NavMesh->IsRegistered()) {
 		return;
 	}
+	
+	ApplyGenerationSettings(*NavMesh);
 
-	if (NavMesh->AgentRadius != AgentRadius) {
-		NavMesh->AgentRadius = AgentRadius;
-	}
 	NavMesh->ConditionalConstructGenerator(); // Picks up the agent size
 	NavMesh->RebuildAll();
 	bNavMeshReady = true;
