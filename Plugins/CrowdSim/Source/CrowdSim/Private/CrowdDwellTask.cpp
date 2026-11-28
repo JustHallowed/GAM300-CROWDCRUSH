@@ -1,10 +1,8 @@
 #include "CrowdDwellTask.h"
 #include "BaseControllerProcessor.h"
 #include "CrowdAgentFragment.h"
-#include "CrowdDensityField.h"
-#include "CrowdDensitySubsystem.h"
+#include "CrowdDwellFacts.h"
 #include "CrowdLaneSettings.h"
-#include "CrowdQueueOwner.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
@@ -15,7 +13,6 @@
 #include "MassStateTreeDependency.h"
 #include "MassStateTreeExecutionContext.h"
 #include "NavigationSystem.h"
-#include "NavMesh/RecastNavMesh.h"
 #include "StateTreeLinker.h"
 
 bool FCrowdDwellTask::Link(FStateTreeLinker& Linker) {
@@ -45,31 +42,6 @@ void FCrowdDwellTask::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuil
 	// The queue directory, the density and the lift subsystem are game-thread world subsystems read through the world and deliberately not declared (a declared
 	// one must register with Mass, and ST_Crowd would store the list). Declaring the zone subsystem, as Queue At Gate does, keeps the tree on the game thread
 	Builder.AddReadOnly<UCrowdZoneSubsystem>();
-}
-
-CrowdDwell::FSpotFacts FCrowdDwellTask::GatherFacts(UWorld& World, const FVector& Place, const FVector& Origin, bool bIsOwnPlace) {
-	CrowdDwell::FSpotFacts Facts;
-	Facts.DistanceCm = float(FVector::Dist2D(Place, Origin));
-	if (const UCrowdQueueDirectory* Queues{ World.GetSubsystem<UCrowdQueueDirectory>() }) Facts.ClearCm = Queues->GetKeepClearDistance(Place);
-	if (const UCrowdDensitySubsystem* Density{ World.GetSubsystem<UCrowdDensitySubsystem>() }) {
-		// A field no older than the route choice reads (the same crowd the path searches see)
-		const FCrowdRouteChoiceTuning& Choice{ UCrowdLaneSettings::Get().RouteChoice };
-		if (const TSharedPtr<const FCrowdDensityField> Crowd{ Density->GetField(double(Choice.DensityMaxAgeSamples) * double(Choice.DensitySampleSeconds)) }) {
-			Facts.DensityPerM2 = Crowd->DensityAt(Place);
-			// The agent counts in the field itself: its own place is judged without it
-			if (bIsOwnPlace) Facts.DensityPerM2 = FMath::Max(0.f, Facts.DensityPerM2 - Crowd->OwnShareAt(Origin));
-		}
-	}
-	return Facts;
-}
-
-void FCrowdDwellTask::AddWall(UWorld& World, const FVector& Place, CrowdDwell::FSpotFacts& Facts) {
-	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(&World) };
-	const ARecastNavMesh* Recast{ NavSys ? Cast<ARecastNavMesh>(NavSys->GetDefaultNavDataInstance()) : nullptr };
-	if (!Recast) return;
-	// The engine gives 0 when there is no wall within the reach (and a wall closer than the reach otherwise): either way a wall out of reach has no appeal
-	const FVector::FReal Wall{ Recast->FindDistanceToWall(Place, nullptr, FVector::FReal(UCrowdLaneSettings::Get().Dwell.WallReachCm)) };
-	if (Wall > 0.) Facts.WallCm = float(Wall);
 }
 
 CrowdDwell::FWeights FCrowdDwellTask::MakeWeights(const FCrowdAgentFragment& Crowd) {
@@ -145,12 +117,12 @@ EStateTreeRunStatus FCrowdDwellTask::EnterState(FStateTreeExecutionContext& Cont
 	// Each place judged cheaply first; the wall (dearer) only for one that is somewhere to stand
 	TArray<float, TInlineAllocator<16>> Scores;
 	for (int32 i{}; i < Places.Num(); ++i) {
-		CrowdDwell::FSpotFacts Facts{ GatherFacts(*World, Places[i], Origin, /*bIsOwnPlace*/ i == 0) };
+		CrowdDwell::FSpotFacts Facts{ CrowdDwellFacts::Gather(*World, Places[i], Origin, /*bIsOwnPlace*/ i == 0) };
 		if (!CrowdDwell::IsAdmissible(Facts, Weights, Tuning)) {
 			Scores.Add(CrowdDwell::NotAPlace);
 			continue;
 		}
-		AddWall(*World, Places[i], Facts);
+		CrowdDwellFacts::AddWall(*World, Places[i], Facts);
 		Scores.Add(CrowdDwell::Score(Facts, Weights, Tuning));
 	}
 	const int32 Chosen{ CrowdDwell::Choose(Scores, Tuning.ChoiceTolerance, Crowd.Random.FRand()) };
@@ -217,7 +189,7 @@ EStateTreeRunStatus FCrowdDwellTask::Tick(FStateTreeExecutionContext& Context, c
 	// (no wall query: the wall doesn't matter to leaving)
 	if (Now >= Data.NextLook) {
 		Data.NextLook = Now + double(Tuning.LookSeconds);
-		if (CrowdDwell::ShouldMoveOn(GatherFacts(*World, Location, Location, /*bIsOwnPlace*/ true), MakeWeights(Crowd), Tuning)) return EStateTreeRunStatus::Succeeded;
+		if (CrowdDwell::ShouldMoveOn(CrowdDwellFacts::Gather(*World, Location, Location, /*bIsOwnPlace*/ true), MakeWeights(Crowd), Tuning)) return EStateTreeRunStatus::Succeeded;
 	}
 	WakeIn(Context, float(FMath::Min(Data.StayUntil - Now, double(Tuning.LookSeconds))));
 	return EStateTreeRunStatus::Running;

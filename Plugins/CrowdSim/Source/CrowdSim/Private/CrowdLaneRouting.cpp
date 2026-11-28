@@ -475,7 +475,8 @@ namespace CrowdLaneRouting {
 	}
 }
 
-float CrowdLaneRouting::ClearanceFromStrip(const FVector& Point, TConstArrayView<FVector> Line, float Width, float FloorToleranceCm) {
+float CrowdLaneRouting::ClearanceFromStrip(const FVector& Point, TConstArrayView<FVector> Line, float Width, float FloorToleranceCm, float* OutAlongShare) {
+	if (OutAlongShare) *OutAlongShare = 0.f;
 	if (Line.IsEmpty()) return TNumericLimits<float>::Max();
 	// Another floor: the strip is nothing to it
 	double LowZ{ Line[0].Z }, HighZ{ Line[0].Z };
@@ -486,12 +487,19 @@ float CrowdLaneRouting::ClearanceFromStrip(const FVector& Point, TConstArrayView
 	if (Point.Z < LowZ - FloorToleranceCm || Point.Z > HighZ + FloorToleranceCm) return TNumericLimits<float>::Max();
 	const FVector2D P{ Point.X, Point.Y };
 	double Nearest{ FVector2D::Distance(P, FVector2D(Line[0].X, Line[0].Y)) };
+	double AlongNearest{ 0. }, Travelled{ 0. };
 	for (int32 i{}; i + 1 < Line.Num(); ++i) {
 		const FVector2D A{ Line[i].X, Line[i].Y }, B{ Line[i + 1].X, Line[i + 1].Y };
 		const FVector2D AB{ B - A };
 		const double LengthSquared{ AB.SizeSquared() };
 		const double T{ LengthSquared > UE_SMALL_NUMBER ? FMath::Clamp(FVector2D::DotProduct(P - A, AB) / LengthSquared, 0., 1.) : 0. };
-		Nearest = FMath::Min(Nearest, FVector2D::Distance(P, A + AB * T));
+		const double Distance{ FVector2D::Distance(P, A + AB * T) };
+		if (Distance < Nearest) {
+			Nearest = Distance;
+			AlongNearest = Travelled + T * FMath::Sqrt(LengthSquared);
+		}
+		Travelled += FMath::Sqrt(LengthSquared);
 	}
+	if (OutAlongShare && Travelled > UE_SMALL_NUMBER) *OutAlongShare = float(AlongNearest / Travelled);
 	return float(Nearest - 0.5 * double(Width));
 }

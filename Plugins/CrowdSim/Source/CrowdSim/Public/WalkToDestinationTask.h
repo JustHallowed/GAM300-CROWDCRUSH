@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "MassStateTreeTypes.h"
 #include "StateTreeExecutionContext.h"
+#include "CrowdChoicePoint.h"
 #include "WalkToDestinationTask.generated.h"
 
 namespace CrowdLift { struct FLeg; }
@@ -67,6 +68,14 @@ struct FWalkToDestinationInstanceData {
 	// It boarded a lift: it only waits to be let go (the lift moves it), then plans again from where it is let out
 	UPROPERTY()
 	bool bOnLift{ false };
+
+	// The choice points it has looked at on this walk (hesitating at each is rolled once, whatever came of it); a short list, the oldest forgotten
+	UPROPERTY()
+	TArray<FCrowdChoicePoint> RolledChoicePoints;
+
+	// It stops until this time (world seconds; below 0: not stopped) to look at a choice point, then plans again
+	UPROPERTY()
+	double HesitateUntil{ -1. };
 };
 
 // What a progress check decides about a walking agent
@@ -153,6 +162,13 @@ private:
 
 	// On its way to a lift's lobby and near it: the cabin is called, so it is there when the agent is (once per path)
 	void PreCallLift(FStateTreeExecutionContext& Context) const;
+
+	// At a choice point (a lane-only zone its route heads into, or its lift's lobby) just outside where people queue, an unsure agent stops to look: rolled once
+	// for each choice point (CrowdHesitate), never in a place Dwell would not stand in. True if it stopped (it plans again once its pause is over)
+	bool TryHesitate(FStateTreeExecutionContext& Context, FInstanceDataType& Data, const FVector& Location) const;
+
+	// Wakes its StateTree after Seconds (it only ticks when signalled)
+	void WakeIn(FStateTreeExecutionContext& Context, float Seconds) const;
 
 	// The agent has a ride (UCrowdLiftSubsystem::GetLegStep): boards, waits to board or rides. False if it has none: it walks its route. OutStatus: what
 	// the task returns

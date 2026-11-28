@@ -5,6 +5,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "CrowdDwell.h"
+#include "CrowdChoicePoint.h"
+#include "CrowdHesitate.h"
 #include "CrowdDensityField.h"
 #include "CrowdLaneRouting.h"
 #include "CrowdLiftSubsystem.h"
@@ -140,6 +142,80 @@ bool FCrowdCrushDwellDeciding::RunTest(const FString& Parameters) {
 	TArray<FVector> Crowd{ Where, Where + FVector(20., 0., 0.), Where + FVector(0., 20., 0.), Where + FVector(20., 20., 0.) };
 	const TSharedRef<FCrowdDensityField> Busy{ FCrowdDensityField::Build(Crowd, 200.f, 300.f) };
 	TestTrue(TEXT("In a crowd the others still count after its own share is taken off"), Busy->DensityAt(Where) - Busy->OwnShareAt(Where) > Alone->DensityAt(Where) * 2.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushHesitating, "CrowdCrush.Hesitate.Rules", CC_TEST_FLAGS)
+bool FCrowdCrushHesitating::RunTest(const FString& Parameters) {
+	const FCrowdHesitateTuning Tuning;
+	// The band: outside where people queue, near enough to be deciding
+	TestFalse(TEXT("Too near the choice point (in the queue's room)"), CrowdHesitate::IsInBand(Tuning.BandCm.Min - 1.f, Tuning));
+	TestTrue(TEXT("In the band"), CrowdHesitate::IsInBand(0.5f * (Tuning.BandCm.Min + Tuning.BandCm.Max), Tuning));
+	TestFalse(TEXT("Too far to see the choice"), CrowdHesitate::IsInBand(Tuning.BandCm.Max + 1.f, Tuning));
+	TestTrue(TEXT("The band starts beyond what Dwell keeps clear, so a stop never blocks a queue"), Tuning.BandCm.Min > FCrowdDwellTuning().KeepClearCm);
+	// Who stops: the unsure, more in a crowd
+	TestTrue(TEXT("The sure never stop at an empty choice point"), FMath::IsNearlyZero(CrowdHesitate::Chance(Tuning, 0.f, 0.f, 1.f)));
+	TestTrue(TEXT("The nervous stop more"), CrowdHesitate::Chance(Tuning, 1.f, 0.f, 1.f) > CrowdHesitate::Chance(Tuning, 0.3f, 0.f, 1.f));
+	TestTrue(TEXT("A crowd makes the unsure stop more"), CrowdHesitate::Chance(Tuning, 0.5f, 1.f, 1.f) > CrowdHesitate::Chance(Tuning, 0.5f, 0.f, 1.f));
+	TestTrue(TEXT("A crowd makes no difference to the sure"), FMath::IsNearlyZero(CrowdHesitate::Chance(Tuning, 0.f, 1.f, 1.f)));
+	TestTrue(TEXT("A chance is a chance (0..1)"), CrowdHesitate::Chance(Tuning, 1.f, 5.f, 1.f) <= 1.f && CrowdHesitate::Chance(Tuning, 1.f, 5.f, 1.f) >= 0.f);
+	FCrowdHesitateTuning NoCrowdEffect;
+	NoCrowdEffect.CrowdChanceGain = 0.f;
+	TestTrue(TEXT("With no crowd gain the crowd changes nothing"), FMath::IsNearlyEqual(CrowdHesitate::Chance(NoCrowdEffect, 0.5f, 1.f, 1.f), CrowdHesitate::Chance(NoCrowdEffect, 0.5f, 0.f, 1.f)));
+	// How long: the nervous longer, varied by the roll
+	TestTrue(TEXT("The nervous stop longer"), CrowdHesitate::PauseSeconds(Tuning, 1.f, 0.5f) > CrowdHesitate::PauseSeconds(Tuning, 0.f, 0.5f));
+	TestTrue(TEXT("The roll varies it"), CrowdHesitate::PauseSeconds(Tuning, 0.5f, 1.f) > CrowdHesitate::PauseSeconds(Tuning, 0.5f, 0.f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushHesitateDeciding, "CrowdCrush.Hesitate.Deciding", CC_TEST_FLAGS)
+bool FCrowdCrushHesitateDeciding::RunTest(const FString& Parameters) {
+	const FCrowdHesitateTuning Tuning;
+	const float InBand{ 0.5f * (Tuning.BandCm.Min + Tuning.BandCm.Max) };
+	// A nervous agent in the band, in a place it can stand in, with a low roll: it stops, and its look is used up
+	CrowdHesitate::FDecision Stops{ CrowdHesitate::Decide(Tuning, false, InBand, true, 1.f, 0.f, 1.f, 0.f, 0.5f) };
+	TestTrue(TEXT("It stops and has looked"), Stops.bStops && Stops.bRolled && Stops.PauseSeconds > 0.f);
+	// A high roll: it goes on, but this was its look
+	CrowdHesitate::FDecision GoesOn{ CrowdHesitate::Decide(Tuning, false, InBand, true, 0.f, 0.f, 1.f, 0.99f, 0.5f) };
+	TestTrue(TEXT("The sure one goes on, and has looked"), !GoesOn.bStops && GoesOn.bRolled);
+	// Nowhere it could stand: it goes on, and this was its look
+	CrowdHesitate::FDecision Nowhere{ CrowdHesitate::Decide(Tuning, false, InBand, false, 1.f, 0.f, 1.f, 0.f, 0.5f) };
+	TestTrue(TEXT("Where it can not stand it goes on, and has looked"), !Nowhere.bStops && Nowhere.bRolled);
+	// Out of the band it has not looked yet (its look is still to come, or has no place here)
+	CrowdHesitate::FDecision Near{ CrowdHesitate::Decide(Tuning, false, Tuning.BandCm.Min - 1.f, true, 1.f, 0.f, 1.f, 0.f, 0.5f) };
+	CrowdHesitate::FDecision Far{ CrowdHesitate::Decide(Tuning, false, Tuning.BandCm.Max + 1.f, true, 1.f, 0.f, 1.f, 0.f, 0.5f) };
+	TestTrue(TEXT("Too near or too far: no look used up"), !Near.bRolled && !Near.bStops && !Far.bRolled && !Far.bStops);
+	// Once rolled for a point, never again
+	CrowdHesitate::FDecision Again{ CrowdHesitate::Decide(Tuning, true, InBand, true, 1.f, 0.f, 1.f, 0.f, 0.5f) };
+	TestTrue(TEXT("A point already looked at is not rolled again"), !Again.bRolled && !Again.bStops);
+	FCrowdHesitateTuning Off;
+	Off.bEnabled = false;
+	TestFalse(TEXT("Off: nobody stops"), CrowdHesitate::Decide(Off, false, InBand, true, 1.f, 0.f, 1.f, 0.f, 0.5f).bStops);
+	// The pause: the roll's extremes give the centre less or more its variation
+	const float Centre{ CrowdHesitate::PauseSeconds(Tuning, 0.5f, 0.5f) };
+	TestTrue(TEXT("The pause varies by the tuning's share about its centre"),
+		FMath::IsNearlyEqual(CrowdHesitate::PauseSeconds(Tuning, 0.5f, 0.f), Centre * (1.f - Tuning.PauseVariation), 0.001f)
+		&& FMath::IsNearlyEqual(CrowdHesitate::PauseSeconds(Tuning, 0.5f, 1.f), Centre * (1.f + Tuning.PauseVariation), 0.001f));
+	FCrowdHesitateTuning Greedy;
+	Greedy.CrowdChanceGain = 50.f;
+	TestTrue(TEXT("The chance never goes past 1, however much a crowd adds"), CrowdHesitate::Chance(Greedy, 1.f, 5.f, 1.f) <= 1.f);
+
+	// Choice points: a zone and a lift of the same number are two points, and lift 0 is a point (not the 'none yet' of before)
+	TestTrue(TEXT("Lift 0 is a choice point"), FCrowdChoicePoint::Lift(0).IsValid() && !(FCrowdChoicePoint() == FCrowdChoicePoint::Lift(0)));
+	TestFalse(TEXT("A zone and a lift of the same number differ"), FCrowdChoicePoint::Zone(3) == FCrowdChoicePoint::Lift(3));
+	TestTrue(TEXT("... and hash differently"), FCrowdChoicePoint::Zone(3).HashKey() != FCrowdChoicePoint::Lift(3).HashKey());
+	TArray<FCrowdChoicePoint> Rolled{ FCrowdChoicePoint::Zone(0) };
+	TestTrue(TEXT("The rolled list tells its points apart"), Rolled.Contains(FCrowdChoicePoint::Zone(0)) && !Rolled.Contains(FCrowdChoicePoint::Lift(0)));
+
+	// The strip: where along it the nearest point is, which tells a mouth from the far end
+	const TArray<FVector> Line{ FVector(0., 0., 0.), FVector(1000., 0., 0.) };
+	float Share{ -1.f };
+	CrowdLaneRouting::ClearanceFromStrip(FVector(-300., 0., 0.), Line, 200.f, 100.f, &Share);
+	TestTrue(TEXT("Before its start: the share is 0"), FMath::IsNearlyEqual(Share, 0.f, 0.001f));
+	CrowdLaneRouting::ClearanceFromStrip(FVector(1300., 0., 0.), Line, 200.f, 100.f, &Share);
+	TestTrue(TEXT("Past its end: the share is 1"), FMath::IsNearlyEqual(Share, 1.f, 0.001f));
+	CrowdLaneRouting::ClearanceFromStrip(FVector(250., 400., 0.), Line, 200.f, 100.f, &Share);
+	TestTrue(TEXT("Beside it a quarter along: the share is a quarter"), FMath::IsNearlyEqual(Share, 0.25f, 0.001f));
 	return true;
 }
 

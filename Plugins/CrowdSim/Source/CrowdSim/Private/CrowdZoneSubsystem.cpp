@@ -127,6 +127,33 @@ float UCrowdZoneSubsystem::GetKeepClearDistance(const FVector& Point) const {
 	return Nearest;
 }
 
+bool UCrowdZoneSubsystem::GetChoicePointAhead(FMassEntityHandle Agent, const FVector& Location, FCrowdChoicePoint& OutPoint, float& OutDistanceCm) const {
+	if (!LaneClaims.HasClaims(Agent)) return false;
+	const TArray<FCrowdLaneKey> Lanes{ LaneClaims.LanesOf(Agent) };
+	FScopeLock Lock(&FlowLock);
+	const float FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
+	bool bFound{ false };
+	float Nearest{ TNumericLimits<float>::Max() };
+	int32 NearestZone{ INDEX_NONE };
+	for (const FCrowdLaneKey& Lane : Lanes) {
+		const FCrowdZone* Zone{ Zones.Find(Lane.ZoneId) };
+		if (!Zone || Zone->bRemoved || !CrowdZoneFlow::IsLaneOnly(Zone->BuiltSettings)) continue;
+		float AlongShare{ 0.f };
+		const float Clear{ CrowdLaneRouting::ClearanceFromStrip(Location, Zone->BuiltCentreLine, Zone->BuiltWidth, FloorTolerance, &AlongShare) };
+		// Not in it (or past it: a claim stays until the agent is seen well inside the zone, and then it is gone): its strip is still ahead. A zone with a
+		// direction is entered at one end: ahead only while the nearest point is in that half (the start for +1, the end for -1)
+		if (Clear <= 0.f || Clear >= Nearest) continue;
+		if (CrowdZoneFlow::IsDirectional(Zone->BuiltSettings.Flow) && (Zone->BuiltDirection >= 0 ? AlongShare > 0.5f : AlongShare < 0.5f)) continue;
+		Nearest = Clear;
+		NearestZone = Lane.ZoneId;
+		bFound = true;
+	}
+	if (!bFound) return false;
+	OutPoint = FCrowdChoicePoint::Zone(NearestZone);
+	OutDistanceCm = Nearest;
+	return true;
+}
+
 TStatId UCrowdZoneSubsystem::GetStatId() const {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UCrowdZoneSubsystem, STATGROUP_Tickables);
 }

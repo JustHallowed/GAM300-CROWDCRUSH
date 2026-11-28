@@ -88,7 +88,8 @@ namespace CrowdLaneRouting {
 	// the line, which can slope up an escalator), between its ends
 	// How far (cm) Point is from the strip a lane zone covers (its centre Line, Width wide), beyond its sides and ends; negative inside it. Large
 	// (TNumericLimits<float>::Max) if the strip is on another floor (further than FloorToleranceCm above or below its lowest and highest point)
-	CROWDSIM_API float ClearanceFromStrip(const FVector& Point, TConstArrayView<FVector> Line, float Width, float FloorToleranceCm);
+	// OutAlongShare (if given): where along the line the nearest point is, 0 at its first point to 1 at its last, by length
+	CROWDSIM_API float ClearanceFromStrip(const FVector& Point, TConstArrayView<FVector> Line, float Width, float FloorToleranceCm, float* OutAlongShare = nullptr);
 
 	CROWDSIM_API bool IsInZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, double FloorTolerance);
 

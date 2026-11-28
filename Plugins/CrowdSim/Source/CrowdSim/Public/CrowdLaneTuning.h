@@ -933,3 +933,33 @@ struct CROWDSIM_API FCrowdDwellTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.1", Units = "Seconds"))
 	float LookSeconds{ 1.5f };
 };
+
+// Stopping to look before a choice point (CrowdHesitate): an unsure agent heading for a gantry, an escalator or a lift stops a moment outside where people queue,
+// and plans again after it
+USTRUCT()
+struct CROWDSIM_API FCrowdHesitateTuning {
+	GENERATED_BODY()
+
+	// Off: nobody hesitates
+	UPROPERTY(EditAnywhere)
+	bool bEnabled{ true };
+
+	// How far (cm) from the choice point's strip an agent may stop: beyond the margin Dwell keeps clear of it (FCrowdDwellTuning::KeepClearCm, the queue's
+	// room), and no further than where it can see the choice it faces
+	UPROPERTY(EditAnywhere, meta = (Units = "Centimeters"))
+	FFloatInterval BandCm{ 600.f, 1400.f };
+
+	// The chance (0..1) an agent stops at a choice point, by Nervousness (rolled once for each choice point of a walk)
+	UPROPERTY(EditAnywhere)
+	FFloatInterval ChanceByNervousness{ 0.f, 0.6f };
+
+	// A crowd at the place makes the unsure stop: the chance rises by this share at the most crowded an agent puts up with (0: the crowd makes no difference)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0"))
+	float CrowdChanceGain{ 1.f };
+
+	// How long it stops (s), by Nervousness, and how much that varies from agent to agent (a share of it)
+	UPROPERTY(EditAnywhere, meta = (Units = "Seconds"))
+	FFloatInterval PauseSecondsByNervousness{ 1.f, 4.f };
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float PauseVariation{ 0.4f };
+};

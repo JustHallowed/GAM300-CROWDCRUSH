@@ -70,13 +70,6 @@ struct CROWDSIM_API FCrowdDwellTask : public FMassStateTreeTaskBase {
 	TStateTreeExternalDataHandle<UMassSignalSubsystem> SignalsHandle;
 
 private:
-	// What it makes of Place as somewhere to stand, without the wall (the cheap part): how clear it is of what is kept clear and how crowded. bIsOwnPlace: Place
-	// is where the agent stands, so the agent's own share of the crowd there is taken off
-	static CrowdDwell::FSpotFacts GatherFacts(UWorld& World, const FVector& Place, const FVector& Origin, bool bIsOwnPlace);
-
-	// The wall's distance from Place (the dearer part: asked only for a place worth judging)
-	static void AddWall(UWorld& World, const FVector& Place, CrowdDwell::FSpotFacts& Facts);
-
 	// What it makes of the facts: its traits through the tuning
 	static CrowdDwell::FWeights MakeWeights(const FCrowdAgentFragment& Crowd);
 

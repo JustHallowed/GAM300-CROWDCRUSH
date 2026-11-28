@@ -5,6 +5,9 @@
 #include "CrowdLaneSettings.h"
 #include "CrowdLiftSubsystem.h"
 #include "CrowdQueueOwner.h"
+#include "CrowdDwellFacts.h"
+#include "CrowdHesitate.h"
+#include "CrowdRouteChoice.h"
 #include "CrowdRoutePreference.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
@@ -144,6 +147,54 @@ void FWalkToDestinationTask::PreCallLift(FStateTreeExecutionContext& Context) co
 		Lifts->PreCall(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity(), Data.LegLiftId, Data.LegFromStop, Distance <= DoorsWaitDistanceCm);
 		Data.bLiftCalled = true;
 	}
+}
+
+void FWalkToDestinationTask::WakeIn(FStateTreeExecutionContext& Context, float Seconds) const {
+	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
+	Context.GetExternalData(SignalsHandle).DelaySignalEntityDeferred(MassContext.GetMassEntityExecutionContext(),
+		UE::Mass::Signals::StateTreeActivate, MassContext.GetEntity(), FMath::Max(Seconds, 0.f));
+}
+
+bool FWalkToDestinationTask::TryHesitate(FStateTreeExecutionContext& Context, FInstanceDataType& Data, const FVector& Location) const {
+	const FCrowdHesitateTuning& Hesitate{ UCrowdLaneSettings::Get().Hesitate };
+	FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	UWorld* World{ Context.GetWorld() };
+	// Off, trying to get somewhere after a failed walk, or already stopped: no
+	if (!Hesitate.bEnabled || !World || Crowd.bLastWalkFailed || Data.HesitateUntil >= 0.) return false;
+	const FMassEntityHandle Agent{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+	// The choice point it is heading for: the nearest lane-only zone of its route, else the lobby of its lift. A zone's distance is from its strip's edge, a
+	// lobby's from the lobby's own point (it has no strip), so the band is a little nearer to a lobby's queue than to a zone's
+	FCrowdChoicePoint Point;
+	float Distance{ 0.f };
+	const UCrowdZoneSubsystem* Zones{ World->GetSubsystem<UCrowdZoneSubsystem>() };
+	if (!(Zones && Zones->GetChoicePointAhead(Agent, Location, Point, Distance))) {
+		if (!Data.bLiftLeg || Data.bOnLift) return false;
+		Point = FCrowdChoicePoint::Lift(Data.LegLiftId);
+		Distance = float(FVector::Dist2D(Location, Data.LegLobby));
+	}
+	// Not in the places Dwell would not stand in (the queue's room, a crowd it can't stand in)
+	const FCrowdDwellTuning& Dwell{ UCrowdLaneSettings::Get().Dwell };
+	const CrowdDwell::FWeights Weights{ CrowdDwell::WeightsFor(Dwell, Crowd.Personality.Curiosity, Crowd.Personality.Pace, Crowd.Personality.Patience) };
+	const CrowdDwell::FSpotFacts Here{ CrowdDwellFacts::Gather(*World, Location, Location, /*bIsOwnPlace*/ true) };
+	// Its rolls are hashes of its seed and the point (nothing drawn from its random stream): the same each time it looks at this point, in a replay too
+	const int32 Key{ Point.HashKey() };
+	const float ChanceRoll{ float(CrowdRouteChoice::HashUnit(Crowd.DecisionSeed, Key)) };
+	const float PauseRoll{ float(CrowdRouteChoice::HashUnit(Crowd.DecisionSeed, Key ^ 0x5bd1e995)) };
+	const CrowdHesitate::FDecision Decision{ CrowdHesitate::Decide(Hesitate, Data.RolledChoicePoints.Contains(Point), Distance, CrowdDwell::IsAdmissible(Here, Weights, Dwell),
+		Crowd.Personality.Nervousness, Here.DensityPerM2, Weights.DensityTolerance, ChanceRoll, PauseRoll) };
+	// Its look at this point is used up, whatever came of it (a short list: it forgets the oldest)
+	if (Decision.bRolled) {
+		constexpr int32 MaxRemembered{ 8 };
+		if (Data.RolledChoicePoints.Num() >= MaxRemembered) Data.RolledChoicePoints.RemoveAt(0);
+		Data.RolledChoicePoints.Add(Point);
+	}
+	if (!Decision.bStops) return false;
+	// It stops and looks; planning again afterwards is its second look at the choice
+	Data.HesitateUntil = World->GetTimeSeconds() + double(Decision.PauseSeconds);
+	Data.StuckChecks = 0;
+	Stand(Context);
+	WakeIn(Context, Decision.PauseSeconds);
+	return true;
 }
 
 bool FWalkToDestinationTask::FollowLift(FStateTreeExecutionContext& Context, EStateTreeRunStatus& OutStatus) const {
@@ -300,9 +351,7 @@ EStateTreeRunStatus FWalkToDestinationTask::PlanOrWait(FStateTreeExecutionContex
 	if (Now < Crowd.NextRouteAttempt) {
 		if (!Data.bWaitingToPlan) {
 			Data.bWaitingToPlan = true;
-			const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-			Context.GetExternalData(SignalsHandle).DelaySignalEntityDeferred(MassContext.GetMassEntityExecutionContext(),
-				UE::Mass::Signals::StateTreeActivate, MassContext.GetEntity(), float(Crowd.NextRouteAttempt - Now));
+			WakeIn(Context, float(Crowd.NextRouteAttempt - Now));
 		}
 		return EStateTreeRunStatus::Running;
 	}
@@ -340,6 +389,18 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 		return PlanOrWait(Context);
 	}
 
+	// Stopped to look at a choice point: it waits out its pause, then plans again (the second look)
+	if (Data.HesitateUntil >= 0.) {
+		const double Now{ Context.GetWorld()->GetTimeSeconds() };
+		if (Now < Data.HesitateUntil) {
+			WakeIn(Context, float(Data.HesitateUntil - Now));
+			return EStateTreeRunStatus::Running;
+		}
+		Data.HesitateUntil = -1.;
+		if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
+		return PlanOrWait(Context);
+	}
+
 	// Waiting out a refused route's pause: plan once it's over
 	if (Data.bWaitingToPlan) {
 		if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
@@ -364,7 +425,10 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 		// Waiting to get on an escalator: the belt keeps taking people, so it's given longer before it counts as stuck (a
 		// real jam at the mouth still is, in the end)
 		const bool bWaitingForBelt{ Zones && Zones->IsWaitingForBelt(Agent, Location) };
-		if (!bWaitingForBelt && Zones && Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience)) {
+		const bool bQueuedAtGate{ !bWaitingForBelt && Zones && Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience) };
+		// An unsure agent stops to look before a choice point (not one queuing or waiting for a belt: those are at it already)
+		if (!bWaitingForBelt && !bQueuedAtGate && TryHesitate(Context, Data, Location)) return EStateTreeRunStatus::Running;
+		if (bQueuedAtGate) {
 			// Waiting its turn: its stuck count starts afresh once it walks on
 			Data.StuckChecks = 0;
 			// Another gantry it gets through sooner, by more than its patience lets it ignore: it goes there (still walking up to

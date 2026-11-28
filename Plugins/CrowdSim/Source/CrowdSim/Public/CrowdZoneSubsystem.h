@@ -12,6 +12,7 @@
 #include "CrowdZoneFlow.h"
 #include "CrowdZoneGate.h"
 #include "CrowdQueueOwner.h"
+#include "CrowdChoicePoint.h"
 
 
 #include "CrowdZoneSubsystem.generated.h"
@@ -254,6 +255,12 @@ public:
 	virtual void AbandonQueue(FMassEntityHandle Agent) override { ReleaseLanes(Agent); }
 	// The strips of the lane-only zones (a gantry, an escalator, a one-way zone: nobody stops in them)
 	virtual float GetKeepClearDistance(const FVector& Point) const override;
+
+	// The nearest lane-only zone Agent's route heads into and has not reached (its lane claimed, its strip still ahead of it), and how far (cm) from its strip
+	// Location is: Out is that zone as a choice point (where it picks a gantry or an escalator; an agent hesitating at one asks). For a zone with a direction the
+	// strip is ahead only while the agent's nearest point on it is in its entry half (a stale claim on a zone it has passed does not count). False if its route
+	// takes no such zone; the outputs are written only on success
+	bool GetChoicePointAhead(FMassEntityHandle Agent, const FVector& Location, FCrowdChoicePoint& OutPoint, float& OutDistanceCm) const;
 
 	// Whether Agent waits in the queue of a zone with a Max inside (Queued At Gate)
 	bool IsQueued(FMassEntityHandle Agent) const;
