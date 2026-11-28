@@ -2,18 +2,11 @@
 #include "CoreMinimal.h"
 #include "MassStateTreeTypes.h"
 #include "StateTreeExecutionContext.h"
+#include "CrowdMovementTask.h"
 #include "CrowdDwell.h"
 #include "CrowdDwellTask.generated.h"
 
-class UMassSignalSubsystem;
 struct FCrowdAgentFragment;
-struct FTransformFragment;
-struct FAgentRadiusFragment;
-struct FAgentHeightFragment;
-struct FMassMoveTargetFragment;
-struct FMassMovementParameters;
-struct FMassNavMeshCachedPathFragment;
-struct FMassNavMeshShortPathFragment;
 
 USTRUCT()
 struct FCrowdDwellInstanceData {
@@ -49,25 +42,14 @@ struct FCrowdDwellInstanceData {
  * Crowd Lanes -> Dwell); its choices draw from its own random stream (FCrowdAgentFragment::Random), as a replay needs. Needs no bindings.
  */
 USTRUCT(meta = (DisplayName = "Dwell"))
-struct CROWDSIM_API FCrowdDwellTask : public FMassStateTreeTaskBase {
+struct CROWDSIM_API FCrowdDwellTask : public FCrowdMovementTask {
 	GENERATED_BODY()
 	using FInstanceDataType = FCrowdDwellInstanceData;
 
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
-	virtual bool Link(FStateTreeLinker& Linker) override;
 	virtual void GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const override;
 	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
 	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override;
-
-	TStateTreeExternalDataHandle<FCrowdAgentFragment> CrowdHandle;
-	TStateTreeExternalDataHandle<FTransformFragment> TransformHandle;
-	TStateTreeExternalDataHandle<FAgentRadiusFragment> AgentRadiusHandle;
-	TStateTreeExternalDataHandle<FAgentHeightFragment> AgentHeightHandle;
-	TStateTreeExternalDataHandle<FMassMoveTargetFragment> MoveTargetHandle;
-	TStateTreeExternalDataHandle<FMassMovementParameters> MovementParamsHandle;
-	TStateTreeExternalDataHandle<FMassNavMeshCachedPathFragment> CachedPathHandle;
-	TStateTreeExternalDataHandle<FMassNavMeshShortPathFragment> ShortPathHandle;
-	TStateTreeExternalDataHandle<UMassSignalSubsystem> SignalsHandle;
 
 private:
 	// What it makes of the facts: its traits through the tuning
@@ -76,9 +58,6 @@ private:
 	// It stays where it stands for its time: StayUntil, and its StateTree wakes when that is over
 	void BeginStay(FStateTreeExecutionContext& Context, FInstanceDataType& Data, double Now) const;
 
-	// Stands it where it is, walks it to Data.Spot
-	void Stand(FStateTreeExecutionContext& Context) const;
+	// Walks it to Data.Spot (WalkTo: round the lane-only zones), or stands it where it is if there is no way
 	void WalkToSpot(FStateTreeExecutionContext& Context, FInstanceDataType& Data, float Speed) const;
-	float GetWalkSpeed(FStateTreeExecutionContext& Context) const;
-	void WakeIn(FStateTreeExecutionContext& Context, float Seconds) const;
 };

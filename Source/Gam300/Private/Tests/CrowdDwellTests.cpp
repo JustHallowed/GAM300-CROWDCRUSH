@@ -7,6 +7,10 @@
 #include "CrowdDwell.h"
 #include "CrowdChoicePoint.h"
 #include "CrowdHesitate.h"
+#include "CrowdDwellTask.h"
+#include "CrowdMovementTask.h"
+#include "QueueAtGateTask.h"
+#include "WalkToDestinationTask.h"
 #include "CrowdDensityField.h"
 #include "CrowdLaneRouting.h"
 #include "CrowdLiftSubsystem.h"
@@ -216,6 +220,18 @@ bool FCrowdCrushHesitateDeciding::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Past its end: the share is 1"), FMath::IsNearlyEqual(Share, 1.f, 0.001f));
 	CrowdLaneRouting::ClearanceFromStrip(FVector(250., 400., 0.), Line, 200.f, 100.f, &Share);
 	TestTrue(TEXT("Beside it a quarter along: the share is a quarter"), FMath::IsNearlyEqual(Share, 0.25f, 0.001f));
+	return true;
+}
+
+// The movement task base adds no property of its own, so a saved ST_Crowd needs no change for it, and the three tasks that move agents derive from it
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushMovementTaskBase, "CrowdCrush.Tasks.MovementBase", CC_TEST_FLAGS)
+bool FCrowdCrushMovementTaskBase::RunTest(const FString& Parameters) {
+	static_assert(std::is_base_of_v<FCrowdMovementTask, FWalkToDestinationTask>, "Walk To Destination moves agents");
+	static_assert(std::is_base_of_v<FCrowdMovementTask, FQueueAtGateTask>, "Queue At Gate moves agents");
+	static_assert(std::is_base_of_v<FCrowdMovementTask, FCrowdDwellTask>, "Dwell moves agents");
+	int32 Properties{ 0 };
+	for (TFieldIterator<FProperty> It(FCrowdMovementTask::StaticStruct(), EFieldIterationFlags::None); It; ++It) ++Properties;
+	TestEqual(TEXT("The base declares no property of its own (the saved StateTree sees no change)"), Properties, 0);
 	return true;
 }
 

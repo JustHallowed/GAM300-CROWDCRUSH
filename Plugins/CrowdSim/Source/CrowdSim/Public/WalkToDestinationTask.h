@@ -3,20 +3,13 @@
 #include "MassStateTreeTypes.h"
 #include "StateTreeExecutionContext.h"
 #include "CrowdChoicePoint.h"
+#include "CrowdMovementTask.h"
 #include "WalkToDestinationTask.generated.h"
 
 namespace CrowdLift { struct FLeg; }
 class UWaypointHandlerSubsystem;
-class UMassSignalSubsystem;
 struct FCrowdAgentFragment;
 struct FCrowdRoutePreference;
-struct FTransformFragment;
-struct FAgentRadiusFragment;
-struct FAgentHeightFragment;
-struct FMassMoveTargetFragment;
-struct FMassMovementParameters;
-struct FMassNavMeshCachedPathFragment;
-struct FMassNavMeshShortPathFragment;
 
 USTRUCT()
 struct FWalkToDestinationInstanceData {
@@ -82,8 +75,7 @@ struct FWalkToDestinationInstanceData {
 enum class EWalkProgress : uint8 { KeepWalking, ArrivedInCrowd, Stuck };
 
 /**
- * Walks the agent to FCrowdAgentFragment::Destination (set by Claim Waypoint) along the navmesh, at the speed already
- * on its move target (Set Walk Speed). Replaces NavMesh Path Follow in ST_Crowd's Walk state:
+ * Walks the agent to FCrowdAgentFragment::Destination (set by Claim Waypoint) along the navmesh, at the agent's own walking speed (GetWalkSpeed). Replaces NavMesh Path Follow in ST_Crowd's Walk state:
  * - asks for a new path when the destination moves (a waypoint dragged, UWaypointHandlerSubsystem::MovedWaypoint)
  *   or the navmesh is rebuilt (a wall placed or moved, UWaypointHandlerSubsystem::GetNavVersion)
  * - Succeeds only when the agent is at the destination (FCrowdAgentFragment::IsAtDestination, the same test as At Destination);
@@ -103,7 +95,7 @@ enum class EWalkProgress : uint8 { KeepWalking, ArrivedInCrowd, Stuck };
  * Ticks only when the agent's StateTree is signalled (path done, waypoint moved, navmesh rebuilt, progress check due).
  */
 USTRUCT(meta = (DisplayName = "Walk To Destination"))
-struct CROWDSIM_API FWalkToDestinationTask : public FMassStateTreeTaskBase {
+struct CROWDSIM_API FWalkToDestinationTask : public FCrowdMovementTask {
 	GENERATED_BODY()
 	using FInstanceDataType = FWalkToDestinationInstanceData;
 
@@ -115,16 +107,7 @@ struct CROWDSIM_API FWalkToDestinationTask : public FMassStateTreeTaskBase {
 	// Its route's corridor lanes stop counting it (hybrid navigation's lane claims, UCrowdZoneSubsystem)
 	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
 
-	TStateTreeExternalDataHandle<FCrowdAgentFragment> CrowdHandle;
-	TStateTreeExternalDataHandle<FTransformFragment> TransformHandle;
-	TStateTreeExternalDataHandle<FAgentRadiusFragment> AgentRadiusHandle;
-	TStateTreeExternalDataHandle<FAgentHeightFragment> AgentHeightHandle;
-	TStateTreeExternalDataHandle<FMassMoveTargetFragment> MoveTargetHandle;
-	TStateTreeExternalDataHandle<FMassMovementParameters> MovementParamsHandle;
-	TStateTreeExternalDataHandle<FMassNavMeshCachedPathFragment> CachedPathHandle;
-	TStateTreeExternalDataHandle<FMassNavMeshShortPathFragment> ShortPathHandle;
 	TStateTreeExternalDataHandle<UWaypointHandlerSubsystem> WaypointsHandle;
-	TStateTreeExternalDataHandle<UMassSignalSubsystem> SignalsHandle;
 
 	// Seconds between progress checks while walking
 	static constexpr float ProgressCheckInterval{ 1.f };
@@ -143,9 +126,6 @@ struct CROWDSIM_API FWalkToDestinationTask : public FMassStateTreeTaskBase {
 
 private:
 	bool IsAtDestination(FStateTreeExecutionContext& Context) const;
-
-	// The agent's walking speed: what Set Walk Speed put on its move target, or the movement default if nothing did
-	float GetWalkSpeed(FStateTreeExecutionContext& Context) const;
 
 	// Asks for a path from where the agent stands to its destination and starts it walking. False if there's none
 	bool RequestPath(FStateTreeExecutionContext& Context) const;
@@ -167,9 +147,6 @@ private:
 	// for each choice point (CrowdHesitate), never in a place Dwell would not stand in. True if it stopped (it plans again once its pause is over)
 	bool TryHesitate(FStateTreeExecutionContext& Context, FInstanceDataType& Data, const FVector& Location) const;
 
-	// Wakes its StateTree after Seconds (it only ticks when signalled)
-	void WakeIn(FStateTreeExecutionContext& Context, float Seconds) const;
-
 	// The agent has a ride (UCrowdLiftSubsystem::GetLegStep): boards, waits to board or rides. False if it has none: it walks its route. OutStatus: what
 	// the task returns
 	bool FollowLift(FStateTreeExecutionContext& Context, EStateTreeRunStatus& OutStatus) const;
@@ -177,9 +154,6 @@ private:
 	// The agent stands at the lobby of Leg (the path ended there, or it was put back): asks to board (boards at once if let in; queued otherwise, the
 	// Queue state takes it); Failed, after a pause as for a refused route, if there is no such lift
 	EStateTreeRunStatus AskAtLobby(FStateTreeExecutionContext& Context, const CrowdLift::FLeg& Leg) const;
-
-	// It stands where it is (aboard a lift: the lift moves it)
-	void Stand(FStateTreeExecutionContext& Context) const;
 
 	// Calls the agent arrived though it isn't within ArrivalRadius (FCrowdAgentFragment::bArrivedInCrowd)
 	EStateTreeRunStatus ArriveInCrowd(FStateTreeExecutionContext& Context) const;

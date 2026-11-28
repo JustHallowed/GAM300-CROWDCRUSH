@@ -5,40 +5,13 @@
 #include "CrowdLaneSettings.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
-#include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
 #include "MassNavMeshNavigationFragments.h"
-#include "MassNavMeshNavigationUtils.h"
-#include "MassSignalSubsystem.h"
 #include "MassStateTreeDependency.h"
-#include "MassStateTreeExecutionContext.h"
 #include "NavigationSystem.h"
-#include "StateTreeLinker.h"
-
-bool FCrowdDwellTask::Link(FStateTreeLinker& Linker) {
-	Linker.LinkExternalData(CrowdHandle);
-	Linker.LinkExternalData(TransformHandle);
-	Linker.LinkExternalData(AgentRadiusHandle);
-	Linker.LinkExternalData(AgentHeightHandle);
-	Linker.LinkExternalData(MoveTargetHandle);
-	Linker.LinkExternalData(MovementParamsHandle);
-	Linker.LinkExternalData(CachedPathHandle);
-	Linker.LinkExternalData(ShortPathHandle);
-	Linker.LinkExternalData(SignalsHandle);
-	return true;
-}
 
 void FCrowdDwellTask::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const {
-	// Read-write: its choices draw from the agent's random stream
-	Builder.AddReadWrite<FCrowdAgentFragment>();
-	Builder.AddReadOnly<FTransformFragment>();
-	Builder.AddReadOnly<FAgentRadiusFragment>();
-	Builder.AddReadOnly<FAgentHeightFragment>();
-	Builder.AddReadOnly<FMassMovementParameters>();
-	Builder.AddReadWrite<FMassMoveTargetFragment>();
-	Builder.AddReadWrite<FMassNavMeshCachedPathFragment>();
-	Builder.AddReadWrite<FMassNavMeshShortPathFragment>();
-	Builder.AddReadWrite<UMassSignalSubsystem>();
+	Super::GetDependencies(Builder);
 	// The queue directory, the density and the lift subsystem are game-thread world subsystems read through the world and deliberately not declared (a declared
 	// one must register with Mass, and ST_Crowd would store the list). Declaring the zone subsystem, as Queue At Gate does, keeps the tree on the game thread
 	Builder.AddReadOnly<UCrowdZoneSubsystem>();
@@ -46,26 +19,6 @@ void FCrowdDwellTask::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuil
 
 CrowdDwell::FWeights FCrowdDwellTask::MakeWeights(const FCrowdAgentFragment& Crowd) {
 	return CrowdDwell::WeightsFor(UCrowdLaneSettings::Get().Dwell, Crowd.Personality.Curiosity, Crowd.Personality.Pace, Crowd.Personality.Patience);
-}
-
-float FCrowdDwellTask::GetWalkSpeed(FStateTreeExecutionContext& Context) const {
-	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
-	return Context.GetExternalData(CrowdHandle).Personality.GetWalkSpeed(Movement.DefaultDesiredSpeed, Movement.MaxSpeed);
-}
-
-void FCrowdDwellTask::WakeIn(FStateTreeExecutionContext& Context, float Seconds) const {
-	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-	Context.GetExternalData(SignalsHandle).DelaySignalEntityDeferred(MassContext.GetMassEntityExecutionContext(),
-		UE::Mass::Signals::StateTreeActivate, MassContext.GetEntity(), FMath::Max(Seconds, 0.f));
-}
-
-void FCrowdDwellTask::Stand(FStateTreeExecutionContext& Context) const {
-	FMassMoveTargetFragment& MoveTarget{ Context.GetExternalData(MoveTargetHandle) };
-	MoveTarget.Center = Context.GetExternalData(TransformHandle).GetTransform().GetLocation();
-	MoveTarget.CreateNewAction(EMassMovementAction::Stand, *Context.GetWorld());
-	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-	UE::MassNavigation::ActivateActionStand(Context.GetOwner(), MassContext.GetEntity(),
-		Context.GetExternalData(MovementParamsHandle).DefaultDesiredSpeed, MoveTarget, Context.GetExternalData(ShortPathHandle));
 }
 
 void FCrowdDwellTask::BeginStay(FStateTreeExecutionContext& Context, FInstanceDataType& Data, double Now) const {
@@ -77,16 +30,8 @@ void FCrowdDwellTask::BeginStay(FStateTreeExecutionContext& Context, FInstanceDa
 }
 
 void FCrowdDwellTask::WalkToSpot(FStateTreeExecutionContext& Context, FInstanceDataType& Data, float Speed) const {
-	UWorld* World{ Context.GetWorld() };
-	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
-	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
-	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-	// A plain navmesh path with no lanes that goes round every lane-only zone (nobody is taken through a gantry or along an escalator to stand somewhere)
-	Data.bWalking = World && NavSys && UBaseControllerProcessor::RequestPath(*World, *NavSys, Location, Data.Spot,
-		Context.GetExternalData(AgentRadiusHandle).Radius, Context.GetExternalData(AgentHeightHandle).Height, Speed,
-		Context.GetExternalData(CachedPathHandle), Context.GetExternalData(ShortPathHandle), Context.GetExternalData(MoveTargetHandle),
-		FCrowdLanePreference(), MassContext.GetEntity(), /*bThroughZones*/ false, /*RoutePreference*/ nullptr, /*OutLiftLeg*/ nullptr, /*bKeepOutOfZones*/ true);
-	if (!Data.bWalking) Stand(Context);
+	// Round every lane-only zone (nobody is taken through a gantry or along an escalator to stand somewhere)
+	Data.bWalking = WalkTo(Context, Data.Spot, Speed, /*bKeepOutOfZones*/ true);
 }
 
 EStateTreeRunStatus FCrowdDwellTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {

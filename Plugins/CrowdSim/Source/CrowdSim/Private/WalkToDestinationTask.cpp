@@ -41,29 +41,12 @@ namespace {
 }
 
 bool FWalkToDestinationTask::Link(FStateTreeLinker& Linker) {
-	Linker.LinkExternalData(CrowdHandle);
-	Linker.LinkExternalData(TransformHandle);
-	Linker.LinkExternalData(AgentRadiusHandle);
-	Linker.LinkExternalData(AgentHeightHandle);
-	Linker.LinkExternalData(MoveTargetHandle);
-	Linker.LinkExternalData(MovementParamsHandle);
-	Linker.LinkExternalData(CachedPathHandle);
-	Linker.LinkExternalData(ShortPathHandle);
 	Linker.LinkExternalData(WaypointsHandle);
-	Linker.LinkExternalData(SignalsHandle);
-	return true;
+	return Super::Link(Linker);
 }
 
 void FWalkToDestinationTask::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const {
-	Builder.AddReadWrite<FCrowdAgentFragment>();	// bArrivedInCrowd
-	Builder.AddReadOnly<FTransformFragment>();
-	Builder.AddReadOnly<FAgentRadiusFragment>();
-	Builder.AddReadOnly<FAgentHeightFragment>();
-	Builder.AddReadOnly<FMassMovementParameters>();
-	Builder.AddReadWrite<FMassMoveTargetFragment>();
-	Builder.AddReadWrite<FMassNavMeshCachedPathFragment>();
-	Builder.AddReadWrite<FMassNavMeshShortPathFragment>();
-	Builder.AddReadWrite<UMassSignalSubsystem>();
+	Super::GetDependencies(Builder);
 	// The lift subsystem (a route's lift leg: AskToBoard, BoardPlanned, CancelRide) is read through the world, not declared: it is a game-thread
 	// subsystem as the zone subsystem is, and declaring that one is what keeps ST_Crowd on the game thread
 	// Read for re-plans (GetNavVersion); route planning reads zones and writes lane claims (RequestPath). Both are
@@ -104,7 +87,7 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 	// Patience: whether it walks on belts or stands)
 	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, UCrowdLaneSettings::Get().Flow,
 		UCrowdLaneSettings::Get().Belts) };
-	const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+	const FMassEntityHandle Entity{ GetEntity(Context) };
 
 	// Smart pathing: its path is the one that costs it least (CrowdRoutePreference.h), found by its own path search
 	const FCrowdRoutePreference RoutePreference{ MakeRoutePreference(Context) };
@@ -127,15 +110,6 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 	return bFound;
 }
 
-void FWalkToDestinationTask::Stand(FStateTreeExecutionContext& Context) const {
-	FMassMoveTargetFragment& MoveTarget{ Context.GetExternalData(MoveTargetHandle) };
-	MoveTarget.Center = Context.GetExternalData(TransformHandle).GetTransform().GetLocation();
-	MoveTarget.CreateNewAction(EMassMovementAction::Stand, *Context.GetWorld());
-	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-	UE::MassNavigation::ActivateActionStand(Context.GetOwner(), MassContext.GetEntity(),
-		Context.GetExternalData(MovementParamsHandle).DefaultDesiredSpeed, MoveTarget, Context.GetExternalData(ShortPathHandle));
-}
-
 void FWalkToDestinationTask::PreCallLift(FStateTreeExecutionContext& Context) const {
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
 	if (!Data.bLiftLeg) return;
@@ -144,15 +118,9 @@ void FWalkToDestinationTask::PreCallLift(FStateTreeExecutionContext& Context) co
 	// Asked at every progress check: the cabin comes, and the doors wait only for an agent a few seconds from the lobby
 	const double DoorsWaitDistanceCm{ double(UCrowdLaneSettings::Get().Lift.DoorsWaitDistanceCm) };
 	if (UCrowdLiftSubsystem* Lifts{ UWorld::GetSubsystem<UCrowdLiftSubsystem>(Context.GetWorld()) }) {
-		Lifts->PreCall(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity(), Data.LegLiftId, Data.LegFromStop, Distance <= DoorsWaitDistanceCm);
+		Lifts->PreCall(GetEntity(Context), Data.LegLiftId, Data.LegFromStop, Distance <= DoorsWaitDistanceCm);
 		Data.bLiftCalled = true;
 	}
-}
-
-void FWalkToDestinationTask::WakeIn(FStateTreeExecutionContext& Context, float Seconds) const {
-	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-	Context.GetExternalData(SignalsHandle).DelaySignalEntityDeferred(MassContext.GetMassEntityExecutionContext(),
-		UE::Mass::Signals::StateTreeActivate, MassContext.GetEntity(), FMath::Max(Seconds, 0.f));
 }
 
 bool FWalkToDestinationTask::TryHesitate(FStateTreeExecutionContext& Context, FInstanceDataType& Data, const FVector& Location) const {
@@ -161,7 +129,7 @@ bool FWalkToDestinationTask::TryHesitate(FStateTreeExecutionContext& Context, FI
 	UWorld* World{ Context.GetWorld() };
 	// Off, trying to get somewhere after a failed walk, or already stopped: no
 	if (!Hesitate.bEnabled || !World || Crowd.bLastWalkFailed || Data.HesitateUntil >= 0.) return false;
-	const FMassEntityHandle Agent{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+	const FMassEntityHandle Agent{ GetEntity(Context) };
 	// The choice point it is heading for: the nearest lane-only zone of its route, else the lobby of its lift. A zone's distance is from its strip's edge, a
 	// lobby's from the lobby's own point (it has no strip), so the band is a little nearer to a lobby's queue than to a zone's
 	FCrowdChoicePoint Point;
@@ -200,7 +168,7 @@ bool FWalkToDestinationTask::TryHesitate(FStateTreeExecutionContext& Context, FI
 bool FWalkToDestinationTask::FollowLift(FStateTreeExecutionContext& Context, EStateTreeRunStatus& OutStatus) const {
 	UCrowdLiftSubsystem* Lifts{ UWorld::GetSubsystem<UCrowdLiftSubsystem>(Context.GetWorld()) };
 	if (!Lifts) return false;
-	const FMassEntityHandle Agent{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+	const FMassEntityHandle Agent{ GetEntity(Context) };
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
 	const auto Boarded = [&]() {
 		// It stands: the lift moves it. Nothing steers or checks it until it is let go
@@ -243,7 +211,7 @@ EStateTreeRunStatus FWalkToDestinationTask::AskAtLobby(FStateTreeExecutionContex
 	UCrowdLiftSubsystem* Lifts{ UWorld::GetSubsystem<UCrowdLiftSubsystem>(Context.GetWorld()) };
 	FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
-	const FMassEntityHandle Agent{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+	const FMassEntityHandle Agent{ GetEntity(Context) };
 	const double Now{ Context.GetWorld()->GetTimeSeconds() };
 	const FCrowdLiftSetup* Setup{ Lifts ? Lifts->GetSetup(Leg.LiftId) : nullptr };
 	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
@@ -267,9 +235,7 @@ EStateTreeRunStatus FWalkToDestinationTask::AskAtLobby(FStateTreeExecutionContex
 		}
 		// Queued: the Queue state is its next (signalled so the tree looks at once)
 		if (Lifts->IsQueuedForLift(Agent)) {
-			const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-			Context.GetExternalData(SignalsHandle).DelaySignalEntityDeferred(MassContext.GetMassEntityExecutionContext(),
-				UE::Mass::Signals::StateTreeActivate, MassContext.GetEntity(), LobbyLookSeconds);
+			WakeIn(Context, LobbyLookSeconds);
 			return EStateTreeRunStatus::Running;
 		}
 	}
@@ -287,7 +253,7 @@ void FWalkToDestinationTask::ExitState(FStateTreeExecutionContext& Context, cons
 	// Handing over to the Queue state (left still running, standing in a queue on its route): the queue it stands in keeps it (its claims and its place, the queue
 	// is part of its route: letting go took it out of the queue, and Queue straight back to Walk, every frame), every other queue's owner lets go of it (a
 	// lift's queue: the route's lane claims; a gantry's: the ride). Ended any other way, every owner lets go (one already aboard a lift stays aboard until it is let go)
-	const FMassEntityHandle Entity{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+	const FMassEntityHandle Entity{ GetEntity(Context) };
 	if (const UCrowdQueueDirectory* Queues{ UWorld::GetSubsystem<UCrowdQueueDirectory>(Context.GetWorld()) }) {
 		if (Transition.CurrentRunStatus == EStateTreeRunStatus::Running && Queues->IsQueued(Entity)) Queues->AbandonOtherQueues(Entity);
 		else Queues->AbandonQueue(Entity);
@@ -317,21 +283,12 @@ void FWalkToDestinationTask::StartProgressCheck(FStateTreeExecutionContext& Cont
 	Data.NextProgressCheckTime = Context.GetWorld()->GetTimeSeconds() + ProgressCheckInterval;
 
 	// The tree only ticks when signalled: make sure it does when the check is due, even if nothing else happens
-	const FMassStateTreeExecutionContext& MassContext{ static_cast<const FMassStateTreeExecutionContext&>(Context) };
-	Context.GetExternalData(SignalsHandle).DelaySignalEntityDeferred(MassContext.GetMassEntityExecutionContext(),
-		UE::Mass::Signals::StateTreeActivate, MassContext.GetEntity(), ProgressCheckInterval);
+	WakeIn(Context, ProgressCheckInterval);
 }
 
 EStateTreeRunStatus FWalkToDestinationTask::ArriveInCrowd(FStateTreeExecutionContext& Context) const {
 	Context.GetExternalData(CrowdHandle).bArrivedInCrowd = true;
 	return EStateTreeRunStatus::Succeeded;
-}
-
-float FWalkToDestinationTask::GetWalkSpeed(FStateTreeExecutionContext& Context) const {
-	// Its own speed, not its move target's: that is 0 while it stands on a belt, and a queue's step-up speed after Queue At
-	// Gate, and RequestPath sets the path's speed from this
-	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
-	return Context.GetExternalData(CrowdHandle).Personality.GetWalkSpeed(Movement.DefaultDesiredSpeed, Movement.MaxSpeed);
 }
 
 EStateTreeRunStatus FWalkToDestinationTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
@@ -382,7 +339,7 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// left without it) it has its ride still and asks again
 	if (Data.bOnLift) {
 		const UCrowdLiftSubsystem* Lifts{ UWorld::GetSubsystem<UCrowdLiftSubsystem>(Context.GetWorld()) };
-		if (Lifts && Lifts->GetLegStep(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity()) == CrowdLift::ELegStep::Riding) return EStateTreeRunStatus::Running;
+		if (Lifts && Lifts->GetLegStep(GetEntity(Context)) == CrowdLift::ELegStep::Riding) return EStateTreeRunStatus::Running;
 		Data.bOnLift = false;
 		EStateTreeRunStatus LiftStatus;
 		if (FollowLift(Context, LiftStatus)) return LiftStatus;
@@ -410,7 +367,7 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// The waypoint moved, the navmesh changed, or a zone on its route turned since the path was found: find a new one from
 	// here
 	UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) };
-	const bool bZoneTurned{ Zones && Zones->TakeReplan(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity()) };
+	const bool bZoneTurned{ Zones && Zones->TakeReplan(GetEntity(Context)) };
 	if (bZoneTurned || !Crowd.Destination.Equals(Data.PathDestination, 1.f)
 		|| Data.PathNavVersion != Context.GetExternalData(WaypointsHandle).GetNavVersion()) {
 		if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
@@ -420,7 +377,7 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// Barely moving (agents in the way, or pinned against a wall). Close to the waypoint it's as far as the crowd lets it
 	// go: arrived. Further away and for a few checks in a row, fail: Retry waits, then it finds a new path. Queuing for a
 	// full zone with a Max inside (a gantry taken) isn't stuck: it's waiting its turn
-	const FMassEntityHandle Agent{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+	const FMassEntityHandle Agent{ GetEntity(Context) };
 	if (Context.GetWorld()->GetTimeSeconds() >= Data.NextProgressCheckTime) {
 		// Waiting to get on an escalator: the belt keeps taking people, so it's given longer before it counts as stuck (a
 		// real jam at the mouth still is, in the end)

@@ -3,18 +3,11 @@
 #include "Mass/EntityHandle.h"
 #include "MassStateTreeTypes.h"
 #include "StateTreeExecutionContext.h"
+#include "CrowdMovementTask.h"
 #include "QueueAtGateTask.generated.h"
 
-class UMassSignalSubsystem;
 struct FCrowdAgentFragment;
 struct FCrowdGateTuning;
-struct FTransformFragment;
-struct FAgentRadiusFragment;
-struct FAgentHeightFragment;
-struct FMassMoveTargetFragment;
-struct FMassMovementParameters;
-struct FMassNavMeshCachedPathFragment;
-struct FMassNavMeshShortPathFragment;
 
 USTRUCT()
 struct FQueueAtGateInstanceData {
@@ -72,28 +65,17 @@ enum class ECrowdQueueStep : uint8 {
  * FWalkToDestinationTask::ExitState): the queue is part of its route
  */
 USTRUCT(meta = (DisplayName = "Queue At Gate"))
-struct CROWDSIM_API FQueueAtGateTask : public FMassStateTreeTaskBase {
+struct CROWDSIM_API FQueueAtGateTask : public FCrowdMovementTask {
 	GENERATED_BODY()
 	using FInstanceDataType = FQueueAtGateInstanceData;
 
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
-	virtual bool Link(FStateTreeLinker& Linker) override;
 	virtual void GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const override;
 	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
 	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override;
 	// Not let in (its queue jammed, or the tree left Queue another way): it gives up its place and its route's claims. Let
 	// in or switching gantry (Succeeded), Walk's new route keeps or replaces them
 	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
-
-	TStateTreeExternalDataHandle<FCrowdAgentFragment> CrowdHandle;
-	TStateTreeExternalDataHandle<FTransformFragment> TransformHandle;
-	TStateTreeExternalDataHandle<FAgentRadiusFragment> AgentRadiusHandle;
-	TStateTreeExternalDataHandle<FAgentHeightFragment> AgentHeightHandle;
-	TStateTreeExternalDataHandle<FMassMoveTargetFragment> MoveTargetHandle;
-	TStateTreeExternalDataHandle<FMassMovementParameters> MovementParamsHandle;
-	TStateTreeExternalDataHandle<FMassNavMeshCachedPathFragment> CachedPathHandle;
-	TStateTreeExternalDataHandle<FMassNavMeshShortPathFragment> ShortPathHandle;
-	TStateTreeExternalDataHandle<UMassSignalSubsystem> SignalsHandle;
 
 	// What it does about its place: Ahead is how far (cm, along the way in) its place is ahead of where it stands now,
 	// StepUpDistance how far it must be before it bothers, StepUpAt when it steps up (below 0: not reacting). Pure, for the
@@ -111,12 +93,6 @@ private:
 	// Walks it to Data.Spot (a plain navmesh path), or stands it there if it's there already
 	void WalkToSpot(FStateTreeExecutionContext& Context, FInstanceDataType& Data) const;
 
-	// Stands it where it is
-	void Stand(FStateTreeExecutionContext& Context, FInstanceDataType& Data) const;
-
-	// Its walking speed: its personality's, or the movement default
-	float GetWalkSpeed(FStateTreeExecutionContext& Context) const;
-
-	// Wakes its StateTree after Seconds
-	void WakeIn(FStateTreeExecutionContext& Context, float Seconds) const;
+	// Stands it where it is and notes it is not walking
+	void StopWalking(FStateTreeExecutionContext& Context, FInstanceDataType& Data) const;
 };
