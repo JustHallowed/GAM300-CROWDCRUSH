@@ -727,7 +727,6 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawObjectsWindow(*Layout);
 	DrawSimulationBar();
 	DrawSaveLoadWindow(*Layout);
-	DrawSiteImportWindow();
 	DrawHeatmapWindow();
 	DrawPersonalitiesWindow();
 	DrawReplayWindow();
@@ -737,6 +736,9 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawControlsWindow();
 	DrawConfirmPopup();
 	DrawProjectPopups();
+	// After the popups: one that leaves the level (Don't save, Create) does it this frame, and the panel then closes
+	// instead of drawing its pictures into the frame left on screen while the next level loads
+	DrawSiteImportWindow();
 	// After the panels: a click in the world first ends any typing in Place / Edit (applied to the object being edited),
 	// then changes the selection
 	HandleWorldInput(*Layout);
