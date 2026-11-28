@@ -6,37 +6,6 @@
 			"location": {
 				"x": 0,
 				"y": 0,
-				"z": 0
-			},
-			"rotation": {
-				"pitch": 0,
-				"yaw": 0,
-				"roll": 0
-			},
-			"scale": {
-				"x": 400,
-				"y": 400,
-				"z": 400
-			},
-			"levelActor": "StaticMeshActor_0",
-			"planeSize": {
-				"x": 0,
-				"y": 0
-			},
-			"waypointName": "",
-			"batchCount": -1,
-			"spawnDelay": -1,
-			"spawnArea": {
-				"x": -1,
-				"y": -1
-			},
-			"steps": []
-		},
-		{
-			"type": "Level",
-			"location": {
-				"x": 0,
-				"y": 0,
 				"z": -0.5
 			},
 			"rotation": {

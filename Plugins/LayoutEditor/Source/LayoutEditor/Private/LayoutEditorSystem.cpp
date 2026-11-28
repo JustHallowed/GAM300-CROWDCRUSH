@@ -1,6 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "LayoutEditorSystem.h"
+#include "LayoutObjectSettings.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "CrowdEscalator.h"
@@ -77,10 +78,10 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 
 	//Unreal buildin cube, ccylinder shapes
 	WallTypeIndex = AddObjectType(TEXT("Wall"), CubeMesh.Object, FVector(4.0, 0.2, 3.0));
-	AddObjectType(TEXT("Pillar"), CylinderMesh.Object, FVector(0.6, 0.6, 3.0));
-	AddObjectType(TEXT("Barrier"), CubeMesh.Object, FVector(2.0, 0.1, 1.0));
-	AddObjectType(TEXT("Box"), CubeMesh.Object, FVector(1.0, 1.0, 1.0));
-	AddObjectType(TEXT("Floor"), TemplateFloorMesh.Object, FVector(1.0, 1.0, 0.4), /*bSolidUnderneath*/ true, GridMaterial.Object);	// 10 x 10 m slab, 20 cm thick
+	PillarTypeIndex = AddObjectType(TEXT("Pillar"), CylinderMesh.Object, FVector(0.6, 0.6, 3.0));
+	BarrierTypeIndex = AddObjectType(TEXT("Barrier"), CubeMesh.Object, FVector(2.0, 0.1, 1.0));
+	BoxTypeIndex = AddObjectType(TEXT("Box"), CubeMesh.Object, FVector(1.0, 1.0, 1.0));
+	FloorTypeIndex = AddObjectType(TEXT("Floor"), TemplateFloorMesh.Object, FVector(1.0, 1.0, 0.4), /*bSolidUnderneath*/ true, GridMaterial.Object);	// 10 x 10 m slab, 20 cm thick
 	WaypointTypeIndex = AddObjectType(TEXT("Waypoint"), WaypointClass.Class ? TSubclassOf<AActor>(WaypointClass.Class) : TSubclassOf<AActor>(AWaypoint::StaticClass()));
 	GateTypeIndex = AddObjectType(TEXT("Throughput Gate"), AThroughputTrigger::StaticClass());
 	SpawnerTypeIndex = AddObjectType(TEXT("Spawner"), SpawnerClass.Class ? TSubclassOf<AActor>(SpawnerClass.Class) : TSubclassOf<AActor>(ASpawnerWaypoint::StaticClass()));
@@ -88,10 +89,10 @@ ULayoutEditorSystem::ULayoutEditorSystem() {
 	AddObjectType(TEXT("Lane Zone"), ACrowdLaneZone::StaticClass());
 	// Ready-made escalators: a ramp with landings and sides and a one-way belted zone on it, two lanes or one; its pivot is
 	// its foot and scale X, Y, Z its run, width and rise in metres
-	AddObjectType(TEXT("Escalator (2 lanes)"), ACrowdEscalator::StaticClass());
-	AddObjectType(TEXT("Escalator (1 lane)"), ACrowdSingleLaneEscalator::StaticClass());
-	AddObjectType(TEXT("Gantry"), ACrowdGantry::StaticClass());
-	AddObjectType(TEXT("Gantry (accessible)"), ACrowdAccessibleGantry::StaticClass());
+	EscalatorTypes.Add(AddObjectType(TEXT("Escalator (2 lanes)"), ACrowdEscalator::StaticClass()));
+	EscalatorTypes.Add(AddObjectType(TEXT("Escalator (1 lane)"), ACrowdSingleLaneEscalator::StaticClass()));
+	GantryTypes.Add(AddObjectType(TEXT("Gantry"), ACrowdGantry::StaticClass()));
+	GantryTypes.Add(AddObjectType(TEXT("Gantry (accessible)"), ACrowdAccessibleGantry::StaticClass()));
 	// Marks part of the station as a walkway, stairway or queuing area for the density heatmap's Fruin levels; its scale X,
 	// Y, Z is its size in metres
 	DensityAreaTypeIndex = AddObjectType(TEXT("Density Area"), ADensityArea::StaticClass());
@@ -109,6 +110,32 @@ void ULayoutEditorSystem::Initialize(FSubsystemCollectionBase& Collection) {
 
 	FWorldDelegates::LevelAddedToWorld.AddUObject(this, &ULayoutEditorSystem::HandleLevelAdded);
 	FWorldDelegates::LevelRemovedFromWorld.AddUObject(this, &ULayoutEditorSystem::HandleLevelRemoved);
+
+	ApplyMaterialSettings();
+}
+
+void ULayoutEditorSystem::ApplyMaterialSettings() {
+	const ULayoutObjectSettings* Settings = ULayoutObjectSettings::Get();
+	// Unset or missing: the types keep what the constructor gave them
+	auto Apply = [this](TConstArrayView<int32> Types, const TSoftObjectPtr<UMaterialInterface>& Material) {
+		if (Material.IsNull()) return;
+		UMaterialInterface* Loaded = Material.LoadSynchronous();
+		if (!Loaded) {
+			UE_LOG(LogLayoutEditor, Warning, TEXT("Layout Objects material %s not found (not cooked?), objects keep their own"), *Material.ToString());
+			return;
+		}
+		for (const int32 TypeIndex : Types) {
+			if (ObjectTypes.IsValidIndex(TypeIndex)) ObjectTypes[TypeIndex].Material = Loaded;
+		}
+	};
+
+	Apply({ WallTypeIndex }, Settings->WallMaterial);
+	Apply({ PillarTypeIndex }, Settings->PillarMaterial);
+	Apply({ BarrierTypeIndex }, Settings->BarrierMaterial);
+	Apply({ BoxTypeIndex }, Settings->BoxMaterial);
+	Apply(EscalatorTypes, Settings->EscalatorMaterial);
+	Apply(GantryTypes, Settings->GantryMaterial);
+	Apply({ FloorTypeIndex }, Settings->FloorMaterial);
 }
 
 void ULayoutEditorSystem::Deinitialize() {
@@ -286,6 +313,10 @@ AActor* ULayoutEditorSystem::SpawnObjectAt(int32 TypeIndex, const FTransform& Tr
 			ESpawnActorCollisionHandlingMethod::AlwaysSpawn, ESpawnActorScaleMethod::OverrideRootScale);
 		if (!Actor) {
 			return nullptr;
+		}
+		// Before its construction script, which builds its parts
+		if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Actor); Zone && Type.Material) {
+			Zone->PartsMaterial = Type.Material;
 		}
 		if (BeforeBeginPlay) {
 			BeforeBeginPlay(*Actor);

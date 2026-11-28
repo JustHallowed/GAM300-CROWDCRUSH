@@ -60,6 +60,8 @@ void ACrowdGantry::UpdateParts() {
 	const FVector Standing{ Floor + Up * (CabinetHeight * 0.5) };
 	CrowdZoneParts::FitPart(*LeftCabinet, CabinetMesh, Standing - Right * CabinetOffset, Rotation, CabinetSize);
 	CrowdZoneParts::FitPart(*RightCabinet, CabinetMesh, Standing + Right * CabinetOffset, Rotation, CabinetSize);
+	CrowdZoneParts::SetPartMaterial(*LeftCabinet, PartsMaterial);
+	CrowdZoneParts::SetPartMaterial(*RightCabinet, PartsMaterial);
 	// The nav edges NavEdgeGapFor the passage out from it: NavEdgeGap (the navmesh ending just inside the cabinets), or
 	// further for a narrow passage, so it keeps a strip of navmesh. Never beyond a cabinet's outer face (a narrow cabinet), or a neighbour's edge would cut into the next passage
 	const double Gap{ FMath::Clamp(UCrowdLaneSettings::Get().Layout.NavEdgeGapFor(2. * HalfWidth), 0., FMath::Max(0., CabinetWidth - NavEdgeThickness)) };

@@ -12,9 +12,10 @@ public class LayoutEditor : ModuleRules
 		// congestion markers' density probes and level (CrowdHeatmap: FDensityProbe, ECongestionLevel in
 		// CongestionMarkerSubsystem.h) and the replay tracks (CrowdReplay: IReplayTrack, FReplayTimelineMarker in
 		// HeatmapReplayTrack.h, LayoutReplayTrack.h, CongestionMarkerSubsystem.h), the analysis report and its builder
-		// (CrowdReport: FCrowdReport, FCrowdReportBuilder in CrowdReportSubsystem.h)
+		// (CrowdReport: FCrowdReport, FCrowdReportBuilder in CrowdReportSubsystem.h), the placed objects' materials
+		// (DeveloperSettings: ULayoutObjectSettings)
 		PublicDependencyModuleNames.AddRange(new string[] {
-			"Core", "CoreUObject", "Engine", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation", "SiteImport",
+			"Core", "CoreUObject", "Engine", "DeveloperSettings", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation", "SiteImport",
 			"CrowdHeatmap", "CrowdReplay", "CrowdReport"
 		});
 
@@ -47,5 +48,10 @@ public class LayoutEditor : ModuleRules
 		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*.json", StagedFileType.NonUFS);
 		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*_Models/...", StagedFileType.NonUFS);
 		RuntimeDependencies.Add("$(ProjectDir)/StationLayouts/*_Reference/...", StagedFileType.NonUFS);
+
+		// Ready-made models to bring in with Import model (UModelImportSubsystem), shipped as plain files next to the .exe
+		// (<exe folder>/Gam300/ImportableModels): UXGD/ (the team's MRT train and escalator), Samples/ (Duck, Suzanne).
+		// Outside Content/ so the editor doesn't offer to import them as assets. Everything under it, licences included
+		RuntimeDependencies.Add("$(ProjectDir)/ImportableModels/...", StagedFileType.NonUFS);
 	}
 }
