@@ -28,6 +28,9 @@ struct STATIONMAP_API FStationMarkerSpec
  */
 DECLARE_DELEGATE_RetVal_FourParams(bool, FOpenStationHandler, const UObject* /*WorldContext*/, const FString& /*StationName*/, FString& /*OutMapPath*/, FString& /*OutError*/);
 
+/** Does WorldContext's layout have changes not saved yet (so leaving should ask first) */
+DECLARE_DELEGATE_RetVal_OneParam(bool, FHasUnsavedChangesHandler, const UObject* /*WorldContext*/);
+
 /**
  * Moves between the station map and the stations.
  * - On the map (game mode AStationBrowserGameMode): draws a short how-to hint and a Back to menu button, and puts a
@@ -36,7 +39,7 @@ DECLARE_DELEGATE_RetVal_FourParams(bool, FOpenStationHandler, const UObject* /*W
  * - OpenStation: opens a station's simulation (through OpenStationHandler) and remembers the map.
  * - ReturnToMap: opens the remembered map. Only in the station opened from the map: any level opened after it (the
  *   start menu, a project) forgets it, except the station opened again (NotifyStationReopening).
- * - RequestReturnToMap: asks first ("Unsaved changes will be lost"), then returns. Used by File > Back to Map
+ * - RequestReturnToMap: asks first ("Unsaved changes will be lost") if HasUnsavedChangesHandler says so, then returns. Used by File > Back to Map
  *   (UImGuiSystem) and the M key (not while typing in an ImGui field or while a popup is open).
  */
 UCLASS()
@@ -63,6 +66,9 @@ public:
 	 * delegate so this code doesn't include the layout editor's (LayoutEditor depends on StationMap, not the reverse).
 	 */
 	static FOpenStationHandler OpenStationHandler;
+
+	/** Asked by RequestReturnToMap; bound by UProjectSystem like OpenStationHandler. Unbound: always asks */
+	static FHasUnsavedChangesHandler HasUnsavedChangesHandler;
 
 	/** The station World is about to be opened again (e.g. Revert to team layout): the new world keeps Back to Map if World had it */
 	static void NotifyStationReopening(const UWorld* World);

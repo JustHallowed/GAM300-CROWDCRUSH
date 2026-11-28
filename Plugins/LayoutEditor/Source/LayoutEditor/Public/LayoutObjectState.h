@@ -42,8 +42,10 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	// Read the object into this photo. Returns true if anything changed
 	bool Refresh(const AActor& Actor);
 
-	// Put this photo back onto the object (not the name: only a new object can take it)
-	void ApplyTo(AActor& Actor) const;
+	// Put this photo back onto the object. A waypoint is renamed to the photo's name (ABaseWaypoint::SetWaypointName);
+	// returns false if another waypoint holds that name, leaving the name as it was (everything else is applied).
+	// Spawner steps aimed at the name are the spawners' own photos, not changed here (renaming with them: LayoutWaypointNames)
+	bool ApplyTo(AActor& Actor) const;
 
 	// Before a new object starts (undoing a delete, or a paste): give it the saved name, sets, spawner and lane zone settings
 	void ApplyBeforeBeginPlay(AActor& Actor) const;

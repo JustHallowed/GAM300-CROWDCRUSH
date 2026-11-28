@@ -18,6 +18,7 @@ class ADensityArea;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
 struct FCameraFramingResult;
+class FShortcutKeyFilter;
 struct FReplayTimelineMarker;
 class UCrowdSimulationSubsystem;
 class ULayoutClipboard;
@@ -27,6 +28,24 @@ class UMaterialInterface;
 class UModelImportSubsystem;
 class UProjectSystem;
 class USiteImportSubsystem;
+class UStaticMesh;
+
+/**
+ * A question UImGuiSystem asks in a popup before doing something that loses work. OnConfirm does it: false with a
+ * reason keeps the popup open and shows the reason (e.g. a project that can't be opened).
+ */
+struct FLayoutConfirmRequest {
+	FString Title;	// The popup's title, e.g. "Restart?"
+	FString Text;	// What is lost
+	FString ConfirmLabel;	// The button that does it, e.g. "Restart"
+	bool bOfferSave = false;	// Also offer "Save and <ConfirmLabel>" (only UImGuiSystem::ConfirmLeave sets it)
+	TFunction<bool(FString& OutError)> OnConfirm;
+
+	/** A question with the one button that does it (and Cancel) */
+	static FLayoutConfirmRequest Ask(FString InTitle, FString InText, FString InConfirmLabel, TFunction<bool(FString& OutError)> InOnConfirm) {
+		return { MoveTemp(InTitle), MoveTemp(InText), MoveTemp(InConfirmLabel), false, MoveTemp(InOnConfirm) };
+	}
+};
 
 //Set up and handle things to be drawn on screen, and handle what happens next when click.
 //Each of the looks like colours, fonts, icons, button styles are in ImguiTheme.h
@@ -86,14 +105,35 @@ private:
 	/** "Throughput" section of the Objects panel: count and flow rate of every throughput gate in the layout, and a button to reset them. */
 	void DrawThroughputSection(const ULayoutEditorSystem& Layout);
 
-	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
+	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View and Help menus, the gizmo's mode and World / Local, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
 	void DrawTopBar(ULayoutEditorSystem& Layout);
 
 	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Revert to team layout, Back to Menu, Exit. */
 	void DrawFileMenu(ULayoutEditorSystem& Layout);
 
-	/** Edit menu's items: Undo, Redo, Copy and Paste. */
-	void DrawEditMenu();
+	/** Edit menu's items: Undo, Redo, Copy, Paste, Duplicate, Delete and Select all. */
+	void DrawEditMenu(ULayoutEditorSystem& Layout);
+
+	/** Help menu's items: Controls... and Getting started, both opening the Controls window. */
+	void DrawHelpMenu();
+
+	/** Help > Controls: every key and mouse control of the editor, and a short "first station" list (Getting started).
+	 *  Floating; opens by itself the first time the editor is used (bShownControls in GameUserSettings.ini). */
+	void DrawControlsWindow();
+
+	/** Opens the Controls window the first time the editor is used on this computer, and notes that it was. */
+	void ShowControlsOnFirstRun();
+
+	bool bShowControlsWindow = false;
+
+	/** Help > Getting started: the Controls window scrolls to its Getting started list when next drawn. */
+	bool bScrollToGettingStarted = false;
+
+	/** ShowControlsOnFirstRun has looked at the flag this session. */
+	bool bCheckedFirstRun = false;
+
+	/** A popup was open last frame: an Esc this frame closed it, so it doesn't also stop placing or deselect. */
+	bool bPopupOpenLastFrame = false;
 
 	/** Create menu's items: every type that can be placed, and Stop placing. */
 	void DrawCreateMenu(ULayoutEditorSystem& Layout);
@@ -116,6 +156,22 @@ private:
 	/** Pastes the copied objects and selects the copies, with the gizmo on the last one. */
 	void PasteCopied();
 
+	/** Ctrl+D: copies and pastes the selected objects in one go (ULayoutClipboard::Duplicate) and selects the copies.
+	 *  What was copied with Ctrl+C stays on the clipboard. */
+	void DuplicateSelection();
+
+	/** Ctrl+A: selects every placed object (not level objects), at most MaxSelectAll. */
+	void SelectAllPlaced(const ULayoutEditorSystem& Layout);
+
+	/** Select all stops here (with a top-bar message): a huge selection is slow every frame. */
+	static constexpr int32 MaxSelectAll = 500;
+
+	/** The selected objects that still exist, in selection order. */
+	TArray<AActor*> GetSelectedActorList() const;
+
+	/** Shows Message in the top bar for a few seconds (the save / load result line), green, or red when bFailed. */
+	void ShowTopBarMessage(const FString& Message, bool bFailed);
+
 	/** When Ctrl+C last copied nothing (only level objects selected), and how long the tooltip saying so stays. */
 	double NothingCopiedTime = -1000.0;
 	static constexpr double NothingCopiedSeconds = 2.0;
@@ -132,8 +188,37 @@ private:
 	/** Shows the Save / Load dialog in front. */
 	void OpenSaveLoadWindow();
 
-	/** Back to the start menu; unsaved changes are lost. */
+	/** Back to the start menu, asking first if the layout has unsaved changes (ConfirmLeave). */
 	void ReturnToMenu();
+
+	/** Exit (top bar, File): quits, asking first if the layout has unsaved changes (ConfirmLeave). */
+	void RequestExit();
+
+	/** Asks Request in a popup (DrawConfirmPopup, next frame, outside any menu). Replaces a question not answered yet */
+	void Confirm(FLayoutConfirmRequest&& Request);
+
+	/** Asks Request if bAsk, else does it at once, showing its error (if any) in the top bar */
+	void ConfirmIf(bool bAsk, FLayoutConfirmRequest&& Request);
+
+	/**
+	 * Leaving the layout (Exit, Back to Menu, opening another project or layout): does Action at once if nothing is
+	 * unsaved, else asks with Save and ... / Don't save / Cancel. bCanSave false leaves Save out: the dialog's Load,
+	 * whose name box (what Save saves under) holds the layout being loaded. Action's error is shown in the top bar.
+	 */
+	void ConfirmLeave(const FString& Title, const FString& ConfirmLabel, TFunction<bool(FString& OutError)> Action, bool bCanSave = true);
+
+	/** UCrowdReplaySubsystem::OnRecordingCut: says in the Simulation bar how much of the recording was dropped */
+	void HandleRecordingCut(double OldEnd, double NewEnd);
+
+	/** Seconds recorded so far, and whether that's enough to ask before throwing it away (Restart, loading a replay) */
+	static double GetRecordedSeconds(const UCrowdReplaySubsystem& Replay);
+	static bool IsRecordingWorthAsking(const UCrowdReplaySubsystem& Replay) { return GetRecordedSeconds(Replay) >= MinRecordedSecondsToAsk; }
+
+	/** Less than this recorded: nothing worth a question before throwing it away */
+	static constexpr double MinRecordedSecondsToAsk = 1.0;
+
+	/** Has the layout changed since it was saved or loaded (ULayoutUndoRedoSystem::HasUnsavedChanges) */
+	bool HasUnsavedChanges() const;
 
 	/**
 	 * Saves the open project (UProjectSystem::SaveCurrentProject). With none open (a level started directly), saves under
@@ -182,6 +267,19 @@ private:
 
 	/** Multiplier of the placing type's own size (ULayoutEditorSystem::SpawnObject) that gives the size typed in the panel. */
 	FVector GetPlacementSizeMultiplier(const ULayoutEditorSystem& Layout) const;
+
+	/**
+	 * Shows the placement ghost where a click would place the placing type (PlacementGhostLocation, set by HandleWorldInput
+	 * this frame), sized as it would be placed; hides it when not placing, over a panel or when nothing is under the mouse.
+	 * Called every frame after HandleWorldInput.
+	 */
+	void UpdatePlacementGhost(const ULayoutEditorSystem& Layout);
+
+	/** The see-through placement ghost, made the first time it's needed (not at BeginPlay, when the layout editor adopts the level's mesh actors). */
+	AStaticMeshActor* GetOrMakePlacementGhost();
+
+	/** Sets the ghost up for the placing type: its mesh, its parts (actor types) or a cube; every material see-through. */
+	void SetUpPlacementGhost(const ULayoutEditorSystem& Layout, AStaticMeshActor& Ghost);
 
 	/** A click on an object in a list: selects only it, or with Ctrl adds or removes it. */
 	void SelectFromList(AActor* Actor);
@@ -285,10 +383,10 @@ private:
 	/** Where a point in the world appears in ImGui's coordinates. False if it isn't in front of the camera */
 	bool ProjectToImGui(const FVector& WorldLocation, FVector2D& OutPoint) const;
 
-	/** Asks before quitting, since anything not saved is lost. Opened from Exit in the top bar. */
-	void DrawExitPopup();
+	/** The popup of the question Confirm asked. */
+	void DrawConfirmPopup();
 
-	/** File > New Project... (asks for a name) and File > Open Recent (asks first): both switch level, losing unsaved changes. */
+	/** File > New Project...: asks for a name, then switches level (saying unsaved changes are lost if there are any). */
 	void DrawProjectPopups();
 
 	/** Saves the layout under the name in the Save / Load dialog. */
@@ -330,6 +428,10 @@ private:
 	/** "Sets" box of the selected point (waypoint or spawner): the sets it's in, comma-separated, which SET steps pick a random member of.
 	 *  With several points selected it shows and edits the sets they all share, keeping each one's other sets. */
 	void DrawSelectedPointSets(const ABaseWaypoint& Point);
+
+	/** "Name" box of the only selected point, above its Sets box. A rename is one undo step that also points every spawner
+	 *  step going to the point by name at the new name; a name another point of its class holds is refused. */
+	void DrawSelectedPointName(ABaseWaypoint& Point);
 
 	/** Arrival area (where agents walking here pick their spot, and despawn after a last step) and arrival tolerance of the
 	 *  selected point. The value changed goes to every selected point; their other values stay. */
@@ -401,12 +503,15 @@ private:
 	/** Set by the default layout: the Performance panel floats, so it is moved to its place when next drawn. */
 	bool bPlacePerformanceWindow = false;
 
-	/** Set from Exit in the top bar and in File; the popup is opened outside the bar so it has the same ID as DrawExitPopup. */
-	bool bOpenExitPopup = false;
+	/** The question Confirm asked, until it is answered; bOpenConfirmPopup opens its popup outside the menu it came from. */
+	TOptional<FLayoutConfirmRequest> PendingConfirm;
+	bool bOpenConfirmPopup = false;
 
-	/** Set from the File menu, opened in DrawProjectPopups for the same reason. */
+	/** Why the confirmed action failed, shown in the popup. */
+	FString ConfirmError;
+
+	/** Set from the File menu, opened in DrawProjectPopups so the popup has the same ID stack. */
 	bool bOpenNewProjectPopup = false;
-	bool bAskOpenProject = false;
 
 	/** Projects listed in File > Open Recent, read when the File menu opens. */
 	TArray<FProjectInfo> RecentProjects;
@@ -414,11 +519,8 @@ private:
 	/** Name typed for File > New Project (UTF-8) */
 	char NewProjectNameBuffer[64] = "";
 
-	/** Why the last New Project or Open Recent failed, shown in its popup. Empty if it didn't. */
+	/** Why the last New Project failed, shown in its popup. Empty if it didn't. */
 	FString ProjectError;
-
-	/** Project picked in File > Open Recent, opened once confirmed. */
-	FProjectInfo ProjectToOpen;
 
 	/** Part of the game window the 3D view was last fitted to (fractions of the window), to only re-layout on change. */
 	FVector2f GameViewOrigin = FVector2f::ZeroVector;
@@ -433,14 +535,41 @@ private:
 	/** PlacementSize the last object was placed at, given back by the 3 key. */
 	FVector LastPlacedSize = FVector::OneVector;
 
+	/** Where a click would place the placing type this frame (on what is under the mouse), unset over a panel or when nothing is hit. */
+	TOptional<FVector> PlacementGhostLocation;
+
+	/**
+	 * See-through copy of the object about to be placed, following the mouse while placing (transient, no collision, so
+	 * traces never hit it). Not a layout object. Destroyed in Deinitialize.
+	 */
+	TWeakObjectPtr<AStaticMeshActor> PlacementGhost;
+
+	/**
+	 * Type the ghost is set up for. For an actor class, the ghost's parts (FLayoutThumbnails::GetParts, one see-through
+	 * component each) were taken from one placed by a click at the origin; with none, its default components' box
+	 * (PlacementGhostTypeBox) is shown as a cube.
+	 */
+	int32 PlacementGhostTypeIndex = INDEX_NONE;
+	TArray<TWeakObjectPtr<UStaticMeshComponent>> PlacementGhostParts;
+	FBox PlacementGhostTypeBox = FBox(ForceInit);
+
+	/** Cube and see-through material of the ghost, loaded in the constructor so they're cooked into the .exe */
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> PlacementGhostCube;
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> PlacementGhostMaterial;
+
 	/** Imported model the "Remove model?" popup is asking about, or INDEX_NONE. */
 	int32 RemovingTypeIndex = INDEX_NONE;
 
 	/** Size in metres (X = length, Y = width, Z = height) given to new blocks. Reset to the type's own size when a block type is picked. */
 	FVector PlacementSize = FVector::OneVector;
 
-	/** Preview pictures on the block palette's tiles. Created at BeginPlay, so only in worlds that show the panel. */
+	/** Preview pictures on the block palette's tiles, and the placement ghost's parts. Created at BeginPlay, so only in worlds that show the panel. */
 	TUniquePtr<FLayoutThumbnails> Thumbnails;
+
+	/** Keeps Ctrl shortcuts' letters (Ctrl+D, Ctrl+A) from moving the camera too. Registered at BeginPlay, removed in Deinitialize. */
+	TSharedPtr<FShortcutKeyFilter> ShortcutKeyFilter;
 
 	/** Selected objects in the order they were selected (Ctrl+click selects several). The last one has the gizmo. */
 	TArray<TWeakObjectPtr<AActor>> SelectedActors;
@@ -464,6 +593,9 @@ private:
 
 	/** The gizmo shows its scale handles, which are always Local, so the World / Local button is greyed out. */
 	bool bGizmoScaling = false;
+
+	/** The gizmo's mode as the top bar shows it ("Move", "Rotate" or "Scale"; R switches), read by ApplyGizmoSpace. Empty if unknown. */
+	FString GizmoModeLabel;
 
 	/** True once the "World / Local doesn't work" warning has been logged, so it's only logged once, not every frame. */
 	bool bWarnedGizmoSpace = false;
@@ -492,6 +624,15 @@ private:
 
 	/** The Sets box has keyboard focus: PointSetsBuffer keeps the typed text instead of being refilled from the point */
 	bool bTypingPointSets = false;
+
+	/** Text of the selected point's Name box (UTF-8), the point it was filled from, and whether it is being typed in (as the Sets box) */
+	char PointNameBuffer[128] = "";
+	TWeakObjectPtr<const AActor> PointNameBufferFor;
+	bool bTypingPointName = false;
+
+	/** Why the last rename of PointNameErrorFor was refused (name in use, empty), shown under its Name box until it is typed in again */
+	FString PointNameError;
+	TWeakObjectPtr<const AActor> PointNameErrorFor;
 
 	/** Layout name typed in the Save / Load box (UTF-8, as ImGui uses) */
 	char LayoutNameBuffer[64] = "layout";
@@ -536,6 +677,10 @@ private:
 	/** Result of the last replay action (resume, save, load), shown under the timeline */
 	FString ReplayMessage;
 	bool bReplayFailed = false;
+
+	/** Said for a while after the recording was cut (UCrowdReplaySubsystem::OnRecordingCut), and when */
+	FString RecordingCutMessage;
+	double RecordingCutMessageTime = 0.0;
 
 	/** A timeline marker the mouse went down on: shown when let go without dragging (a drag scrubs as usual) */
 	bool bMarkerPressed = false;

@@ -6,23 +6,19 @@
 #include "DensityHeatmap.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
-#include "Engine/Texture2D.h"
 #include "EngineUtils.h"
 #include "LayoutEditorSystem.h"
+#include "LayoutUndoRedoSystem.h"
 #include "NavigationSystem.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "NavMesh/RecastNavMesh.h"
+#include "SeeThroughMesh.h"
 #include "UObject/ConstructorHelpers.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogHeatmapLayout, Log, All);
 
 namespace HeatmapAreaPlanes {
 	constexpr double PlaneThickness = 1.0;	// cm
-
-	// Parameters of the engine's Widget3DPassThrough materials (as AFloorplanUnderlay sets them)
-	const FName TextureParameter(TEXT("SlateUI"));
-	const FName TintParameter(TEXT("TintColorAndOpacity"));
-	const FName OpacityFromTextureParameter(TEXT("OpacityFromTexture"));
 }
 
 UHeatmapLayoutSubsystem::UHeatmapLayoutSubsystem() {
@@ -79,7 +75,7 @@ void UHeatmapLayoutSubsystem::Tick(float DeltaTime) {
 			if (NavSys && NavSys->IsNavigationBuildInProgress()) {
 				TimeUntilDetect = DetectDelay;	// Still building: look again once it's done
 			} else {
-				DetectLevels();
+				DetectLevels(/*bByUser*/ false);
 			}
 		}
 	}
@@ -174,7 +170,7 @@ void UHeatmapLayoutSubsystem::UpdateAreaPlanes() {
 			Plane->SetActorTransform(Wanted[Index].Transform);
 		}
 		if (UMaterialInstanceDynamic* Material = Cast<UMaterialInstanceDynamic>(Plane->GetStaticMeshComponent()->GetMaterial(0))) {
-			Material->SetVectorParameterValue(HeatmapAreaPlanes::TintParameter, Wanted[Index].Color);
+			Material->SetVectorParameterValue(SeeThroughMesh::TintParameter, Wanted[Index].Color);
 		}
 	}
 }
@@ -183,37 +179,9 @@ AStaticMeshActor* UHeatmapLayoutSubsystem::MakeAreaPlane() {
 	if (!PlaneMesh || !PlaneMaterial) {
 		return nullptr;
 	}
-	// A plain mesh actor, transient, made while the layout editor isn't adopting level actors (only at BeginPlay and on
-	// streaming), so it never becomes a layout object; no collision, navmesh or shadow
-	FActorSpawnParameters Params;
-	Params.ObjectFlags = RF_Transient;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	Params.bDeferConstruction = true;
-	AStaticMeshActor* Plane = GetWorld()->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), FTransform::Identity, Params);
-	if (!Plane) {
-		return nullptr;
-	}
-	UStaticMeshComponent* Mesh = Plane->GetStaticMeshComponent();
-	Mesh->SetMobility(EComponentMobility::Movable);
-	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Mesh->SetCanEverAffectNavigation(false);
-	Mesh->SetCastShadow(false);
-	Mesh->SetStaticMesh(PlaneMesh);
-
-	// A white pixel tinted with the plane's colour and opacity (the material's tint)
-	UTexture2D* White = UTexture2D::CreateTransient(1, 1, PF_B8G8R8A8);
-	FColor* Pixel = static_cast<FColor*>(White->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE));
-	*Pixel = FColor::White;
-	White->GetPlatformData()->Mips[0].BulkData.Unlock();
-	White->UpdateResource();
-	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(PlaneMaterial, Plane);
-	Material->SetTextureParameterValue(HeatmapAreaPlanes::TextureParameter, White);
-	Material->SetScalarParameterValue(HeatmapAreaPlanes::OpacityFromTextureParameter, 1.f);
-	Mesh->SetMaterial(0, Material);
-
-	Plane->SetActorEnableCollision(false);
-	Plane->FinishSpawning(FTransform::Identity);
-	return Plane;
+	// Made while the layout editor isn't adopting level actors, so it never becomes a layout object. Its colour is set by
+	// UpdateAreaPlanes straight after
+	return SeeThroughMesh::SpawnActor(*GetWorld(), *PlaneMesh, *PlaneMaterial, FLinearColor::White);
 }
 
 void UHeatmapLayoutSubsystem::DestroyAreaPlanes() {
@@ -263,6 +231,14 @@ void UHeatmapLayoutSubsystem::SetSettings(const FDensityHeatmapSettings& NewSett
 	Settings = MoveTemp(Valid);
 	bSettingsFromLayout = true;
 	ApplyToHeatmaps(/*bForce*/ true);
+	MarkLayoutChanged();
+}
+
+void UHeatmapLayoutSubsystem::MarkLayoutChanged() const {
+	// Saved with the layout but not undoable: still needs saving (loading a layout marks it saved after)
+	if (ULayoutUndoRedoSystem* Undo = GetWorld()->GetSubsystem<ULayoutUndoRedoSystem>()) {
+		Undo->MarkChanged();
+	}
 }
 
 void UHeatmapLayoutSubsystem::ApplyLayoutSettings(const FDensityHeatmapSettings& NewSettings, bool bNewAutoLevels) {
@@ -276,7 +252,11 @@ void UHeatmapLayoutSubsystem::ApplyLayoutSettings(const FDensityHeatmapSettings&
 	}
 }
 
-bool UHeatmapLayoutSubsystem::DetectLevels() {
+bool UHeatmapLayoutSubsystem::DetectLevels(bool bByUser) {
+	// Turning detection back on is saved with the layout (whether or not the levels change)
+	if (bByUser && !bAutoLevels) {
+		MarkLayoutChanged();
+	}
 	bAutoLevels = true;
 	TimeUntilDetect = -1.f;
 
@@ -305,6 +285,9 @@ bool UHeatmapLayoutSubsystem::DetectLevels() {
 		Settings.Levels = MoveTemp(Levels);
 		bSettingsFromLayout = true;
 		ApplyToHeatmaps(/*bForce*/ true);
+		if (bByUser) {
+			MarkLayoutChanged();
+		}
 	}
 	return true;
 }

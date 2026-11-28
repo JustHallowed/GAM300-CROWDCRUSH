@@ -121,6 +121,12 @@ public:
 	AActor* SpawnObject(int32 TypeIndex, const FVector& Location, float Yaw = 0.f, const FVector& SizeMultiplier = FVector::OneVector);
 
 	/**
+	 * The transform SpawnObject gives a new object of the given type standing on Location (the placement ghost shows it
+	 * there). Identity for an invalid type.
+	 */
+	FTransform GetSpawnTransform(int32 TypeIndex, const FVector& Location, float Yaw = 0.f, const FVector& SizeMultiplier = FVector::OneVector) const;
+
+	/**
 	 * Spawns an object with an exact transform, e.g. when loading a layout. Returns the new actor, or null on failure.
 	 * BeforeBeginPlay can set up an actor-class object before its BeginPlay runs (e.g. the name a waypoint registers under).
 	 */
@@ -195,6 +201,15 @@ public:
 
 	/** Size in metres (X = length, Y = width, Z = height) of a new object of a mesh type, or zero for other types. */
 	FVector GetDefaultSize(int32 TypeIndex) const;
+
+	/**
+	 * Box around a new object of the given type in its own space, i.e. relative to the transform GetSpawnTransform gives it
+	 * (the placement ghost's size). A mesh type: its mesh's box. An actor-class type: its class's default components (native
+	 * and Blueprint; shapes and meshes only), approximate where a Blueprint attaches to a named native component or the actor
+	 * sizes its parts in its construction. Invalid when there is nothing to measure. Walks the class's components each call:
+	 * cache it per type.
+	 */
+	FBox GetTypeLocalBounds(int32 TypeIndex) const;
 
 	/**
 	 * Height in cm of Actor's pivot above the point it stands on, as SpawnObject lifts it: a block's bottom, half a gate's

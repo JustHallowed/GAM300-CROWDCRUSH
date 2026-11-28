@@ -51,7 +51,11 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 		bChanged = true;
 	}
 	if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor)) {
-		bChanged |= SetIfDifferent(WaypointName, Waypoint->GetWaypointName());
+		// Case counts: FString's == ignores it, and a rename may only change the case
+		if (!WaypointName.Equals(Waypoint->GetWaypointName(), ESearchCase::CaseSensitive)) {
+			WaypointName = Waypoint->GetWaypointName();
+			bChanged = true;
+		}
 		bChanged |= SetIfDifferent(WaypointSets, Waypoint->WaypointSets);
 		bChanged |= SetIfDifferent(ArrivalArea, FVector2D(Waypoint->despawnLength, Waypoint->despawnWidth));
 		bChanged |= SetIfDifferent(ArrivalTolerance, Waypoint->arrivalTolerance);
@@ -87,10 +91,15 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 	return bChanged;
 }
 
-void FLayoutObjectState::ApplyTo(AActor& Actor) const {
+bool FLayoutObjectState::ApplyTo(AActor& Actor) const {
+	bool bNameApplied = true;
 	Actor.SetActorTransform(Transform);
 	ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor);
 	if (Waypoint) {
+		// A rename (undo / redo, a replay seek). Refused, changing nothing, while another waypoint holds the name
+		if (!WaypointName.IsEmpty() && !WaypointName.Equals(Waypoint->GetWaypointName(), ESearchCase::CaseSensitive)) {
+			bNameApplied = Waypoint->SetWaypointName(WaypointName);
+		}
 		if (Waypoint->WaypointSets != WaypointSets) {
 			Waypoint->SetWaypointSets(WaypointSets);	// It has started: leaves its sets and joins these
 		}
@@ -110,6 +119,7 @@ void FLayoutObjectState::ApplyTo(AActor& Actor) const {
 	if (ADensityArea* DensityArea = Cast<ADensityArea>(&Actor); DensityArea && DensityArea->AreaType != DensityAreaType) {
 		DensityArea->SetAreaType(DensityAreaType);
 	}
+	return bNameApplied;
 }
 
 void FLayoutObjectState::ApplyBeforeBeginPlay(AActor& Actor) const {
@@ -208,7 +218,7 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 	// The same fields as Refresh
-	return AreSameTransforms(Transform, Other.Transform) && WaypointName == Other.WaypointName
+	return AreSameTransforms(Transform, Other.Transform) && WaypointName.Equals(Other.WaypointName, ESearchCase::CaseSensitive)
 		&& WaypointSets == Other.WaypointSets && ArrivalArea == Other.ArrivalArea && ArrivalTolerance == Other.ArrivalTolerance
 		&& PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
 		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality

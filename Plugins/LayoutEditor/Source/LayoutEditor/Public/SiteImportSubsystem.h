@@ -205,6 +205,9 @@ private:
 	ULayoutEditorSystem* GetLayout() const;
 	ULayoutUndoRedoSystem* GetUndoRedo() const;
 
+	// Tells undo the layout has changed (for the unsaved-changes prompts)
+	void MarkLayoutChanged() const;
+
 	/** Puts the current picture on the floor (spawning the actor if needed, uploading the picture), or removes the actor if there's no picture. */
 	void RebuildUnderlay();
 

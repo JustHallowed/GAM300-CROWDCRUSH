@@ -75,6 +75,18 @@ public:
 	// Forget every step (after loading a layout or removing a model). Objects still there keep their ids
 	void ClearHistory();
 
+	// Has the layout changed since it was last saved or loaded (FLayoutSaveLoad calls MarkSaved). Every recorded step,
+	// undo and redo counts, so undoing back to the saved layout still counts as a change. An edit still settling counts too.
+	// A replay seek that changed objects counts too, even one back to Live with the layout as saved (asking once too often
+	// is the safe side)
+	bool HasUnsavedChanges() const { return EditRevision != SavedRevision || bPendingChange; }
+
+	// The layout was just saved or loaded: records an edit still settling first, so it is part of what was saved
+	void MarkSaved();
+
+	// Something saved with the layout changed without an undo step (heatmap or floorplan settings, a replay seek)
+	void MarkChanged() { ++EditRevision; }
+
 	// Most steps kept; older ones are dropped
 	static constexpr int32 MaxSteps = 100;
 
@@ -152,6 +164,10 @@ private:
 
 	TArray<FUndoStep> UndoSteps;
 	TArray<FUndoStep> RedoSteps;
+
+	// Bumped by every change (MarkChanged); SavedRevision is its value at the last save or load
+	uint64 EditRevision = 0;
+	uint64 SavedRevision = 0;
 
 	// Between BeginStepGroup and EndStepGroup: the changes PushStep collects into the group's one step
 	bool bGroupingSteps = false;

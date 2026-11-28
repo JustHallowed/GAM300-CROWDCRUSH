@@ -18,12 +18,17 @@ public:
 
 	//Name spawner steps use to target this waypoint which is registered in BeginPlay
 	//If empty or taken by another waypoint it becomes <Class>_<n>, the first number not in use, given in BeginPlay order. The layout editor sets it when it loads a layout.
-	//Changing it after BeginPlay does nothing; GetWaypointName is the name in use.
+	//Setting it after BeginPlay does nothing: rename with SetWaypointName. GetWaypointName is the name in use.
 	UPROPERTY(EditAnywhere, Category = "Waypoint")
 	FString WaypointName;
 
 	//The name it is registered under, from BeginPlay on (empty before).
 	const FString& GetWaypointName() const { return registeredName; }
+
+	//Renames it (name trimmed). Before BeginPlay it only sets WaypointName. After, it re-registers under the new name
+	//(UWaypointHandlerSubsystem::RenameWaypoint: the old name stays an alias) and returns false, changing nothing, for an
+	//empty name or one another waypoint of its class holds. Spawner steps naming the old name aren't changed here
+	bool SetWaypointName(const FString& name);
 
 	//True while it is on UWaypointHandlerSubsystem's list, from BeginPlay to EndPlay: only then can steps find it and sets hold it
 	bool IsWaypointRegistered() const { return !registeredName.IsEmpty(); }

@@ -17,6 +17,7 @@
 #include "JsonObjectConverter.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutUndoRedoSystem.h"
+#include "LayoutWaypointNames.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ModelImportSubsystem.h"
@@ -461,6 +462,11 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 		CleanReferenceDirectory(ReferenceDir, SaveFile.Floorplan.File);
 	}
 
+	// What is on screen is saved now (also when the layout agent saves): leaving doesn't need to ask
+	if (ULayoutUndoRedoSystem* Undo = UWorld::GetSubsystem<ULayoutUndoRedoSystem>(Layout.GetWorld())) {
+		Undo->MarkSaved();
+	}
+
 	const int32 CopiedCount = SaveFile.Models.Num() - ModelsNotCopied.Num();
 	OutMessage = FString::Printf(TEXT("Saved %d objects to %s"), SaveFile.Objects.Num(), *FPaths::GetCleanFilename(FilePath));
 	if (CopiedCount > 0) {
@@ -587,6 +593,20 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 		}
 	}
 
+	// The level's waypoints get their saved names (they may have been renamed) before any placed waypoint registers its
+	// own, so a placed one doesn't find its name still held by a level one. Names are saved from version 7 on. Level
+	// waypoints that hold each other's saved names, swapped included, get them all (LayoutWaypointNames::ApplyWaypointNames)
+	const bool bFileHasWaypointNames = SaveFile.Version >= 7;
+	if (bFileHasWaypointNames) {
+		TArray<TPair<ABaseWaypoint*, FString>> LevelWaypointNames;
+		for (const FLayoutSaveObject& SaveObject : SaveFile.Objects) {
+			if (ABaseWaypoint* LevelWaypoint = SaveObject.LevelActor.IsEmpty() ? nullptr : Cast<ABaseWaypoint>(Layout.FindLevelObject(SaveObject.LevelActor))) {
+				LevelWaypointNames.Emplace(LevelWaypoint, SaveObject.WaypointName);
+			}
+		}
+		LayoutWaypointNames::ApplyWaypointNames(LevelWaypointNames);
+	}
+
 	int32 SkippedCount = 0;
 	int32 MissingLevelObjectCount = 0;
 	TArray<AActor*> GeneratedWalls;	//Saved as made by the floorplan importer
@@ -597,9 +617,12 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			// A level object: move the one already in the level. It can't be brought back if it was deleted this session.
 			if (AActor* Actor = Layout.FindLevelObject(SaveObject.LevelActor)) {
 				Actor->SetActorTransform(Transform);
-				// Name and sets are fixed once it has started; its area and tolerance can still change
+				// Its name was set above, before the placed objects
 				ABaseWaypoint* LevelWaypoint = Cast<ABaseWaypoint>(Actor);
 				if (LevelWaypoint) {
+					if (bFileHasWaypointNames && LevelWaypoint->WaypointSets != SaveObject.WaypointSets) {
+						LevelWaypoint->SetWaypointSets(SaveObject.WaypointSets);	// Started: leaves its sets and joins these
+					}
 					LoadArrivalSettings(*LevelWaypoint, SaveObject);
 				}
 			} else {
@@ -714,6 +737,10 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 	}
 	if (!bFloorplanLoaded) {
 		OutMessage += FString::Printf(TEXT(" (%s)"), *FloorplanError);
+	}
+	// The layout is as in the file: nothing to save yet
+	if (ULayoutUndoRedoSystem* Undo = UWorld::GetSubsystem<ULayoutUndoRedoSystem>(Layout.GetWorld())) {
+		Undo->MarkSaved();
 	}
 	return true;
 }

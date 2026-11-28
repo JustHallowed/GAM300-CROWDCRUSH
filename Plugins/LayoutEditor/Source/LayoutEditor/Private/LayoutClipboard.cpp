@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutUndoRedoSystem.h"
+#include "LayoutWaypointNames.h"
 #include "WaypointHandlerSubsystem.h"
 
 const FVector ULayoutClipboard::PasteOffset(100.0, 100.0, 0.0);
@@ -92,11 +93,14 @@ TArray<AActor*> ULayoutClipboard::Paste() {
 		AActor* Actor = Layout->SpawnObjectAt(Object.TypeIndex, State.Transform, [&State, Waypoints](AActor& Spawned) {
 			State.ApplyBeforeBeginPlay(Spawned);	// Give it the copied name, sets, spawner and lane zone settings
 
-			// The original usually still has this name: clear it so the copy gets its own <Class>_<n> name
+			// The original usually still has this name: clear it so the copy gets its own <Class>_<n> name. Also when it is
+			// only the original's old name (an alias, which GetWaypointByName finds): agents walking there by it would be
+			// sent to the copy. Cleared in State too, so ApplyTo below doesn't rename the copy back to it
 			ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Spawned);
 			const bool bNameTaken = Waypoint && Waypoints && Waypoints->GetWaypointByName(Waypoint->GetRegisteredClass(), Waypoint->WaypointName);
 			if (bNameTaken) {
 				Waypoint->WaypointName.Reset();
+				State.WaypointName.Reset();
 			}
 		});
 		if (!Actor) continue; // The type was removed from the layout, so it cannot be placed
@@ -105,10 +109,11 @@ TArray<AActor*> ULayoutClipboard::Paste() {
 		State.ApplyTo(*Actor);
 		Pasted.Add(Actor);
 
-		// If the pasted object is a waypoint, and it has a name, remember its new name for later use
+		// If the pasted object is a waypoint, and it had a name, remember its copy's name for later use
 		const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Actor);
-		if (Waypoint && !State.WaypointName.IsEmpty()) {
-			NameOfCopy.Add({ Waypoint->GetRegisteredClass(), State.WaypointName }, Waypoint->GetWaypointName());
+		const FString& CopiedName = Object.State.WaypointName;
+		if (Waypoint && !CopiedName.IsEmpty()) {
+			NameOfCopy.Add({ Waypoint->GetRegisteredClass(), CopiedName }, Waypoint->GetWaypointName());
 		}
 
 		// Remember the spawners, to fix their steps after everything is placed
@@ -119,17 +124,7 @@ TArray<AActor*> ULayoutClipboard::Paste() {
 	}
 
 	// Pasted spawners walk to the copies of waypoints copied with them (other steps keep their target).
-	for (ASpawnerWaypoint* Spawner : PastedSpawners) {
-		for (FControllerEntry& Step : Spawner->controllers) {
-			if (Step.Mode != EControllerNameMode::NAME) {
-				continue;	// SET steps pick from a set of waypoints, not one by name
-			}
-			const FString* NewName = NameOfCopy.Find({ Step.ActorClass.Get(), Step.Name });
-			if (NewName) {
-				Step.Name = *NewName;
-			}
-		}
-	}
+	LayoutWaypointNames::RetargetSteps(PastedSpawners, NameOfCopy);
 
 	// One undo removes the whole paste. Recorded last, so redo brings back the fixed steps
 	ULayoutUndoRedoSystem* UndoRedo = GetWorld()->GetSubsystem<ULayoutUndoRedoSystem>();
@@ -137,4 +132,17 @@ TArray<AActor*> ULayoutClipboard::Paste() {
 		UndoRedo->RecordPlaced(Pasted);
 	}
 	return Pasted;
+}
+
+// Copy + Paste through the clipboard, then the earlier copy (and how far its pastes have gone) is put back
+TArray<AActor*> ULayoutClipboard::Duplicate(TConstArrayView<AActor*> Actors) {
+	TArray<FCopiedObject> KeptCopy = Copied;
+	const int32 KeptPasteCount = PasteCount;
+	if (Copy(Actors) == 0) {
+		return {};	// Only level objects: Copy left the clipboard as it was
+	}
+	TArray<AActor*> Duplicates = Paste();
+	Copied = MoveTemp(KeptCopy);
+	PasteCount = KeptPasteCount;
+	return Duplicates;
 }

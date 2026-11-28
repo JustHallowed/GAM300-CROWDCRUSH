@@ -7,8 +7,10 @@
 #include "Engine/World.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutUndoRedoSystem.h"
+#include "LayoutWaypointNames.h"
 #include "SpawnerWaypoint.h"
 #include "ThroughputTrigger.h"
+#include "WaypointHandlerSubsystem.h"
 
 using namespace AgentTools;
 
@@ -67,7 +69,7 @@ namespace {
 
 	/**
 	 * Reads Item into OutEdit, checking every field is well formed and applies to Kind. False with OutError otherwise.
-	 * CurrentName: an existing object's name, which can't change (an item repeating it is fine); null for a new object.
+	 * CurrentName: an existing object's name (an item repeating it changes nothing; another one renames it); null for a new object.
 	 */
 	bool ReadItemEdit(const FJsonObject& Item, const FObjectKind& Kind, const FString* CurrentName, FItemEdit& OutEdit, FString& OutError) {
 		FVector Vector;
@@ -149,11 +151,12 @@ namespace {
 				return false;
 			}
 			Name.TrimStartAndEndInline();
-			if (CurrentName && Name != *CurrentName) {
-				OutError = TEXT("A name can't be changed: delete the object and place a new one.");
+			if (CurrentName && Name.IsEmpty()) {
+				OutError = TEXT("'name' can't be empty.");
 				return false;
 			}
-			if (!CurrentName) {
+			// An existing object repeating its name changes nothing (case counts: a rename may only change it)
+			if (!CurrentName || !Name.Equals(*CurrentName, ESearchCase::CaseSensitive)) {
 				OutEdit.Name = Name;
 			}
 		}
@@ -342,7 +345,10 @@ namespace {
 		// Read and check every item first: one with an error changes nothing, and the undo step has every object's "before"
 		TArray<AActor*> Actors;
 		TArray<FItemEdit> Edits;
+		TArray<int32> ItemIndices;	// Per edit: its index in objects, for errors found while applying
+		TArray<AActor*> UndoActors;	// Actors and the spawners whose steps go to a renamed one by its old name
 		TArray<TSharedPtr<FJsonValue>> Errors;
+		const UWaypointHandlerSubsystem* Waypoints = World.GetSubsystem<UWaypointHandlerSubsystem>();
 		for (int32 Index = 0; Index < Items.Num(); ++Index) {
 			FString Id;
 			Items[Index]->TryGetStringField(TEXT("id"), Id);
@@ -358,12 +364,34 @@ namespace {
 				Errors.Add(MakeItemError(Index, ItemError));
 				continue;
 			}
+			TArray<ASpawnerWaypoint*> Spawners;
+			if (const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Object->Actor); Waypoint && Edit.Name) {
+				// Another waypoint of its class holds the name (a waypoint's old names don't count: GetWaypointsOfType has only names in use)
+				const TMap<FString, AActor*>* Named = Waypoints ? Waypoints->GetWaypointsOfType(Waypoint->GetRegisteredClass()) : nullptr;
+				AActor* const* Holder = Named ? Named->Find(*Edit.Name) : nullptr;
+				if (Holder && *Holder != Waypoint) {
+					Errors.Add(MakeItemError(Index, FString::Printf(TEXT("The name '%s' is in use."), **Edit.Name)));
+					continue;
+				}
+				Spawners = LayoutWaypointNames::FindSpawnersTargeting(Layout, Waypoint->GetRegisteredClass(), Waypoint->GetWaypointName());
+			}
 			Actors.Add(Object->Actor);
+			UndoActors.AddUnique(Object->Actor);
+			for (ASpawnerWaypoint* Spawner : Spawners) {
+				UndoActors.AddUnique(Spawner);
+			}
 			Edits.Add(MoveTemp(Edit));
+			ItemIndices.Add(Index);
 		}
 
-		auto ApplyAll = [&Actors, &Edits]() {
+		TArray<int32> RefusedNames;	// Edits whose name an earlier item of the batch took
+		auto ApplyAll = [&Layout, &Actors, &Edits, &RefusedNames]() {
 			for (int32 Index = 0; Index < Actors.Num(); ++Index) {
+				// A rename takes the spawner steps going to the waypoint by name with it (their "before" is in UndoActors)
+				ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Actors[Index]);
+				if (Waypoint && Edits[Index].Name && !LayoutWaypointNames::RenameWaypointUnrecorded(Layout, *Waypoint, *Edits[Index].Name)) {
+					RefusedNames.Add(Index);
+				}
 				FVector Base = GetBaseLocation(*Actors[Index]);
 				if (const TOptional<FVector>& Location = Edits[Index].LocationCm) {
 					// Only x and y: it stays at its height (e.g. on an upper floor)
@@ -373,9 +401,13 @@ namespace {
 			}
 		};
 		if (ULayoutUndoRedoSystem* Undo = World.GetSubsystem<ULayoutUndoRedoSystem>()) {
-			Undo->RecordChange(Actors, ApplyAll);
+			Undo->RecordChange(UndoActors, ApplyAll);
 		} else {
 			ApplyAll();
+		}
+		for (const int32 Refused : RefusedNames) {
+			Errors.Add(MakeItemError(ItemIndices[Refused], FString::Printf(TEXT("The name '%s' is in use (taken by an earlier item); its other changes were applied."),
+				**Edits[Refused].Name)));
 		}
 
 		TArray<TSharedPtr<FJsonValue>> Updated;
@@ -495,14 +527,16 @@ void AgentTools::RegisterLayoutTools(FMcpServer& Server) {
 		TEXT("Changes objects by id (one undo step for all). Any of: location (the point it stands on, m; [x,y] keeps its height), "
 			"yaw/pitch/roll, size (blocks, density areas, m), plane_size (gates, m), area_type (density areas: walkway/stairway/queuing), sets (waypoints/spawners; replaces their sets), arrival_area "
 			"[length,width] m and arrival_tolerance m (waypoints/spawners; a new area is for agents that claim it afterwards, a new tolerance counts for agents already walking there too). An item with "
-			"an error changes nothing; the others are applied. A waypoint's name can't change: delete it and place a new one. "
-			"Spawner settings and steps: configure_spawner."),
+			"an error changes nothing; the others are applied. name (waypoints/spawners) renames it: every spawner step going to it by "
+			"name follows (part of the same undo step), and agents already on their way still arrive; a name another waypoint of its "
+			"kind has is an error. Spawner settings and steps: configure_spawner."),
 		TEXT(R"({"type":"object","required":["objects"],"properties":{
 			"objects":{"type":"array","items":{"type":"object","required":["id"],"properties":{
 				"id":{"type":"string"},
 				"location":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":3},
 				"yaw":{"type":"number"},"pitch":{"type":"number"},"roll":{"type":"number"},
 				"size":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+				"name":{"type":"string"},
 				"sets":{"type":"array","items":{"type":"string"}},
 				"arrival_area":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},
 				"arrival_tolerance":{"type":"number"},

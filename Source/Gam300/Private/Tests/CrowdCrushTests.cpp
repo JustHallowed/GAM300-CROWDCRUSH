@@ -78,6 +78,8 @@
 #include "LayoutEditorSystem.h"
 #include "LayoutObjectState.h"
 #include "LayoutSaveLoad.h"
+#include "LayoutThumbnails.h"
+#include "LayoutWaypointNames.h"
 #include "LayoutUndoRedoSystem.h"
 #include "Mass/EntityFragments.h"
 #include "MassCommonFragments.h"
@@ -506,6 +508,45 @@ bool FCrowdCrushLayoutLaneZones::RunTest(const FString& Parameters) {
 	Placed->AddActorLocalRotation(FRotator(0., 180., 0.));
 	Placed->GetCorridor(Line, Width);
 	TestTrue(TEXT("Flipped on its ramp: its line reversed"), Line[0].Equals(Before[1], 1.) && Line[1].Equals(Before[0], 1.));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutGhostParts, "CrowdCrush.Layout.GhostParts", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutGhostParts::RunTest(const FString& Parameters) {
+	// The placement ghost's parts of an actor type (taken in the thumbnails' preview world) cover what a click there places
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+	FLayoutThumbnails Preview;
+	const FVector Location(500, 200, 0);
+	for (const TCHAR* TypeName : { TEXT("Escalator (2 lanes)"), TEXT("Gantry"), TEXT("Lane Zone") }) {
+		const int32 TypeIndex = Layout->FindObjectType(TypeName);
+		const TArray<FLayoutObjectPart> Parts = Preview.GetParts(Layout->GetObjectTypes()[TypeIndex], Layout->GetSpawnTransform(TypeIndex, Location, 0.f, FVector::OneVector));
+		if (!TestFalse(FString::Printf(TEXT("%s shows parts"), TypeName), Parts.IsEmpty())) continue;
+		FBox PartsBox(ForceInit);
+		const FBox UnitCube(FVector(-FLayoutObjectPart::CubeSize / 2.0), FVector(FLayoutObjectPart::CubeSize / 2.0));
+		for (const FLayoutObjectPart& Part : Parts) {
+			PartsBox += (Part.Mesh ? Part.Mesh->GetBounds().GetBox() : UnitCube).TransformBy(Part.Transform);
+		}
+
+		// The same kinds of parts of the object placed there, in the game world
+		const AActor* Placed = Layout->SpawnObject(TypeIndex, Location, 0.f);
+		if (!TestNotNull(FString::Printf(TEXT("%s placed"), TypeName), Placed)) continue;
+		FBox PlacedBox(ForceInit);
+		Placed->ForEachComponent<UPrimitiveComponent>(false, [&PlacedBox](const UPrimitiveComponent* Primitive) {
+			const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Primitive);
+			if (FLayoutThumbnails::IsShownInGame(*Primitive) && (Primitive->IsA<UBoxComponent>() || (MeshComponent && MeshComponent->GetStaticMesh()))) {
+				PlacedBox += Primitive->Bounds.GetBox();
+			}
+		});
+		TestTrue(FString::Printf(TEXT("%s's ghost is where and as big as it (ghost %s, placed %s)"), TypeName, *PartsBox.ToString(), *PlacedBox.ToString()),
+			PlacedBox.IsValid && PartsBox.Min.Equals(PlacedBox.Min, 5.0) && PartsBox.Max.Equals(PlacedBox.Max, 5.0));
+	}
+
+	// A class that shows nothing has no parts (the ghost falls back to a cube)
+	FLayoutObjectType Bare;
+	Bare.ActorClass = AActor::StaticClass();
+	TestTrue(TEXT("Nothing shown, no parts"), Preview.GetParts(Bare, FTransform::Identity).IsEmpty());
 	return true;
 }
 
@@ -1917,6 +1958,122 @@ bool FCrowdCrushUndoSpawnerAndWaypoint::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoRename, "CrowdCrush.Layout.Undo.Rename", CC_TEST_FLAGS)
+bool FCrowdCrushUndoRename::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* UndoRedoSystem = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	UWaypointHandlerSubsystem* Waypoints = TestWorld.World->GetSubsystem<UWaypointHandlerSubsystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo system exists"), UndoRedoSystem)
+		|| !TestNotNull(TEXT("Waypoint subsystem exists"), Waypoints)) return false;
+	const int32 WaypointType = Layout->FindObjectType(TEXT("Waypoint"));
+	const int32 SpawnerType = Layout->FindObjectType(TEXT("Spawner"));
+
+	ABaseWaypoint* Target = Cast<ABaseWaypoint>(Layout->SpawnObject(WaypointType, FVector(1000, 0, 0)));
+	ABaseWaypoint* Elsewhere = Cast<ABaseWaypoint>(Layout->SpawnObject(WaypointType, FVector(0, 1000, 0)));
+	ASpawnerWaypoint* Going = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector(-1000, 0, 0)));
+	ASpawnerWaypoint* NotGoing = Cast<ASpawnerWaypoint>(Layout->SpawnObject(SpawnerType, FVector(-1000, 500, 0)));
+	if (!TestNotNull(TEXT("Waypoints placed"), Target) || !TestNotNull(TEXT("Second waypoint placed"), Elsewhere)
+		|| !TestNotNull(TEXT("Spawners placed"), Going) || !TestNotNull(TEXT("Second spawner placed"), NotGoing)) return false;
+	UndoRedoSystem->RecordPlaced(TArray<AActor*>{ Target, Elsewhere, Going, NotGoing });
+	const FString OldName = Target->GetWaypointName();
+	const UClass* Class = Target->GetRegisteredClass();
+
+	// One spawner walks to the target by name (and to a set of the same name, which a rename leaves alone); the other elsewhere
+	Going->AddWalkStep();
+	Going->controllers.Last().ActorClass = Target->GetRegisteredClass();
+	Going->controllers.Last().Name = OldName;
+	Going->AddWalkStep();
+	Going->controllers.Last().ActorClass = Target->GetRegisteredClass();
+	Going->controllers.Last().Mode = EControllerNameMode::SET;
+	Going->controllers.Last().Name = OldName;
+	NotGoing->AddWalkStep();
+	NotGoing->controllers.Last().ActorClass = Elsewhere->GetRegisteredClass();
+	NotGoing->controllers.Last().Name = Elsewhere->GetWaypointName();
+	const int32 NameStep = Going->controllers.Num() - 2;
+	const int32 SetStep = Going->controllers.Num() - 1;
+	CrowdCrushTests::SettleUndo(*UndoRedoSystem);
+	const int32 StepsBefore = UndoRedoSystem->GetUndoStepCount();
+
+	// The Name box's rename (and the layout agent's): the point and the spawners going to it, as one step
+	TestTrue(TEXT("Only the spawner going there"), LayoutWaypointNames::FindSpawnersTargeting(*Layout, Class, OldName) == TArray<ASpawnerWaypoint*>{ Going });
+	FString Error;
+	TestTrue(TEXT("Renamed"), LayoutWaypointNames::RenameWaypoint(*Target, TEXT(" Exit A "), &Error));
+	TestEqual(TEXT("Trimmed"), Target->GetWaypointName(), FString(TEXT("Exit A")));
+	TestEqual(TEXT("One undo step"), UndoRedoSystem->GetUndoStepCount(), StepsBefore + 1);
+	TestEqual(TEXT("Step retargeted"), Going->controllers[NameStep].Name, FString(TEXT("Exit A")));
+	TestEqual(TEXT("SET step left alone"), Going->controllers[SetStep].Name, OldName);
+	TestEqual(TEXT("Other spawner left alone"), NotGoing->controllers.Last().Name, Elsewhere->GetWaypointName());
+	TestTrue(TEXT("The step finds it"), Waypoints->ChooseRandomWaypoint(Going->controllers[NameStep]) == Target);
+
+	// A taken or empty name changes nothing and makes no step, and says why
+	TestFalse(TEXT("Taken name refused"), LayoutWaypointNames::RenameWaypoint(*Target, Elsewhere->GetWaypointName(), &Error));
+	TestEqual(TEXT("Taken: the reason"), Error, FString(TEXT("Name in use")));
+	TestFalse(TEXT("Empty name refused"), LayoutWaypointNames::RenameWaypoint(*Target, TEXT("  "), &Error));
+	TestEqual(TEXT("Empty: the reason"), Error, FString(TEXT("A point needs a name")));
+	TestTrue(TEXT("The same name: nothing to do"), LayoutWaypointNames::RenameWaypoint(*Target, TEXT("Exit A")));
+	TestEqual(TEXT("Name kept"), Target->GetWaypointName(), FString(TEXT("Exit A")));
+	TestEqual(TEXT("No step for a refused rename"), UndoRedoSystem->GetUndoStepCount(), StepsBefore + 1);
+
+	// Undo puts back the name and the step; redo both again
+	TestTrue(TEXT("Undo rename"), UndoRedoSystem->Undo().bApplied);
+	TestEqual(TEXT("Old name back"), Target->GetWaypointName(), OldName);
+	TestEqual(TEXT("Step back"), Going->controllers[NameStep].Name, OldName);
+	TestTrue(TEXT("Found by the old name"), Waypoints->GetWaypointByName(Class, OldName) == Target);
+	TestTrue(TEXT("Redo rename"), UndoRedoSystem->Redo().bApplied);
+	TestEqual(TEXT("New name again"), Target->GetWaypointName(), FString(TEXT("Exit A")));
+	TestEqual(TEXT("Step follows again"), Going->controllers[NameStep].Name, FString(TEXT("Exit A")));
+
+	// Paste shares the retargeting: (class, old name) -> new name for NAME steps only
+	TMap<TPair<const UClass*, FString>, FString> NewNames;
+	NewNames.Add({ Class, TEXT("Exit A") }, TEXT("Exit B"));
+	TestEqual(TEXT("One NAME step changed"), LayoutWaypointNames::RetargetSteps(TArray<ASpawnerWaypoint*>{ Going, NotGoing }, NewNames), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWaypointNamesApply, "CrowdCrush.Layout.WaypointNames.Swap", CC_TEST_FLAGS)
+bool FCrowdCrushWaypointNamesApply::RunTest(const FString& Parameters) {
+	// LayoutWaypointNames::ApplyWaypointNames, which a layout load (level waypoints) and a replay seek give names with
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	if (!TestNotNull(TEXT("Waypoint subsystem exists"), Waypoints)) return false;
+	const UClass* Class = AWaypoint::StaticClass();
+	AWaypoint* First = World->SpawnActor<AWaypoint>();
+	AWaypoint* Second = World->SpawnActor<AWaypoint>();
+	AWaypoint* Outside = World->SpawnActor<AWaypoint>();
+	if (!TestNotNull(TEXT("Waypoints spawned"), First) || !TestNotNull(TEXT("Waypoints spawned"), Second)
+		|| !TestNotNull(TEXT("Waypoints spawned"), Outside)) return false;
+	TestTrue(TEXT("Named"), First->SetWaypointName(TEXT("Exit A")) && Second->SetWaypointName(TEXT("Exit B")) && Outside->SetWaypointName(TEXT("Exit C")));
+
+	// A true swap: each wants the name the other holds, in either order
+	TArray<TPair<ABaseWaypoint*, FString>> Names;
+	Names.Emplace(First, TEXT("Exit B"));
+	Names.Emplace(Second, TEXT("Exit A"));
+	LayoutWaypointNames::ApplyWaypointNames(Names);
+	TestEqual(TEXT("First swapped"), First->GetWaypointName(), FString(TEXT("Exit B")));
+	TestEqual(TEXT("Second swapped"), Second->GetWaypointName(), FString(TEXT("Exit A")));
+	TestTrue(TEXT("Found by its new name"), Waypoints->GetWaypointByName(Class, TEXT("Exit B")) == First);
+	TestTrue(TEXT("The other too"), Waypoints->GetWaypointByName(Class, TEXT("Exit A")) == Second);
+
+	// A name a waypoint outside the list holds: refused, and it keeps the name it had, not a moved-aside one
+	AddExpectedErrorPlain(TEXT("couldn't get the name"), EAutomationExpectedErrorFlags::Contains, 1);
+	Names.Reset();
+	Names.Emplace(First, TEXT("Exit C"));
+	LayoutWaypointNames::ApplyWaypointNames(Names);
+	TestEqual(TEXT("Kept its name"), First->GetWaypointName(), FString(TEXT("Exit B")));
+	TestTrue(TEXT("The holder keeps it"), Waypoints->GetWaypointByName(Class, TEXT("Exit C")) == Outside);
+
+	// Empty names and names already held are skipped
+	Names.Reset();
+	Names.Emplace(First, FString());
+	Names.Emplace(Second, TEXT("Exit A"));
+	LayoutWaypointNames::ApplyWaypointNames(Names);
+	TestEqual(TEXT("Empty skipped"), First->GetWaypointName(), FString(TEXT("Exit B")));
+	TestEqual(TEXT("Same kept"), Second->GetWaypointName(), FString(TEXT("Exit A")));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushUndoLaneZone, "CrowdCrush.Layout.Undo.LaneZone", CC_TEST_FLAGS)
 bool FCrowdCrushUndoLaneZone::RunTest(const FString& Parameters) {
 	using CrowdCrushTests::FSelection;
@@ -2073,6 +2230,82 @@ bool FCrowdCrushWaypointNames::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Spawner name"), Spawner->GetWaypointName(), FString(TEXT("SpawnerWaypoint_0")));
 	B->Destroy();
 	TestNull(TEXT("Destroyed waypoint deregistered"), Waypoints->GetWaypointByName(AWaypoint::StaticClass(), TEXT("Waypoint_1")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushWaypointRename, "CrowdCrush.Waypoints.Rename", CC_TEST_FLAGS)
+bool FCrowdCrushWaypointRename::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	UWaypointHandlerSubsystem* Waypoints = World->GetSubsystem<UWaypointHandlerSubsystem>();
+	if (!TestNotNull(TEXT("Waypoint subsystem exists"), Waypoints)) return false;
+	const UClass* Class = AWaypoint::StaticClass();
+
+	// Before BeginPlay a rename only sets the name it registers under
+	AWaypoint* Early = World->SpawnActorDeferred<AWaypoint>(AWaypoint::StaticClass(), FTransform::Identity);
+	TestTrue(TEXT("Before BeginPlay: stored"), Early->SetWaypointName(TEXT("  Early  ")));
+	TestEqual(TEXT("Trimmed"), Early->WaypointName, FString(TEXT("Early")));
+	Early->FinishSpawning(FTransform::Identity);
+	TestEqual(TEXT("Registered under it"), Early->GetWaypointName(), FString(TEXT("Early")));
+
+	AWaypoint* Exit = World->SpawnActorDeferred<AWaypoint>(AWaypoint::StaticClass(), FTransform::Identity);
+	Exit->WaypointSets = { TEXT("Exits") };
+	Exit->FinishSpawning(FTransform::Identity);
+	AWaypoint* Other = World->SpawnActor<AWaypoint>();
+	const FString OldName = Exit->GetWaypointName();
+
+	// A rename re-keys it: found under the new name, its old name no longer registered
+	TestTrue(TEXT("Renamed"), Exit->SetWaypointName(TEXT(" Exit A ")));
+	TestEqual(TEXT("Name in use"), Exit->GetWaypointName(), FString(TEXT("Exit A")));
+	TestEqual(TEXT("WaypointName follows"), Exit->WaypointName, FString(TEXT("Exit A")));
+	TestTrue(TEXT("Found by the new name"), Waypoints->GetWaypointByName(Class, TEXT("Exit A")) == Exit);
+	const TMap<FString, AActor*>* Registered = Waypoints->GetWaypointsOfType(Class);
+	TestTrue(TEXT("Old name not registered"), Registered && !Registered->Contains(OldName));
+
+	// Sets hold the waypoint, not its name
+	FControllerEntry SetStep;
+	SetStep.ActorClass = AWaypoint::StaticClass();
+	SetStep.Mode = EControllerNameMode::SET;
+	SetStep.Name = TEXT("Exits");
+	TestTrue(TEXT("Still in its set"), Waypoints->ChooseRandomWaypoint(SetStep) == Exit);
+	TestEqual(TEXT("Sets kept"), Exit->WaypointSets, TArray<FString>{ TEXT("Exits") });
+
+	// Agents whose steps were copied at spawn still find it by the old name
+	TestTrue(TEXT("Old name is an alias"), Waypoints->GetWaypointByName(Class, OldName) == Exit);
+
+	// A new waypoint's made-up <Class>_<n> name skips it, or those agents would walk to the new one
+	AWaypoint* AutoNamed = World->SpawnActor<AWaypoint>();
+	TestNotEqual(TEXT("Auto name skips the alias"), AutoNamed->GetWaypointName(), OldName);
+	TestTrue(TEXT("Alias still finds the renamed one"), Waypoints->GetWaypointByName(Class, OldName) == Exit);
+	AutoNamed->Destroy();
+
+	// Refused, changing nothing: a name another waypoint holds, an empty one, or a waypoint that isn't registered
+	TestFalse(TEXT("Taken name refused"), Exit->SetWaypointName(Other->GetWaypointName()));
+	TestFalse(TEXT("Empty name refused"), Exit->SetWaypointName(TEXT("   ")));
+	TestEqual(TEXT("Name unchanged"), Exit->GetWaypointName(), FString(TEXT("Exit A")));
+	TestTrue(TEXT("The other keeps its name"), Waypoints->GetWaypointByName(Class, Other->GetWaypointName()) == Other);
+	TestFalse(TEXT("Unregistered refused"), Waypoints->RenameWaypoint(Class, World->SpawnActor<AActor>(), TEXT("Stray")));
+
+	// Only the case changes: still the same waypoint
+	TestTrue(TEXT("Case change"), Exit->SetWaypointName(TEXT("exit a")));
+	TestTrue(TEXT("Case kept"), Exit->GetWaypointName().Equals(TEXT("exit a"), ESearchCase::CaseSensitive));
+	TestTrue(TEXT("Found either way"), Waypoints->GetWaypointByName(Class, TEXT("Exit A")) == Exit);
+
+	// A waypoint that takes the old name gets it: the alias goes
+	AWaypoint* Reuser = World->SpawnActorDeferred<AWaypoint>(AWaypoint::StaticClass(), FTransform::Identity);
+	Reuser->WaypointName = OldName;
+	Reuser->FinishSpawning(FTransform::Identity);
+	TestEqual(TEXT("Old name free to take"), Reuser->GetWaypointName(), OldName);
+	TestTrue(TEXT("Steps naming it go to the new holder"), Waypoints->GetWaypointByName(Class, OldName) == Reuser);
+	Reuser->Destroy();
+	TestNull(TEXT("No alias left behind"), Waypoints->GetWaypointByName(Class, OldName));
+
+	// Deregistering drops its aliases too
+	TestTrue(TEXT("Renamed again"), Exit->SetWaypointName(TEXT("Exit B")));
+	TestTrue(TEXT("Earlier name an alias"), Waypoints->GetWaypointByName(Class, TEXT("exit a")) == Exit);
+	Exit->Destroy();
+	TestNull(TEXT("Alias gone with it"), Waypoints->GetWaypointByName(Class, TEXT("exit a")));
+	TestNull(TEXT("Name gone with it"), Waypoints->GetWaypointByName(Class, TEXT("Exit B")));
 	return true;
 }
 
@@ -7625,6 +7858,48 @@ bool FCrowdCrushReplayLayoutDelete::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutRename, "CrowdCrush.Replay.Layout.RenameSeek", CC_TEST_FLAGS)
+bool FCrowdCrushReplayLayoutRename::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout)) return false;
+
+	const int32 WaypointType = Layout->GetWaypointType();
+	auto PlaceNamed = [Layout, WaypointType](const FVector& Location, const TCHAR* Name) {
+		return Cast<ABaseWaypoint>(Layout->SpawnObjectAt(WaypointType, FTransform(Location), [Name](AActor& Actor) {
+			Cast<ABaseWaypoint>(&Actor)->WaypointName = Name;
+		}));
+	};
+	ABaseWaypoint* A = PlaceNamed(FVector(300, 0, 0), TEXT("Gate A"));
+	ABaseWaypoint* B = PlaceNamed(FVector(-300, 0, 0), TEXT("Gate B"));
+	if (!TestNotNull(TEXT("First waypoint placed"), A) || !TestNotNull(TEXT("Second waypoint placed"), B)) return false;
+
+	FLayoutReplayTrack Track(*TestWorld.World);
+	Track.Reset(0.0);
+	TestTrue(TEXT("Renamed"), A->SetWaypointName(TEXT("Exit A")));
+	Track.Record(1.0, 0.f, true);
+	// Then they swap names (through a spare one, as a user must)
+	A->SetWaypointName(TEXT("Spare"));
+	B->SetWaypointName(TEXT("Exit A"));
+	A->SetWaypointName(TEXT("Gate B"));
+	Track.Record(2.0, 0.f, true);
+
+	Track.Seek(0.5);
+	TestEqual(TEXT("Seeking back restores the old name"), A->GetWaypointName(), FString(TEXT("Gate A")));
+	TestEqual(TEXT("The other keeps its name"), B->GetWaypointName(), FString(TEXT("Gate B")));
+	Track.Seek(1.5);
+	TestEqual(TEXT("Forward again: renamed"), A->GetWaypointName(), FString(TEXT("Exit A")));
+	Track.Seek(2.5);
+	TestEqual(TEXT("Swapped: first"), A->GetWaypointName(), FString(TEXT("Gate B")));
+	TestEqual(TEXT("Swapped: second"), B->GetWaypointName(), FString(TEXT("Exit A")));
+
+	// Back across the swap in one seek: each wants the name the other holds
+	Track.Seek(1.5);
+	TestEqual(TEXT("Swap undone: first"), A->GetWaypointName(), FString(TEXT("Exit A")));
+	TestEqual(TEXT("Swap undone: second"), B->GetWaypointName(), FString(TEXT("Gate B")));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayLayoutFile, "CrowdCrush.Replay.Layout.Serialize", CC_TEST_FLAGS)
 bool FCrowdCrushReplayLayoutFile::RunTest(const FString& Parameters) {
 	CrowdCrushTests::FTestWorld TestWorld;
@@ -9097,6 +9372,83 @@ bool FCrowdCrushRoutesCostSpeed::RunTest(const FString& Parameters) {
 	const double MicrosecondsPerStep = (FPlatformTime::Seconds() - Start) * 1.0e6 / Count;
 	AddInfo(FString::Printf(TEXT("Costing one step: %.3f us (%.0f)"), MicrosecondsPerStep, Sink));
 	TestTrue(TEXT("A step's cost is cheap"), MicrosecondsPerStep < 20.);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutUnsavedChanges, "CrowdCrush.Layout.UnsavedChanges", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutUnsavedChanges::RunTest(const FString& Parameters) {
+	// Leaving asks only when this says so: every recorded change, undo and redo count; saving and loading clear it
+	CrowdCrushTests::FTestWorld TestWorld;
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	ULayoutUndoRedoSystem* Undo = TestWorld.World->GetSubsystem<ULayoutUndoRedoSystem>();
+	if (!TestNotNull(TEXT("Layout system exists"), Layout) || !TestNotNull(TEXT("Undo exists"), Undo)) return false;
+	CrowdCrushTests::FTempLayoutFiles Files;
+	const FString Name = Files.Reserve(TEXT("CrowdCrushTest_Unsaved"));
+	TestFalse(TEXT("A new layout has nothing to save"), Undo->HasUnsavedChanges());
+
+	AActor* Wall = Layout->SpawnObject(Layout->FindObjectType(TEXT("Wall")), FVector::ZeroVector);
+	if (!TestNotNull(TEXT("Wall placed"), Wall)) return false;
+	Undo->RecordPlaced(Wall);
+	TestTrue(TEXT("Placing is a change"), Undo->HasUnsavedChanges());
+
+	FString Message;
+	if (!TestTrue(TEXT("Save"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	TestFalse(TEXT("Saved"), Undo->HasUnsavedChanges());
+
+	Undo->RecordChange(MakeArrayView(&Wall, 1), [Wall]() { Wall->SetActorLocation(FVector(300, 0, 0)); });
+	TestTrue(TEXT("Moving is a change"), Undo->HasUnsavedChanges());
+	if (!TestTrue(TEXT("Save again"), FLayoutSaveLoad::Save(*Layout, Name, Message))) return false;
+	TestTrue(TEXT("Undo"), Undo->Undo().bApplied);
+	TestTrue(TEXT("Undoing is a change, even back to an earlier layout"), Undo->HasUnsavedChanges());
+
+	if (!TestTrue(TEXT("Load"), FLayoutSaveLoad::Load(*Layout, Name, Message))) return false;
+	TestFalse(TEXT("A loaded layout is as saved"), Undo->HasUnsavedChanges());
+
+	Undo->MarkChanged();
+	TestTrue(TEXT("A setting saved with the layout (heatmap, floorplan) is a change"), Undo->HasUnsavedChanges());
+	Undo->MarkSaved();
+	TestFalse(TEXT("MarkSaved clears it"), Undo->HasUnsavedChanges());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushReplayRecordingCut, "CrowdCrush.Replay.Subsystem.RecordingCut", CC_TEST_FLAGS)
+bool FCrowdCrushReplayRecordingCut::RunTest(const FString& Parameters) {
+	// The editor says how much was dropped: OnRecordingCut fires when Run from Here after an edit cuts the recording
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CrowdCrushTests::FReplayRun Run(World);
+	if (!TestNotNull(TEXT("Replay exists"), Run.Replay)) return false;
+	Run.PlaceExit();
+	Run.PlaceSpawner();
+	Run.SpawnBatch();
+	Run.Advance(1.0);
+	Run.Advance(3.0);
+
+	double CutOldEnd = -1.0;
+	double CutNewEnd = -1.0;
+	int32 Cuts = 0;
+	Run.Replay->OnRecordingCut.AddLambda([&](double OldEnd, double NewEnd) {
+		CutOldEnd = OldEnd;
+		CutNewEnd = NewEnd;
+		++Cuts;
+	});
+
+	Run.Replay->Seek(1.0);
+	TestTrue(TEXT("Nothing edited: the rest can be followed"), Run.Replay->CanKeepFuture());
+	FString Message;
+	TestTrue(TEXT("Run from Here"), Run.Replay->PlayFromHead(Message));
+	TestEqual(TEXT("Following cuts nothing"), Cuts, 0);
+
+	Run.Replay->Seek(1.0);
+	Run.Exit->SetActorLocation(FVector(1000, 50, 0));
+	TestFalse(TEXT("Edited at the head: the rest is dropped"), Run.Replay->CanKeepFuture());
+	TestTrue(TEXT("Run from Here after the edit"), Run.Replay->PlayFromHead(Message));
+	TestEqual(TEXT("Cut once"), Cuts, 1);
+	TestEqual(TEXT("From the old end"), CutOldEnd, 3.0, 1e-6);
+	TestEqual(TEXT("To the head"), CutNewEnd, 1.0, 1e-6);
+
+	Run.Replay->OnRecordingCut.Clear();
+	UGameplayStatics::SetGamePaused(&World, false);
 	return true;
 }
 

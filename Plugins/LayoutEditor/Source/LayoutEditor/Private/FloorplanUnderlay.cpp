@@ -4,14 +4,8 @@
 #include "FloorplanImage.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
+#include "SeeThroughMesh.h"	// The Widget3DPassThrough material's parameter names
 #include "UObject/ConstructorHelpers.h"
-
-namespace {
-	// Parameters of the engine's Widget3DPassThrough materials (as UWidgetComponent sets them)
-	const FName TextureParameter(TEXT("SlateUI"));
-	const FName TintParameter(TEXT("TintColorAndOpacity"));
-	const FName OpacityFromTextureParameter(TEXT("OpacityFromTexture"));
-}
 
 AFloorplanUnderlay::AFloorplanUnderlay() {
 	PrimaryActorTick.bCanEverTick = false;
@@ -55,11 +49,11 @@ void AFloorplanUnderlay::SetPicture(const FGrayImage& Image) {
 
 	if (!Material && BaseMaterial) {
 		Material = UMaterialInstanceDynamic::Create(BaseMaterial, this);
-		Material->SetScalarParameterValue(OpacityFromTextureParameter, 1.f);
+		Material->SetScalarParameterValue(SeeThroughMesh::OpacityFromTextureParameter, 1.f);
 	}
 	if (Material) {
-		Material->SetTextureParameterValue(TextureParameter, Texture);
-		Material->SetVectorParameterValue(TintParameter, FLinearColor(1.f, 1.f, 1.f, CurrentOpacity));
+		Material->SetTextureParameterValue(SeeThroughMesh::TextureParameter, Texture);
+		Material->SetVectorParameterValue(SeeThroughMesh::TintParameter, FLinearColor(1.f, 1.f, 1.f, CurrentOpacity));
 	}
 	RebuildQuad();
 }
@@ -74,7 +68,7 @@ void AFloorplanUnderlay::SetPlanSize(const FVector2D& SizeMetres) {
 void AFloorplanUnderlay::SetOpacity(float Opacity) {
 	CurrentOpacity = FMath::Clamp(Opacity, 0.f, 1.f);
 	if (Material) {
-		Material->SetVectorParameterValue(TintParameter, FLinearColor(1.f, 1.f, 1.f, CurrentOpacity));
+		Material->SetVectorParameterValue(SeeThroughMesh::TintParameter, FLinearColor(1.f, 1.f, 1.f, CurrentOpacity));
 	}
 }
 

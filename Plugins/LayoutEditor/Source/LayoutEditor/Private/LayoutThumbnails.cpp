@@ -3,6 +3,8 @@
 #include "LayoutThumbnails.h"
 
 #include "AssetCompilingManager.h"
+#include "Components/BoxComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
@@ -50,7 +52,7 @@ UTexture2D* FLayoutThumbnails::FindOrRender(int32 TypeIndex, const FLayoutObject
 	// Shaders, textures or meshes still compiling (in the editor; the .exe has none) would be captured grey or with
 	// placeholder textures and never redone. Assets cover the meshes inside actor types too, e.g. the waypoint Blueprint.
 	const bool bCompiling = (GShaderCompilingManager && GShaderCompilingManager->IsCompiling()) || FAssetCompilingManager::Get().GetNumRemainingAssets() > 0;
-	if (bCompiling || LastRenderFrame == GFrameCounter || !InitScene()) {
+	if (bCompiling || LastRenderFrame == GFrameCounter || !InitCapture()) {
 		return nullptr;
 	}
 	LastRenderFrame = GFrameCounter;
@@ -76,7 +78,7 @@ void FLayoutThumbnails::Remove(int32 TypeIndex) {
 
 bool FLayoutThumbnails::InitScene() {
 	if (Scene) {
-		return Capture != nullptr;
+		return Scene->GetWorld() != nullptr;
 	}
 
 	// A game preview world: no physics or audio, never ticked or begun play, so spawned actors run no gameplay code.
@@ -103,6 +105,16 @@ bool FLayoutThumbnails::InitScene() {
 	// Key light from above the camera's left, and a dim fill from the other side so no face is black (there's no sky)
 	AddLight(FRotator(-50.0, ViewYaw + 40.0, 0.0), UE_PI);
 	AddLight(FRotator(-15.0, ViewYaw - 130.0, 0.0), UE_PI * 0.35f);
+	return true;
+}
+
+bool FLayoutThumbnails::InitCapture() {
+	if (Capture) {
+		return true;
+	}
+	if (!InitScene()) {
+		return false;
+	}
 
 	// Linear colour before post-processing, with coverage in alpha: converted to a picture by hand in Render, so
 	// tone mapping, exposure and the project's alpha settings don't matter
@@ -143,26 +155,14 @@ bool FLayoutThumbnails::InitScene() {
 }
 
 UTexture2D* FLayoutThumbnails::Render(const FLayoutObjectType& Type) {
-	UWorld* World = Scene->GetWorld();
 	const FTransform Transform(FRotator::ZeroRotator, FVector::ZeroVector, Type.Scale);
-
-	FActorSpawnParameters SpawnParams;
-	SpawnParams.ObjectFlags |= RF_Transient;
-	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
 	// The same object the palette places: the mesh at the type's scale, or the type's actor (e.g. the waypoint Blueprint)
 	AActor* Actor = nullptr;
 	if (Type.ActorClass) {
-		// Deferred like ULayoutEditorSystem::SpawnObjectAt, so a lane zone builds its parts with the type's material
-		SpawnParams.bDeferConstruction = true;
-		Actor = World->SpawnActor(Type.ActorClass, &Transform, SpawnParams);
-		if (Actor) {
-			if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Actor); Zone && Type.Material) {
-				Zone->PartsMaterial = Type.Material;
-			}
-			Actor->FinishSpawning(Transform);
-		}
-	} else if (AStaticMeshActor* MeshActor = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Transform, SpawnParams)) {
+		// Parts material like ULayoutEditorSystem::SpawnObjectAt, so a lane zone builds its parts with the type's material
+		Actor = SpawnPreviewActor(*Type.ActorClass.Get(), Transform, false, Type.Material);
+	} else if (AStaticMeshActor* MeshActor = Cast<AStaticMeshActor>(SpawnPreviewActor(*AStaticMeshActor::StaticClass(), Transform, false))) {
 		UStaticMeshComponent* MeshComponent = MeshActor->GetStaticMeshComponent();
 		MeshComponent->SetMobility(EComponentMobility::Movable);
 		MeshComponent->SetStaticMesh(Type.Mesh);
@@ -187,7 +187,7 @@ UTexture2D* FLayoutThumbnails::Render(const FLayoutObjectType& Type) {
 	// make the picture smaller than in the .exe
 	FBox Bounds(ForceInit);
 	Actor->ForEachComponent<UPrimitiveComponent>(false, [&Bounds](const UPrimitiveComponent* Primitive) {
-		if (Primitive->IsRegistered() && Primitive->IsVisible() && !Primitive->bHiddenInGame && !Primitive->IsEditorOnly()) {
+		if (IsShownInGame(*Primitive)) {
 			Bounds += Primitive->Bounds.GetBox();
 		}
 	});
@@ -230,6 +230,74 @@ UTexture2D* FLayoutThumbnails::Render(const FLayoutObjectType& Type) {
 	Texture->SRGB = true;
 	Texture->UpdateResource();
 	return Texture;
+}
+
+AActor* FLayoutThumbnails::SpawnPreviewActor(UClass& Class, const FTransform& Transform, bool bWholeTransform, UMaterialInterface* PartsMaterial) {
+	const ESpawnActorScaleMethod ScaleMethod = bWholeTransform ? ESpawnActorScaleMethod::OverrideRootScale : ESpawnActorScaleMethod::MultiplyWithRoot;
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.ObjectFlags |= RF_Transient;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.TransformScaleMethod = ScaleMethod;
+	// Deferred like ULayoutEditorSystem::SpawnObjectAt, so a lane zone builds its parts with PartsMaterial
+	SpawnParams.bDeferConstruction = true;
+	AActor* Actor = Scene->GetWorld()->SpawnActor(&Class, &Transform, SpawnParams);
+	if (Actor) {
+		if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Actor); Zone && PartsMaterial) {
+			Zone->PartsMaterial = PartsMaterial;
+		}
+		Actor->FinishSpawning(Transform, false, nullptr, ScaleMethod);
+	}
+	return Actor;
+}
+
+bool FLayoutThumbnails::IsShownInGame(const UPrimitiveComponent& Primitive) {
+	return Primitive.IsRegistered() && Primitive.IsVisible() && !Primitive.bHiddenInGame && !Primitive.IsEditorOnly();
+}
+
+TArray<FLayoutObjectPart> FLayoutThumbnails::GetParts(const FLayoutObjectType& Type, const FTransform& SpawnTransform) {
+	TArray<FLayoutObjectPart> Parts;
+	if (!Type.ActorClass || !InitScene()) {
+		return Parts;
+	}
+
+	// SpawnTransform is the actor's whole transform, as SpawnObjectAt takes it: not multiplied by its root's default scale again
+	AActor* Actor = SpawnPreviewActor(*Type.ActorClass.Get(), SpawnTransform, true);
+	if (!Actor) {
+		return Parts;
+	}
+	ON_SCOPE_EXIT {
+		Actor->Destroy();
+	};
+
+	// What shows in the game only, as Render frames it. Instances are capped: a ghost of thousands of components would cost
+	// more than it shows
+	constexpr int32 MaxInstanceParts = 256;
+	Actor->ForEachComponent<UPrimitiveComponent>(false, [&Parts](const UPrimitiveComponent* Primitive) {
+		if (!IsShownInGame(*Primitive)) {
+			return;
+		}
+		if (const UBoxComponent* Box = Cast<UBoxComponent>(Primitive)) {
+			const FTransform UnitCubeToBox(FQuat::Identity, FVector::ZeroVector, Box->GetUnscaledBoxExtent() * 2.0 / FLayoutObjectPart::CubeSize);
+			Parts.Add({ nullptr, UnitCubeToBox * Box->GetComponentTransform() });
+			return;
+		}
+		const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Primitive);
+		UStaticMesh* Mesh = MeshComponent ? MeshComponent->GetStaticMesh() : nullptr;
+		if (!Mesh) {
+			return;
+		}
+		if (const UInstancedStaticMeshComponent* InstancedMeshComponent = Cast<UInstancedStaticMeshComponent>(MeshComponent)) {
+			for (int32 InstanceIndex = 0; InstanceIndex < FMath::Min(InstancedMeshComponent->GetInstanceCount(), MaxInstanceParts); ++InstanceIndex) {
+				FTransform InstanceTransform;
+				if (InstancedMeshComponent->GetInstanceTransform(InstanceIndex, InstanceTransform, /*bWorldSpace*/ true)) {
+					Parts.Add({ Mesh, InstanceTransform });
+				}
+			}
+			return;
+		}
+		Parts.Add({ Mesh, MeshComponent->GetComponentTransform() });
+	});
+	return Parts;
 }
 
 void FLayoutThumbnails::AddReferencedObjects(FReferenceCollector& Collector) {

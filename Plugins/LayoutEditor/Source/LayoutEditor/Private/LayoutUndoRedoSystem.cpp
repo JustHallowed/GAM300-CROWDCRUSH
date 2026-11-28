@@ -30,6 +30,8 @@ void ULayoutUndoRedoSystem::HandleObjectTypeRemoved(int32 TypeIndex) {
 	// Steps that re-create objects of the type can't be done any more, and the slot may be reused by another model.
 	// Fired before the type's objects are destroyed; the next Update watches the selection as it is after that.
 	ClearHistory();
+	// Its objects are about to be deleted: the layout no longer matches the file
+	MarkChanged();
 }
 
 void ULayoutUndoRedoSystem::ClearHistory() {
@@ -138,6 +140,7 @@ void ULayoutUndoRedoSystem::RecordDeleting(TConstArrayView<AActor*> Actors) {
 		PushStep(MoveTemp(Changes));
 	} else if (!Actors.IsEmpty()) {
 		RedoSteps.Reset();	// Only level objects: not a step, but still a change that replaces what was undone
+		MarkChanged();
 	}
 }
 
@@ -269,7 +272,13 @@ AActor* ULayoutUndoRedoSystem::FindObjectById(int32 Id) const {
 	return Found ? Found->Get() : nullptr;
 }
 
+void ULayoutUndoRedoSystem::MarkSaved() {
+	RecordChangesMade();
+	SavedRevision = EditRevision;
+}
+
 void ULayoutUndoRedoSystem::PushStep(TArray<FObjectChange>&& Changes) {
+	MarkChanged();
 	if (bGroupingSteps) {
 		// One step at EndStepGroup; what was undone can't be redone from now on, as for any new change
 		GroupChanges.Append(MoveTemp(Changes));
@@ -309,6 +318,7 @@ FLayoutUndoResult ULayoutUndoRedoSystem::ApplyStep(bool bUndo) {
 		}
 		if (Result.bApplied) {
 			To.Push(MoveTemp(Step));
+			MarkChanged();
 		}
 	}
 

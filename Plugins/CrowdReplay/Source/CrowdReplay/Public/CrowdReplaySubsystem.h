@@ -133,6 +133,16 @@ public:
 	FSimpleMulticastDelegate OnGuidedLayoutChanging;
 
 	/**
+	 * The recording after OldEnd's cut point was dropped (Run from Here after an edit, or an edit during a guided run):
+	 * it now ends at NewEnd. For the editor to say so; not fired by Restart or loading a replay
+	 */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnRecordingCut, double /*OldEnd*/, double /*NewEnd*/);
+	FOnRecordingCut OnRecordingCut;
+
+	/** Run from Here can follow the rest of the recording: there is some, and nothing was edited at the head (else it's dropped) */
+	bool CanKeepFuture() const;
+
+	/**
 	 * One frame of a guided run, DeltaSeconds of simulation: the layout follows the recording (or the run ends if it was
 	 * edited), agents are born, removed, pulled or made again as recorded, and at the recording's end the free run takes
 	 * over. Tick calls it while running; public for tests. Nothing while Mass is processing.
@@ -221,9 +231,6 @@ private:
 	 * after it stays and a guided run starts; otherwise it's dropped.
 	 */
 	bool RestoreAtHead(FString& OutMessage, bool bKeepFuture);
-
-	/** Run from Here can follow the rest of the recording: there is some, and nothing was edited at the head */
-	bool CanKeepFuture() const;
 
 	/** Every track is as recorded at Time (nothing edited since it was put so) */
 	bool TracksMatchRecordingAt(double Time) const;

@@ -7,6 +7,7 @@
 #include "HeatmapReplayTrack.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutUndoRedoSystem.h"
+#include "LayoutWaypointNames.h"
 #include "Serialization/MemoryReader.h"
 #include "ThroughputTrigger.h"
 
@@ -217,13 +218,22 @@ void FLayoutReplayTrack::Seek(double Time) {
 		bChanged |= Layout->DeleteObject(Actor);
 	}
 
+	// Waypoints whose name another one still held when they were renamed (two swapping names): tried again below
+	TArray<TPair<ABaseWaypoint*, FString>> NameRetries;
+	auto ApplyAndRetryName = [&NameRetries](AActor& Actor, const FLayoutObjectState& State) {
+		ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(&Actor);
+		if (!State.ApplyTo(Actor) && Waypoint) {
+			NameRetries.Emplace(Waypoint, State.WaypointName);
+		}
+	};
+
 	for (const TPair<int32, FLayoutReplayObject>& Pair : Target) {
 		const FLayoutReplayObject& Object = Pair.Value;
 		if (AActor* Actor = FindActor(Pair.Key, Object)) {
 			FLayoutObjectState Current;
 			Current.Refresh(*Actor);
 			if (!(Current == Object.State)) {
-				Object.State.ApplyTo(*Actor);
+				ApplyAndRetryName(*Actor, Object.State);
 				bChanged = true;
 			}
 			continue;
@@ -241,12 +251,15 @@ void FLayoutReplayTrack::Seek(double Time) {
 			Object.State.ApplyBeforeBeginPlay(Spawned);
 		});
 		if (NewActor) {
-			Object.State.ApplyTo(*NewActor);
+			ApplyAndRetryName(*NewActor, Object.State);
 			Bind(Pair.Key, *NewActor);
 			bChanged = true;
 			bSeekDisturbedSimulation |= NewActor->IsA<ABaseWaypoint>();
 		}
 	}
+	// Every other object has its name of then now, so the names these wanted are free, unless they swapped names among
+	// themselves: ApplyWaypointNames moves those out of each other's way first
+	LayoutWaypointNames::ApplyWaypointNames(NameRetries);
 
 	RestoreGateCounts(Time);
 
@@ -254,6 +267,7 @@ void FLayoutReplayTrack::Seek(double Time) {
 	if (bChanged) {
 		if (ULayoutUndoRedoSystem* Undo = World->GetSubsystem<ULayoutUndoRedoSystem>()) {
 			Undo->ClearHistory();
+			Undo->MarkChanged();	// The layout is now as it was then, not as saved
 		}
 	}
 

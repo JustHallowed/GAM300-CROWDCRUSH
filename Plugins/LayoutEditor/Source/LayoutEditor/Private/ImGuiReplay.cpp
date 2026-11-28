@@ -6,6 +6,7 @@
 
 #include "CameraFraming.h"
 #include "CongestionMarkerSubsystem.h"
+#include "CrowdReportStyle.h"
 #include "HeatmapLayoutSubsystem.h"
 #include "CrowdReplaySubsystem.h"
 #include "Engine/Texture2D.h"
@@ -341,8 +342,15 @@ void UImGuiSystem::DrawReplayWindow() {
 
 	ImGui::BeginDisabled(ReplayName.IsEmpty());
 	if (ImGui::Button(bExists ? "Overwrite" : "Save")) {
-		bReplayFailed = !Replay->SaveToFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
-		bSavedReplaysDirty = true;
+		const auto Save = [this, ReplayName](FString&) {
+			if (UCrowdReplaySubsystem* ReplayNow = UCrowdReplaySubsystem::Get(GetWorld())) {
+				bReplayFailed = !ReplayNow->SaveToFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
+				bSavedReplaysDirty = true;
+			}
+			return true;
+		};
+		ConfirmIf(bExists, FLayoutConfirmRequest::Ask(TEXT("Overwrite?"),
+			FString::Printf(TEXT("The saved replay \"%s\" is replaced by this run."), *ReplayName), TEXT("Overwrite"), Save));
 	}
 	ImGui::EndDisabled();
 	ImGui::SetItemTooltip("Saves everything recorded so far: the crowd, the layout's changes and the gate counts");
@@ -350,9 +358,18 @@ void UImGuiSystem::DrawReplayWindow() {
 	ImGui::SameLine();
 	ImGui::BeginDisabled(!bExists);
 	if (ImGui::Button("Load")) {
-		// The replay's layout replaces the placed objects: let go of the gizmo and selection first
-		ReleaseSelection();
-		bReplayFailed = !Replay->LoadFromFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
+		const auto Load = [this, ReplayName](FString&) {
+			if (UCrowdReplaySubsystem* ReplayNow = UCrowdReplaySubsystem::Get(GetWorld())) {
+				// The replay's layout replaces the placed objects: let go of the gizmo and selection first
+				ReleaseSelection();
+				bReplayFailed = !ReplayNow->LoadFromFile(UCrowdReplaySubsystem::GetReplayFilePath(ReplayName), ReplayMessage);
+			}
+			return true;
+		};
+		ConfirmIf(IsRecordingWorthAsking(*Replay), FLayoutConfirmRequest::Ask(FString::Printf(TEXT("Load \"%s\"?"), *ReplayName),
+			FString::Printf(TEXT("The current run (%s recorded) and its layout are replaced by the replay.\nSave it first to keep it."),
+				*CrowdReportStyle::FormatTime(GetRecordedSeconds(*Replay))),
+			TEXT("Load"), Load));
 	}
 	ImGui::EndDisabled();
 	ImGui::SetItemTooltip("Replaces the current run with the replay, shown paused at its end.\nRun from Here carries on from any moment of it.");

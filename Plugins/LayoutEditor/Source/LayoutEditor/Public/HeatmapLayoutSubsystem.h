@@ -41,15 +41,16 @@ public:
 	const FDensityHeatmapSettings& GetSettings() const { return Settings; }
 
 	/** Changes the settings (made valid) and gives them to every heatmap. Levels added, removed or moved here count as edited
-	 * by hand (bAutoLevels off); renaming or hiding one doesn't */
+	 * by hand (bAutoLevels off); renaming or hiding one doesn't. The layout then has unsaved changes */
 	void SetSettings(const FDensityHeatmapSettings& NewSettings);
 
 	/** The levels are found in the navmesh (true) or were set by hand (false) */
 	bool AreLevelsAuto() const { return bAutoLevels; }
 
 	/** Finds the levels in the navmesh now and keeps doing so after every rebuild (bAutoLevels on). False if the navmesh had
-	 * no flat area big enough for a level (the levels are left as they were) */
-	bool DetectLevels();
+	 * no flat area big enough for a level (the levels are left as they were). bByUser (Detect levels): the layout then has
+	 * unsaved changes; the automatic detection after a rebuild doesn't count as one */
+	bool DetectLevels(bool bByUser = true);
 
 	/** A loaded layout's settings and whether its levels are found automatically (FLayoutSaveLoad) */
 	void ApplyLayoutSettings(const FDensityHeatmapSettings& NewSettings, bool bNewAutoLevels);
@@ -100,6 +101,9 @@ protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 private:
+	/** Tells undo the layout has changed (for the unsaved-changes prompts) */
+	void MarkLayoutChanged() const;
+
 	/** The settings and area boxes given to every heatmap that hasn't got them yet (new ones), and all of them if bForce */
 	void ApplyToHeatmaps(bool bForce);
 
