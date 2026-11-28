@@ -8,6 +8,7 @@
 
 class UArrowComponent;
 class UBoxComponent;
+class UMaterialInterface;
 
 /**
  * A corridor where agents walk in lanes instead of on the navmesh (hybrid navigation, Docs/MassCrowd.md): a box whose
@@ -117,6 +118,12 @@ public:
 	// How many agents may be in it at a time (a gantry: 1); the others wait at its mouth. 0: no limit
 	UPROPERTY(EditAnywhere, Category = "Lane Zone", meta = (ClampMin = "0", ClampMax = "100"))
 	int32 MaxAgentsInside{ 0 };
+
+	// Material on the parts it is built of, if it has any (an escalator's slab, landings and sides, a gantry's cabinets);
+	// none: the parts' meshes keep their own. The layout editor sets it on the ones it places (Project Settings -> Game ->
+	// Layout Objects)
+	UPROPERTY(EditAnywhere, Category = "Lane Zone")
+	TObjectPtr<UMaterialInterface> PartsMaterial;
 
 protected:
 	// Makes its zone in UCrowdZoneSubsystem

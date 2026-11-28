@@ -12,9 +12,10 @@ public class LayoutEditor : ModuleRules
 		// congestion markers' density probes and level (CrowdHeatmap: FDensityProbe, ECongestionLevel in
 		// CongestionMarkerSubsystem.h) and the replay tracks (CrowdReplay: IReplayTrack, FReplayTimelineMarker in
 		// HeatmapReplayTrack.h, LayoutReplayTrack.h, CongestionMarkerSubsystem.h), the analysis report and its builder
-		// (CrowdReport: FCrowdReport, FCrowdReportBuilder in CrowdReportSubsystem.h)
+		// (CrowdReport: FCrowdReport, FCrowdReportBuilder in CrowdReportSubsystem.h), the placed objects' materials
+		// (DeveloperSettings: ULayoutObjectSettings)
 		PublicDependencyModuleNames.AddRange(new string[] {
-			"Core", "CoreUObject", "Engine", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation", "SiteImport",
+			"Core", "CoreUObject", "Engine", "DeveloperSettings", "ImGui", "UMG", "SlateCore", "MassEntity", "MassSpawner", "MassNavigation", "SiteImport",
 			"CrowdHeatmap", "CrowdReplay", "CrowdReport"
 		});
 

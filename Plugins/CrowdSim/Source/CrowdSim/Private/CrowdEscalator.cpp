@@ -167,6 +167,10 @@ void ACrowdEscalator::UpdateParts(bool bNeighboursToo) {
 	CrowdZoneParts::FitPart(*RightSide, SideMesh, Standing + Right * WallOffset, Rotation, SideSize);
 	CrowdZoneParts::FitPart(*LeftNavEdge, LeftNavEdge->GetStaticMesh(), Standing - Right * LeftEdgeOffset, Rotation, SideSize);
 	CrowdZoneParts::FitPart(*RightNavEdge, RightNavEdge->GetStaticMesh(), Standing + Right * RightEdgeOffset, Rotation, SideSize);
+	// The parts that are seen (the nav edges and deck are hidden)
+	for (UStaticMeshComponent* Part : { Slab.Get(), BottomLanding.Get(), TopLanding.Get(), LeftSide.Get(), RightSide.Get() }) {
+		CrowdZoneParts::SetPartMaterial(*Part, PartsMaterial);
+	}
 	UpdateArrow();
 	if (bNeighboursToo) RefitNeighbours();
 }

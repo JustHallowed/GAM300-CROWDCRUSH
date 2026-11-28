@@ -24,7 +24,10 @@ struct FLayoutObjectType {
 	UPROPERTY()
 	FVector Scale = FVector::OneVector;
 
-	/** Material for the mesh, or null to keep the mesh's own (e.g. the checkered grid on floors) */
+	/**
+	 * Material for the mesh, or for the parts of an actor-class lane zone (ACrowdLaneZone::PartsMaterial: escalators,
+	 * gantries); null keeps the mesh's own. Set from ULayoutObjectSettings in Initialize where that has one.
+	 */
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> Material = nullptr;
 
@@ -260,6 +263,16 @@ private:
 	int32 GateTypeIndex = INDEX_NONE;
 	int32 SpawnerTypeIndex = INDEX_NONE;
 	int32 DensityAreaTypeIndex = INDEX_NONE;
+	int32 FloorTypeIndex = INDEX_NONE;
+	int32 PillarTypeIndex = INDEX_NONE;
+	int32 BarrierTypeIndex = INDEX_NONE;
+	int32 BoxTypeIndex = INDEX_NONE;
+	/** Both escalators (2 lanes, 1 lane), both gantries (standard, accessible): one material setting each */
+	TArray<int32> EscalatorTypes;
+	TArray<int32> GantryTypes;
+
+	/** Gives the types the materials in ULayoutObjectSettings (in Initialize: the settings' assets aren't loaded in the constructor). */
+	void ApplyMaterialSettings();
 
 	/** Set in OnWorldBeginPlay: from then on, levels that stream in are added (see HandleLevelAdded). */
 	bool bAddStreamedLevels = false;

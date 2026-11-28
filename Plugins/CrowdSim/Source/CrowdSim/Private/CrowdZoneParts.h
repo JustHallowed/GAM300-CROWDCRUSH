@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 class AActor;
+class UMaterialInterface;
 class USceneComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
@@ -20,4 +21,7 @@ namespace CrowdZoneParts {
 
 	// Mesh stretched to Size (cm) whatever its own size, its bounds' middle at Centre, turned by Rotation
 	void FitPart(UStaticMeshComponent& Part, UStaticMesh* Mesh, const FVector& Centre, const FQuat& Rotation, const FVector& Size);
+
+	// Material on every slot of a part (a mesh change can add slots); none: the mesh's own materials
+	void SetPartMaterial(UStaticMeshComponent& Part, UMaterialInterface* Material);
 }

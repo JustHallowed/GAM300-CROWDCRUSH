@@ -6,6 +6,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
+#include "CrowdLaneZone.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/Texture2D.h"
@@ -152,11 +153,22 @@ UTexture2D* FLayoutThumbnails::Render(const FLayoutObjectType& Type) {
 	// The same object the palette places: the mesh at the type's scale, or the type's actor (e.g. the waypoint Blueprint)
 	AActor* Actor = nullptr;
 	if (Type.ActorClass) {
+		// Deferred like ULayoutEditorSystem::SpawnObjectAt, so a lane zone builds its parts with the type's material
+		SpawnParams.bDeferConstruction = true;
 		Actor = World->SpawnActor(Type.ActorClass, &Transform, SpawnParams);
+		if (Actor) {
+			if (ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Actor); Zone && Type.Material) {
+				Zone->PartsMaterial = Type.Material;
+			}
+			Actor->FinishSpawning(Transform);
+		}
 	} else if (AStaticMeshActor* MeshActor = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Transform, SpawnParams)) {
 		UStaticMeshComponent* MeshComponent = MeshActor->GetStaticMeshComponent();
 		MeshComponent->SetMobility(EComponentMobility::Movable);
 		MeshComponent->SetStaticMesh(Type.Mesh);
+		if (Type.Material) {
+			MeshComponent->SetMaterial(0, Type.Material);
+		}
 		MeshComponent->UpdateBounds();
 		Actor = MeshActor;
 	}

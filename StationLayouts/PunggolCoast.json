@@ -2,52 +2,6 @@
 	"version": 12,
 	"objects": [
 		{
-			"type": "Level",
-			"location":
-			{
-				"x": 0,
-				"y": 0,
-				"z": 0
-			},
-			"rotation":
-			{
-				"pitch": 0,
-				"yaw": 0,
-				"roll": 0
-			},
-			"scale":
-			{
-				"x": 400,
-				"y": 400,
-				"z": 400
-			},
-			"levelActor": "StaticMeshActor_0",
-			"planeSize":
-			{
-				"x": 0,
-				"y": 0
-			},
-			"waypointName": "",
-			"waypointSets": [],
-			"batchCount": -1,
-			"spawnDelay": -1,
-			"spawnArea":
-			{
-				"x": -1,
-				"y": -1
-			},
-			"personality": "",
-			"steps": [],
-			"laneFlow": "",
-			"laneCount": -1,
-			"flowMandatory": -1,
-			"beltSpeed": -1,
-			"maxHoldSeconds": -1,
-			"maxAgentsInside": -1,
-			"escalatorDown": -1,
-			"bFromFloorplan": false
-		},
-		{
 			"type": "Floor",
 			"location":
 			{
