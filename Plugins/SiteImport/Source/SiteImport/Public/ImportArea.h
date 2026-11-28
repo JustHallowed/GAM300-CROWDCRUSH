@@ -232,6 +232,9 @@ namespace SiteImport {
 	 */
 	SITEIMPORT_API FVector GetFloorOffsetMetres(const FImportArea& Floor);
 
+	/** The shift (metres, the floorplan's right and up: FImportArea::Shift) that moves a floor by WorldOffset (metres, world X and Y): GetFloorOffsetMetres the other way. */
+	SITEIMPORT_API FVector2D GetShiftForWorldOffset(const FVector2D& WorldOffset);
+
 	/**
 	 * How tall a pillar on a floor stands (metres): up to the underside of the slab of the next floor above it (the lowest
 	 * top area more than SameHeightMetres higher, less SlabThicknessMetres), or TopFloorPillarHeight on the top floor (and for

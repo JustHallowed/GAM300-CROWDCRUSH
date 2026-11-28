@@ -494,13 +494,27 @@ public:
 	// --- Set up by itself (the panel's Simple view, its Set up for me), in SiteImportAutoSetUp.cpp
 	/**
 	 * Fills in a drawing's settings from what it holds, as a user would in steps 1 and 2: Read as metres if its units
-	 * can only be wrong (ShouldSuggestMetres), every view SuggestAreas finds as an area (titles as names), each side view's
-	 * floor levels (SiteImport::FindSectionFloorLevels), every floor given its level (LinkFloorsToShapeLevels), the lowest
-	 * floor the main one at 0 m (its level the datum), and the drawing's own (0, 0) when it's on the main floor (a
-	 * drawing exported from a layout), else the main floor's walls centred. Replaces the areas and levels there were
-	 * (not layer roles or filters). False, changing nothing, without a drawing.
+	 * can only be wrong (ShouldSuggestMetres), every view SuggestAreas finds as an area (titles as names), the floors
+	 * lined up over each other (LineUpFloors), each side view's floor levels (SiteImport::FindSectionFloorLevels), every
+	 * floor given its level (LinkFloorsToShapeLevels), the lowest floor the main one at 0 m (its level the datum, and
+	 * the floors lined up with it moved so it has no shift: RebaseFloorShifts), and the drawing's own (0, 0) when it's
+	 * on the main floor (a drawing exported from a layout), else the main floor's walls centred. Replaces the areas and
+	 * levels there were (not layer roles or filters). False, changing nothing, without a drawing.
 	 */
 	bool AutoSetUp();
+
+	/**
+	 * Lines a drawing's floors (top areas) up over each other by themselves, as Align floors would by hand: each floor onto
+	 * one already lined up, starting from the import area (else the first floor), which keeps its shift. Structural-grid
+	 * labels on both plans (SiteImport::FindGridLabels, FindShiftFromGridLabels) are tried for every floor and every
+	 * floor lined up before escalators drawn on both (FindShiftFromOutlineCopies of the outlines BuildDrawingObjects
+	 * makes) are tried for any. A floor is lined up when the votes settle on one place and its plan, so moved, overlaps
+	 * the other's (stacked floors do: a match elsewhere is a coincidence). Its shift is set (SetFloorShift); floors
+	 * nothing lines up keep theirs. GetSetUpFindings says how each was lined up while it and the floor it was lined up
+	 * onto keep those shifts. Returns how many floors were lined up; OutMessage says which and how. Nothing for a picture
+	 * or fewer than two floors.
+	 */
+	int32 LineUpFloors(FString* OutMessage = nullptr);
 
 	/** AutoSetUp has run on this floorplan (since it was opened or loaded): its areas are what it found, even none */
 	bool HasAutoSetUpRun() const { return AutoSetUpRevision == FloorplanRevision; }
@@ -920,6 +934,50 @@ private:
 	};
 	TArray<FSingleLineLevelGuess> SingleLineLevelGuesses;
 	int32 AutoSetUpRevision = INDEX_NONE;
+
+	/** How a floor was lined up over another by itself (LineUpFloors) */
+	enum class EFloorLineUpMethod : uint8 {
+		/** Structural-grid labels (A, 1) drawn on both plans (SiteImport::FindShiftFromGridLabels) */
+		GridLabels,
+		/** Escalators drawn on both plans, the same flight (SiteImport::FindShiftFromOutlineCopies) */
+		EscalatorCopies,
+	};
+
+	/**
+	 * The floors LineUpFloors lined up: the floor's box and the shift it was given, how and by how many labels or
+	 * escalators, and the box and shift of the floor it was lined up onto. GetSetUpFindings describes a floor so only
+	 * while both still have those boxes and shifts (a shift typed or aligned by hand is the user's) and
+	 * AutoFloorShiftsRevision is the floorplan's. Not saved (a reopened layout's shifts are as set up)
+	 */
+	struct FAutoFloorShift {
+		FBox2D FloorBox = FBox2D(ForceInit);
+		FVector2D Shift = FVector2D::ZeroVector;
+		EFloorLineUpMethod Method = EFloorLineUpMethod::GridLabels;
+		int32 NumAgreeingGroups = 0;
+		FBox2D ReferenceBox = FBox2D(ForceInit);
+		FVector2D ReferenceShift = FVector2D::ZeroVector;
+	};
+	TArray<FAutoFloorShift> AutoFloorShifts;
+	int32 AutoFloorShiftsRevision = INDEX_NONE;
+
+	/** The line-up LineUpFloors gave a floor, while it still holds (AutoFloorShifts): its index there, INDEX_NONE if none */
+	int32 FindAutoFloorShiftIndex(const FImportArea& Floor) const;
+
+	/** The same, the line-up itself; null if none */
+	const FAutoFloorShift* FindAutoFloorShift(const FImportArea& Floor) const;
+
+	/** A drawing floor's escalators' outlines as the build makes them (BuildDrawingObjects), before the floor is moved; none if they can't be built */
+	TArray<FWallBox> GetEscalatorOutlines(int32 AreaIndex) const;
+
+	/**
+	 * Moves the main floor (MainFloorIndex) and the floors lined up with it (LineUpFloors: its reference and every floor
+	 * with a line-up) by the same amount, so the main one has no shift: they stay over each other, and the main floor
+	 * stays where the origin puts it. Floors nothing lined up keep their shift (still to be set). The line-ups move with
+	 * them, and those from the main floor to its reference are reversed (each floor on the way then lined up onto the
+	 * next, towards the main one). Nothing moves if the main floor isn't lined up with the others or a shift would
+	 * pass SiteImport::MaxFloorShiftMetres. Section levels' fits find their own offset, so they hold
+	 */
+	void RebaseFloorShifts(int32 MainFloorIndex);
 
 	/** Whether a side area's levels are still single-line ones AutoSetUp guessed (SingleLineLevelGuesses) */
 	bool IsSingleLineLevelGuess(const FImportArea& SideArea) const;

@@ -198,6 +198,7 @@ namespace {
 		TMap<FString, FRawBlock> Blocks;
 		FRawBlock Model;
 		TArray<FDxfText> Texts;
+		TArray<FDxfText> Attributes;
 		int32 Units = 0;
 		int32 EntitiesSkipped = 0;
 		int64 RawLines = 0;
@@ -431,16 +432,23 @@ namespace {
 		if (!Insert.Block.IsEmpty()) {
 			Block.Inserts.Add(MoveTemp(Insert));
 		}
-		// Attributes (ATTRIB ... SEQEND) after it are read as entities of their own and ignored
+		// Attributes (ATTRIB ... SEQEND) after it are read as entities of their own (ParseEntity: model space's kept)
 	}
 
-	/** A TEXT or MTEXT in model space, kept for views' titles (up to MaxDxfTexts), decoded (SiteImport::DecodeDxfText) */
-	void ParseText(const TArray<FGroup>& Groups, const FEntityBase& Base, bool bMText, FRawDrawing& Drawing) {
+	/**
+	 * A TEXT, MTEXT or ATTRIB in model space, kept in OutTexts (the drawing's texts, for views' titles, or its attributes;
+	 * up to MaxDxfTexts), decoded (SiteImport::DecodeDxfText). An attribute's text is its value (1), its tag (2) not kept;
+	 * a multi-line attribute's embedded MTEXT (after group 101, repeating its value and place) isn't read
+	 */
+	void ParseText(const TArray<FGroup>& Groups, const FEntityBase& Base, bool bMText, TArray<FDxfText>& OutTexts) {
 		FDxfText Text;
 		FString Raw;
 		// MTEXT gives its way as an angle (50) or a direction (11, 21), the later one winning
 		FVector2D Direction = FVector2D::ZeroVector;
 		for (const FGroup& Group : Groups) {
+			if (Group.Code == 101) {
+				break;
+			}
 			switch (Group.Code) {
 			case 10: Text.Position.X = ToDouble(Group.Value); break;
 			case 20: Text.Position.Y = ToDouble(Group.Value); break;
@@ -458,9 +466,9 @@ namespace {
 			Text.RotationDegrees = FMath::RadiansToDegrees(FMath::Atan2(Direction.Y, Direction.X));
 		}
 		Text.RotationDegrees = FMath::IsFinite(Text.RotationDegrees) ? FRotator::NormalizeAxis(Text.RotationDegrees) : 0.0;
-		if (!Text.Text.IsEmpty() && FMath::IsFinite(Text.Position.X) && FMath::IsFinite(Text.Position.Y) && Drawing.Texts.Num() < SiteImport::MaxDxfTexts) {
+		if (!Text.Text.IsEmpty() && FMath::IsFinite(Text.Position.X) && FMath::IsFinite(Text.Position.Y) && OutTexts.Num() < SiteImport::MaxDxfTexts) {
 			Text.Height = FMath::IsFinite(Text.Height) ? FMath::Max(Text.Height, 0.0) : 0.0;
-			Drawing.Texts.Add(MoveTemp(Text));
+			OutTexts.Add(MoveTemp(Text));
 		}
 	}
 
@@ -483,10 +491,16 @@ namespace {
 		} else if (Is(Type, TEXT("TEXT")) || Is(Type, TEXT("MTEXT"))) {
 			// Not walls (counted as skipped, as before), but kept as titles when drawn in model space itself
 			if (&Block == &Drawing.Model) {
-				ParseText(Groups, Base, Is(Type, TEXT("MTEXT")), Drawing);
+				ParseText(Groups, Base, Is(Type, TEXT("MTEXT")), Drawing.Texts);
 			}
 			++Drawing.EntitiesSkipped;
-		} else if (!Is(Type, TEXT("SEQEND")) && !Is(Type, TEXT("ATTRIB")) && !Is(Type, TEXT("VERTEX"))) {
+		} else if (Is(Type, TEXT("ATTRIB"))) {
+			// A model-space insert's attribute, unless invisible (70 bit 1); those of inserts inside blocks aren't kept
+			const FGroup* AttributeFlagsGroup = Groups.FindByPredicate([](const FGroup& Group) { return Group.Code == 70; });
+			if (&Block == &Drawing.Model && !(AttributeFlagsGroup && (ToInt(AttributeFlagsGroup->Value) & 1) != 0)) {
+				ParseText(Groups, Base, false, Drawing.Attributes);
+			}
+		} else if (!Is(Type, TEXT("SEQEND")) && !Is(Type, TEXT("VERTEX"))) {
 			++Drawing.EntitiesSkipped;
 		}
 	}
@@ -1635,6 +1649,7 @@ namespace SiteImport {
 		OutDrawing.FileUnits = Raw.Units;
 		OutDrawing.EntitiesSkipped += Raw.EntitiesSkipped;
 		OutDrawing.Texts = MoveTemp(Raw.Texts);
+		OutDrawing.Attributes = MoveTemp(Raw.Attributes);
 		// A text's layer is listed too, with its texts counted: a labels layer may have no lines
 		for (const FDxfText& DrawingText : OutDrawing.Texts) {
 			FDxfLayer* Layer = OutDrawing.Layers.FindByPredicate([&DrawingText](const FDxfLayer& Existing) {
@@ -2310,41 +2325,34 @@ namespace SiteImport {
 			return Out.Num() - Before;
 		}
 
-		/** Least corners a round shape has: a square isn't round, a regular octagon (an octagonal column) is */
-		constexpr int32 MinRoundCorners = 8;
+	}
 
-		/** How far (a fraction of their mean) a round shape's corners may be from its middle, nearer or further */
-		constexpr double RoundTolerance = 0.1;
-
-		/**
-		 * Whether the shape is round: at least MinRoundCorners corners, each within RoundTolerance of their mean distance
-		 * from its middle. OutRadiusUnits: that mean distance (drawing units), the circle's radius
-		 */
-		bool IsRoundShape(TConstArrayView<FVector2D> Points, double& OutRadiusUnits) {
-			OutRadiusUnits = 0.0;
-			if (Points.Num() < MinRoundCorners) {
-				return false;
-			}
-			FVector2D Middle = FVector2D::ZeroVector;
-			for (const FVector2D& Point : Points) {
-				Middle += Point / Points.Num();
-			}
-			double MeanRadius = 0.0;
-			for (const FVector2D& Point : Points) {
-				MeanRadius += FVector2D::Distance(Point, Middle) / Points.Num();
-			}
-			if (MeanRadius <= 0.0) {
-				return false;
-			}
-			for (const FVector2D& Point : Points) {
-				if (FMath::Abs(FVector2D::Distance(Point, Middle) - MeanRadius) > MeanRadius * RoundTolerance) {
-					return false;
-				}
-			}
-			OutRadiusUnits = MeanRadius;
-			return true;
+	bool IsRoundShape(TConstArrayView<FVector2D> Points, double& OutRadiusUnits) {
+		OutRadiusUnits = 0.0;
+		if (Points.Num() < MinRoundCorners) {
+			return false;
 		}
+		FVector2D Middle = FVector2D::ZeroVector;
+		for (const FVector2D& Point : Points) {
+			Middle += Point / Points.Num();
+		}
+		double MeanRadius = 0.0;
+		for (const FVector2D& Point : Points) {
+			MeanRadius += FVector2D::Distance(Point, Middle) / Points.Num();
+		}
+		if (MeanRadius <= 0.0) {
+			return false;
+		}
+		for (const FVector2D& Point : Points) {
+			if (FMath::Abs(FVector2D::Distance(Point, Middle) - MeanRadius) > MeanRadius * RoundTolerance) {
+				return false;
+			}
+		}
+		OutRadiusUnits = MeanRadius;
+		return true;
+	}
 
+	namespace {
 		/** The insert's block's X and Y axes in the drawing (unit length; Y the other way when it's mirrored) */
 		void GetInsertAxes(const FDxfInsert& Insert, FVector2D& OutX, FVector2D& OutY) {
 			double Sin, Cos;

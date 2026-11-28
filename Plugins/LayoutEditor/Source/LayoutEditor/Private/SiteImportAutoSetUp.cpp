@@ -1,7 +1,7 @@
-// USiteImportSubsystem's set-up by itself (the Import Floorplan panel's Simple view): a drawing's areas, levels, heights,
-// main floor and origin filled in from what it holds, and what the settings are, in plain words. Kept out of
-// SiteImportSubsystem.cpp, which is long enough. Uses only the subsystem's own setters, so every rule they keep
-// (EditAreas' origin, sanitising, the preview's key, saving) holds as when the user sets the same by hand.
+// USiteImportSubsystem's set-up by itself (the Import Floorplan panel's Simple view): a drawing's areas, floor shifts
+// (LineUpFloors), levels, heights, main floor and origin filled in from what it holds, and what the settings are, in
+// plain words. Kept out of SiteImportSubsystem.cpp, which is long enough. Uses only the subsystem's own setters, so every
+// rule they keep (EditAreas' origin, sanitising, the preview's key, saving) holds as when the user sets the same by hand.
 
 #include "SiteImportSubsystem.h"
 
@@ -53,6 +53,19 @@ namespace {
 		return Sides;
 	}
 
+	/** "4 grid labels", "one escalator drawn on both plans": what lined a floor up, as the panel says it */
+	FString DescribeLineUpEvidence(bool bByGridLabels, int32 NumAgreeingGroups) {
+		if (NumAgreeingGroups == 1) {
+			return bByGridLabels ? TEXT("one grid label") : TEXT("one escalator drawn on both plans");
+		}
+		return FString::Printf(TEXT("%d %s"), NumAgreeingGroups, bByGridLabels ? TEXT("grid labels") : TEXT("escalators drawn on both plans"));
+	}
+
+	/** The area whose box is Box (areas are found again by their boxes: removing one renumbers the others); INDEX_NONE if none */
+	int32 FindAreaByBox(const TArray<FImportArea>& Areas, const FBox2D& Box) {
+		return Areas.IndexOfByPredicate([&Box](const FImportArea& Area) { return SiteImport::IsSameBox(Area.Box, Box); });
+	}
+
 	/** A side view's level heights, lowest first (drawing Y) */
 	TArray<double> GetSortedLevelYs(const FImportArea& SideArea) {
 		TArray<double> Ys;
@@ -82,6 +95,9 @@ bool USiteImportSubsystem::AutoSetUp() {
 	for (const FDxfViewGuess& View : SuggestAreas()) {
 		AddArea(View.Box.Min, View.Box.Max, View.Kind, View.Title);
 	}
+	// Plans drawn beside each other put over each other, before the levels: the sections are fitted to the floors' shapes
+	// where they are
+	LineUpFloors();
 
 	// Each side view's floor levels, all at once (its lowest level is its datum at 0 m until the main floor is
 	// chosen), then every floor its level
@@ -116,6 +132,8 @@ bool USiteImportSubsystem::AutoSetUp() {
 	// they're drawn), and it's the main floor. Other sections are put on the same zero
 	const int32 MainFloorIndex = ChooseMainFloor(GetAreas());
 	if (MainFloorIndex != INDEX_NONE) {
+		// The floors were lined up onto the first plan: moved so the lowest, now the main one, has no shift
+		RebaseFloorShifts(MainFloorIndex);
 		const FImportArea MainFloor = GetAreas()[MainFloorIndex];
 		if (MainFloor.IsHeightFromLevel()) {
 			SetSectionDatum(MainFloor.HeightFrom.SideAreaIndex, MainFloor.HeightFrom.LevelIndex, 0.0);
@@ -133,6 +151,186 @@ bool USiteImportSubsystem::AutoSetUp() {
 		CentreDrawingOnWallLayers();
 	}
 	return true;
+}
+
+int32 USiteImportSubsystem::LineUpFloors(FString* OutMessage) {
+	AutoFloorShifts.Reset();
+	AutoFloorShiftsRevision = FloorplanRevision;
+	const TArray<int32> FloorAreaIndices = SiteImport::GetFloorAreaIndices(GetAreas());
+	if (!bIsDrawing || FloorAreaIndices.Num() < 2) {
+		if (OutMessage) {
+			*OutMessage = TEXT("Lining up needs a drawing with two plans (Top views) or more");
+		}
+		return 0;
+	}
+	const double MetresPerUnit = GetDrawingMetresPerUnit();
+	const FVector2D MetresPerSourceUnit = GetPlanMetresPerSourceUnit();
+	// Each plan's labels, and its escalators only once labels have lined up all they can (building them builds all its objects)
+	TMap<int32, TArray<FGridLabel>> GridLabelsByFloor;
+	TMap<int32, TArray<FWallBox>> EscalatorOutlinesByFloor;
+	for (const int32 FloorIndex : FloorAreaIndices) {
+		GridLabelsByFloor.Add(FloorIndex, SiteImport::FindGridLabels(Drawing, GetAreas()[FloorIndex].Box, MetresPerUnit));
+	}
+	auto GetCachedEscalatorOutlines = [this, &EscalatorOutlinesByFloor](int32 FloorIndex) -> const TArray<FWallBox>& {
+		if (const TArray<FWallBox>* Cached = EscalatorOutlinesByFloor.Find(FloorIndex)) {
+			return *Cached;
+		}
+		return EscalatorOutlinesByFloor.Add(FloorIndex, GetEscalatorOutlines(FloorIndex));
+	};
+
+	// From the import area, onto any floor lined up, so plans sharing no label with it chain through another. Grid labels
+	// line up all they can before escalators line up any: a weak escalator match mustn't take a floor its labels would place
+	const int32 StartFloorIndex = FloorAreaIndices.Contains(GetImportArea()) ? GetImportArea() : FloorAreaIndices[0];
+	TArray<int32> LinedUpFloorIndices = { StartFloorIndex };
+	TArray<int32> WaitingFloorIndices = FloorAreaIndices.FilterByPredicate([StartFloorIndex](int32 Index) { return Index != StartFloorIndex; });
+	TArray<FString> LinedUpDescriptions;
+	// One pass of a method over the waiting floors; an escalator pass stops at its first floor, so labels get another try
+	// first at the floors it may have opened up
+	auto LineUpOnePass = [&](EFloorLineUpMethod Method) {
+		bool bProgress = false;
+		for (int32 WaitingIndex = 0; WaitingIndex < WaitingFloorIndices.Num(); ++WaitingIndex) {
+			const int32 FloorIndex = WaitingFloorIndices[WaitingIndex];
+			bool bLinedUp = false;
+			for (int32 LinedUpIndex = 0; LinedUpIndex < LinedUpFloorIndices.Num() && !bLinedUp; ++LinedUpIndex) {
+				const int32 ReferenceIndex = LinedUpFloorIndices[LinedUpIndex];
+				const FFloorShiftResult ShiftFound = Method == EFloorLineUpMethod::GridLabels
+					? SiteImport::FindShiftFromGridLabels(GridLabelsByFloor[FloorIndex], GridLabelsByFloor[ReferenceIndex], MetresPerSourceUnit)
+					: SiteImport::FindShiftFromOutlineCopies(GetCachedEscalatorOutlines(FloorIndex), GetCachedEscalatorOutlines(ReferenceIndex));
+				const FImportArea& Reference = GetAreas()[ReferenceIndex];
+				const FVector2D Shift = Reference.Shift + ShiftFound.OffsetMetres;
+				if (!ShiftFound.IsFound() || Shift.GetAbsMax() > SiteImport::MaxFloorShiftMetres
+					|| !SiteImport::DoShiftedPlansOverlap(GetAreas()[FloorIndex].Box, Shift, Reference.Box, Reference.Shift, MetresPerSourceUnit)
+					|| !SetFloorShift(FloorIndex, Shift)) {
+					continue;
+				}
+				// SetFloorShift replaces the areas (Reference no longer points at one): read them again
+				const FImportArea& Floor = GetAreas()[FloorIndex];
+				AutoFloorShifts.Add({ Floor.Box, Floor.Shift, Method, ShiftFound.NumAgreeingGroups, GetAreas()[ReferenceIndex].Box,
+					GetAreas()[ReferenceIndex].Shift });
+				LinedUpDescriptions.Add(FString::Printf(TEXT("%s by %s"), *Floor.Name,
+					*DescribeLineUpEvidence(Method == EFloorLineUpMethod::GridLabels, ShiftFound.NumAgreeingGroups)));
+				bLinedUp = true;
+			}
+			if (!bLinedUp) {
+				continue;
+			}
+			LinedUpFloorIndices.Add(FloorIndex);
+			WaitingFloorIndices.RemoveAt(WaitingIndex--);
+			bProgress = true;
+			if (Method == EFloorLineUpMethod::EscalatorCopies) {
+				break;
+			}
+		}
+		return bProgress;
+	};
+	while (!WaitingFloorIndices.IsEmpty() && (LineUpOnePass(EFloorLineUpMethod::GridLabels) || LineUpOnePass(EFloorLineUpMethod::EscalatorCopies))) {
+		// Each pass lined up a floor: grid labels again first, the new floor may share some with the waiting ones
+	}
+
+	if (OutMessage) {
+		TArray<FString> NotLinedUp;
+		for (const int32 FloorIndex : WaitingFloorIndices) {
+			NotLinedUp.Add(GetAreas()[FloorIndex].Name);
+		}
+		*OutMessage = LinedUpDescriptions.IsEmpty()
+			? FString(TEXT("No floor lined up: no grid labels or escalators drawn on two plans that put them over each other. Use Align floors"))
+			: FString::Printf(TEXT("Lined up %s%s"), *FString::Join(LinedUpDescriptions, TEXT(", ")), NotLinedUp.IsEmpty() ? TEXT("")
+				: *FString::Printf(TEXT("; not %s (use Align floors)"), *FString::Join(NotLinedUp, TEXT(", "))));
+	}
+	return AutoFloorShifts.Num();
+}
+
+void USiteImportSubsystem::RebaseFloorShifts(int32 MainFloorIndex) {
+	const TArray<FImportArea>& Areas = GetAreas();
+	if (!Areas.IsValidIndex(MainFloorIndex)) {
+		return;
+	}
+	const FVector2D MainShift = Areas[MainFloorIndex].Shift;
+	if (MainShift.IsZero() || AutoFloorShiftsRevision != FloorplanRevision) {
+		return;
+	}
+	// The floors lined up together: each with a line-up still holding, and the floors they were lined up onto
+	TArray<int32> GroupFloorIndices;
+	TArray<int32> GroupLineUpIndices;	// per floor of GroupFloorIndices, its line-up (INDEX_NONE: the one the others were lined up from)
+	for (const int32 FloorIndex : SiteImport::GetFloorAreaIndices(Areas)) {
+		const int32 LineUpIndex = FindAutoFloorShiftIndex(Areas[FloorIndex]);
+		if (LineUpIndex == INDEX_NONE) {
+			continue;
+		}
+		GroupFloorIndices.Add(FloorIndex);
+		GroupLineUpIndices.Add(LineUpIndex);
+		const int32 ReferenceIndex = FindAreaByBox(Areas, AutoFloorShifts[LineUpIndex].ReferenceBox);
+		if (Areas.IsValidIndex(ReferenceIndex) && !GroupFloorIndices.Contains(ReferenceIndex) && FindAutoFloorShiftIndex(Areas[ReferenceIndex]) == INDEX_NONE) {
+			GroupFloorIndices.Add(ReferenceIndex);
+			GroupLineUpIndices.Add(INDEX_NONE);
+		}
+	}
+	// Only the main floor's group moves, and only if every shift stays in bounds (clamped, they'd no longer line up)
+	const bool bInBounds = !GroupFloorIndices.ContainsByPredicate([&Areas, &MainShift](int32 FloorIndex) {
+		return (Areas[FloorIndex].Shift - MainShift).GetAbsMax() > SiteImport::MaxFloorShiftMetres;
+	});
+	if (!GroupFloorIndices.Contains(MainFloorIndex) || !bInBounds) {
+		return;
+	}
+	for (int32 Index = 0; Index < GroupFloorIndices.Num(); ++Index) {
+		const int32 FloorIndex = GroupFloorIndices[Index];
+		SetFloorShift(FloorIndex, Areas[FloorIndex].Shift - MainShift);
+		if (GroupLineUpIndices[Index] != INDEX_NONE) {
+			FAutoFloorShift& LineUp = AutoFloorShifts[GroupLineUpIndices[Index]];
+			LineUp.Shift = Areas[FloorIndex].Shift;
+			LineUp.ReferenceShift -= MainShift;
+		}
+	}
+	// The line-ups from the main floor to the floor the others started from are reversed: each floor on that way is then
+	// lined up onto the next one towards the main floor, by the same labels or escalators
+	TArray<FAutoFloorShift> ReversedLineUps;
+	for (int32 LineUpIndex = FindAutoFloorShiftIndex(Areas[MainFloorIndex]); LineUpIndex != INDEX_NONE;) {
+		const FAutoFloorShift LineUp = AutoFloorShifts[LineUpIndex];
+		AutoFloorShifts.RemoveAt(LineUpIndex);
+		FAutoFloorShift& ReversedLineUp = ReversedLineUps.Add_GetRef(LineUp);
+		Swap(ReversedLineUp.FloorBox, ReversedLineUp.ReferenceBox);
+		Swap(ReversedLineUp.Shift, ReversedLineUp.ReferenceShift);
+		const int32 ReferenceIndex = FindAreaByBox(Areas, LineUp.ReferenceBox);
+		LineUpIndex = Areas.IsValidIndex(ReferenceIndex) ? FindAutoFloorShiftIndex(Areas[ReferenceIndex]) : INDEX_NONE;
+	}
+	AutoFloorShifts.Append(ReversedLineUps);
+}
+
+int32 USiteImportSubsystem::FindAutoFloorShiftIndex(const FImportArea& Floor) const {
+	if (AutoFloorShiftsRevision != FloorplanRevision) {
+		return INDEX_NONE;
+	}
+	const TArray<FImportArea>& Areas = GetAreas();
+	return AutoFloorShifts.IndexOfByPredicate([&Floor, &Areas](const FAutoFloorShift& LineUp) {
+		const int32 ReferenceIndex = FindAreaByBox(Areas, LineUp.ReferenceBox);
+		return SiteImport::IsSameBox(LineUp.FloorBox, Floor.Box) && LineUp.Shift.Equals(Floor.Shift, 1e-6)
+			&& Areas.IsValidIndex(ReferenceIndex) && LineUp.ReferenceShift.Equals(Areas[ReferenceIndex].Shift, 1e-6);
+	});
+}
+
+const USiteImportSubsystem::FAutoFloorShift* USiteImportSubsystem::FindAutoFloorShift(const FImportArea& Floor) const {
+	const int32 Index = FindAutoFloorShiftIndex(Floor);
+	return Index == INDEX_NONE ? nullptr : &AutoFloorShifts[Index];
+}
+
+TArray<FWallBox> USiteImportSubsystem::GetEscalatorOutlines(int32 AreaIndex) const {
+	TArray<FWallBox> Outlines;
+	if (!bIsDrawing || !GetAreas().IsValidIndex(AreaIndex)) {
+		return Outlines;
+	}
+	// The floor's objects as the build makes them, before they're moved to where the floor is
+	FSiteImportBuild FloorBuild;
+	FSiteImportFloor ScratchFloor;
+	FString ScratchMessage;
+	if (!BuildDrawingObjects(AreaIndex, MakeFloorDrawingSettings(AreaIndex), FloorBuild, ScratchFloor, ScratchMessage)) {
+		return Outlines;
+	}
+	for (const FDxfObject& Object : FloorBuild.Objects) {
+		if (Object.Role == EDxfLayerRole::Escalators) {
+			Outlines.Add(Object.Box);
+		}
+	}
+	return Outlines;
 }
 
 void USiteImportSubsystem::AlignSectionDatums(int32 MainSideAreaIndex) {
@@ -305,7 +503,18 @@ TArray<FSiteImportFinding> USiteImportSubsystem::GetSetUpFindings() const {
 			if (Index == MainFloorIndex) {
 				continue;
 			}
-			if (!Floor.Shift.IsNearlyZero(0.005)) {
+			if (const FAutoFloorShift* LineUp = FindAutoFloorShift(Floor)) {
+				const int32 ReferenceIndex = FindAreaByBox(Areas, LineUp->ReferenceBox);
+				const FString OntoName = Areas.IsValidIndex(ReferenceIndex) ? Areas[ReferenceIndex].Name : MainFloor.Name;
+				const FString Evidence = DescribeLineUpEvidence(LineUp->Method == EFloorLineUpMethod::GridLabels, LineUp->NumAgreeingGroups);
+				if (LineUp->NumAgreeingGroups >= 2) {
+					Add(ESiteImportFindingState::Ok, FString::Printf(TEXT("%s lined up over %s by %s"), *Floor.Name, *OntoName, *Evidence),
+						ESiteImportFix::FloorShift, Index);
+				} else {
+					Add(ESiteImportFindingState::Check, FString::Printf(TEXT("%s lined up over %s by %s only: check where it sits"), *Floor.Name, *OntoName,
+						*Evidence), ESiteImportFix::FloorShift, Index);
+				}
+			} else if (!Floor.Shift.IsNearlyZero(0.005)) {
 				Add(ESiteImportFindingState::Ok, FString::Printf(TEXT("%s moved %.2f m right, %.2f m up onto %s"), *Floor.Name, Floor.Shift.X, Floor.Shift.Y,
 					*MainFloor.Name), ESiteImportFix::FloorShift, Index);
 			} else if (!Floor.Box.Intersect(MainFloor.Box)) {

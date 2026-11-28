@@ -11821,9 +11821,10 @@ namespace CrowdCrushTests {
 	 * 100 m along the plan's up, a 4 m landing at 3 m), a concourse plan drawn 100 m to its right (floor 90 m long at 6 m,
 	 * an 8 m exit landing at 11 m), each with its title under it, and SECTION A-A below them along the plan's up: the
 	 * floors as slabs, a wall drawn as an outline whose top (single lines at 5.2 m) spans the platform's floor, and a few
-	 * columns and an escalator up to the exit landing. bSlabs false: the section's floors drawn as single lines instead
+	 * columns and an escalator up to the exit landing. bSlabs false: the section's floors drawn as single lines instead.
+	 * Extra: more entities (a grid, escalators)
 	 */
-	FString AutoSetUpStation(bool bSlabs = true) {
+	FString AutoSetUpStation(bool bSlabs = true, const FString& Extra = FString()) {
 		const FString Platform = DxfViewAt(-15000, -55000, 30000, 110000) + DxfRect(TEXT("A-FLOR"), -10000, -50000, 10000, 50000)
 			+ DxfRect(TEXT("A-FLOR"), -2000, 3000, 2000, 7000) + DxfText(-15000, -57500, TEXT("PLATFORM LEVEL PLAN"));
 		const FString Concourse = DxfViewAt(85000, -55000, 30000, 110000) + DxfRect(TEXT("A-FLOR"), 90000, -45000, 110000, 45000)
@@ -11837,7 +11838,7 @@ namespace CrowdCrushTests {
 			const double X = -40000.0 + Column * 16000.0;
 			Section += DxfLine(TEXT("A-SECT"), X, -100000, X, -94200) + DxfLine(TEXT("A-SECT"), X + 600.0, -100000, X + 600.0, -94200);
 		}
-		return DxfDocument(Platform + Concourse + Section);
+		return DxfDocument(Platform + Concourse + Section + Extra);
 	}
 }
 
@@ -12079,6 +12080,278 @@ bool FCrowdCrushSiteImportAutoSetUpOnePlan::RunTest(const FString& Parameters) {
 }
 
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportDxfAttributes, "CrowdCrush.SiteImport.Dxf.Attributes", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportDxfAttributes::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	auto Attribute = [](const TCHAR* Value, double X, double Y, int32 Flags) {
+		return FString::Printf(TEXT("0\nATTRIB\n8\nS-GRID\n10\n%.3f\n20\n%.3f\n40\n300\n1\n%s\n2\nGRID\n70\n%d\n"), X, Y, Value, Flags);
+	};
+	// A bubble block whose own definition holds an attribute (not an insert's: never kept), inserted with a shown and a hidden one
+	const FString Blocks = DxfBlock(TEXT("BUBBLE"), DxfCircle(TEXT("0"), 0, 0, 400) + Attribute(TEXT("INBLOCK"), 0, 0, 0));
+	const FString Entities = DxfLine(TEXT("A-WALL"), 0, 0, 5000, 0) + DxfInsert(TEXT("S-GRID"), TEXT("BUBBLE"), 1000, 2000, 0.0, TEXT("66\n1\n"))
+		+ Attribute(TEXT("A"), 850, 1850, 0).Replace(TEXT("70\n0\n"), TEXT("70\n0\n101\nEmbedded Object\n10\n9999\n20\n9999\n1\nA\n"))
+		+ Attribute(TEXT("HIDDEN"), 850, 1850, 1) + TEXT("0\nSEQEND\n8\nS-GRID\n") + DxfText(3000, 3000, TEXT("TITLE"));
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, Blocks), Drawing, Error))) return false;
+	if (!TestEqual(TEXT("One attribute: the insert's shown one"), Drawing.Attributes.Num(), 1)) return false;
+	TestEqual(TEXT("...its value, once (not its embedded MTEXT's copy)"), Drawing.Attributes[0].Text, FString(TEXT("A")));
+	TestTrue(TEXT("...where it's drawn (not where the copy is)"), Drawing.Attributes[0].Position.Equals(FVector2D(850, 1850), 1e-6));
+	TestEqual(TEXT("...its layer"), Drawing.Attributes[0].Layer, FString(TEXT("S-GRID")));
+	TestTrue(TEXT("Texts as before: the title only"), Drawing.Texts.Num() == 1 && Drawing.Texts[0].Text == TEXT("TITLE"));
+	TestFalse(TEXT("No layer listed for the attribute's text"), Drawing.Layers.ContainsByPredicate([](const FDxfLayer& Layer) { return Layer.NumTexts > 0 && Layer.Name == TEXT("S-GRID"); }));
+	return true;
+}
+
+namespace CrowdCrushTests {
+	/**
+	 * A plan's structural grid (mm) drawn at Offset: lines 1 and 2 (x = 5 and 15 m) with a bubble at both ends (y = 1 and
+	 * 29 m), lines A and B (y = 10 and 20 m) with one at their left (x = 1 m); each bubble a circle of 0.4 m radius on S-GRID with its
+	 * label's lower left in it on A-ANNO (not its middle). bAttributeBubble: line 2's lower bubble a block with its label an attribute
+	 */
+	FString DxfGrid(const FVector2D& Offset, bool bAttributeBubble, const FString& Extra = FString()) {
+		FString Text;
+		auto Bubble = [&Text, &Offset](const TCHAR* Label, double X, double Y, bool bAttribute) {
+			X += Offset.X;
+			Y += Offset.Y;
+			if (bAttribute) {
+				Text += DxfInsert(TEXT("S-GRID"), TEXT("GRID_BUBBLE"), X, Y, 0.0, TEXT("66\n1\n"))
+					+ FString::Printf(TEXT("0\nATTRIB\n8\nS-GRID\n10\n%.3f\n20\n%.3f\n40\n300\n1\n%s\n2\nGRID\n70\n0\n0\nSEQEND\n8\nS-GRID\n"), X - 150, Y - 150, Label);
+			} else {
+				Text += DxfCircle(TEXT("S-GRID"), X, Y, 400) + FString::Printf(TEXT("0\nTEXT\n8\nA-ANNO\n10\n%.3f\n20\n%.3f\n40\n300\n1\n%s\n"), X - 150, Y - 150, Label);
+			}
+		};
+		for (const double Y : { 1000.0, 29000.0 }) {
+			Bubble(TEXT("1"), 5000, Y, false);
+			Bubble(TEXT("2"), 15000, Y, bAttributeBubble && Y < 2000.0);
+		}
+		Bubble(TEXT("A"), 1000, 10000, false);
+		Bubble(TEXT("B"), 1000, 20000, false);
+		return Text + Extra;
+	}
+
+	FString DxfGridBubbleBlock() {
+		return DxfBlock(TEXT("GRID_BUBBLE"), DxfCircle(TEXT("0"), 0, 0, 400));
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportFloorLineUpGrid, "CrowdCrush.SiteImport.FloorLineUp.GridLabels", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportFloorLineUpGrid::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FString Label;
+	TestTrue(TEXT("A grid label: A"), SiteImport::IsGridLabelText(TEXT(" a "), Label) && Label == TEXT("A"));
+	TestTrue(TEXT("...12, A1, B'"), SiteImport::IsGridLabelText(TEXT("12"), Label) && SiteImport::IsGridLabelText(TEXT("A1"), Label)
+		&& SiteImport::IsGridLabelText(TEXT("B'"), Label));
+	TestFalse(TEXT("...not a title, a dash or nothing"), SiteImport::IsGridLabelText(TEXT("PLATFORM"), Label) || SiteImport::IsGridLabelText(TEXT("A-1"), Label)
+		|| SiteImport::IsGridLabelText(TEXT(""), Label) || SiteImport::IsGridLabelText(TEXT("'"), Label));
+
+	// The reference plan at (0, 0); the floor's drawn 100 m right and 0.5 m up, with a label of its own (C) and its A drawn twice, once at a wrong place
+	const FString FloorExtra = DxfCircle(TEXT("S-GRID"), 101000, 25500, 400) + DxfText(100850, 25350, TEXT("A"), 300)
+		+ DxfCircle(TEXT("S-GRID"), 125000, 10500, 400) + DxfText(124850, 10350, TEXT("C"), 300)
+		+ DxfText(110000, 15000, TEXT("UP"), 300);	// not in a bubble, not on a grid layer: not a label
+	const FString Entities = DxfViewAt(-2000, -2000, 34000, 34000) + DxfGrid(FVector2D::ZeroVector, false)
+		+ DxfViewAt(98000, -1500, 34000, 34000) + DxfGrid(FVector2D(100000, 500), true, FloorExtra);
+	FDxfDrawing Drawing;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(Entities, 4, DxfGridBubbleBlock()), Drawing, Error))) return false;
+	const double MetresPerUnit = 0.001;
+	const TArray<FGridLabel> Reference = SiteImport::FindGridLabels(Drawing, FBox2D(FVector2D(-3000, -3000), FVector2D(33000, 33000)), MetresPerUnit);
+	const TArray<FGridLabel> Floor = SiteImport::FindGridLabels(Drawing, FBox2D(FVector2D(97000, -2500), FVector2D(133000, 33500)), MetresPerUnit);
+	TestEqual(TEXT("The reference's six bubbles"), Reference.Num(), 6);
+	TestEqual(TEXT("The floor's six, its A again and its C (the attribute's one too)"), Floor.Num(), 8);
+	TestTrue(TEXT("...each at its bubble's middle, not its text's corner"), Reference.ContainsByPredicate([](const FGridLabel& Each) {
+		return Each.Text == TEXT("1") && Each.Point.Equals(FVector2D(5000, 1000), 1e-6);
+	}));
+	TestTrue(TEXT("...the attribute's at its block's circle"), Floor.ContainsByPredicate([](const FGridLabel& Each) {
+		return Each.Text == TEXT("2") && Each.Point.Equals(FVector2D(115000, 1500), 1e-6);
+	}));
+	const FVector2D PerUnit = SiteImport::GetDrawingMetresPerSourceUnit(MetresPerUnit);
+	const FFloorShiftResult Found = SiteImport::FindShiftFromGridLabels(Floor, Reference, PerUnit);
+	TestTrue(FString::Printf(TEXT("Lined up 100 m left, 0.5 m down (%.4f, %.4f)"), Found.OffsetMetres.X, Found.OffsetMetres.Y),
+		Found.IsFound() && Found.OffsetMetres.Equals(FVector2D(-100.0, -0.5), 1e-4));
+	TestEqual(TEXT("...by its four labels on both (not C; the wrong A doesn't count twice)"), Found.NumAgreeingGroups, 4);
+
+	// A grid layer's texts with no bubbles: their positions
+	FDxfDrawing Layered;
+	const FString LayeredEntities = DxfViewAt(-2000, -2000, 34000, 34000) + DxfViewAt(98000, -2000, 34000, 34000)
+		+ FString(TEXT("0\nTEXT\n8\nA-GRID\n10\n5000\n20\n1000\n40\n300\n1\n1\n0\nTEXT\n8\nA-GRID\n10\n1000\n20\n10000\n40\n300\n1\nA\n"))
+		+ FString(TEXT("0\nTEXT\n8\nA-GRID\n10\n105000\n20\n1000\n40\n300\n1\n1\n0\nTEXT\n8\nA-GRID\n10\n101000\n20\n10000\n40\n300\n1\nA\n"));
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(DxfDocument(LayeredEntities), Layered, Error))) return false;
+	const FFloorShiftResult ByLayer = SiteImport::FindShiftFromGridLabels(
+		SiteImport::FindGridLabels(Layered, FBox2D(FVector2D(97000, -3000), FVector2D(133000, 33000)), MetresPerUnit),
+		SiteImport::FindGridLabels(Layered, FBox2D(FVector2D(-3000, -3000), FVector2D(33000, 33000)), MetresPerUnit), PerUnit);
+	TestTrue(TEXT("A grid layer's labels line it up"), ByLayer.IsFound() && ByLayer.NumAgreeingGroups == 2 && ByLayer.OffsetMetres.Equals(FVector2D(-100.0, 0.0), 1e-6));
+
+	// One label: found, by one; the same label twice on the floor with one on the reference: no telling which
+	const TArray<FGridLabel> One = { { TEXT("1"), FVector2D(105000, 1000) } };
+	const TArray<FGridLabel> OneReference = { { TEXT("1"), FVector2D(5000, 1000) } };
+	const FFloorShiftResult ByOne = SiteImport::FindShiftFromGridLabels(One, OneReference, PerUnit);
+	TestTrue(TEXT("One label: found by one"), ByOne.IsFound() && ByOne.NumAgreeingGroups == 1);
+	const TArray<FGridLabel> Twice = { { TEXT("1"), FVector2D(105000, 1000) }, { TEXT("1"), FVector2D(105000, 29000) } };
+	TestFalse(TEXT("Twice on the floor, once on the reference: not unique"), SiteImport::FindShiftFromGridLabels(Twice, OneReference, PerUnit).IsFound());
+	TestFalse(TEXT("No labels: nothing"), SiteImport::FindShiftFromGridLabels(TArray<FGridLabel>(), OneReference, PerUnit).IsFound());
+
+	// A line-up is kept only if the plans, moved by their shifts, overlap (stacked floors do)
+	const FBox2D ReferenceBox(FVector2D(-3000, -3000), FVector2D(33000, 33000)), FloorBox(FVector2D(97000, -2500), FVector2D(133000, 33500));
+	TestTrue(TEXT("Moved 100 m left: over the reference"), SiteImport::DoShiftedPlansOverlap(FloorBox, FVector2D(-100.0, -0.5), ReferenceBox,
+		FVector2D::ZeroVector, PerUnit));
+	TestTrue(TEXT("...also with both moved alike"), SiteImport::DoShiftedPlansOverlap(FloorBox, FVector2D(-90.0, 0.0), ReferenceBox,
+		FVector2D(10.0, 0.5), PerUnit));
+	TestFalse(TEXT("Moved 30 m only: still beside it"), SiteImport::DoShiftedPlansOverlap(FloorBox, FVector2D(-30.0, 0.0), ReferenceBox,
+		FVector2D::ZeroVector, PerUnit));
+	TestFalse(TEXT("No units: no"), SiteImport::DoShiftedPlansOverlap(FloorBox, FVector2D(-100.0, 0.0), ReferenceBox, FVector2D::ZeroVector,
+		FVector2D::ZeroVector));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportFloorLineUpCopies, "CrowdCrush.SiteImport.FloorLineUp.OutlineCopies", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportFloorLineUpCopies::RunTest(const FString& Parameters) {
+	auto Box = [](double X, double Y, double Length, double Width, double Yaw) {
+		FWallBox Made;
+		Made.BottomCentre = FVector(X, Y, 0.0);
+		Made.Size = FVector(Length, Width, 1.0);
+		Made.Yaw = Yaw;
+		return Made;
+	};
+	// Two escalators side by side and one across, on the reference; the floor's two copies 40 m along world Y and 0.5 m along
+	// X (one drawn from its other end), one the same size elsewhere, one a little longer, one turned
+	const TArray<FWallBox> Reference = { Box(10, 5, 12, 1.6, 0), Box(10, 8, 12, 1.6, 0), Box(30, 20, 12, 1.6, 90) };
+	const TArray<FWallBox> Floor = { Box(10.5, 45, 12, 1.6, 0), Box(10.5, 48, 12, 1.6, 180), Box(60, 70, 12, 1.6, 0), Box(30.5, 60, 13, 1.6, 90),
+		Box(30.5, 60, 12, 1.6, 45) };
+	const FFloorShiftResult Found = SiteImport::FindShiftFromOutlineCopies(Floor, Reference);
+	// World (-0.5, -40) is the plan's 40 m left, 0.5 m down
+	TestTrue(FString::Printf(TEXT("Lined up by its copies (%.3f, %.3f)"), Found.OffsetMetres.X, Found.OffsetMetres.Y),
+		Found.IsFound() && Found.OffsetMetres.Equals(FVector2D(-40.0, -0.5), 1e-6));
+	TestEqual(TEXT("...two of them"), Found.NumAgreeingGroups, 2);
+	TestTrue(TEXT("The shift for a world offset: GetFloorOffsetMetres the other way"), SiteImport::GetShiftForWorldOffset(FVector2D(1, 2)).Equals(FVector2D(2, 1)));
+	// One escalator each, of the same size: found, by one; two alike on the floor and one on the reference: not unique
+	TestTrue(TEXT("One each: by one"), SiteImport::FindShiftFromOutlineCopies({ Floor[0] }, { Reference[0] }).NumAgreeingGroups == 1);
+	TestFalse(TEXT("Two alike on the floor, one on the reference: no telling"), SiteImport::FindShiftFromOutlineCopies({ Floor[0], Floor[2] }, { Reference[0] }).IsFound());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportAutoSetUpLineUp, "CrowdCrush.SiteImport.AutoSetUp.LineUp", CC_TEST_FLAGS)
+bool FCrowdCrushSiteImportAutoSetUpLineUp::RunTest(const FString& Parameters) {
+	using namespace CrowdCrushTests;
+	FTestWorld TestWorld;
+	USiteImportSubsystem* Importer = TestWorld.World->GetSubsystem<USiteImportSubsystem>();
+	if (!TestNotNull(TEXT("Site import exists"), Importer)) return false;
+	// AutoSetUpStation's concourse is drawn 100 m right of the platform. A grid at the same true places on both
+	// (bubbles on S-GRID, labels in them), all of it or one label; or two escalators drawn on both
+	auto Bubble = [](const TCHAR* Label, double X, double Y) {
+		return DxfCircle(TEXT("S-GRID"), X, Y, 400) + DxfText(X - 150, Y - 150, Label, 300);
+	};
+	FString Grid, OneLabel, Escalators;
+	for (const double Offset : { 0.0, 100000.0 }) {
+		Grid += Bubble(TEXT("1"), Offset - 5000, -52000) + Bubble(TEXT("1"), Offset - 5000, 52000) + Bubble(TEXT("2"), Offset + 5000, -52000)
+			+ Bubble(TEXT("A"), Offset - 12000, -20000) + Bubble(TEXT("B"), Offset - 12000, 20000);
+		OneLabel += Bubble(TEXT("1"), Offset - 5000, -52000);
+		Escalators += DxfRect(TEXT("A-ESCL"), Offset - 3000, 10000, Offset - 1400, 22000) + DxfRect(TEXT("A-ESCL"), Offset + 1400, 10000, Offset + 3000, 22000);
+	}
+	auto SetUp = [this, Importer](const FString& Extra) {
+		FDxfDrawing Drawing;
+		FString Error;
+		if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(AutoSetUpStation(true, Extra), Drawing, Error))) return false;
+		Importer->SetDrawing(MoveTemp(Drawing), TEXT("Station.dxf"), FString());
+		return TestTrue(TEXT("Set up"), Importer->AutoSetUp()) && TestEqual(TEXT("Three areas"), Importer->GetAreas().Num(), 3);
+	};
+	auto FindArea = [Importer](const TCHAR* Word) {
+		return Importer->GetAreas().IndexOfByPredicate([Word](const FImportArea& Area) { return Area.Name.Contains(Word); });
+	};
+	auto GetShiftFinding = [Importer]() {
+		const TArray<FSiteImportFinding> Findings = Importer->GetSetUpFindings();
+		const FSiteImportFinding* Finding = Findings.FindByPredicate([](const FSiteImportFinding& Each) { return Each.Fix == ESiteImportFix::FloorShift; });
+		return Finding ? *Finding : FSiteImportFinding();
+	};
+
+	if (!SetUp(Grid)) return false;
+	const int32 Platform = FindArea(TEXT("PLATFORM")), Concourse = FindArea(TEXT("CONCOURSE"));
+	if (!TestTrue(TEXT("Both plans"), Platform != INDEX_NONE && Concourse != INDEX_NONE)) return false;
+	TestTrue(FString::Printf(TEXT("The concourse put over the platform (%.3f, %.3f)"), Importer->GetAreas()[Concourse].Shift.X, Importer->GetAreas()[Concourse].Shift.Y),
+		Importer->GetAreas()[Concourse].Shift.Equals(FVector2D(-100.0, 0.0), 1e-6));
+	TestTrue(TEXT("...the platform, the main floor, not moved"), Importer->GetImportArea() == Platform && Importer->GetAreas()[Platform].Shift.IsNearlyZero(1e-9));
+	TestTrue(TEXT("...the heights as before"), FMath::IsNearlyEqual(Importer->GetAreas()[Concourse].FloorHeight, 6.0, 1e-6));
+	FSiteImportFinding Finding = GetShiftFinding();
+	TestTrue(FString::Printf(TEXT("Said: by its grid labels (%s)"), *Finding.Text), Finding.State == ESiteImportFindingState::Ok && Finding.AreaIndex == Concourse
+		&& Finding.Text.Contains(TEXT("by 4 grid labels")));
+
+	// Lined up onto the import area: the concourse as the main floor (where it's drawn), the platform moved onto it
+	Importer->SetFloorShift(Concourse, FVector2D::ZeroVector);
+	Importer->SetFloorShift(Platform, FVector2D(3.0, 3.0));
+	Importer->SetImportArea(Concourse);
+	FString Message;
+	TestEqual(TEXT("Lining up again: one floor"), Importer->LineUpFloors(&Message), 1);
+	TestTrue(TEXT("...the platform onto the concourse"), Importer->GetAreas()[Platform].Shift.Equals(FVector2D(100.0, 0.0), 1e-6)
+		&& Importer->GetAreas()[Concourse].Shift.IsNearlyZero(1e-9));
+	TestTrue(FString::Printf(TEXT("...said (%s)"), *Message), Message.Contains(TEXT("by 4 grid labels")));
+	Importer->SetFloorShift(Concourse, FVector2D(1.0, 0.0));
+	Finding = GetShiftFinding();
+	TestTrue(FString::Printf(TEXT("The concourse it was lined up onto moved by hand: the platform not said lined up (%s)"), *Finding.Text),
+		Finding.AreaIndex == Platform && !Finding.Text.Contains(TEXT("lined up")));
+
+	// Typed afterwards: the user's
+	Importer->SetImportArea(Platform);
+	Importer->SetFloorShift(Platform, FVector2D::ZeroVector);
+	Importer->SetFloorShift(Concourse, FVector2D(-99.0, 0.0));
+	Finding = GetShiftFinding();
+	TestTrue(FString::Printf(TEXT("A shift typed: said as moved (%s)"), *Finding.Text), Finding.State == ESiteImportFindingState::Ok && Finding.Text.Contains(TEXT("moved")));
+
+	// One label only: lined up, to check
+	if (!SetUp(OneLabel)) return false;
+	TestTrue(TEXT("One label: lined up"), Importer->GetAreas()[FindArea(TEXT("CONCOURSE"))].Shift.Equals(FVector2D(-100.0, 0.0), 1e-6));
+	Finding = GetShiftFinding();
+	TestTrue(FString::Printf(TEXT("...to check (%s)"), *Finding.Text), Finding.State == ESiteImportFindingState::Check && Finding.Text.Contains(TEXT("one grid label")));
+
+	// No grid: the escalators drawn on both
+	if (!SetUp(Escalators)) return false;
+	TestTrue(FString::Printf(TEXT("By the escalators (%.3f, %.3f)"), Importer->GetAreas()[FindArea(TEXT("CONCOURSE"))].Shift.X,
+		Importer->GetAreas()[FindArea(TEXT("CONCOURSE"))].Shift.Y), Importer->GetAreas()[FindArea(TEXT("CONCOURSE"))].Shift.Equals(FVector2D(-100.0, 0.0), 1e-6));
+	Finding = GetShiftFinding();
+	TestTrue(FString::Printf(TEXT("...said so (%s)"), *Finding.Text), Finding.State == ESiteImportFindingState::Ok && Finding.Text.Contains(TEXT("2 escalators drawn on both plans")));
+
+	// Neither: drawn beside, to set by hand, as before
+	if (!SetUp(FString())) return false;
+	TestTrue(TEXT("Nothing to line up by: not moved"), Importer->GetAreas()[FindArea(TEXT("CONCOURSE"))].Shift.IsNearlyZero(1e-9));
+	TestTrue(TEXT("...said to set"), GetShiftFinding().State == ESiteImportFindingState::Check);
+	TestEqual(TEXT("...and lining up by hand says why not"), Importer->LineUpFloors(&Message), 0);
+	TestTrue(FString::Printf(TEXT("...(%s)"), *Message), Message.Contains(TEXT("Align floors")));
+
+	// Three plans: the concourse framed larger, so it's the first plan and the platform is lined up onto it, and a
+	// mezzanine drawn further right with nothing to line it up by. The platform (lowest) the main floor: the concourse
+	// moved instead, the mezzanine left where it's drawn, still to be set
+	const FString Mezzanine = DxfViewAt(285000, -55000, 30000, 110000) + DxfRect(TEXT("A-FLOR"), 290000, -30000, 310000, 30000)
+		+ DxfText(285000, -57500, TEXT("MEZZANINE LEVEL PLAN"));
+	FDxfDrawing ThreePlans;
+	FString Error;
+	if (!TestTrue(TEXT("Parses"), SiteImport::ParseDxf(AutoSetUpStation(true, Grid + DxfRect(TEXT("A-ANNO"), 82000, -58000, 118000, 58000) + Mezzanine),
+		ThreePlans, Error))) return false;
+	Importer->SetDrawing(MoveTemp(ThreePlans), TEXT("ThreePlans.dxf"), FString());
+	if (!TestTrue(TEXT("Set up"), Importer->AutoSetUp())) return false;
+	const TArray<FImportArea>& Areas = Importer->GetAreas();
+	const int32 ThreePlatform = FindArea(TEXT("PLATFORM")), ThreeConcourse = FindArea(TEXT("CONCOURSE")), ThreeMezzanine = FindArea(TEXT("MEZZANINE"));
+	if (!TestTrue(TEXT("Its three plans"), ThreePlatform != INDEX_NONE && ThreeConcourse != INDEX_NONE && ThreeMezzanine != INDEX_NONE)) return false;
+	TestEqual(TEXT("The concourse the first plan"), SiteImport::GetFloorAreaIndices(Areas)[0], ThreeConcourse);
+	TestEqual(TEXT("The platform the main floor"), Importer->GetImportArea(), ThreePlatform);
+	TestTrue(TEXT("...not moved"), Areas[ThreePlatform].Shift.IsNearlyZero(1e-9));
+	TestTrue(FString::Printf(TEXT("The concourse moved over it (%.3f, %.3f)"), Areas[ThreeConcourse].Shift.X, Areas[ThreeConcourse].Shift.Y),
+		Areas[ThreeConcourse].Shift.Equals(FVector2D(-100.0, 0.0), 1e-6));
+	TestTrue(TEXT("The mezzanine left as drawn"), Areas[ThreeMezzanine].Shift.IsNearlyZero(1e-9));
+	const TArray<FSiteImportFinding> Findings = Importer->GetSetUpFindings();
+	auto FindShiftFindingFor = [&Findings](int32 AreaIndex) {
+		const FSiteImportFinding* Found = Findings.FindByPredicate([AreaIndex](const FSiteImportFinding& Each) {
+			return Each.Fix == ESiteImportFix::FloorShift && Each.AreaIndex == AreaIndex;
+		});
+		return Found ? *Found : FSiteImportFinding();
+	};
+	Finding = FindShiftFindingFor(ThreeConcourse);
+	TestTrue(FString::Printf(TEXT("The line-up turned round: the concourse lined up over the platform (%s)"), *Finding.Text),
+		Finding.State == ESiteImportFindingState::Ok && Finding.Text.Contains(TEXT("lined up over PLATFORM LEVEL PLAN by 4 grid labels")));
+	Finding = FindShiftFindingFor(ThreeMezzanine);
+	TestTrue(FString::Printf(TEXT("The mezzanine still to be set (%s)"), *Finding.Text), Finding.State == ESiteImportFindingState::Check
+		&& Finding.Text.Contains(TEXT("drawn beside")));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushSiteImportAutoSetUpPunggolCoast, "CrowdCrush.SiteImport.AutoSetUp.PunggolCoast", CC_TEST_FLAGS)
 bool FCrowdCrushSiteImportAutoSetUpPunggolCoast::RunTest(const FString& Parameters) {
 	using namespace CrowdCrushTests;
@@ -12115,8 +12388,24 @@ bool FCrowdCrushSiteImportAutoSetUpPunggolCoast::RunTest(const FString& Paramete
 	}
 	TestTrue(TEXT("The drawing's (0, 0): it's the station's"), Importer->GetDrawingSettings().bUseDrawingOrigin);
 
-	// With the concourse put over the platform (drawn 40 m to its right), the station's objects, as the team's layout has them
-	Importer->SetFloorShift(Concourse, FVector2D(-40.0, 0.0));
+	// The concourse (drawn 40 m right of true) put over the platform by its S-GRID labels, the platform where it's drawn
+	const TArray<FSiteImportFinding> Findings = Importer->GetSetUpFindings();
+	for (const FSiteImportFinding& Finding : Findings) {
+		AddInfo(FString::Printf(TEXT("Found (%d): %s"), int32(Finding.State), *Finding.Text));
+	}
+	TestTrue(FString::Printf(TEXT("The concourse lined up 40 m left (%.3f, %.3f)"), Areas[Concourse].Shift.X, Areas[Concourse].Shift.Y),
+		Areas[Concourse].Shift.Equals(FVector2D(-40.0, 0.0), 0.01));
+	TestTrue(TEXT("...the platform not moved"), Areas[Platform].Shift.IsNearlyZero(1e-6));
+	TestTrue(FString::Printf(TEXT("...said so: by its grid labels (%s)"), *FString::JoinBy(Findings, TEXT(" | "), [](const FSiteImportFinding& Finding) { return Finding.Text; })),
+		Findings.ContainsByPredicate([Concourse](const FSiteImportFinding& Finding) {
+		return Finding.Fix == ESiteImportFix::FloorShift && Finding.AreaIndex == Concourse && Finding.State == ESiteImportFindingState::Ok
+			&& Finding.Text.Contains(TEXT("5 grid labels"));
+	}));
+	TestFalse(TEXT("Nothing to check or missing"), Findings.ContainsByPredicate([](const FSiteImportFinding& Finding) {
+		return Finding.State != ESiteImportFindingState::Ok;
+	}));
+
+	// The station's objects, as the team's layout has them
 	Importer->UpdatePreview(true);
 	if (!TestTrue(FString::Printf(TEXT("Builds (%s)"), *Importer->GetPreviewMessage()), Importer->IsPreviewOk())) return false;
 	const FSiteImportObjectCounts Objects = USiteImportSubsystem::CountObjectsByKind(Importer->GetPreviewObjects());

@@ -1,6 +1,8 @@
 #include "FloorAlignment.h"
 
 #include "DxfSource.h"
+#include "FloorplanImage.h"
+#include "ImportArea.h"
 
 namespace SiteImport {
 	namespace {
@@ -133,5 +135,182 @@ namespace SiteImport {
 			}
 		}
 		return bFound;
+	}
+
+	bool IsGridLabelText(const FString& Text, FString& OutLabel) {
+		FString Label = Text.TrimStartAndEnd().ToUpper();
+		const bool bMarked = Label.EndsWith(TEXT("'")) || Label.EndsWith(TEXT("."));
+		const FString Core = bMarked ? Label.LeftChop(1) : Label;
+		if (Core.IsEmpty() || Core.Len() > 4) {
+			return false;
+		}
+		for (const TCHAR Character : Core) {
+			if (!FChar::IsAlnum(Character) || Character > 127) {
+				return false;
+			}
+		}
+		OutLabel = MoveTemp(Label);
+		return true;
+	}
+
+	TArray<FGridLabel> FindGridLabels(const FDxfDrawing& Drawing, const FBox2D& Box, double MetresPerUnit) {
+		TArray<FGridLabel> Labels;
+		if (!Box.bIsValid || !(MetresPerUnit > 0.0)) {
+			return Labels;
+		}
+		// Bubbles near the plan, in cells a bubble across: a text's bubble is in its cell or the next ones
+		struct FBubble {
+			FVector2D Middle;
+			double Radius;
+		};
+		const double CellUnits = MaxGridBubbleMetres / MetresPerUnit;
+		const FBox2D BubbleSearchBox = Box.ExpandBy(CellUnits);
+		auto GetCell = [CellUnits](const FVector2D& Point) {
+			return FIntPoint(FMath::FloorToInt32(Point.X / CellUnits), FMath::FloorToInt32(Point.Y / CellUnits));
+		};
+		TArray<FBubble> Bubbles;
+		TMultiMap<FIntPoint, int32> BubblesByCell;
+		for (const FDxfShape& Shape : Drawing.Shapes) {
+			double Radius = 0.0;
+			if (Shape.Points.IsEmpty() || !IsRoundShape(Shape.Points, Radius) || Radius * 2.0 > CellUnits) {
+				continue;
+			}
+			const FVector2D Middle = FBox2D(Shape.Points).GetCenter();
+			if (BubbleSearchBox.IsInsideOrOn(Middle)) {
+				BubblesByCell.Add(GetCell(Middle), Bubbles.Add({ Middle, Radius }));
+			}
+		}
+		auto FindBubble = [&](const FDxfText& Text) -> const FBubble* {
+			const FBubble* Nearest = nullptr;
+			double NearestDistance = TNumericLimits<double>::Max();
+			const FIntPoint Cell = GetCell(Text.Position);
+			for (int32 DX = -1; DX <= 1; ++DX) {
+				for (int32 DY = -1; DY <= 1; ++DY) {
+					for (auto It = BubblesByCell.CreateConstKeyIterator(Cell + FIntPoint(DX, DY)); It; ++It) {
+						const FBubble& Bubble = Bubbles[It.Value()];
+						const double Distance = FVector2D::Distance(Bubble.Middle, Text.Position);
+						if (Distance <= Bubble.Radius * GridBubbleReachRadii + Text.Height && Distance < NearestDistance) {
+							Nearest = &Bubble;
+							NearestDistance = Distance;
+						}
+					}
+				}
+			}
+			return Nearest;
+		};
+		for (const TArray<FDxfText>* Texts : { &Drawing.Texts, &Drawing.Attributes }) {
+			for (const FDxfText& Text : *Texts) {
+				FString Label;
+				if (Labels.Num() >= MaxGridLabelsPerPlan || !Box.IsInsideOrOn(Text.Position) || !IsGridLabelText(Text.Text, Label)) {
+					continue;
+				}
+				if (const FBubble* Bubble = FindBubble(Text)) {
+					Labels.Add({ MoveTemp(Label), Bubble->Middle });
+				} else if (Text.Layer.Contains(TEXT("GRID"), ESearchCase::IgnoreCase)) {
+					Labels.Add({ MoveTemp(Label), Text.Position });
+				}
+			}
+		}
+		return Labels;
+	}
+
+	FFloorShiftResult VoteFloorShift(TConstArrayView<FFloorShiftVote> Votes, double ToleranceMetres) {
+		FFloorShiftResult Result;
+		const int32 NumVotes = FMath::Min(Votes.Num(), MaxFloorShiftVotes);
+		if (NumVotes == 0) {
+			return Result;
+		}
+		const double ToleranceSquared = FMath::Square(FMath::Max(ToleranceMetres, 0.0));
+		auto Agree = [&Votes, ToleranceSquared](int32 A, int32 B) {
+			return FVector2D::DistSquared(Votes[A].OffsetMetres, Votes[B].OffsetMetres) <= ToleranceSquared;
+		};
+		// Each vote's score: the floor's items with a vote agreeing with it
+		TArray<int32> Scores;
+		Scores.SetNumZeroed(NumVotes);
+		TSet<int32> AgreeingItems;
+		for (int32 VoteIndex = 0; VoteIndex < NumVotes; ++VoteIndex) {
+			AgreeingItems.Reset();
+			for (int32 OtherIndex = 0; OtherIndex < NumVotes; ++OtherIndex) {
+				if (Agree(VoteIndex, OtherIndex)) {
+					AgreeingItems.Add(Votes[OtherIndex].FloorItemIndex);
+				}
+			}
+			Scores[VoteIndex] = AgreeingItems.Num();
+		}
+		int32 BestVoteIndex = 0;
+		for (int32 VoteIndex = 1; VoteIndex < NumVotes; ++VoteIndex) {
+			if (Scores[VoteIndex] > Scores[BestVoteIndex]) {
+				BestVoteIndex = VoteIndex;
+			}
+		}
+		// Another cluster as strong: the votes don't say which
+		const double ClusterApartSquared = ToleranceSquared * 4.0;
+		Result.bUnique = true;
+		for (int32 VoteIndex = 0; VoteIndex < NumVotes; ++VoteIndex) {
+			if (Scores[VoteIndex] == Scores[BestVoteIndex]
+				&& FVector2D::DistSquared(Votes[VoteIndex].OffsetMetres, Votes[BestVoteIndex].OffsetMetres) > ClusterApartSquared) {
+				Result.bUnique = false;
+				break;
+			}
+		}
+		TSet<int32> AgreeingGroups;
+		FVector2D Sum = FVector2D::ZeroVector;
+		int32 NumAgreeingVotes = 0;
+		for (int32 VoteIndex = 0; VoteIndex < NumVotes; ++VoteIndex) {
+			if (Agree(VoteIndex, BestVoteIndex)) {
+				Sum += Votes[VoteIndex].OffsetMetres;
+				++NumAgreeingVotes;
+				AgreeingGroups.Add(Votes[VoteIndex].GroupId);
+			}
+		}
+		Result.OffsetMetres = Sum / NumAgreeingVotes;
+		Result.NumAgreeingGroups = AgreeingGroups.Num();
+		return Result;
+	}
+
+	FFloorShiftResult FindShiftFromGridLabels(TConstArrayView<FGridLabel> FloorLabels, TConstArrayView<FGridLabel> ReferenceLabels,
+		const FVector2D& MetresPerSourceUnit) {
+		TMap<FString, int32> GroupByLabelText;
+		TArray<FFloorShiftVote> Votes;
+		for (int32 FloorLabelIndex = 0; FloorLabelIndex < FloorLabels.Num(); ++FloorLabelIndex) {
+			const FGridLabel& FloorLabel = FloorLabels[FloorLabelIndex];
+			for (const FGridLabel& ReferenceLabel : ReferenceLabels) {
+				if (FloorLabel.Text == ReferenceLabel.Text) {
+					const int32 GroupId = GroupByLabelText.FindOrAdd(FloorLabel.Text, GroupByLabelText.Num());
+					Votes.Add({ FloorLabelIndex, GroupId, GetAlignedShift(FVector2D::ZeroVector, FloorLabel.Point, ReferenceLabel.Point, MetresPerSourceUnit) });
+				}
+			}
+		}
+		return VoteFloorShift(Votes);
+	}
+
+	FFloorShiftResult FindShiftFromOutlineCopies(TConstArrayView<FWallBox> FloorOutlines, TConstArrayView<FWallBox> ReferenceOutlines) {
+		TArray<FFloorShiftVote> Votes;
+		for (int32 FloorOutlineIndex = 0; FloorOutlineIndex < FloorOutlines.Num(); ++FloorOutlineIndex) {
+			const FWallBox& FloorOutline = FloorOutlines[FloorOutlineIndex];
+			for (const FWallBox& ReferenceOutline : ReferenceOutlines) {
+				// Either end first: an outline's own X runs along it whichever way it was drawn
+				const double YawDifferenceDegrees = FMath::Abs(FRotator::NormalizeAxis(FloorOutline.Yaw - ReferenceOutline.Yaw));
+				const bool bSameWay = FMath::Min(YawDifferenceDegrees, 180.0 - YawDifferenceDegrees) <= OutlineCopyDegrees;
+				const bool bSameSize = FMath::Abs(FloorOutline.Size.X - ReferenceOutline.Size.X) <= OutlineCopySizeMetres
+					&& FMath::Abs(FloorOutline.Size.Y - ReferenceOutline.Size.Y) <= OutlineCopySizeMetres;
+				if (bSameWay && bSameSize) {
+					const FVector2D WorldOffset(ReferenceOutline.BottomCentre.X - FloorOutline.BottomCentre.X,
+						ReferenceOutline.BottomCentre.Y - FloorOutline.BottomCentre.Y);
+					Votes.Add({ FloorOutlineIndex, FloorOutlineIndex, GetShiftForWorldOffset(WorldOffset) });
+				}
+			}
+		}
+		return VoteFloorShift(Votes);
+	}
+
+	bool DoShiftedPlansOverlap(const FBox2D& FloorBox, const FVector2D& FloorShift, const FBox2D& ReferenceBox, const FVector2D& ReferenceShift,
+		const FVector2D& MetresPerSourceUnit) {
+		if (!FloorBox.bIsValid || !ReferenceBox.bIsValid || FMath::IsNearlyZero(MetresPerSourceUnit.X) || FMath::IsNearlyZero(MetresPerSourceUnit.Y)) {
+			return false;
+		}
+		// The floor's plan moved onto the reference's drawn place: the shifts' difference in floorplan units (a picture's Y runs down)
+		const FVector2D OffsetUnits = (FloorShift - ReferenceShift) / MetresPerSourceUnit;
+		return FBox2D(FloorBox.Min + OffsetUnits, FloorBox.Max + OffsetUnits).Intersect(ReferenceBox);
 	}
 }

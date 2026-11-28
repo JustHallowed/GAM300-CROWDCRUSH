@@ -4,6 +4,63 @@ Users build a station from a floorplan instead of placing every wall by hand. A 
 Spawner... objects on the empty level), so the importer only **places ordinary Wall objects**. Editing, undo,
 copy/paste, saving as a station and the runtime navmesh then work as for hand-placed walls.
 
+## How to use the importer
+
+File → **Import floorplan...** opens the Import Floorplan panel. Its **How to use** section (at the top, open until a
+floorplan is opened) says the same as this, and every button and setting has a tooltip.
+
+### Simple (the default view)
+
+1. **Open** a station drawing (DXF) or a floorplan picture (PNG, JPG, BMP). The Open dialog starts in `Floorplans/`, the
+   team's drawings (`PunggolCoast.dxf` is there). A PDF: export the page as PNG first. A DWG: convert it to DXF first
+   (Save As DXF in AutoCAD, or the free ODA File Converter).
+2. **A drawing sets itself up**: each plan becomes a floor, a section gives the floors their heights, and plans drawn side
+   by side are put over each other by their grid labels. **A picture** asks how big it is: click both ends of something
+   whose length you know (a platform, a wall) and type that length.
+3. **Read What I found**: ✓ found, ⚠ a guess to check, ✕ missing (the layout comes out wrong without it). **Fix** switches
+   to All settings at the setting to change and says what to do. Hover over an icon for what it means.
+4. **Look at the drawing** at the bottom: what will be made is outlined on it (walls red, other objects in their colours),
+   each floor where it will be. *It will make* counts it all, floor by floor.
+5. **Make the layout**. Everything comes in as ordinary layout objects (Wall, Floor, Barrier, Box, Pillar, Gantry, Escalator,
+   Spawner, Waypoint) you can move, edit and delete. Ctrl+Z undoes the whole import; making it again replaces what it made
+   before and keeps each spawner's steps and settings.
+6. **Next steps**: give each spawner its steps (*Show me* selects one; its Spawner panel has them), *Run the simulation*,
+   then *Save as a station...*. Throughput gates are placed by hand.
+
+*Start again from the drawing* sets everything up afresh (what you changed in All settings is replaced; layer roles and
+filters stay).
+
+### All settings (every setting, in four steps)
+
+1. **Choose areas**: drag a box round each plan (*Top view*: a floor) and each section (*Side view*: heights only, never
+   walls), or press *Suggest areas*, or *Set up for me* for all of it. In the Areas table give each floor its **Height**
+   (a level picked on a section: select the section, *Pick levels*, click its floor lines; or typed) and its **Shift** if
+   it's drawn beside the others (*Line up floors*, *Align floors*: click a point on one plan and the same point on the
+   other; or typed). The **Main** floor is placed at the middle of the world. *Whole floorplan* removes every area.
+2. **Units and layers** (a picture: **Scale**): check the drawing's units, then give each layer what it holds: Walls,
+   Floors, Barriers, Boxes, Pillars, Gantries, Escalators, Stairs, Labels, or Ignore. Hover over a layer to see where its
+   lines are. Barrier, box and pillar heights are set here too.
+3. **Filters**: leave out blocks that aren't walls (doors and furniture are ticked already), or keep only an area clicked
+   on the floor. Pictures: ignore thin lines, small marks, close gaps.
+4. **Preview and generate**: what will be made is outlined on the drawing and on the floor; **Generate** places it (one undo
+   step). *Clear* deletes what was generated.
+
+### Drawing a DXF so it comes in by itself
+
+- One layer per kind of object, named for it (the roles are guessed from the names): walls `A-WALL`, floor outlines
+  `A-FLOR`, barriers `...-BARRIER` / `RAILING` / `HANDRAIL`, columns `A-COLS`, equipment `A-EQPM`, gantries `A-GANTRY`,
+  escalators `A-ESCL`, stairs `A-STAIR`, labels `A-ANNO` or `LABEL`. Other names: set the layer's role in step 2.
+- Floors as closed outlines on the Floors layer; walls as lines (a wall drawn as its two faces becomes one wall that thick).
+- A section titled `SECTION ...` with each floor drawn as a slab (two lines): the floors' heights come from it.
+- Structural grid bubbles (`A`, `B`, `1`, `2` in circles, or texts on a `...GRID` layer) at the same places on every
+  plan, so plans drawn side by side are lined up.
+- `SPAWN <name>` beside a rectangle (its spawn area) for a spawner; a short name beside a cross or small circle for a
+  waypoint; `UP` or `DN` beside each escalator.
+- Each plan and section titled (`... LEVEL PLAN`, `SECTION ...`) and drawn apart from the others.
+
+`Floorplans/PunggolCoast.dxf` is drawn this way: opened in the Simple view, it gives back the team's PunggolCoast station
+(all but its throughput gates and the spawners' steps).
+
 Built in phases, each pushed on its own:
 
 | Phase | What | Status |
@@ -26,14 +83,14 @@ Built in phases, each pushed on its own:
 | 5c | **Floors aligned by clicks**: a point clicked on one plan and the same point on another set the first's shift (snapped to line ends, crossings and columns), with the plan's ghost drawn where it lands | **Done** (2026-11-27), checked headless on PunggolCoast.dxf with a structural grid added (Concourse −40, 0 from clicks 5 cm off); tried in the game 2026-11-27 (real mouse: toolbar and row button, the ghost, a same-floor click refused, Esc) |
 | UI-3a | **Simple import**: the panel opens in a Simple view: open a drawing, it's set up by itself (views as areas, each section's floor levels found without clicks, heights, the main floor, the origin), *What I found* with a Fix per doubt, one *Make the layout*, then Next steps (spawners without steps, run, save); the four steps stay as All settings | **Done** (2026-11-27), checked headless on PunggolCoast.dxf (areas, levels 0 / 3 / 6 / 11 / 16 m, heights, origin, the same build as by hand); panel not yet clicked through |
 | 6c-3 | **Stairs**: layer role Stairs, each flight's outline a sloping slab (a tipped Box, as the team builds them) from the floor or landing at one end up to the one it arrives at; PunggolCoast.dxf's three stairs on `A-STAIR` | **Done** (2026-11-27), checked headless on PunggolCoast.dxf (0 → 3 m twice, 3 → 6 m); seen in the game (the slopes there) |
-| UI-3b | **Floors lined up by themselves**: structural-grid labels found on both plans (else escalators drawn on both, else escalators landing on the floor above, flagged to check) give each floor's shift; `PunggolCoast.dxf` gets an `S-GRID` layer | Planned |
+| UI-3b | **Floors lined up by themselves**: structural-grid labels found on both plans (bubbles, also blocks with the letter as an attribute), else escalators drawn on both, give each floor's shift, in the set-up and from *Line up floors*; `PunggolCoast.dxf` gets an `S-GRID` layer. (The rough guess from escalators landing on the floor above is left for later.) | **Done** (2026-11-28), checked headless on PunggolCoast.dxf (concourse at −40, 0 by 5 grid labels, every finding ✓); tried in the game 2026-11-28 (Simple view ✓, layout made, objects within 1 mm of the team's; Line up floors from a wrong shift) |
 
 Why 6a–6d: real station drawings put several plans and sections side by side in one file, often with no stair or
 lift layer or block names (block names are lost when a drawing is converted; 3D exports put everything on one layer),
 and the importer made walls of all of it. Since the layout editor has escalators, gantries, pillars, barriers, floors,
 spawners and named waypoints, the drawing's contents become those objects rather than walls and markers.
 
-Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c → UI-3a** (all done; next: UI-3b, then Phase 4, the `.exe` test).
+Order (one commit each; Phase 4 whenever wanted, suggested after 6c): **3c → 5a → 6b-1 → 6b-2 → 6c-1 → 6c-2 → 6d → UI-2 → 5b → 5c → UI-3a → UI-3b** (all done; next: Phase 4, the `.exe` test).
 
 **Floorplans folder:** the team's floorplans and drawings go in `Floorplans/` at the project root (in git; staged with the
 `.exe` as loose files by `LayoutEditor.Build.cs`). File → Import floorplan's Open dialog starts there
@@ -145,8 +202,9 @@ Phase 3 (DXF) is done: see [How a DXF drawing becomes walls](#how-a-dxf-drawing-
   layers or units change), shows it on the floor, and hands both to `FLayoutSaveLoad` to save with the layout. `Generate` builds the walls from either and
   places one `Wall` (`ULayoutEditorSystem::GetWallType`) per box, the slabs as `Floor`s and the objects as `Barrier` / `Box` / `Pillar`
   (`GetObjectTypeName`) with `ULayoutEditorSystem::SpawnObject` (`PlaceGenerated`, one undo step). `ClearGenerated` deletes everything
-  generated. See Undo below. `AutoSetUp` and `GetSetUpFindings` (the Simple view's set-up and what it found) are in
-  `SiteImportAutoSetUp.cpp`: see [Simple import](#simple-import-ui-3a).
+  generated. See Undo below. `AutoSetUp`, `LineUpFloors` and `GetSetUpFindings` (the Simple view's set-up, the floors
+  lined up, what it found) are in `SiteImportAutoSetUp.cpp`: see [Simple import](#simple-import-ui-3a) and
+  [UI-3b](#floors-lined-up-by-themselves-ui-3b).
 - **`AFloorplanUnderlay`** (LayoutEditor): the picture on the floor (see below).
 - **Panel**: File → **Import floorplan...** (`UImGuiSystem::DrawSiteImportWindow` in `ImGuiSiteImport.cpp`): the **Simple** view
   (`DrawSimpleSiteImport`, see [Simple import](#simple-import-ui-3a)) or **All settings** (`DrawSiteImportSteps`), in four steps, each
@@ -926,17 +984,20 @@ floor in the wrong place, is worse than a second click); spawners aren't given m
   1. *Read as metres* if the units can only be wrong (`ShouldSuggestMetres`)
   2. the drawing re-centred, the areas cleared, and every view `SuggestAreas` finds added (titles as names, most lines
      first)
-  3. each side view's floor levels found by themselves (`SiteImport::FindSectionFloorLevels`, below) and added at once;
+  3. the floors lined up over the first plan (`LineUpFloors`, [UI-3b](#floors-lined-up-by-themselves-ui-3b)), before the
+     levels: the sections are fitted to the floors' shapes where they are
+  4. each side view's floor levels found by themselves (`SiteImport::FindSectionFloorLevels`, below) and added at once;
      then every floor is given its level (`LinkFloorsToShapeLevels`), pass after pass until one links nothing: a floor
      whose largest shape meets two free levels waits until another floor takes one of them
-  4. the lowest floor is the main floor (of equal ones a floor with a level, then the largest plan: a floor no level was
-     found for is at 0 m only for want of one), and its level is the datum at 0 m; every other section is put on the
-     same zero by a Floors shape that meets a level of both (`AlignSectionDatums`)
-  5. the drawing's own (0, 0) is used when it lies on the main floor (a drawing exported from a layout, as Punggol's);
+  5. the lowest floor is the main floor (of equal ones a floor with a level, then the largest plan: a floor no level was
+     found for is at 0 m only for want of one): the floors lined up with it are moved so it has no shift
+     (`RebaseFloorShifts`), and its level is the datum at 0 m; every other section is put on the same zero by a Floors
+     shape that meets a level of both (`AlignSectionDatums`)
+  6. the drawing's own (0, 0) is used when it lies on the main floor (a drawing exported from a layout, as Punggol's);
      otherwise the main floor's walls are centred
 
-  Layer roles and filters stay as guessed or set. Shifts aren't found yet (UI-3b): a floor drawn beside the main one is
-  flagged. `HasAutoSetUpRun` says whether it ran on this floorplan.
+  Layer roles and filters stay as guessed or set. Floors drawn beside each other are lined up between the areas and the
+  levels ([UI-3b](#floors-lined-up-by-themselves-ui-3b)); one nothing lines up is flagged. `HasAutoSetUpRun` says whether it ran on this floorplan.
 - **Floor levels by themselves** (`FindSectionFloorLevels` in `SectionFit.h`): every slab drawn as two lines is tried as a
   level (its top: `SiteImport::FindSlabTopLine`, the rule a click uses through `GetSlabTopY`, followed up through a slab
   drawn on a wall's top, at most `MaxStackedSlabs`), the section is fitted to the plans (`MatchShapesToLevels`, 6b-2),
@@ -957,7 +1018,8 @@ floor in the wrong place, is worse than a second click); spawners aren't given m
     (`SingleLineLevelGuesses`: the side view's box and level Ys, so a level changed by hand, or an area removed before
     it, ends or keeps the doubt rightly; not saved, so a reopened layout's levels count as checked)
   - a floor with no height found (the main floor too, when the other floors' heights are from levels)
-  - a floor drawn beside the main one with no shift ("…is drawn beside…: set where it sits over it"; ✓ once shifted)
+  - how each floor was lined up ([UI-3b](#floors-lined-up-by-themselves-ui-3b)), or one drawn beside the main one with no
+    shift ("…is drawn beside…: set where it sits over it"; ✓ once shifted)
 
   **Fix** (`ApplySiteImportFix`) switches to All settings, opens that step once (`FAreaPickerState::PendingOpenStep`,
   by `SiteImportStepIds`), selects the area, and says what to do. For a floor's position it starts *Align floors* on it.
@@ -985,6 +1047,59 @@ File → Import floorplan → Open → PunggolCoast.dxf set itself up (✓ walls
 the concourse beside), Fix opened All settings aligning the concourse, the shift −40, 0, the layout made (113 objects, the
 same counts), Next steps (6 spawners without steps after one was given steps; Show me selected ExitDD_In). Found and fixed
 there: the panel's height and the Simple view's order (both above). Not tried: Start again from the drawing, a picture.
+
+## Floors lined up by themselves (UI-3b)
+
+A plan drawn beside the main one (PunggolCoast.dxf's concourse, 40 m right of true) is put over it by what both plans
+show at the same true place. `USiteImportSubsystem::LineUpFloors` (in `SiteImportAutoSetUp.cpp`) does it in AutoSetUp
+(after the areas, before the levels: sections are fitted to the floors' shapes where they are) and from step 1's
+**Line up floors** button:
+- **Structural-grid labels** (`FindGridLabels`, `FindShiftFromGridLabels` in `FloorAlignment.h`): a text or an
+  insert's attribute of 1–4 letters or digits (`IsGridLabelText`: A, 12, A1, B') in a **bubble** (the nearest round shape,
+  `IsRoundShape`, at most `MaxGridBubbleMetres` (3 m) across, within 1.5 × its radius plus the text's height of the text's
+  position: a centred text's position isn't its middle) marks the bubble's middle; a text on a layer named *GRID* with
+  no bubble marks its own position (the same offset on every plan cancels). At most `MaxGridLabelsPerPlan` per plan.
+  Every same-text pair of the two plans votes an offset.
+- **Escalators drawn on both plans** (`FindShiftFromOutlineCopies`), when the labels don't settle it: the floors' escalator
+  outlines (`BuildObjectsFromDxf`, before the floors are moved) of the same size (±5 cm) and way (±1°, either end first)
+  vote their centres' difference, turned into a shift by `SiteImport::GetShiftForWorldOffset` (`GetFloorOffsetMetres`
+  the other way).
+- **The vote** (`VoteFloorShift`): each offset scores how many of the floor's items have a vote within 5 cm of it (each
+  item once: a grid line labelled at both ends also pairs each end with the other's, and those votes score less). The
+  best wins, as the mean of its votes, with how many labels (escalators) agree; another cluster as strong: not settled.
+- A floor is lined up only if its plan, so moved, **overlaps** the other's (`DoShiftedPlansOverlap`): stacked floors do,
+  so a coincidence (door tags in circles, standard-size escalators of other flights) that puts it beside it is refused.
+- Each floor is lined up onto the import area (else the first plan), then onto any floor already lined up (plans sharing
+  no label with it chain through another). **Grid labels line up all they can before escalators line up any** (passes:
+  labels, and escalators only when a labels pass lines up nothing, one floor at a time), so a weak escalator match never takes a floor its
+  labels would place. Floors nothing lines up keep their shift. AutoSetUp then moves the main floor and the floors lined
+  up with it so the main one has no shift (`RebaseFloorShifts`; floors nothing lined up stay as drawn, still to be set;
+  nothing moves if a shift would pass `MaxFloorShiftMetres`); the line-ups from the main floor back to the first plan
+  turn round (each floor on the way then lined up onto the next towards the main one). The sections' fits find their own
+  offset, so the levels hold.
+- **What I found**: ✓ "CONCOURSE LEVEL PLAN lined up over PLATFORM LEVEL PLAN by 5 grid labels" (or "by 2 escalators drawn
+  on both plans"); by one label or one escalator: ⚠ "…only: check where it sits"; Fix → Align floors. Said only while
+  the floor's and the floor it was lined up onto's boxes and shifts are still what `LineUpFloors` set (`AutoFloorShifts`,
+  not saved): a shift typed or aligned by hand is the user's ("…moved … onto…"). The wording is `DescribeLineUpEvidence`,
+  shared with the button's message.
+- **Attributes**: the DXF reader now keeps model-space inserts' visible ATTRIBs in `FDxfDrawing::Attributes` (grid
+  bubbles are often a block whose letter is an attribute), apart from `Texts`, so titles, labels and layers' text counts
+  don't change. A multi-line attribute's embedded MTEXT (after group 101) isn't read.
+- `Floorplans/PunggolCoast.dxf` has an `S-GRID` layer (guessed Ignore): lines 1, 2 (x = 0, 8 m) and A, B, C
+  (y = −40, 0, 40 m) at the same true places on both plans, 0.8 m bubbles, line 2's upper bubble a `GRID_BUBBLE` insert
+  with its label an attribute. Its escalators alone only bounded the shift to −48 … −40 m.
+- Not done (a later phase if wanted): a rough guess from where the lower floor's escalators land on the floor above, for
+  drawings with neither a grid nor escalators drawn twice. Texts inside block definitions (a bubble block with a fixed
+  letter, one block per letter) aren't read.
+
+Checked headless (`CrowdCrush.SiteImport.AutoSetUp.PunggolCoast`): set up by itself, the concourse lined up at
+(−40, 0) by its 5 grid labels, every finding ✓, the same build as by hand. Reviewed (two reviewers, agreed in one round:
+the rebase moved floors nothing lined up, escalators could beat labels, no overlap check, a line-up kept after its
+reference was moved; all fixed). Tried in the game 2026-11-28 hands-off (`-game`, real mouse, the layout agent): opened in the
+Simple view, every finding ✓ with "…lined up over PLATFORM LEVEL PLAN by 5 grid labels", Make the layout placed every concourse
+object within 1 mm of PunggolCoast.json; in All settings a shift typed wrong (−10) and *Line up floors* gave −40 again. Found
+there: step 1's toolbar ran past the panel's edge, so the floor buttons (Align floors, Line up floors, Whole floorplan) are on a
+row of their own (*Floors:*). The first row still runs past it at the default width (Pick levels: pre-existing).
 
 ## Stairs (6c-3)
 
@@ -1162,8 +1277,19 @@ something whose length you know (a platform, a gantry line) on the picture, type
   replaced), four levels, the platform the main floor at 0 m, the concourse at 6 m, the drawing's (0, 0); what was found
   (floors, heights, the section's fit, the concourse to be placed, ✓ once shifted); single lines: heights to check, fine once a
   level is changed by hand
-- `AutoSetUp.PunggolCoast`: `Floorplans/PunggolCoast.dxf` set up by itself, and its build with the concourse's shift
-  (see [Simple import](#simple-import-ui-3a))
+- `AutoSetUp.PunggolCoast`: `Floorplans/PunggolCoast.dxf` set up by itself, the concourse lined up by its grid, every
+  finding ✓, and its build (see [Simple import](#simple-import-ui-3a))
+- `AutoSetUp.LineUp`: a two-storey drawing lined up by its grid (4 labels, ✓), onto the import area, the floor it was lined
+  up onto moved by hand (no longer said lined up), a shift typed (said as moved), one label (⚠), by two escalators drawn on
+  both plans, neither (⚠, Line up floors says why); three plans whose first isn't the main floor: the concourse moved
+  instead, its line-up turned round (✓ over the platform), a mezzanine nothing lines up left as drawn (⚠)
+- `FloorLineUp.GridLabels`: label texts; bubbles' middles (not the text's corner), an attribute's bubble, a label of one
+  plan only and one drawn twice, a text out of a bubble; a grid layer's texts; one label; a tie; plans overlapping once
+  moved, or not
+- `FloorLineUp.OutlineCopies`: two escalators' copies (one drawn from its other end) among same-size, longer and turned
+  ones; one each; a tie
+- `Dxf.Attributes`: a model-space insert's shown attribute kept (its embedded MTEXT not read), a hidden one and one in a
+  block definition not, texts as before
 - `AutoSetUp.FloorOrder`: a larger concourse plan listed first whose floor meets both 0 m and 6 m: linked on a second pass,
   the platform (linked) the main floor, not the larger unlinked one
 - `AutoSetUp.TwoSections`: a cross-section showing only two landings put on the main section's zero (3 m, 11 m); moved

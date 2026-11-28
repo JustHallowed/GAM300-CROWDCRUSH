@@ -133,6 +133,13 @@ struct SITEIMPORT_API FDxfDrawing {
 	/** Texts in model space, at most SiteImport::MaxDxfTexts (titles for SiteImport::FindDxfViews, labels for SiteImport::BuildLabelPointsFromDxf) */
 	TArray<FDxfText> Texts;
 
+	/**
+	 * The visible attributes (ATTRIB) of model-space inserts, at most SiteImport::MaxDxfTexts, apart from Texts so titles,
+	 * labels and layers' text counts don't see them: a grid bubble drawn as a block with its letter an attribute
+	 * (SiteImport::FindGridLabels). Their layers aren't listed for them
+	 */
+	TArray<FDxfText> Attributes;
+
 	/** The header's $INSUNITS (0 unitless, 4 mm, 5 cm, 6 m, 1 inch, 2 foot, ...); 0 if it has none */
 	int32 FileUnits = 0;
 
@@ -635,6 +642,18 @@ namespace SiteImport {
 	 */
 	SITEIMPORT_API TArray<FWallBox> BuildSlabsFromDxf(const FDxfDrawing& Drawing, const FDxfSettings& Settings, int32 MaxSlabs, bool& OutTooMany,
 		TArray<int32>* OutShapeIndices = nullptr, TFunction<bool(int32 ShapeIndex)> IsShapeWanted = nullptr);
+
+	/** Least corners a round shape has (IsRoundShape): a square isn't round, a regular octagon (an octagonal column) is */
+	constexpr int32 MinRoundCorners = 8;
+
+	/** How far (a fraction of their mean) a round shape's corners may be from its middle, nearer or further (IsRoundShape) */
+	constexpr double RoundTolerance = 0.1;
+
+	/**
+	 * Whether a closed shape (drawing units) is round: at least MinRoundCorners corners, each within RoundTolerance of
+	 * their mean distance from its middle. OutRadiusUnits: that mean distance, its radius (0 if not round)
+	 */
+	SITEIMPORT_API bool IsRoundShape(TConstArrayView<FVector2D> Points, double& OutRadiusUnits);
 
 	/** Whether a point (drawing units) lies in the keep area, or there is none (not a valid box) */
 	SITEIMPORT_API bool IsInKeepArea(const FBox2D& KeepArea, const FVector2D& Point);

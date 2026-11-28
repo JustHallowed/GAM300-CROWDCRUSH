@@ -228,6 +228,10 @@ namespace SiteImport {
 		return Floor.Kind == EImportAreaKind::Top ? FVector(Floor.Shift.Y, Floor.Shift.X, Floor.FloorHeight) : FVector::ZeroVector;
 	}
 
+	FVector2D GetShiftForWorldOffset(const FVector2D& WorldOffset) {
+		return FVector2D(WorldOffset.Y, WorldOffset.X);
+	}
+
 	double GetPillarHeight(const TArray<FImportArea>& Areas, int32 AreaIndex, double TopFloorPillarHeight) {
 		double Height = TopFloorPillarHeight;
 		if (Areas.IsValidIndex(AreaIndex)) {

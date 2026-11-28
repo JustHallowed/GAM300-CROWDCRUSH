@@ -1493,6 +1493,73 @@ namespace {
 			return true;
 		}
 	};
+
+	/** One numbered line of the How to use help, wrapped under its number */
+	void DrawHelpStep(int32 Number, const char* Text) {
+		ImGui::Text("%d.", Number);
+		ImGui::SameLine();
+		ImGui::TextWrapped("%s", Text);
+	}
+
+	/** One bullet of the How to use help, wrapped */
+	void DrawHelpBullet(const char* Text) {
+		ImGui::Bullet();
+		ImGui::TextWrapped("%s", Text);
+	}
+
+	/**
+	 * The Import Floorplan panel's How to use: what to do, in order, for the view shown (Simple or All settings), and how
+	 * to draw a DXF so it comes in by itself. Open until a floorplan is opened the first time; folded after that
+	 */
+	void DrawSiteImportHowTo(bool bSimple, bool bHasFloorplan) {
+		ImGui::SetNextItemOpen(!bHasFloorplan, ImGuiCond_Once);
+		if (!ImGui::CollapsingHeader(bSimple ? ICON_FA_CIRCLE_QUESTION "  How to use###SiteImportHowToSimple"
+			: ICON_FA_CIRCLE_QUESTION "  How to use###SiteImportHowToAll")) {
+			return;
+		}
+		ImGui::Indent();
+		if (bSimple) {
+			DrawHelpStep(1, "Open a station drawing (DXF) or a floorplan picture (PNG, JPG, BMP). A PDF: export the page as "
+				"PNG first. A DWG: convert it to DXF first (Save As DXF in AutoCAD, or the free ODA File Converter).");
+			DrawHelpStep(2, "A drawing sets itself up: each plan becomes a floor, a section gives the floors their heights, and "
+				"plans drawn side by side are put over each other by their grid labels. A picture: measure something you "
+				"know the length of (a platform, a wall), and type that length.");
+			DrawHelpStep(3, "Read What I found. A green tick was found; a yellow warning is a guess to check; a red cross is "
+				"missing and the layout comes out wrong without it. Fix opens the setting to change.");
+			DrawHelpStep(4, "Look at the drawing at the bottom: what will be made is outlined on it (walls in red, the other "
+				"objects in their colours), each floor where it will be.");
+			DrawHelpStep(5, "Press Make the layout. The walls, floors, gantries, escalators, spawners and waypoints are ordinary "
+				"objects you can move and edit. Ctrl+Z undoes it all; making it again replaces it and keeps the spawners' steps.");
+			DrawHelpStep(6, "Then Next steps: give each spawner its steps (where its people walk to), run the simulation, and "
+				"save it as a station.");
+		} else {
+			DrawHelpStep(1, "Choose areas: drag a box round each plan (Top view: a floor) and each section (Side view: gives "
+				"heights), or press Suggest areas, or Set up for me for all of it. Give each floor its Height (from a level "
+				"picked on a section with Pick levels, or typed) and its Shift if it's drawn beside the others (Line up floors, "
+				"Align floors, or typed). The main floor is placed at the middle of the world.");
+			DrawHelpStep(2, "Units and layers: check the drawing's units, then give each layer what it holds (Walls, Floors, "
+				"Barriers, Boxes, Pillars, Gantries, Escalators, Stairs, Labels, or Ignore). Hover over a layer to see where its "
+				"lines are. A picture: set its scale instead.");
+			DrawHelpStep(3, "Filters: leave out blocks that aren't walls (doors, furniture), or keep only an area drawn on the floor.");
+			DrawHelpStep(4, "Preview and generate: check what will be made (outlined on the drawing and on the floor), then Generate.");
+			ImGui::TextDisabled("A tick on a step: it's set. Hover over any button or setting to see what it does.");
+		}
+		if (ImGui::TreeNode("Drawing a DXF so it comes in by itself")) {
+			DrawHelpBullet("One layer per kind of object, named for it: walls A-WALL, floor outlines A-FLOR, barriers "
+				"...-BARRIER or RAILING, columns A-COLS, equipment A-EQPM, gantries A-GANTRY, escalators A-ESCL, stairs A-STAIR, "
+				"labels A-ANNO or LABEL. Other names: set the layer's role in step 2.");
+			DrawHelpBullet("Floors as closed outlines on the Floors layer; walls as lines (a wall drawn as its two faces is one wall).");
+			DrawHelpBullet("A section (titled SECTION ...) with each floor drawn as a slab: its heights come from it.");
+			DrawHelpBullet("Structural grid bubbles (A, B, 1, 2 in circles) at the same places on every plan, so plans drawn "
+				"side by side are lined up.");
+			DrawHelpBullet("SPAWN <name> beside a rectangle for a spawner, and a short name beside a cross or small circle for a "
+				"waypoint; UP or DN beside each escalator.");
+			DrawHelpBullet("Each plan and section titled (... LEVEL PLAN, SECTION ...) and drawn apart from the others.");
+			ImGui::TreePop();
+		}
+		ImGui::Unindent();
+		ImGui::Spacing();
+	}
 }
 
 void UImGuiSystem::OpenSiteImportWindow() {
@@ -1555,6 +1622,7 @@ void UImGuiSystem::DrawSiteImportWindow() {
 	}
 
 	DrawSiteImportModeSwitch();
+	DrawSiteImportHowTo(bSimpleSiteImport, Importer->HasFloorplan());
 	if (bSimpleSiteImport) {
 		DrawSimpleSiteImport(*Importer);
 	} else {
@@ -1797,9 +1865,18 @@ void UImGuiSystem::DrawSimpleSiteImport(USiteImportSubsystem& Importer) {
 		const FSiteImportFinding& Finding = Findings[Index];
 		ImGui::PushID(Index);
 		switch (Finding.State) {
-		case ESiteImportFindingState::Ok: ImGui::TextColored(ImGuiTheme::SuccessColor, ICON_FA_CIRCLE_CHECK); break;
-		case ESiteImportFindingState::Check: ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION); break;
-		case ESiteImportFindingState::Missing: ImGui::TextColored(ImGuiTheme::FailureColor, ICON_FA_CIRCLE_XMARK); break;
+		case ESiteImportFindingState::Ok:
+			ImGui::TextColored(ImGuiTheme::SuccessColor, ICON_FA_CIRCLE_CHECK);
+			ImGui::SetItemTooltip("Found in the drawing");
+			break;
+		case ESiteImportFindingState::Check:
+			ImGui::TextColored(ImGuiTheme::WarningColor, ICON_FA_TRIANGLE_EXCLAMATION);
+			ImGui::SetItemTooltip("A guess: check it (Fix opens the setting)");
+			break;
+		case ESiteImportFindingState::Missing:
+			ImGui::TextColored(ImGuiTheme::FailureColor, ICON_FA_CIRCLE_XMARK);
+			ImGui::SetItemTooltip("Missing: the layout comes out wrong without it (Fix opens the setting)");
+			break;
 		}
 		ImGui::SameLine();
 		if (Finding.State != ESiteImportFindingState::Ok && Finding.Fix != ESiteImportFix::None) {
@@ -2029,7 +2106,7 @@ void UImGuiSystem::DrawSiteImportNextSteps(USiteImportSubsystem& Importer) {
 void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 	FAreaPickerState& Picker = *AreaPicker;
 	auto SetMessage = [this](const FString& Message, bool bFailed) { SetSiteImportMessage(Message, bFailed); };
-	// Aligning needs two floors (the toolbar's button and the rows')
+	// Aligning and lining up need two floors (the toolbar's buttons and the rows')
 	const bool bHasTwoFloors = SiteImport::GetFloorAreaIndices(Importer.GetAreas()).Num() >= 2;
 	ImGui::TextDisabled("Drag a box round each plan to make walls from (Top view: a floor) and round sections (Side view: never\n"
 		"walls). Give each floor its height, and a shift if its plan is drawn beside the others. Everything outside the\n"
@@ -2080,6 +2157,9 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 		ImGui::SetItemTooltip("Select a Side view (click it), then click its floors' lines: each becomes a level, its height\n"
 			"from how far it's drawn above the datum level. Floors take a level in their Height.");
 	}
+	// The floors' buttons on a row of their own: one row ran past the panel's edge (found in the game)
+	ImGui::AlignTextToFramePadding();
+	ImGui::TextUnformatted("Floors:");
 	ImGui::SameLine();
 	// Stops aligning however it was started (here or a floor's row), also after the first click
 	const bool bAligning = Picker.IsAligning();
@@ -2095,6 +2175,19 @@ void UImGuiSystem::DrawAreaStep(USiteImportSubsystem& Importer) {
 	ImGui::SetItemTooltip("%s", bAligning ? "Stop aligning (Esc)"
 		: "Click a point on a plan (a column, a corner), then the same point on the plan it lines up with:\n"
 		"the first plan's Shift is set so the two land on each other. Needs two Top views.");
+	if (Importer.IsDrawing()) {
+		ImGui::SameLine();
+		ImGui::BeginDisabled(!bHasTwoFloors);
+		if (ImGui::SmallButton(ICON_FA_WAND_MAGIC_SPARKLES " Line up floors")) {
+			Picker.ReturnToAreasMode();
+			FString Message;
+			const int32 NumLinedUp = Importer.LineUpFloors(&Message);
+			SetSiteImportMessage(Message, NumLinedUp == 0);
+		}
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("Sets every floor's Shift from the drawing: the grid labels (A, B, 1, 2 in circles) drawn on\n"
+			"both plans, else escalators drawn on both. Floors neither lines up keep their Shift.");
+	}
 	ImGui::SameLine();
 	ImGui::BeginDisabled(!Importer.HasKeepArea() && Importer.GetAreas().IsEmpty());
 	if (ImGui::SmallButton("Whole floorplan")) {
