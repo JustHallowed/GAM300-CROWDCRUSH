@@ -192,6 +192,8 @@ void UProjectSystem::EnterProject(const FProjectInfo& Project) {
 	// A station's layout is the named layout of its name (the team's file in the editor, a user copy in the game)
 	CurrentLayoutFile = Project.IsStation() ? FLayoutSaveLoad::GetLayoutFilePath(Project.Name) : FProjectFiles::GetLayoutFile(Project.ProjectFile);
 	LoadedLayoutFile.Empty();
+	ForgetUnreadableLayout();
+	PendingLayoutLoadResult.Reset();
 	UGameplayStatics::OpenLevel(GetGameInstance(), FName(*Project.MapPath));
 }
 
@@ -205,10 +207,15 @@ void UProjectSystem::ReturnToMenu() {
 	CurrentProject = FProjectInfo();
 	CurrentLayoutFile.Empty();
 	LoadedLayoutFile.Empty();
+	ForgetUnreadableLayout();
+	PendingLayoutLoadResult.Reset();
 	UGameplayStatics::OpenLevel(GetGameInstance(), FName(MenuMap));
 }
 
-bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage) {
+bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FString& OutMessage, bool bReplaceUnreadable) {
+	if (!CanWriteLayoutFile(CurrentLayoutFile, bReplaceUnreadable, OutMessage)) {
+		return false;
+	}
 	if (!HasOpenProject()) {
 		OutMessage = TEXT("No project is open");
 		return false;
@@ -222,6 +229,8 @@ bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FStri
 	const bool bSaved = FLayoutSaveLoad::SaveToFile(Layout, CurrentLayoutFile, OutMessage, LoadedLayoutFile);
 	if (bSaved) {
 		LoadedLayoutFile = CurrentLayoutFile;
+		// Written on purpose (refused above unless bReplaceUnreadable): it's this layout now
+		NoteLayoutFileWritten(CurrentLayoutFile);
 	}
 	// Every project folder's file is Layout.json, so the message names the project
 	OutMessage = FString::Printf(TEXT("%s: %s"), *CurrentProject.Name, *OutMessage);
@@ -230,7 +239,7 @@ bool UProjectSystem::SaveCurrentProject(const ULayoutEditorSystem& Layout, FStri
 
 FString UProjectSystem::FindLayoutFileToLoad() const {
 	if (!CurrentProject.IsStation()) {
-		return FPaths::FileExists(CurrentLayoutFile) ? CurrentLayoutFile : FString();
+		return FLayoutSaveLoad::RecoverInterruptedSave(CurrentLayoutFile) ? CurrentLayoutFile : FString();
 	}
 	// The named layout of the station's name: the user's copy (game), else the team's, else the one in Saved/Layouts
 	return FLayoutSaveLoad::FindLayoutFile(CurrentProject.Name);
@@ -250,11 +259,18 @@ bool UProjectSystem::RevertToTeamLayout(FString& OutMessage) {
 		return false;
 	}
 	// Deleting the user's copy makes the station load the team's layout when it's opened again (unsaved changes are lost).
-	// If it can't be deleted, reopening would load the same copy and only lose the changes.
+	// If it can't be deleted, reopening would load the same copy and only lose the changes. It's backed up first
+	// (BackUpLayoutFile: found again with FindBackups), as a save would; never deleted without a backup.
+	if (FPaths::FileExists(CurrentLayoutFile) && !FLayoutSaveLoad::BackUpLayoutFile(CurrentLayoutFile)) {
+		OutMessage = FString::Printf(TEXT("Not reverted: your copy %s couldn't be backed up to %s"), *CurrentLayoutFile, *FLayoutSaveLoad::GetBackupDirectory());
+		return false;
+	}
 	if (!IFileManager::Get().Delete(*CurrentLayoutFile, false, true, true)) {
 		OutMessage = FString::Printf(TEXT("Not reverted: %s couldn't be deleted (close any program using it and try again)"), *CurrentLayoutFile);
 		return false;
 	}
+	// A .tmp left by an interrupted save would otherwise be put back as the user's copy when the station opens again
+	IFileManager::Get().Delete(*(CurrentLayoutFile + TEXT(".tmp")), false, true, true);
 	IFileManager::Get().DeleteDirectory(*FLayoutSaveLoad::GetModelDirectoryForFile(CurrentLayoutFile), false, true);
 	IFileManager::Get().DeleteDirectory(*FLayoutSaveLoad::GetReferenceDirectoryForFile(CurrentLayoutFile), false, true);
 	// Opened from the station map, it keeps Back to Map
@@ -290,11 +306,64 @@ void UProjectSystem::HandleMapLoaded(UWorld* World) {
 	// Next tick, once the layout system has picked up the level's own objects (the layout moves or deletes them by name)
 	World->GetTimerManager().SetTimerForNextTick([this, LayoutFile, WeakWorld = TWeakObjectPtr<UWorld>(World)]() {
 		ULayoutEditorSystem* Layout = WeakWorld.IsValid() ? WeakWorld->GetSubsystem<ULayoutEditorSystem>() : nullptr;
+		if (!Layout) {
+			return;
+		}
 		FString Message;
-		if (Layout && !FLayoutSaveLoad::LoadFromFile(*Layout, LayoutFile, Message)) {
+		const bool bLoaded = FLayoutSaveLoad::LoadFromFile(*Layout, LayoutFile, Message);
+		if (!bLoaded) {
 			UE_LOG(LogProjectSystem, Warning, TEXT("Couldn't load the layout of %s: %s"), *CurrentProject.Name, *Message);
 		}
+		NoteLayoutLoaded(LayoutFile, bLoaded, Message);
 	});
+}
+
+void UProjectSystem::NoteLayoutLoaded(const FString& LayoutFile, bool bLoaded, const FString& Message) {
+	if (bLoaded) {
+		NoteLayoutFileWritten(LayoutFile);	// It reads after all (e.g. opened again with a newer build)
+	} else {
+		UnreadableLayoutFile = LayoutFile;
+		UnreadableLayoutReason = Message;
+	}
+	FLayoutLoadResult& Result = PendingLayoutLoadResult.Emplace();
+	Result.Message = Message;
+	Result.bFailed = !bLoaded;
+}
+
+bool UProjectSystem::TakeLayoutLoadResult(FLayoutLoadResult& OutResult) {
+	if (!PendingLayoutLoadResult.IsSet()) {
+		return false;
+	}
+	OutResult = MoveTemp(PendingLayoutLoadResult.GetValue());
+	PendingLayoutLoadResult.Reset();
+	return true;
+}
+
+bool UProjectSystem::CanWriteLayoutFile(const FString& FilePath, bool bReplaceUnreadable, FString& OutMessage) const {
+	// What's open isn't that layout (it couldn't be loaded): saving would replace a layout the user never saw. Moved away
+	// (or deleted), there's nothing to replace
+	if (bReplaceUnreadable || !IsUnreadableLayoutFile(FilePath) || !FPaths::FileExists(FilePath)) {
+		return true;
+	}
+	OutMessage = FString::Printf(TEXT("Not saved: %s couldn't be opened (%s), and saving would replace it with what's shown. "
+		"Save it under another name (File > Save As / Load: that makes it a station), or move the file away first."),
+		*FilePath, *UnreadableLayoutReason);
+	return false;
+}
+
+void UProjectSystem::NoteLayoutFileWritten(const FString& FilePath) {
+	if (IsUnreadableLayoutFile(FilePath)) {
+		ForgetUnreadableLayout();
+	}
+}
+
+bool UProjectSystem::IsUnreadableLayoutFile(const FString& FilePath) const {
+	return !UnreadableLayoutFile.IsEmpty() && FolderUtils::IsSamePath(FilePath, UnreadableLayoutFile);
+}
+
+void UProjectSystem::ForgetUnreadableLayout() {
+	UnreadableLayoutFile.Empty();
+	UnreadableLayoutReason.Empty();
 }
 
 void UProjectSystem::ModifyProjectList(TFunctionRef<void(FProjectListFile&)> Change) {

@@ -58,6 +58,12 @@ public:
 	// and an "after" photo of Actors, and one undo puts all of them back
 	void RecordChange(TConstArrayView<AActor*> Actors, TFunctionRef<void()> Change);
 
+	// For a change that isn't undoable but alters the selected objects (deleting a personality re-points its spawners):
+	// RecordPendingChanges before it keeps an edit still settling as its own step, ForgetPendingChanges after it takes
+	// the objects as they are now as their "before"
+	void RecordPendingChanges() { RecordChangesMade(); }
+	void ForgetPendingChanges() { ClearChangesMade(); }
+
 	// Is there something to undo / redo
 	bool CanUndo() const { return !UndoSteps.IsEmpty() || bPendingChange; }
 	bool CanRedo() const { return !bPendingChange && !RedoSteps.IsEmpty(); }

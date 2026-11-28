@@ -25,7 +25,8 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	float SpawnDelay = 0.f;
 	float SpawnLength = 0.f;
 	float SpawnWidth = 0.f;
-	FSoftObjectPath Personality;	//By path: the profile may be unloaded while no spawner uses it
+	FGuid Personality;	//Its personality's id in the shared personalities (UCrowdPersonalityLibrary): a rename keeps it. Invalid: none
+	FSoftObjectPath PersonalityAsset;	//The PP_* asset: the personality's source, or the asset itself held instead of a copy. Used when the library doesn't have the id (a personality made on another machine, or a layout track before version 5)
 	TArray<FControllerEntry> Steps;
 
 	// Lane zones (ACrowdLaneZone's panel settings, as it holds them: belt speed in m/s)
@@ -52,6 +53,18 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	void ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const;
 
+	// The spawner's personality in this photo: the library's with its id (one deleted this session: what its spawners
+	// were given instead, maybe none, with one warning per id), else the shared copy of PersonalityAsset
+	UCrowdPersonalityProfile* FindPersonality(const ASpawnerWaypoint& Spawner, bool bWarn = true) const;
+
+	// Is Live (Refresh of Actor) what ApplyTo would leave Actor in: this photo with its personality as it resolves now.
+	// What a seek compares with, so a personality deleted or renumbered since isn't a difference every time
+	bool MatchesApplied(const FLayoutObjectState& Live, const AActor& Actor) const;
+
+	// How a state refers to a personality: its id if it's one of the shared ones (UCrowdPersonalityLibrary), and its
+	// asset (a copy's source, or the asset itself held instead of a copy). Both empty for none
+	static void GetPersonalityRef(const UCrowdPersonalityProfile* Profile, FGuid& OutId, FSoftObjectPath& OutAsset);
+
 	// Gives a waypoint or spawner this photo's arrival area and arrival tolerance
 	void ApplyArrivalSettings(ABaseWaypoint& Waypoint) const;
 
@@ -62,8 +75,11 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	// Same photo (tiny rounding differences ignored)
 	bool operator==(const FLayoutObjectState& Other) const;
 
+	// The same but for the personality fields
+	bool SameExceptPersonality(const FLayoutObjectState& Other) const;
+
 	// Writes or reads every field (replay files). Steps by path (FControllerEntryPaths); a damaged count sets Ar's error.
 	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on, arrival from 3, Density Area kind from
-	// 4); writing, always the current one
+	// 4, the personality's id from 5; before, its asset path); writing, always the current one
 	void Serialize(FArchive& Ar, int32 FileVersion);
 };

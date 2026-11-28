@@ -77,7 +77,13 @@ struct FLayoutSaveObject {
 	FVector2D SpawnArea = FVector2D(-1.f, -1.f);	//Spawners only: length and width of the area agents start in, in m. Negative keeps the default
 
 	UPROPERTY()
-	FString Personality;	//Spawners only: its personality profile's asset path, e.g. "/Game/Mass/Config/Personalities/PP_Tourist.PP_Tourist". Empty: none
+	FString PersonalityId;	//Spawners only (version 14): the Id of its personality in the shared personality file (UCrowdPersonalityLibrary). Empty: by Personality, else none
+
+	UPROPERTY()
+	FString PersonalityName;	//Spawners only (version 14): its personality's name, to find it by if the shared file doesn't have its id (UCrowdPersonalityLibrary::ResolveSaved)
+
+	UPROPERTY()
+	FString Personality;	//Spawners only: a PP_* asset's path, e.g. "/Game/Mass/Config/Personalities/PP_Tourist.PP_Tourist". Before version 14 its personality; from 14 the asset its personality was made from (to find it by if the shared file doesn't have its id), or the asset it holds instead of a copy. Empty: none
 
 	UPROPERTY()
 	TArray<FLayoutSaveStep> Steps;	//Spawners only: the steps its agents go through
@@ -177,7 +183,7 @@ struct FLayoutSaveFile {
 	GENERATED_BODY()
 
 	UPROPERTY()
-	int32 Version = 13;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, ArrivalArea and ArrivalTolerance, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason). 13: the Density Area type and its DensityAreaType, and the Heatmap settings (the same reason)
+	int32 Version = 14;	//Current format version. Bump when the format changes. 2: waypoints are saved too. 3: the level's own objects too. 4/5: (two branches) throughput gates, crowd spawners, imported models copied to <name>_Models. 6: all of them. 7: waypoint names, and spawners are ASpawnerWaypoint ("Spawner") with their steps. 8: same as 7, step types saved under /Script/CrowdSim (plugin migration), so older builds refuse the file instead of dropping the steps. 9: lane zones' flow, belt speed and hold. 10: lane zones' FlowMandatory and LaneCount (a version 9 build would drop them), so older builds refuse the file Fields added since without a bump (older builds ignore them): spawner Personality and SpawnArea, waypoint WaypointSets, ArrivalArea and ArrivalTolerance, lane zone MaxAgentsInside, Floorplan and bFromFloorplan (floorplan import). 11: the Escalator type and its EscalatorDown (an older build would leave escalators out and drop them on saving), so older builds refuse the file. 12: the Gantry types (the same reason). 13: the Density Area type and its DensityAreaType, and the Heatmap settings (the same reason). 14: spawners refer to the shared personalities (UCrowdPersonalityLibrary's file, not the layout) by PersonalityId; older builds refuse the file
 
 	UPROPERTY()
 	TArray<FLayoutSaveObject> Objects;
@@ -238,6 +244,33 @@ public:
 
 	/** Folder the floorplan picture of the layout file at FilePath is copied to: the file's path without .json, plus _Reference */
 	static FString GetReferenceDirectoryForFile(const FString& FilePath);
+
+	/** How many earlier saves of each layout file are kept as backups */
+	static constexpr int32 BackupsKeptPerFile = 5;
+
+	/** Where every layout's backups are: Saved/LayoutBackups in the editor (git-ignored); beside the user's layouts in the game */
+	static FString GetBackupDirectory();
+
+	/**
+	 * Where the layout file at FilePath is backed up: GetBackupDirectory()/Stations/<name>/ for a named layout,
+	 * GetBackupDirectory()/Projects/<project folder's name>/ for a project's. Each save puts the file as it was in a folder
+	 * of its own there, named by the local time ("2026-11-28 11h15m42s"): the file and its _Reference copied before
+	 * writing, its old _Models moved in after, and From.txt with the file's full path. The last BackupsKeptPerFile of
+	 * each file are kept. Each is a layout set like the original: copying it back restores it.
+	 */
+	static FString GetBackupDirectoryForFile(const FString& FilePath);
+
+	/** The backups of the layout file at FilePath (each its copy of the file), newest first; not another file's of the same name */
+	static TArray<FString> FindBackups(const FString& FilePath);
+
+	/** Backs up the layout file at FilePath with its models and floorplan, as a save does (e.g. before deleting it). False if there's nothing to back up or any of it couldn't be copied. */
+	static bool BackUpLayoutFile(const FString& FilePath);
+
+	/**
+	 * FilePath exists, or a save that stopped between deleting it and renaming its .tmp (FolderUtils::SaveTextReplacing)
+	 * left only the .tmp, which is then put in its place. True if FilePath exists afterwards.
+	 */
+	static bool RecoverInterruptedSave(const FString& FilePath);
 
 	/** The named layout's file in the first of Directories that has it, or empty if none has. */
 	static FString FindLayoutFile(const FString& LayoutName, const TArray<FString>& Directories);

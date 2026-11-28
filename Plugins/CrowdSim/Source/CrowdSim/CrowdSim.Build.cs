@@ -17,6 +17,8 @@ public class CrowdSim : ModuleRules
 			"DeveloperSettings",
 			// Lanes for corridors and gantries, built at runtime (UCrowdZoneSubsystem)
 			"ZoneGraph",
+			// The shared personality file (UCrowdPersonalityLibrary): its values as JSON (FJsonObjectWrapper)
+			"Json", "JsonUtilities",
 		});
 
 		// Only the .cpp files: movement, LOD and representation fragments, actor and signal subsystems, Detour (the navmesh query
@@ -24,5 +26,9 @@ public class CrowdSim : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"MassMovement", "MassRepresentation", "MassActors", "MassSignals", "MassLOD", "Navmesh", "AssetRegistry"
 		});
+
+		// The shared personality file next to the PP_* assets (UCrowdPersonalityLibrary::GetTeamFilePath) is a plain file read
+		// at runtime: staged with the .exe as a loose file. Project data, so $(ProjectDir); the wildcard allows none yet
+		RuntimeDependencies.Add("$(ProjectDir)/Content/Mass/Config/Personalities/*.json", StagedFileType.NonUFS);
 	}
 }

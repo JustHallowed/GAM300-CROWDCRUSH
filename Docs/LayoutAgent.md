@@ -35,14 +35,14 @@ also by their `name` (what spawner steps target).
 | `delete_objects` | By id, or every placed object (`all`) |
 | `undo`, `redo` | The editor's own history |
 | `configure_spawner` | Batch count, delay, spawn area, personality, steps (`walk` NAME/SET, `end`), within the editor's limits (`ASpawnerWaypoint::MaxBatchCount` etc.); returns problems and warnings |
-| `list_personalities` | The `PP_*` profiles (walk speed, personal space) |
+| `list_personalities` | The shared personalities (`UCrowdPersonalityLibrary`): id, name, source asset, each trait's [min, max], walk speed, personal space; `configure_spawner` takes a name, id or `PP_*` asset name |
 | `validate_layout` | Every spawner's steps: targets exist, everything is on the navmesh, and a path goes from each step's waypoints to the next |
 | `simulation` | play / pause / restart (as the Simulation bar); optional `speed` 0.25–8 (the speed slider); its state has `following_recording` (true while a Run from Here in the editor still follows the recording) |
 | `run_simulation` | Restarts (by default), runs N simulated seconds, pauses, returns the metrics. Answers when done; one run at a time (stopping the server ends it with an error) |
 | `get_metrics` | Time, agents per spawner, each heatmap's peak density and worst Fruin level (each spot by its kind of area's table), the same per level of the station (`levels`: name, floor_z, peak_density, worst_los (the worst level of service A–F), worst_density, worst_area_type), gate counts and flow per minute, optional density grid (the densest level at each spot), `congestion_levels` (the levels the timeline's filter shows, of "D", "E", "F"; all of them when the filter is cleared) and the `congestion` spans marked on the replay timeline, one per stretch at each shown level, mildest level first (level, start, end, label, location in metres; an F stretch also lies inside an E and a D one) |
 | `capture_view` | Top-down orthographic PNG of the layout (or an area), flat colours, or lit with the heatmap |
-| `save_layout` | To the open project, or as a named layout (= a station; `StationLayouts/` in the editor) |
-| `load_layout`, `list_layouts`, `open_project` | Named layouts, projects, opening a station / project / new project |
+| `save_layout` | To the open project, or as a named layout (= a station; `StationLayouts/` in the editor). Refuses to save over a project layout that couldn't be loaded (`list_layouts`: `open.load_error`) unless `replace_unreadable` |
+| `load_layout`, `list_layouts`, `open_project` | Named layouts, projects, opening a station / project / new project. `list_layouts`' `open.load_error`: the open project's layout couldn't be loaded |
 
 Tool failures (bad arguments, an unknown id, the start menu showing) come back as results with `isError`, so the
 agent can read them and correct itself.

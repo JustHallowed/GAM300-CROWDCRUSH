@@ -4,9 +4,33 @@
 
 #include "CoreMinimal.h"
 #include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
 namespace FolderUtils {
+	/**
+	 * Writes Text (UTF-8) to Path through <Path>.tmp, which then replaces Path. SaveStringToFile alone empties the file
+	 * before writing, so a crash (or another running instance reading it) would find half a file. Replacing is a delete
+	 * then a rename (IFileManager::Move), so a crash between the two leaves only the finished .tmp. A .tmp that couldn't be
+	 * written in full is deleted: a .tmp left alone is always a finished one.
+	 */
+	inline bool SaveTextReplacing(const FString& Text, const FString& Path) {
+		const FString TempPath = Path + TEXT(".tmp");
+		if (!FFileHelper::SaveStringToFile(Text, *TempPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)) {
+			IFileManager::Get().Delete(*TempPath, false, false, true);
+			return false;
+		}
+		if (!IFileManager::Get().Move(*Path, *TempPath, /*bReplace*/ true, /*bEvenIfReadOnly*/ false, /*bAttributes*/ false, /*bDoNotRetryOrError*/ true)) {
+			// Move may have deleted Path before the rename failed (e.g. antivirus holding the .tmp): then the .tmp is
+			// the only copy, and is kept
+			if (IFileManager::Get().FileExists(*Path)) {
+				IFileManager::Get().Delete(*TempPath);
+			}
+			return false;
+		}
+		return true;
+	}
+
 	/**
 	 * Moves (renames) the folder From to To in one step, creating To's parent folder if needed. Fails, changing nothing,
 	 * if To exists or something in From is in use. No retries, which would stall for seconds per locked folder.

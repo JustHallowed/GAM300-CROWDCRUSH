@@ -13,6 +13,7 @@
 #include "CrowdEscalator.h"
 #include "CrowdLaneZone.h"
 #include "CrowdZoneFlow.h"
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplaySubsystem.h"
 #include "CrowdReportStyle.h"
@@ -77,6 +78,7 @@ namespace {
 	const char* const CreatePopupName = "CreateMenu";
 	const char* const ViewPopupName = "ViewMenu";
 	const char* const HelpPopupName = "HelpMenu";	// Its items and the Controls window: ImGuiHelp.cpp
+	const char* const SnapPopupName = "SnapMenu";
 	const char* const NewProjectPopupName = "New Project";
 	// The popup Confirm opens; its title is shown before the ###
 	const char* const ConfirmPopupId = "###ConfirmPopup";
@@ -169,10 +171,10 @@ namespace {
 		return ImGuiTheme::TextButton(Label);
 	}
 
-	/** True if File, Edit, Create, View or Help is open. Call inside the top bar, where they are opened. */
+	/** True if File, Edit, Create, View, Help or Snap is open. Call inside the top bar, where they are opened. */
 	bool IsTopBarMenuOpen() {
 		return ImGui::IsPopupOpen(FilePopupName) || ImGui::IsPopupOpen(EditPopupName) || ImGui::IsPopupOpen(CreatePopupName) || ImGui::IsPopupOpen(ViewPopupName)
-			|| ImGui::IsPopupOpen(HelpPopupName);
+			|| ImGui::IsPopupOpen(HelpPopupName) || ImGui::IsPopupOpen(SnapPopupName);
 	}
 
 	/**
@@ -232,6 +234,10 @@ namespace {
 	const FName GizmoAlignSpaceVariable(TEXT("AlignSpace"));
 	const FName GizmoTransformModeVariable(TEXT("ActiveTransformMode"));
 	const FName GizmoSetAlignSpaceFunction(TEXT("SetAlignSpace"));
+	const FName GizmoMoveSnapVariable(TEXT("bEnableLocationSnap"));
+	const FName GizmoMoveStepVariable(TEXT("LocationGridSize"));
+	const FName GizmoRotateSnapVariable(TEXT("bEnableRotationSnap"));
+	const FName GizmoRotateStepVariable(TEXT("RotationGridSize"));
 	const TCHAR* const GizmoWorldSpace = TEXT("World");
 	const TCHAR* const GizmoLocalSpace = TEXT("Local");
 	const TCHAR* const GizmoScaleMode = TEXT("Scale");
@@ -386,6 +392,18 @@ namespace {
 		FMemory::Memzero(Params, Function->ParmsSize);
 		Param->SetPropertyValue_InContainer(Params, static_cast<uint8>(Value));
 		Gizmo.ProcessEvent(Function, Params);
+		return true;
+	}
+
+	/** Sets a pair of the gizmo's snap variables: snapping on or off, and its step. False if they don't exist (any more). */
+	bool SetGizmoSnap(UObject& Gizmo, FName SnapVariable, bool bSnap, FName StepVariable, double Step) {
+		const FBoolProperty* SnapProperty = FindFProperty<FBoolProperty>(Gizmo.GetClass(), SnapVariable);
+		const FNumericProperty* StepProperty = FindFProperty<FNumericProperty>(Gizmo.GetClass(), StepVariable);
+		if (!SnapProperty || !StepProperty || !StepProperty->IsFloatingPoint()) {
+			return false;
+		}
+		SnapProperty->SetPropertyValue_InContainer(&Gizmo, bSnap);
+		StepProperty->SetFloatingPointPropertyValue(StepProperty->ContainerPtrToValuePtr<void>(&Gizmo), Step);
 		return true;
 	}
 
@@ -627,6 +645,10 @@ void UImGuiSystem::Deinitialize() {
 
 void UImGuiSystem::Tick(float DeltaTime) {
 	Super::Tick(DeltaTime);
+	// Last, in every world (the start menu and the station map too): after whatever this frame asked to open a level
+	ON_SCOPE_EXIT {
+		DrawLevelOpeningOverlay();
+	};
 
 	// The start menu is UMG; the editor is only for stations and projects
 	if (Cast<AMainMenuGameMode>(GetWorld()->GetAuthGameMode())) return;
@@ -668,6 +690,8 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	if (!Layout) {
 		return;
 	}
+	// The open project's layout has just been loaded (or couldn't be)
+	ShowPendingLayoutLoadResult();
 
 	// The top bar comes first: it takes its height off the top of the main viewport's work area, which the dockspace fills
 	DrawTopBar(*Layout);
@@ -702,6 +726,7 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	DrawSaveLoadWindow(*Layout);
 	DrawSiteImportWindow();
 	DrawHeatmapWindow();
+	DrawPersonalitiesWindow();
 	DrawReplayWindow();
 	DrawReportWindow();
 	DrawPerformanceWindow();
@@ -715,9 +740,10 @@ void UImGuiSystem::Tick(float DeltaTime) {
 	UpdatePlacementGhost(*Layout);
 	DrawSelectionHighlight(*Layout);
 	DrawArrivalAreas(*Layout);
-	// Not mid-drag: changing the gizmo's axes under the mouse would break the drag
+	// Not mid-drag: changing the gizmo's axes or steps under the mouse would break the drag
 	if (!IsUserEditing()) {
 		ApplyGizmoSpace();
+		ApplyGizmoSnap();
 	}
 
 	// After everything this frame that can change the layout: records finished moves and edits of the selection for Ctrl+Z
@@ -829,6 +855,11 @@ void UImGuiSystem::DrawTopBar(ULayoutEditorSystem& Layout) {
 		} else {
 			ImGui::SetItemTooltip(bLocalGizmoSpace ? "Gizmo moves and rotates along the object's own axes (1)"
 				: "Gizmo moves and rotates along the world's axes (1)");
+		}
+
+		if (BeginTopBarMenu(TCHAR_TO_UTF8(*GetSnapLabel()), SnapPopupName, ButtonY)) {
+			DrawSnapMenu();
+			ImGui::EndPopup();
 		}
 
 		// Result of the last save or load, for a few seconds
@@ -1000,6 +1031,20 @@ void UImGuiSystem::DrawCreateMenu(ULayoutEditorSystem& Layout) {
 	}
 }
 
+void UImGuiSystem::RestartSimulation() {
+	UCrowdSimulationSubsystem* Simulation = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>();
+	if (!Simulation) {
+		return;
+	}
+	// Restart first goes back to the end, which may delete or make again objects shown in the past
+	const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(GetWorld());
+	if (Replay && Replay->IsScrubbing()) {
+		ReleaseSelection();
+	}
+	LayoutSimulation::Restart(*Simulation);
+	ReplayMessage.Reset();
+}
+
 void UImGuiSystem::DrawEditMenu(ULayoutEditorSystem& Layout) {
 	const ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem();
 	if (ImGui::MenuItem(ICON_FA_ARROW_ROTATE_LEFT "  Undo", "Ctrl+Z", false, UndoRedoSystem && UndoRedoSystem->CanUndo())) {
@@ -1027,16 +1072,21 @@ void UImGuiSystem::DrawEditMenu(ULayoutEditorSystem& Layout) {
 		SelectAllPlaced(Layout);
 	}
 	ImGui::SetItemTooltip("Selects every placed object (not the level's own)");
-}
-
-TArray<AActor*> UImGuiSystem::GetSelectedActorList() const {
-	TArray<AActor*> Actors;
-	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
-		if (AActor* Actor = Selected.Get()) {
-			Actors.Add(Actor);
-		}
+	ImGui::Separator();
+	if (ImGui::MenuItem(ICON_FA_CROSSHAIRS "  Focus", "F", false, !SelectedActors.IsEmpty())) {
+		FocusCameraOnSelection();
 	}
-	return Actors;
+	const bool bCanRotate = PlacingTypeIndex != INDEX_NONE || !SelectedActors.IsEmpty();
+	if (ImGui::MenuItem(ICON_FA_ROTATE_RIGHT "  Rotate", "T", false, bCanRotate)) {
+		RotateSelectionOrPlacement(RotateStepDegrees);
+	}
+	if (ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Rotate back", "Shift+T", false, bCanRotate)) {
+		RotateSelectionOrPlacement(-RotateStepDegrees);
+	}
+	ImGui::Separator();
+	if (ImGui::MenuItem(ICON_FA_USERS "  Personalities...")) {
+		OpenPersonalitiesWindow(nullptr);
+	}
 }
 
 void UImGuiSystem::ShowTopBarMessage(const FString& Message, bool bFailed) {
@@ -1050,7 +1100,7 @@ void UImGuiSystem::CopySelection() {
 	if (!Clipboard) {
 		return;
 	}
-	const TArray<AActor*> ToCopy = GetSelectedActorList();
+	const TArray<AActor*> ToCopy = GetSelectedActors();
 	// Only level objects selected: nothing is copied and the last copy stays, so say why Ctrl+V won't paste these
 	const int32 NumCopied = Clipboard->Copy(ToCopy);
 	if (NumCopied == 0 && !ToCopy.IsEmpty()) {
@@ -1065,7 +1115,7 @@ void UImGuiSystem::DuplicateSelection() {
 	if (!Clipboard) {
 		return;
 	}
-	const TArray<AActor*> ToDuplicate = GetSelectedActorList();
+	const TArray<AActor*> ToDuplicate = GetSelectedActors();
 	if (ToDuplicate.IsEmpty()) {
 		return;
 	}
@@ -1148,6 +1198,19 @@ void UImGuiSystem::ApplyGizmoSpace() {
 	if (!SetGizmoAlignSpace(*Gizmo, Wanted) && !bWarnedGizmoSpace) {
 		UE_LOG(LogImGuiSystem, Warning, TEXT("%s::SetAlignSpace can't be called with \"%s\": World / Local doesn't work"), *Gizmo->GetClass()->GetName(), Wanted);
 		bWarnedGizmoSpace = true;
+	}
+}
+
+void UImGuiSystem::ApplyGizmoSnap() {
+	UObject* Gizmo = GetGizmo(GetEditorPawn(GetWorld()));
+	if (!Gizmo) {
+		return;
+	}
+	const bool bMoveSet = SetGizmoSnap(*Gizmo, GizmoMoveSnapVariable, bSnapEnabled, GizmoMoveStepVariable, MoveStepMetres * 100.0);
+	const bool bRotateSet = SetGizmoSnap(*Gizmo, GizmoRotateSnapVariable, bSnapEnabled, GizmoRotateStepVariable, RotateStepDegrees);
+	if ((!bMoveSet || !bRotateSet) && !bWarnedGizmoSnap) {
+		UE_LOG(LogImGuiSystem, Warning, TEXT("%s has no bEnableLocationSnap / LocationGridSize / bEnableRotationSnap / RotationGridSize variables any more: snapping doesn't work"), *Gizmo->GetClass()->GetName());
+		bWarnedGizmoSnap = true;
 	}
 }
 
@@ -1335,14 +1398,15 @@ void UImGuiSystem::SetGameViewRect(const FVector2f& Origin, const FVector2f& Siz
 void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	const ImGuiIO& IO = ImGui::GetIO();
 
-	// No shortcut while a popup is open: a question (Overwrite?, Load?) must not have the layout change behind it.
-	// ImGui closes an open popup on Esc (before this runs, so it's checked as of last frame too): that Esc was only for the popup
+	// No shortcut while typing (an ImGui text box or Unreal's console) or a popup is open: a question (Overwrite?, Load?)
+	// must not have the layout change behind it. ImGui closes an open popup on Esc (before this runs, so it's checked as of
+	// last frame too): that Esc was only for the popup
 	const bool bPopupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 	const bool bKeysForPopup = bPopupOpen || bPopupOpenLastFrame;
 	bPopupOpenLastFrame = bPopupOpen;
-	const bool bShortcuts = !IO.WantTextInput && !bKeysForPopup;
+	const bool bShortcuts = !AreShortcutsBlocked() && !bKeysForPopup;
 
-	// Delete key removes the selected objects, unless the user is typing into an ImGui text field
+	// Delete key removes the selected objects
 	if (bShortcuts && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
 		DeleteSelectedWithGizmo(Layout);
 	}
@@ -1371,20 +1435,21 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 		}
 	}
 
-	// Key 1 switches the gizmo between World and Local (not while scaling: scale is always Local)
-	if (bShortcuts && !IO.KeyCtrl && !IsUserEditing() && !bGizmoScaling && ImGui::IsKeyPressed(ImGuiKey_1, false)) {
-		bLocalGizmoSpace = !bLocalGizmoSpace;
+	// 1: gizmo World / Local, 2: snapping, F: focus, T / Shift+T: rotate
+	if (bShortcuts) {
+		HandleEditKeys();
 	}
 	if (FPlatformTime::Seconds() - NothingCopiedTime < NothingCopiedSeconds) {
 		ImGui::SetTooltip("Level objects can't be copied");
 	}
 
-	// Key 3 places the last placed type again at its last size
+	// Key 3 places the last placed type again at its last size and turn
 	if (bShortcuts && ImGui::IsKeyPressed(ImGuiKey_3, false) && Layout.IsPlaceableType(LastPlacedTypeIndex) && PlacingTypeIndex != LastPlacedTypeIndex) {
 		StartPlacing(Layout, LastPlacedTypeIndex);
 		if (Layout.IsMeshType(LastPlacedTypeIndex)) {
 			PlacementSize = LastPlacedSize;
 		}
+		PlacementYaw = LastPlacedYaw;
 	}
 
 	// Esc stops placing (or measuring on the floorplan), else clears the selection. In the editor Esc also ends Play-in-Editor,
@@ -1426,15 +1491,15 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 	if (PlacingTypeIndex != INDEX_NONE) {
 		const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
 		if (Types.IsValidIndex(PlacingTypeIndex)) {
-			ImGui::SetTooltip("Click to place %s \xC2\xB7 Shift+click to place more \xC2\xB7 Esc to stop", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name));
+			ImGui::SetTooltip("Click to place %s \xC2\xB7 Shift+click to place more \xC2\xB7 T: rotate (%.0f\xC2\xB0) \xC2\xB7 Esc to stop", TCHAR_TO_UTF8(*Types[PlacingTypeIndex].Name), PlacementYaw);
 		}
 		// The ghost (UpdatePlacementGhost) shows the object where this click would place it
 		if (bHit) {
-			PlacementGhostLocation = Location;
+			PlacementGhostLocation = SnapPlacement(Location);
 		}
 
 		if (bHit && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-			AActor* Placed = Layout.SpawnObject(PlacingTypeIndex, Location, 0.f, GetPlacementSizeMultiplier(Layout));
+			AActor* Placed = Layout.SpawnObject(PlacingTypeIndex, SnapPlacement(Location), PlacementYaw, GetPlacementSizeMultiplier(Layout));
 			if (ULayoutUndoRedoSystem* UndoRedoSystem = GetUndoRedoSystem()) {
 				UndoRedoSystem->RecordPlaced(Placed);
 			}
@@ -1442,6 +1507,7 @@ void UImGuiSystem::HandleWorldInput(ULayoutEditorSystem& Layout) {
 			SelectWithGizmo(Placed);
 			LastPlacedTypeIndex = PlacingTypeIndex; // Remember it for the 3 key, before StartPlacing clears it
 			LastPlacedSize = PlacementSize;
+			LastPlacedYaw = PlacementYaw;
 			// Shift+click keeps placing the same type at the same size (each one its own undo step); a plain click stops
 			if (!IO.KeyShift) {
 				StartPlacing(Layout, INDEX_NONE);
@@ -1861,6 +1927,7 @@ void UImGuiSystem::DrawBlockSizeEditor(AStaticMeshActor& Block) {
 
 void UImGuiSystem::StartPlacing(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
 	PlacingTypeIndex = TypeIndex;
+	PlacementYaw = 0.f;
 	// New blocks start at the type's own size; Width / Length / Height change it
 	if (Layout.IsMeshType(TypeIndex)) {
 		PlacementSize = Layout.GetDefaultSize(TypeIndex);
@@ -1916,7 +1983,55 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 
 	ImGui::SameLine();
 	ImGui::TextDisabled("(?)");
-	ImGui::SetItemTooltip("Click an object in the world or in this list to select it.\nCtrl+click (in the world or the list) to select several.\nThe Delete key removes the selected objects.\nThe selected object is edited in the Place / Edit panel.");
+	ImGui::SetItemTooltip("Click an object in the world or in this list to select it.\nCtrl+click (in the world or the list) to select several.\nDouble-click here, or F, moves the camera to the selected objects.\nThe Delete key removes the selected objects.\nThe selected object is edited in the Place / Edit panel.");
+
+	// Search by name and a type filter: a floorplan can make thousands of walls
+	const TArray<FLayoutObjectType>& Types = Layout.GetObjectTypes();
+	TArray<int32> ObjectCountPerType;
+	ObjectCountPerType.SetNumZeroed(Types.Num());
+	for (const FLayoutObject& Object : Objects) {
+		if (ObjectCountPerType.IsValidIndex(Object.TypeIndex)) {
+			++ObjectCountPerType[Object.TypeIndex];
+		}
+	}
+	if (!ObjectCountPerType.IsValidIndex(ObjectFilterTypeIndex) || ObjectCountPerType[ObjectFilterTypeIndex] == 0) {
+		ObjectFilterTypeIndex = INDEX_NONE;	// That type is gone (all deleted, or a removed model)
+	}
+	ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+	ImGui::InputTextWithHint("##ObjectSearch", ICON_FA_MAGNIFYING_GLASS "  Search by name", ObjectSearchBuffer, UE_ARRAY_COUNT(ObjectSearchBuffer));
+	ImGui::SameLine();
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	const FTCHARToUTF8 TypePreview(ObjectFilterTypeIndex == INDEX_NONE ? TEXT("All types") : *EscapeLabel(Types[ObjectFilterTypeIndex].Name));
+	if (ImGui::BeginCombo("##ObjectType", TypePreview.Get())) {
+		if (ImGui::Selectable("All types", ObjectFilterTypeIndex == INDEX_NONE)) {
+			ObjectFilterTypeIndex = INDEX_NONE;
+		}
+		for (int32 TypeIndex = 0; TypeIndex < Types.Num(); ++TypeIndex) {
+			if (ObjectCountPerType[TypeIndex] == 0) {
+				continue;
+			}
+			ImGui::PushID(TypeIndex);
+			const FString Label = FString::Printf(TEXT("%s (%d)"), *EscapeLabel(Types[TypeIndex].Name), ObjectCountPerType[TypeIndex]);
+			if (ImGui::Selectable(TCHAR_TO_UTF8(*Label), ObjectFilterTypeIndex == TypeIndex)) {
+				ObjectFilterTypeIndex = TypeIndex;
+			}
+			ImGui::PopID();
+		}
+		ImGui::EndCombo();
+	}
+	const FString SearchText = FString(UTF8_TO_TCHAR(ObjectSearchBuffer)).TrimStartAndEnd();
+	TArray<int32> ShownObjectIndices;
+	ShownObjectIndices.Reserve(Objects.Num());
+	for (int32 ObjectIndex = 0; ObjectIndex < Objects.Num(); ++ObjectIndex) {
+		const FLayoutObject& Object = Objects[ObjectIndex];
+		const bool bTypeShown = ObjectFilterTypeIndex == INDEX_NONE || Object.TypeIndex == ObjectFilterTypeIndex;
+		if (bTypeShown && (SearchText.IsEmpty() || Layout.GetObjectName(Object).Contains(SearchText))) {
+			ShownObjectIndices.Add(ObjectIndex);
+		}
+	}
+	if (ShownObjectIndices.IsEmpty() && !Objects.IsEmpty()) {
+		ImGui::TextDisabled("No object matches");
+	}
 
 	// The table fills the rest of the panel, so it grows when the panel is made taller
 	const float TableHeight = FMath::Max(ImGui::GetContentRegionAvail().y, 5.f * ImGui::GetTextLineHeightWithSpacing());
@@ -1929,18 +2044,22 @@ void UImGuiSystem::DrawObjectsWindow(ULayoutEditorSystem& Layout) {
 
 		// Only the visible rows are drawn, so this stays fast with thousands of objects
 		ImGuiListClipper Clipper;
-		Clipper.Begin(Objects.Num());
+		Clipper.Begin(ShownObjectIndices.Num());
 		while (Clipper.Step()) {
 			for (int32 Row = Clipper.DisplayStart; Row < Clipper.DisplayEnd; ++Row) {
-				const FLayoutObject& Object = Objects[Row];
+				const int32 ObjectIndex = ShownObjectIndices[Row];
+				const FLayoutObject& Object = Objects[ObjectIndex];
 				AActor* Actor = Object.Actor;
 
-				ImGui::PushID(Row);
+				ImGui::PushID(ObjectIndex);
 				ImGui::TableNextRow();
 
 				ImGui::TableNextColumn();
 				if (ImGui::Selectable(TCHAR_TO_UTF8(*Layout.GetObjectName(Object)), IsSelected(Actor), ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
 					SelectFromList(Actor);
+				}
+				if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+					FocusCameraOnSelection();
 				}
 
 				ImGui::TableNextColumn();
@@ -2130,21 +2249,22 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 			Spawner.personality = nullptr;
 		}
 		SetPersonalityTooltip(nullptr);
-		if (!bPersonalityProfilesFound) {
-			PersonalityProfiles = UCrowdPersonalityProfile::FindAll();	// The game's content doesn't change while it runs
-			bPersonalityProfilesFound = true;
-		}
-		for (UCrowdPersonalityProfile* Profile : PersonalityProfiles) {
-			if (!Profile) {
-				continue;	// Its asset was deleted in the editor during PIE
-			}
-			ImGui::PushID(Profile);	// Two profiles may have the same name
+		// The shared personalities (Edit > Personalities...)
+		UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(GetWorld());
+		const TArray<UCrowdPersonalityProfile*> Profiles = Library ? Library->GetAll() : TArray<UCrowdPersonalityProfile*>();
+		for (UCrowdPersonalityProfile* Profile : Profiles) {
+			ImGui::PushID(Profile);
 			if (ImGui::Selectable(TCHAR_TO_UTF8(*Profile->GetDisplayName()), Profile == Current)) {
 				Spawner.personality = Profile;
 			}
 			SetPersonalityTooltip(Profile);
 			ImGui::PopID();
 		}
+		ImGui::Separator();
+		if (ImGui::Selectable(ICON_FA_PEN "  Edit...")) {
+			OpenPersonalitiesWindow(Spawner.personality);
+		}
+		ImGui::SetItemTooltip("Opens Edit > Personalities... on this one: change its values, or make new personalities.");
 		ImGui::EndCombo();
 	}
 	ImGui::SetItemTooltip("What kind of passengers it spawns: their walking speed, personal space and habits.\nApplies to agents spawned after the change.");
@@ -2495,15 +2615,7 @@ void UImGuiSystem::DrawSimulationBar() {
 			ImGui::SameLine();
 			if (ImGui::Button(ICON_FA_ROTATE_RIGHT "  Restart Simulation")) {
 				const auto Restart = [this](FString&) {
-					// Restart first goes back to the end, which may delete or make again objects shown in the past
-					UCrowdReplaySubsystem* ReplayNow = UCrowdReplaySubsystem::Get(GetWorld());
-					if (ReplayNow && ReplayNow->IsScrubbing()) {
-						ReleaseSelection();
-					}
-					if (UCrowdSimulationSubsystem* SimulationNow = GetWorld()->GetSubsystem<UCrowdSimulationSubsystem>()) {
-						LayoutSimulation::Restart(*SimulationNow);
-					}
-					ReplayMessage.Reset();
+					RestartSimulation();
 					return true;
 				};
 				ConfirmIf(Replay && IsRecordingWorthAsking(*Replay), FLayoutConfirmRequest::Ask(TEXT("Restart the simulation?"),
@@ -2874,7 +2986,9 @@ bool UImGuiSystem::ProjectToImGui(const FVector& WorldLocation, FVector2D& OutPo
 }
 
 void UImGuiSystem::DrawSelectionHighlight(const ULayoutEditorSystem& Layout) const {
-	if (SelectedActors.IsEmpty()) {
+	// A big selection (e.g. hundreds of a floorplan's walls) only gets its outline: a label each would be
+	// unreadable, and finding each one's name (FindObject, a search of every object) every frame would stall the editor
+	if (SelectedActors.IsEmpty() || SelectedActors.Num() > MaxSelectionLabels) {
 		return;
 	}
 
@@ -3097,6 +3211,17 @@ void UImGuiSystem::MoveGizmoTo(AActor* Actor) {
 	}
 }
 
+TArray<AActor*> UImGuiSystem::GetSelectedActors() const {
+	TArray<AActor*> Actors;
+	for (const TWeakObjectPtr<AActor>& Selected : SelectedActors) {
+		AActor* Actor = Selected.Get();
+		if (Actor) {
+			Actors.Add(Actor);
+		}
+	}
+	return Actors;
+}
+
 AActor* UImGuiSystem::GetPrimarySelection() const {
 	return SelectedActors.IsEmpty() ? nullptr : SelectedActors.Last().Get();
 }
@@ -3158,12 +3283,7 @@ void UImGuiSystem::MoveSelectionWithGizmoObject() {
 
 void UImGuiSystem::DeleteSelectedWithGizmo(ULayoutEditorSystem& Layout) {
 	// Copied first: deleting clears the weak pointers in the selection
-	TArray<AActor*> ToDelete;
-	for (const TWeakObjectPtr<AActor>& Actor : SelectedActors) {
-		if (AActor* Selected = Actor.Get()) {
-			ToDelete.Add(Selected);
-		}
-	}
+	const TArray<AActor*> ToDelete = GetSelectedActors();
 	SelectedActors.Reset();
 	DeleteObjectsWithGizmo(Layout, ToDelete);
 }
@@ -3331,9 +3451,19 @@ void UImGuiSystem::DrawThroughputSection(const ULayoutEditorSystem& Layout) {
 
 void UImGuiSystem::SaveLayout(ULayoutEditorSystem& Layout) {
 	const FString LayoutName = FLayoutSaveLoad::CleanLayoutName(UTF8_TO_TCHAR(LayoutNameBuffer));
-	bSaveLoadFailed = !FLayoutSaveLoad::Save(Layout, LayoutName, SaveLoadMessage);
 	SaveLoadMessageTime = FPlatformTime::Seconds();
+	// A station's named layout is also its project file: not over one that couldn't be loaded
+	UProjectSystem* Projects = GetProjectSystem();
+	const FString FilePath = FLayoutSaveLoad::GetLayoutFilePath(LayoutName);
+	if (Projects && !Projects->CanWriteLayoutFile(FilePath, false, SaveLoadMessage)) {
+		bSaveLoadFailed = true;
+		return;
+	}
+	bSaveLoadFailed = !FLayoutSaveLoad::Save(Layout, LayoutName, SaveLoadMessage);
 	bSavedLayoutsDirty = true;
+	if (!bSaveLoadFailed && Projects) {
+		Projects->NoteLayoutFileWritten(FilePath);
+	}
 }
 
 void UImGuiSystem::DrawSaveLoadWindow(ULayoutEditorSystem& Layout) {

@@ -301,18 +301,7 @@ void UImGuiSystem::JumpToMarker(UCrowdReplaySubsystem& Replay, double Time, cons
 }
 
 TOptional<FCameraFramingResult> UImGuiSystem::FocusCameraOn(const FVector& Point) {
-	APlayerController* PlayerController = GetWorld()->GetFirstPlayerController();
-	APawn* Pawn = PlayerController ? PlayerController->GetPawn() : nullptr;
-	if (!Pawn) {
-		return {};
-	}
-	// A view with nothing in the way, as close as can be to the camera's own heading (no spinning round); the pawn and
-	// what it owns (the gizmo) aren't in the way
-	const FCameraFramingResult View = FrameCameraOn(*GetWorld(), MakePlayerFramingRequest(*GetWorld(), Point));
-	Pawn->SetActorLocation(View.Location, false, nullptr, ETeleportType::TeleportPhysics);
-	Pawn->SetActorRotation(View.Rotation);
-	PlayerController->SetControlRotation(View.Rotation);
-	return View;
+	return MoveCameraTo(MakePlayerFramingRequest(*GetWorld(), Point));
 }
 
 void UImGuiSystem::DrawReplayWindow() {

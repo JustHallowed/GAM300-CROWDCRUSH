@@ -110,21 +110,21 @@ void UImGuiSystem::UpdatePlacementGhost(const ULayoutEditorSystem& Layout) {
 		SetUpPlacementGhost(Layout, *Ghost);
 	}
 
-	// Where and how big SpawnObject would make it (lifted to stand on Location, the placement size)
-	FTransform GhostTransform = Layout.GetSpawnTransform(PlacingTypeIndex, *Location, 0.f, GetPlacementSizeMultiplier(Layout));
+	// Where and how big SpawnObject would make it (lifted to stand on Location, the placement size and turn)
+	FTransform GhostTransform = Layout.GetSpawnTransform(PlacingTypeIndex, *Location, PlacementYaw, GetPlacementSizeMultiplier(Layout));
 	if (Types[PlacingTypeIndex].ActorClass) {
 		using PlacementGhostLook::CubeSize;
 		if (!PlacementGhostParts.IsEmpty()) {
-			// The parts were taken for a click at the origin (lift and root offset included, and an actor type's yaw and
-			// scale don't change with the click): moved to this click
-			GhostTransform = FTransform(*Location);
+			// The parts were taken for a click at the origin with no turn (lift and root offset included, and an actor type's
+			// scale doesn't change with the click): turned by the placement's turn and moved to this click
+			GhostTransform = FTransform(FRotator(0.0, PlacementYaw, 0.0), *Location);
 		} else if (PlacementGhostTypeBox.IsValid && PlacementGhostTypeBox.GetSize().GetMax() > 1.0) {
 			// The cube over the class's components, in the new actor's space
 			const FTransform BoxToActor(FQuat::Identity, PlacementGhostTypeBox.GetCenter(), (PlacementGhostTypeBox.GetSize() / CubeSize).ComponentMax(FVector(0.01)));
 			GhostTransform = BoxToActor * GhostTransform;
 		} else {
 			// Nothing to measure: a 1 m cube standing on Location
-			GhostTransform = FTransform(FQuat::Identity, *Location + FVector(0.0, 0.0, CubeSize / 2.0));
+			GhostTransform = FTransform(FRotator(0.0, PlacementYaw, 0.0), *Location + FVector(0.0, 0.0, CubeSize / 2.0));
 		}
 	}
 	Ghost->SetActorTransform(GhostTransform);

@@ -124,6 +124,45 @@ bool FCrowdCrushCameraFramingEnclosed::RunTest(const FString& Parameters) {
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCameraFramingObjects, "CrowdCrush.Camera.Framing.Objects", CC_TEST_FLAGS)
+bool FCrowdCrushCameraFramingObjects::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UWorld& World = *TestWorld.World;
+	CameraFramingTests::SpawnFloor(World);
+	AStaticMeshActor* Small = CameraFramingTests::SpawnBlock(World, FVector(0, 0, 50), FVector(100, 100, 100));
+	AStaticMeshActor* Large = CameraFramingTests::SpawnBlock(World, FVector(1500, 0, 200), FVector(1000, 1000, 400));
+
+	TestFalse(TEXT("Nothing selected: no view"), MakeObjectFramingRequest(World, {}).IsSet());
+	TestFalse(TEXT("Only a null object: no view"), MakeObjectFramingRequest(World, { nullptr }).IsSet());
+
+	const TOptional<FCameraFramingRequest> SmallRequest = MakeObjectFramingRequest(World, { Small });
+	const TOptional<FCameraFramingRequest> LargeRequest = MakeObjectFramingRequest(World, { Large });
+	const TOptional<FCameraFramingRequest> BothRequest = MakeObjectFramingRequest(World, { Small, nullptr, Large });
+	if (!TestTrue(TEXT("Views asked for"), SmallRequest.IsSet() && LargeRequest.IsSet() && BothRequest.IsSet())) return false;
+	TestEqual(TEXT("A small object isn't looked at too closely"), SmallRequest->Distance, 400.0, 0.1);
+	TestTrue(TEXT("The object doesn't block the view of itself"), LargeRequest->IgnoredActors.Contains(Large));
+	TestTrue(TEXT("Aims at the object's middle"), SmallRequest->Focus.Equals(FVector(0, 0, 50), 1.0));
+	TestTrue(TEXT("Further back for a larger object"), LargeRequest->Distance > SmallRequest->Distance);
+	TestTrue(TEXT("Further back still for both"), BothRequest->Distance > LargeRequest->Distance);
+	TestEqual(TEXT("Both: aims between them"), BothRequest->Focus.X, 975.0, 1.0);
+
+	// The object's own geometry is round the point looked at, and doesn't count as in the way
+	const FCameraFramingResult View = FrameCameraOn(World, LargeRequest.GetValue());
+	TestTrue(TEXT("Looks at the object's middle"), FVector::DotProduct(View.Rotation.Vector(), (LargeRequest->Focus - View.Location).GetSafeNormal()) > 0.999);
+	TestFalse(TEXT("The camera isn't inside anything"), CameraFramingTests::IsInsideGeometry(World, View.Location));
+	TestTrue(TEXT("Fully visible"), View.bFullyVisible);
+
+	AStaticMeshActor* Ground = CameraFramingTests::SpawnBlock(World, FVector(0, 0, -5000), FVector(30000, 30000, 100));
+	const TOptional<FCameraFramingRequest> GroundRequest = MakeObjectFramingRequest(World, { Ground });
+	TestTrue(TEXT("A whole floor is looked at from 300 m at most"), GroundRequest.IsSet() && FMath::IsNearlyEqual(GroundRequest->Distance, 30000.0, 0.1));
+
+	// Nothing to measure: its place, which without a root component is the origin
+	AActor* Bare = World.SpawnActor<AActor>();
+	const TOptional<FCameraFramingRequest> BareRequest = MakeObjectFramingRequest(World, { Bare });
+	TestTrue(TEXT("An actor without components is looked at where it is"), BareRequest.IsSet() && BareRequest->Focus.Equals(FVector::ZeroVector, 1.0));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushCameraFramingClickVolumes, "CrowdCrush.Camera.Framing.ClickVolumesDontBlock", CC_TEST_FLAGS)
 bool FCrowdCrushCameraFramingClickVolumes::RunTest(const FString& Parameters) {
 	CrowdCrushTests::FTestWorld TestWorld;

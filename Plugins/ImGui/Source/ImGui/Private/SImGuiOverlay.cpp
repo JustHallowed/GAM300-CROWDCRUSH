@@ -444,6 +444,12 @@ bool SImGuiOverlay::SupportsKeyboardFocus() const
 	return true;
 }
 
+FReply SImGuiOverlay::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& Event)
+{
+	// Let arrow keys move the camera after typing in a text box
+	return FReply::Unhandled();
+}
+
 FReply SImGuiOverlay::OnKeyChar(const FGeometry& MyGeometry, const FCharacterEvent& Event)
 {
 	ImGui::FScopedContext ScopedContext(Context);

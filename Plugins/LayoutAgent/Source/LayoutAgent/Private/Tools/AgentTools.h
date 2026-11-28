@@ -87,6 +87,7 @@ namespace AgentTools {
 	 */
 	bool StepFromJson(UWorld& World, const FJsonObject& Json, FControllerEntry& OutStep, FString& OutError);
 
-	/** The profile called Name (display name, asset name or object path, any case), or null. */
-	UCrowdPersonalityProfile* FindPersonality(const FString& Name);
+	/** The shared personality (UCrowdPersonalityLibrary) with this id or name (any case), else the first made from
+	 *  the PP_* asset of that name or path (e.g. "PP_Tourist"), or null. */
+	UCrowdPersonalityProfile* FindPersonality(UWorld& World, const FString& NameOrId);
 }

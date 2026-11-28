@@ -5,6 +5,7 @@
 #include "ControllerIndexFragment.h"
 #include "ControllerStorageFragment.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplayLog.h"
 #include "CrowdReplaySettings.h"
@@ -37,6 +38,19 @@
 #include "WaypointHandlerSubsystem.h"
 
 namespace CrowdReplay {
+	const UCrowdPersonalityProfile* ResolveRecordedProfile(UCrowdPersonalityLibrary& Library, const FString& Ref, const FString& Name,
+		const FLinearColor& Color) {
+		if (Ref.IsEmpty()) {
+			return nullptr;
+		}
+		FGuid Id;
+		if (FGuid::Parse(Ref, Id)) {
+			const UCrowdPersonalityProfile* Profile = Library.FindById(Id);
+			return Profile ? Profile : Library.GetOrMakeStandIn(Id, Name, Color);
+		}
+		return Library.FindCopyOfAssetOrAsset(FSoftObjectPath(Ref));
+	}
+
 	constexpr uint32 FileMagic = 0x50524343;	// "CCRP"
 
 	/** Format of the file header (magic, version, compression); a newer one is refused */
@@ -251,7 +265,14 @@ bool UCrowdReplaySubsystem::SampleAgents(double Time) {
 			if (AgentIndex == INDEX_NONE) {
 				FReplayAgent Agent;
 				Agent.Personality = Crowd.Personality;
-				Agent.ProfileRef = Crowd.PersonalityProfile.IsValid() ? AgentTrack.AddString(CrowdReplay::PathOf(Crowd.PersonalityProfile.Get())) : INDEX_NONE;
+				// By id (a library copy; a rename keeps it), with the name and colour for a stand-in if it's deleted since
+				const UCrowdPersonalityProfile* Profile = Crowd.PersonalityProfile.Get();
+				if (Profile) {
+					Agent.ProfileRef = AgentTrack.AddString(Profile->IsLibraryCopy() ? Profile->Id.ToString(EGuidFormats::DigitsWithHyphens)
+						: CrowdReplay::PathOf(Profile));
+					Agent.ProfileNameRef = AgentTrack.AddString(Profile->GetDisplayName());
+					Agent.ProfileColor = Profile->DebugColor.ToFColor(true);
+				}
 				if (Storage) {
 					int32* StepList = StepListOfStorage.Find(Storage);
 					if (!StepList) {
@@ -663,7 +684,12 @@ int32 UCrowdReplaySubsystem::SpawnRecordedAgents(TConstArrayView<FReplayAgentAtT
 		TArray<FMassEntityHandle> NewHandles;
 		SpawnerSubsystem->SpawnEntities(Config->GetOrCreateEntityTemplate(*World), Group.Value.Num(), NewHandles);
 		ASpawnerWaypoint::InitAgentSteps(EntityManager, NewHandles, Steps);
-		const UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(FSoftObjectPath(AgentTrack.GetString(First.ProfileRef)).TryLoad());
+		UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(World);
+		const UCrowdPersonalityProfile* Profile = nullptr;
+		if (Library && First.ProfileRef != INDEX_NONE) {
+			const FString Name = First.ProfileNameRef != INDEX_NONE ? AgentTrack.GetString(First.ProfileNameRef) : FString();
+			Profile = CrowdReplay::ResolveRecordedProfile(*Library, AgentTrack.GetString(First.ProfileRef), Name, FLinearColor(First.ProfileColor));
+		}
 
 		for (int32 Member = 0; Member < NewHandles.Num() && Member < Group.Value.Num(); ++Member) {
 			const FMassEntityHandle Handle = NewHandles[Member];

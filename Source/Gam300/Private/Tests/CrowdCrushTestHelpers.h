@@ -11,27 +11,67 @@
 #include "ControllerFloorFragment.h"
 #include "ControllerIndexFragment.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdReplaySubsystem.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/WorldSettings.h"
+#include "HAL/FileManager.h"
 #include "LayoutEditorSystem.h"
+#include "LayoutSaveLoad.h"
 #include "MassEntityManager.h"
 #include "MassEntityQuery.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutionContext.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "SpawnerWaypoint.h"
 
 #define CC_TEST_FLAGS (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
 
 namespace CrowdCrushTests {
 
+	/**
+	 * While it exists, the shared personality file (UCrowdPersonalityLibrary) is these temporary files instead of the
+	 * project's, new and empty: TeamFile, and with bUserFile the game's own copy UserFile (saves go there; without it they
+	 * go to TeamFile, as in the editor). Deleted with their folder when it goes out of scope.
+	 */
+	struct FTempPersonalityFiles {
+		const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushPersonalities_") + FGuid::NewGuid().ToString());
+		const FString TeamFile = Directory / TEXT("Team/Personalities.json");
+		const FString UserFile;
+
+		explicit FTempPersonalityFiles(bool bUserFile = false) : UserFile(bUserFile ? Directory / TEXT("User/Personalities.json") : FString()) {
+			UCrowdPersonalityLibrary::SetFileOverride(TeamFile, UserFile);
+		}
+
+		static FString Read(const FString& File) {
+			FString Text;
+			FFileHelper::LoadFileToString(Text, *File);
+			return Text;
+		}
+
+		static void Write(const FString& File, const FString& Text) {
+			FFileHelper::SaveStringToFile(Text, *File);
+		}
+
+		~FTempPersonalityFiles() {
+			UCrowdPersonalityLibrary::SetFileOverride(FString(), FString());
+			IFileManager::Get().DeleteDirectory(*Directory, false, true);
+		}
+	};
+
 	/** A throw-away game world that has begun play, so subsystems and actors behave as in the packaged game. */
 	struct FTestWorld {
+		/** Its own empty personality files unless the test set some up: a test never reads or writes the project's */
+		TUniquePtr<FTempPersonalityFiles> OwnPersonalityFiles;
 		UWorld* World = nullptr;
 
 		/** BeforeBeginPlay runs after the world is set up but before play begins, for actors that a level would already contain. */
 		explicit FTestWorld(TFunctionRef<void(UWorld&)> BeforeBeginPlay = [](UWorld&) {}) {
+			if (!UCrowdPersonalityLibrary::HasFileOverride()) {
+				OwnPersonalityFiles = MakeUnique<FTempPersonalityFiles>();
+			}
 			World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("CrowdCrushTestWorld"));
 			FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
 			Context.SetCurrentWorld(World);
@@ -139,6 +179,29 @@ namespace CrowdCrushTests {
 		void Advance(double Seconds) {
 			World.TimeSeconds = Replay->GetClock().SimToWorld(Seconds);
 			Replay->Tick(1.f);
+		}
+	};
+
+	/**
+	 * While it exists, named layouts are saved in a new temporary folder (FLayoutSaveLoad::SetLayoutDirectoryOverride)
+	 * instead of StationLayouts/, where they would be stations; deleted with everything in it when it goes out of scope.
+	 * Write puts a layout file there by hand.
+	 */
+	struct FTempLayoutFiles {
+		const FString Directory = FPaths::AutomationTransientDir() / (TEXT("CrowdCrushTest_") + FGuid::NewGuid().ToString()) / TEXT("Layouts");
+
+		FTempLayoutFiles() { FLayoutSaveLoad::SetLayoutDirectoryOverride(Directory); }
+
+		void Write(const FString& Name, const FString& Json) {
+			FFileHelper::SaveStringToFile(Json, *(FLayoutSaveLoad::GetLayoutDirectory() / (Name + TEXT(".json"))));
+		}
+
+		/** Only names a layout the test saves itself or expects not to exist; nothing to clean up beyond the folder */
+		FString Reserve(const FString& Name) { return Name; }
+
+		~FTempLayoutFiles() {
+			FLayoutSaveLoad::SetLayoutDirectoryOverride(FString());
+			IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Directory), false, true);
 		}
 	};
 }

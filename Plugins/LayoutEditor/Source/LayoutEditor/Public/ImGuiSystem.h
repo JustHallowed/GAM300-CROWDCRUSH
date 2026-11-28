@@ -15,8 +15,10 @@ class AThroughputTrigger;
 class ACrowdEscalator;
 class ACrowdLaneZone;
 class ADensityArea;
+class UCrowdPersonalityLibrary;
 class UCrowdPersonalityProfile;
 class UCrowdReplaySubsystem;
+struct FCameraFramingRequest;
 struct FCameraFramingResult;
 class FShortcutKeyFilter;
 struct FReplayTimelineMarker;
@@ -105,13 +107,13 @@ private:
 	/** "Throughput" section of the Objects panel: count and flow rate of every throughput gate in the layout, and a button to reset them. */
 	void DrawThroughputSection(const ULayoutEditorSystem& Layout);
 
-	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View and Help menus, the gizmo's mode and World / Local, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
+	/** Bar along the top: logo, File / Edit / Create menus, Save, Load, View and Help menus, the gizmo's mode, World / Local and the Snap menu, and Back to Menu / Exit on the right. Also the thin margins around the screen. */
 	void DrawTopBar(ULayoutEditorSystem& Layout);
 
 	/** File menu's items: New Project..., Open Recent, Save, Save As / Load..., Revert to team layout, Back to Menu, Exit. */
 	void DrawFileMenu(ULayoutEditorSystem& Layout);
 
-	/** Edit menu's items: Undo, Redo, Copy, Paste, Duplicate, Delete and Select all. */
+	/** Edit menu's items: Undo, Redo, Copy, Paste, Duplicate, Delete, Select all, Focus, Rotate and Personalities. */
 	void DrawEditMenu(ULayoutEditorSystem& Layout);
 
 	/** Help menu's items: Controls... and Getting started, both opening the Controls window. */
@@ -134,6 +136,38 @@ private:
 
 	/** A popup was open last frame: an Esc this frame closed it, so it doesn't also stop placing or deselect. */
 	bool bPopupOpenLastFrame = false;
+
+	// Focus, rotate and snapping, and which keys work when: down to SnapPlacement, in ImGuiEditTools.cpp
+
+	/** True while typing in an ImGui text box or in Unreal's console. */
+	bool IsTyping() const;
+
+	/** True while the editor's shortcut keys mustn't work: typing, or a menu or popup is open. */
+	bool AreShortcutsBlocked() const;
+
+	/** F: focus, T / Shift+T: rotate, 1: gizmo World / Local, 2: snapping on / off. */
+	void HandleEditKeys();
+
+	/** Moves the camera pawn to the view FrameCameraOn finds for Request. Unset if there's no pawn to move. */
+	TOptional<FCameraFramingResult> MoveCameraTo(const FCameraFramingRequest& Request);
+
+	/** Moves the camera to see the selected objects (F, Edit > Focus, a double-click in the Objects list). */
+	void FocusCameraOnSelection();
+
+	/** Turns the object being placed, or else the selection (T, Edit > Rotate). */
+	void RotateSelectionOrPlacement(double Degrees);
+
+	/** Turns the selected objects about the vertical through the gizmo's object. One undo step. */
+	void RotateSelection(double Degrees);
+
+	/** Snap dropdown's items: on / off, and the steps. */
+	void DrawSnapMenu();
+
+	/** The Snap button's label, with the steps while snapping is on. */
+	FString GetSnapLabel() const;
+
+	/** Where an object placed at Location goes: on the snap grid while snapping is on, its height unchanged. */
+	FVector SnapPlacement(const FVector& Location) const;
 
 	/** Create menu's items: every type that can be placed, and Stop placing. */
 	void DrawCreateMenu(ULayoutEditorSystem& Layout);
@@ -165,9 +199,6 @@ private:
 
 	/** Select all stops here (with a top-bar message): a huge selection is slow every frame. */
 	static constexpr int32 MaxSelectAll = 500;
-
-	/** The selected objects that still exist, in selection order. */
-	TArray<AActor*> GetSelectedActorList() const;
 
 	/** Shows Message in the top bar for a few seconds (the save / load result line), green, or red when bFailed. */
 	void ShowTopBarMessage(const FString& Message, bool bFailed);
@@ -262,7 +293,7 @@ private:
 	/** Width / Length / Height boxes for a block, in metres (ULayoutEditorSystem::SetBlockSize). Applied when a box is left. */
 	void DrawBlockSizeEditor(AStaticMeshActor& Block);
 
-	/** Starts placing TypeIndex (or stops, with INDEX_NONE). A block type's size boxes go back to its own size. */
+	/** Starts placing TypeIndex (or stops, with INDEX_NONE). Its turn goes back to 0, a block type's size boxes to its own size. */
 	void StartPlacing(const ULayoutEditorSystem& Layout, int32 TypeIndex);
 
 	/** Multiplier of the placing type's own size (ULayoutEditorSystem::SpawnObject) that gives the size typed in the panel. */
@@ -358,6 +389,16 @@ private:
 	 *  saved with the layout). In ImGuiHeatmap.cpp */
 	void DrawHeatmapWindow();
 
+	/** Edit > Personalities...: the personalities every station shares (UCrowdPersonalityLibrary, in their own file), opened on
+	 *  Select if given. In ImGuiPersonalities.cpp */
+	void OpenPersonalitiesWindow(UCrowdPersonalityProfile* Select);
+	void DrawPersonalitiesWindow();
+	void DrawPersonalityDetails(UCrowdPersonalityLibrary& Library, UCrowdPersonalityProfile& Profile);
+	void DrawDeletePersonalityPopup(UCrowdPersonalityLibrary& Library);
+	/** Deletes a personality, giving its spawners Replacement (here, and other stations' when next opened): not undoable,
+	 *  and not an undo step */
+	void DeletePersonality(UCrowdPersonalityLibrary& Library, UCrowdPersonalityProfile& Profile, UCrowdPersonalityProfile* Replacement);
+
 	/** The Import Floorplan panel's settings for a DXF drawing (units, wall layers, ...) and for a picture (scale, threshold, ...) */
 	void DrawDrawingSettings(USiteImportSubsystem& Importer);
 	void DrawPictureSettings(USiteImportSubsystem& Importer);
@@ -443,6 +484,9 @@ private:
 	/** Stops replay playback before the selection or the layout changes: its next seek would undo the change */
 	void StopReplayPlayback();
 
+	/** Restart Simulation (the Simulation bar's, the Personalities panel's): the crowd removed and spawning started again */
+	void RestartSimulation();
+
 	/** Ctrl+click: adds Actor to the selection, or removes it if it is already selected. The gizmo goes to the last selected object. */
 	void ToggleSelectWithGizmo(AActor* Actor);
 
@@ -452,8 +496,14 @@ private:
 	/** Keeps the gizmo's move and rotate in World or Local space (bLocalGizmoSpace), and scale always Local. */
 	void ApplyGizmoSpace();
 
+	/** Gives the gizmo the snapping chosen in the top bar. */
+	void ApplyGizmoSnap();
+
 	/** Puts the transform gizmo on Actor (or hides it when Actor is null) without changing the selection. */
 	void MoveGizmoTo(AActor* Actor);
+
+	/** The selected objects that still exist, in selection order. */
+	TArray<AActor*> GetSelectedActors() const;
 
 	/** The last selected object: the one the gizmo is on. Null when nothing is selected. */
 	AActor* GetPrimarySelection() const;
@@ -490,6 +540,20 @@ private:
 	bool bShowCrowdAudioWindow = false;
 	bool bShowSiteImportWindow = false;
 	bool bShowHeatmapWindow = false;
+	bool bShowPersonalitiesWindow = false;
+	/** The panel was opened to show why the personality file couldn't be read (once) */
+	bool bShownPersonalityLoadWarning = false;
+
+	/** The Personalities panel: the personality shown, the one its Delete asks about and what its spawners get instead */
+	TWeakObjectPtr<UCrowdPersonalityProfile> SelectedPersonality;
+	TWeakObjectPtr<UCrowdPersonalityProfile> PendingDelete;
+	TWeakObjectPtr<UCrowdPersonalityProfile> DeleteReplacement;
+	/** Its Name field (UCrowdPersonalityLibrary::MaxNameLength characters in UTF-8), and the personality it was filled
+	 *  from (filled again when the selection changes) */
+	char PersonalityNameBuffer[257] = {};
+	TWeakObjectPtr<UCrowdPersonalityProfile> NameBufferOwner;
+	/** Why the shared personality file couldn't be saved last time; empty: saved */
+	FString PersonalitySaveError;
 
 	/** The Heatmap panel's last warning (Detect levels found nothing); empty: none */
 	FString HeatmapMessage;
@@ -558,6 +622,11 @@ private:
 	TObjectPtr<UStaticMesh> PlacementGhostCube;
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> PlacementGhostMaterial;
+	/** Turn given to the object about to be placed (T), degrees. Reset when a type is picked. */
+	float PlacementYaw = 0.f;
+
+	/** PlacementYaw the last object was placed at, given back by the 3 key. */
+	float LastPlacedYaw = 0.f;
 
 	/** Imported model the "Remove model?" popup is asking about, or INDEX_NONE. */
 	int32 RemovingTypeIndex = INDEX_NONE;
@@ -596,6 +665,15 @@ private:
 
 	/** The gizmo's mode as the top bar shows it ("Move", "Rotate" or "Scale"; R switches), read by ApplyGizmoSpace. Empty if unknown. */
 	FString GizmoModeLabel;
+	/** Gizmo moves and rotates in steps, and objects are placed on the grid. Key 2 or the top bar's Snap menu. */
+	bool bSnapEnabled = true;
+	double MoveStepMetres = 0.5;
+
+	/** Also how far T turns, with snapping on or off. */
+	double RotateStepDegrees = 10.0;
+
+	/** True once the "snapping doesn't work" warning has been logged. */
+	bool bWarnedGizmoSnap = false;
 
 	/** True once the "World / Local doesn't work" warning has been logged, so it's only logged once, not every frame. */
 	bool bWarnedGizmoSpace = false;
@@ -609,12 +687,6 @@ private:
 	FConfigStore ConfigStore;
 	int32 SelectedConfigIndex{ INDEX_NONE };
 	bool bConfigsLoaded{};
-
-	/** Profiles in a spawner's Personality list, found the first time it opens. Held here so a profile no spawner uses
-	 *  any more stays loaded: its agents still walking only point to it weakly (debug view). */
-	UPROPERTY(Transient)
-	TArray<TObjectPtr<UCrowdPersonalityProfile>> PersonalityProfiles;
-	bool bPersonalityProfilesFound = false;
 
 	/** Actors currently drawn into Custom Depth, i.e. currently outlined */
 	TArray<TWeakObjectPtr<AActor>> OutlinedActors;
@@ -693,4 +765,19 @@ private:
 	 */
 	TOptional<TPair<FName, double>> HoveredMarkerKey;
 	double HoverMarkerSince = 0.0;
+
+	// Opening and loading (ImGuiLayoutFiles.cpp), the selection labels' limit and the Objects list's search
+
+	/** Over everything while a level is being opened: "Opening <name>..." for a project or station, else "Loading..." */
+	void DrawLevelOpeningOverlay() const;
+
+	/** Shows the result of loading the open project's layout once it's in, in the top bar (a failure in red) */
+	void ShowPendingLayoutLoadResult();
+
+	/** Above this many selected objects, their names aren't drawn over them (DrawSelectionHighlight) */
+	static constexpr int32 MaxSelectionLabels = 50;
+
+	/** The Objects panel's search by name and type filter (INDEX_NONE: all types) */
+	char ObjectSearchBuffer[64] = "";
+	int32 ObjectFilterTypeIndex = INDEX_NONE;
 };

@@ -3,7 +3,9 @@
 
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
+#include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
+#include "JsonObjectConverter.h"
 #include "Engine/World.h"
 #include "LayoutEditorSystem.h"
 #include "LayoutUndoRedoSystem.h"
@@ -93,7 +95,7 @@ namespace {
 			return;
 		}
 		if (FString PersonalityName; Args.TryGetStringField(TEXT("personality"), PersonalityName)) {
-			Personality = PersonalityName.IsEmpty() ? nullptr : FindPersonality(PersonalityName);
+			Personality = PersonalityName.IsEmpty() ? nullptr : FindPersonality(World, PersonalityName);
 			if (!PersonalityName.IsEmpty() && !Personality) {
 				Done(FLayoutAgentToolResult::Error(FString::Printf(TEXT("No personality '%s' (see list_personalities)."), *PersonalityName)));
 				return;
@@ -138,14 +140,48 @@ namespace {
 		Done(FLayoutAgentToolResult::Ok(Result));
 	}
 
+	/** WalkSpeed -> walk_speed, as the tools' other fields */
+	FString ToSnakeCase(const FString& Name) {
+		FString Out;
+		for (int32 Index = 0; Index < Name.Len(); ++Index) {
+			const TCHAR Char = Name[Index];
+			if (Index > 0 && FChar::IsUpper(Char)) {
+				Out.AppendChar(TEXT('_'));
+			}
+			Out.AppendChar(FChar::ToLower(Char));
+		}
+		return Out;
+	}
+
+	/** A personality value as list_personalities gives it: a range as [min, max], anything else as Unreal writes it */
+	TSharedPtr<FJsonValue> ValueToJson(FProperty& Property, const UCrowdPersonalityProfile& Profile) {
+		const void* Value = Property.ContainerPtrToValuePtr<void>(&Profile);
+		const FStructProperty* StructProperty = CastField<FStructProperty>(&Property);
+		if (StructProperty && StructProperty->Struct == FCrowdFloatRange::StaticStruct()) {
+			const FCrowdFloatRange& Range = *static_cast<const FCrowdFloatRange*>(Value);
+			return MakeShared<FJsonValueArray>(ToJson(FVector2D(Range.Min, Range.Max)));
+		}
+		if (StructProperty && StructProperty->Struct == TBaseStructure<FFloatInterval>::Get()) {
+			const FFloatInterval& Range = *static_cast<const FFloatInterval*>(Value);
+			return MakeShared<FJsonValueArray>(ToJson(FVector2D(Range.Min, Range.Max)));
+		}
+		return FJsonObjectConverter::UPropertyToJsonValue(&Property, Value);
+	}
+
 	void RunListPersonalities(UWorld& World, const FJsonObject& Args, FLayoutAgentToolDone Done) {
 		TArray<TSharedPtr<FJsonValue>> List;
-		for (const UCrowdPersonalityProfile* Profile : UCrowdPersonalityProfile::FindAll()) {
+		const UCrowdPersonalityLibrary* Library = UCrowdPersonalityLibrary::Get(&World);
+		const TArray<UCrowdPersonalityProfile*> Profiles = Library ? Library->GetAll() : TArray<UCrowdPersonalityProfile*>();
+		const TArray<FProperty*> ValueProperties = UCrowdPersonalityProfile::GetValueProperties();
+		for (const UCrowdPersonalityProfile* Profile : Profiles) {
 			TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+			Entry->SetStringField(TEXT("id"), Profile->Id.ToString(EGuidFormats::DigitsWithHyphens));
 			Entry->SetStringField(TEXT("name"), Profile->GetDisplayName());
-			Entry->SetStringField(TEXT("path"), Profile->GetPathName());
-			Entry->SetArrayField(TEXT("walk_speed"), ToJson(FVector2D(Profile->WalkSpeed.Min, Profile->WalkSpeed.Max)));
-			Entry->SetArrayField(TEXT("personal_space"), ToJson(FVector2D(Profile->PersonalSpace.Min, Profile->PersonalSpace.Max)));
+			Entry->SetStringField(TEXT("source"), Profile->SourceAsset.GetAssetName());
+			// Every value the class has (UCrowdPersonalityProfile::GetValueProperties), ranges as [min, max]
+			for (FProperty* Property : ValueProperties) {
+				Entry->SetField(ToSnakeCase(Property->GetName()), ValueToJson(*Property, *Profile));
+			}
 			List.Add(MakeShared<FJsonValueObject>(Entry));
 		}
 		TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
@@ -278,7 +314,9 @@ void AgentTools::RegisterCrowdTools(FMcpServer& Server) {
 		RunConfigureSpawner);
 
 	AddTool(Server, TEXT("list_personalities"),
-		TEXT("Lists the crowd personality profiles a spawner can use (walking speed in m/s, personal space radius in m)."),
+		TEXT("Lists the crowd personalities a spawner can use, shared by every station (Edit > Personalities in the editor, saved in their own file): "
+			"id, name, the PP_* asset it was made from (empty: made in the editor), each trait's [min, max] (0-1; sociability and "
+			"nervousness not used yet), walking speed in m/s, personal space radius in m. configure_spawner takes the name or id."),
 		TEXT(R"({"type":"object","properties":{}})"),
 		RunListPersonalities);
 

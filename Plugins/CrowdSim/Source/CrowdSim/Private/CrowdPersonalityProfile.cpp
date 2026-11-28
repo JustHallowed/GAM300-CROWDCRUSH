@@ -33,6 +33,62 @@ FCrowdPersonality UCrowdPersonalityProfile::Roll(const FRandomStream& Random) co
 	return P;
 }
 
+TArray<FProperty*> UCrowdPersonalityProfile::GetValueProperties() {
+	TArray<FProperty*> Properties;
+	for (TFieldIterator<FProperty> It(StaticClass(), EFieldIteratorFlags::ExcludeSuper); It; ++It) {
+		// Property flags, unlike categories, are there in the .exe too
+		if (It->HasAnyPropertyFlags(CPF_Edit) && It->GetFName() != GET_MEMBER_NAME_CHECKED(UCrowdPersonalityProfile, DisplayName)) {
+			Properties.Add(*It);
+		}
+	}
+	return Properties;
+}
+
+TArray<FStructProperty*> UCrowdPersonalityProfile::GetTraitProperties() {
+	TArray<FStructProperty*> Traits;
+	for (FProperty* Property : GetValueProperties()) {
+		FStructProperty* StructProperty = CastField<FStructProperty>(Property);
+		if (StructProperty && StructProperty->Struct == FCrowdFloatRange::StaticStruct()) {
+			Traits.Add(StructProperty);
+		}
+	}
+	return Traits;
+}
+
+void UCrowdPersonalityProfile::CopyValuesFrom(const UCrowdPersonalityProfile& Other) {
+	for (const FProperty* Property : GetValueProperties()) {
+		Property->CopyCompleteValue_InContainer(this, &Other);
+	}
+}
+
+namespace {
+	/** True if it changed */
+	template<typename RangeType>
+	bool ClampRange(RangeType& Range, float Lowest, float Highest) {
+		const RangeType Before = Range;
+		Range.Min = FMath::Clamp(Range.Min, Lowest, Highest);
+		Range.Max = FMath::Clamp(Range.Max, Lowest, Highest);
+		if (Range.Min > Range.Max) {
+			Swap(Range.Min, Range.Max);
+		}
+		return Range.Min != Before.Min || Range.Max != Before.Max;
+	}
+}
+
+bool UCrowdPersonalityProfile::ClampValues() {
+	bool bChanged = false;
+	for (const FStructProperty* Trait : GetTraitProperties()) {
+		bChanged |= ClampRange(*Trait->ContainerPtrToValuePtr<FCrowdFloatRange>(this), 0.f, 1.f);
+	}
+	bChanged |= ClampRange(WalkSpeed, MinWalkSpeed, MaxWalkSpeed);
+	bChanged |= ClampRange(PersonalSpace, MinPersonalSpace, MaxPersonalSpace);
+	return bChanged;
+}
+
+bool UCrowdPersonalityProfile::IsNamed(const FString& Name) const {
+	return DisplayName.TrimStartAndEnd().Equals(Name.TrimStartAndEnd(), ESearchCase::IgnoreCase);
+}
+
 FString UCrowdPersonalityProfile::GetDisplayName() const {
 	if (!DisplayName.IsEmpty()) return DisplayName;
 	FString Name{ GetName() };
