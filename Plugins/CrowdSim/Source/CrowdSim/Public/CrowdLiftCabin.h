@@ -45,11 +45,16 @@ namespace CrowdLift {
 		bool Call(int32 AtStop);
 		bool Request(int32 AtStop);
 
+		// Nobody wants AtStop any more (a rider that was put back): it is no longer a stop to go to for them
+		void CancelRequest(int32 AtStop) { if (Requests.IsValidIndex(AtStop)) Requests[AtStop] = false; }
+
 		/**
 		 * Advances by DeltaSeconds. bHoldDoors: someone is still boarding or getting out, so the doors stay open past MinDwellSeconds
-		 * (up to MaxDwellSeconds). Returns true if the doors just opened (someone may get out and in now)
+		 * (up to MaxDwellSeconds). bPeopleInDoorway: someone let in is walking in (or out): the doors are not shut on them, whatever MaxDwellSeconds says
+		 * (up to the hard limit, MaxDwellSeconds and FCrowdLiftTuning::DoorwayGraceSeconds more), so nobody is shut out and put back. Returns true if the doors just
+		 * opened (someone may get out and in now)
 		 */
-		bool Tick(float DeltaSeconds, const FCrowdLiftTuning& Tuning, bool bHoldDoors = false);
+		bool Tick(float DeltaSeconds, const FCrowdLiftTuning& Tuning, bool bHoldDoors = false, bool bPeopleInDoorway = false);
 
 		// Whether any stop is waiting for it
 		bool HasPending() const;

@@ -15,6 +15,8 @@
 #include "CrowdRoutePreference.h"
 #include "CrowdZoneSubsystem.h"
 #include "LayoutEditorSystem.h"
+#include "MassCommonFragments.h"
+#include "MassEntitySubsystem.h"
 #include "MassNavMeshNavigationFragments.h"
 #include "Misc/ScopeExit.h"
 #include "NavLinkComponent.h"
@@ -101,7 +103,8 @@ namespace {
 				bool bAll{ true };
 				for (const ACrowdLift* Lift : LiftActors) {
 					FNavLocation Loc;
-					bAll &= NavSys->ProjectPointToNavigation(Lift->GetLobbyLocation(1), Loc, FVector(150., 150., 40.), Data);
+					bAll &= NavSys->ProjectPointToNavigation(Lift->GetLobbyLocation(1), Loc, FVector(150., 150., 40.), Data)
+						&& NavSys->ProjectPointToNavigation(Lift->GetLobbyLocation(0), Loc, FVector(150., 150., 40.), Data);
 				}
 				if (bAll) break;
 				NavSys->Tick(0.05f);
@@ -233,9 +236,16 @@ bool FCrowdCrushLiftRouteChoice::RunTest(const FString& Parameters) {
 	FLiftWorld W;
 	if (!W.Build(*this, { -LiftOffsetY, LiftOffsetY })) return false;
 	UCrowdLaneSettings* Settings = GetMutableDefault<UCrowdLaneSettings>();
-	const bool bOld = Settings->Lift.bRoutesUseLifts;
+	const FCrowdLiftTuning OldLift = Settings->Lift;
 	Settings->Lift.bRoutesUseLifts = true;
-	ON_SCOPE_EXIT { Settings->Lift.bRoutesUseLifts = bOld; };
+	// A slow, ponderous cabin (the old defaults): a far cabin is a clearly longer wait than a near one, more than the little each agent misjudges a lift
+	// by (this tests the choice, not the timings)
+	Settings->Lift.DoorOpenSeconds = 2.5f;
+	Settings->Lift.DoorCloseSeconds = 2.5f;
+	Settings->Lift.MinDwellSeconds = 5.f;
+	Settings->Lift.AccelerationSeconds = 3.f;
+	ON_SCOPE_EXIT { Settings->Lift = OldLift; };
+	for (ACrowdLift* Lift : W.LiftActors) Lift->SetSpeed(1.f);
 	const int32 A{ W.LiftActors[0]->GetLiftId() }, B{ W.LiftActors[1]->GetLiftId() };
 	if (!TestTrue(TEXT("Two lifts"), A != INDEX_NONE && B != INDEX_NONE && A != B)) return false;
 	const FVector Lower(-1000., 0., W.Top), Upper(1500., 0., W.Top + 450.);
@@ -275,6 +285,23 @@ bool FCrowdCrushLiftRouteChoice::RunTest(const FString& Parameters) {
 
 	// A disabled agent has no other way and goes by a lift too (nothing blocks the lift for it)
 	TestTrue(TEXT("A disabled agent's route goes by a lift"), W.Request(Lower, Upper, true, true, Leg, End) && Leg.IsValid());
+	return true;
+}
+
+// The shaft is solid for the navmesh on every floor: where the cabin's walls would be there is no navmesh (nobody walks through them when the cabin is
+// elsewhere), while the lobby in front of the door is as walkable as ever
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftShaftBlocked, "CrowdCrush.Lift.ShaftBlocked", CC_TEST_FLAGS)
+bool FCrowdCrushLiftShaftBlocked::RunTest(const FString& Parameters) {
+	FLiftWorld W;
+	if (!W.Build(*this, { 0. })) return false;
+	const ACrowdLift& Lift = *W.LiftActors[0];
+	FNavLocation Loc;
+	const FVector Extent(30., 30., 60.);
+	const auto OnNavmesh = [&](const FVector& Point) { return W.NavSys->ProjectPointToNavigation(Point, Loc, Extent, W.Data); };
+	TestTrue(TEXT("The lobby in front of the door is on the navmesh"), OnNavmesh(Lift.GetLobbyLocation(0) + FVector(0., 0., 10.)));
+	TestFalse(TEXT("The middle of the shaft on the ground floor is not"), OnNavmesh(Lift.GetStopFloor(0) + FVector(0., 0., 10.)));
+	TestFalse(TEXT("... nor beside the back wall"), OnNavmesh(Lift.GetStopFloor(0) + FVector(-80., 0., 10.)));
+	TestFalse(TEXT("... nor beside a side wall"), OnNavmesh(Lift.GetStopFloor(0) + FVector(0., 80., 10.)));
 	return true;
 }
 

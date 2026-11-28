@@ -26,6 +26,9 @@ namespace CrowdLift {
 		// Its place in the cabin (SlotOffset)
 		int32 Slot{ 0 };
 		ERiderPhase Phase{ ERiderPhase::Boarding };
+		// Boarding: it has got to the door (the lobby), or nearer its place than the lobby is, and goes on to its place: those let in from beside or
+		// far off come in through the doorway, not across the cabin's wall
+		bool bAtDoor{ false };
 		// Its walking speed (cm/s)
 		float Speed{ 100.f };
 	};
@@ -42,6 +45,9 @@ namespace CrowdLift {
 		// The cabin is at the rider's first / last stop with its doors open
 		bool bDoorsOpenAtFrom{ false };
 		bool bDoorsOpenAtTo{ false };
+		// Its turn to leave has come (those nearer the door aboard go first, one at a time): it starts walking out once the doors are open at its stop and
+		// this is so
+		bool bMayLeave{ true };
 	};
 
 	struct FRiderStep {
@@ -50,6 +56,42 @@ namespace CrowdLift {
 		// It is out of the lift's hands now (walked out, or the cabin left without it): the agent is its own again
 		bool bRelease{ false };
 	};
+
+	// What an agent whose route goes by a lift knows of its lift (UCrowdLiftSubsystem)
+	struct FLegFacts {
+		// It asked the lift (it walked to the lobby and is queued, was let in, or is aboard)
+		bool bHasRide{ false };
+		bool bIsRider{ false };
+		// It was let in and hasn't boarded yet
+		bool bAdmitted{ false };
+		// It is queued at the stop
+		bool bQueued{ false };
+	};
+
+	// What the walk task does next on a route's lift leg
+	enum class ELegStep : uint8 {
+		// It has no ride: it walks its route as ever
+		NotOnALift,
+		// Aboard: nothing to do but wait to be let go
+		Riding,
+		// Let in: it boards
+		Board,
+		// Queued: the Queue state has it
+		Queued,
+		// At the lobby with a leg and not yet asked: it asks to board
+		Ask
+	};
+
+	CROWDSIM_API ELegStep DecideLegStep(const FLegFacts& Facts);
+
+	/**
+	 * The places those waiting for a lift stand, nearest the door first (the n-th in the queue takes the n-th): the points of a grid (Spacing cm apart, out to
+	 * Reach from the lobby) that have floor under them (IsFloor), outside the lane people get out by (the doorway's width, HalfDoor either side, and a margin,
+	 * out to LaneLength from the lobby), at most MaxSpots. Whatever floor there is around the door is used, in whatever shape: wide, a strip, round a corner. Ties
+	 * go to alternate sides, so a pair stands side by side. Inward: the way from the lobby into the cabin
+	 */
+	CROWDSIM_API void MakeWaitingSpots(const FVector& Lobby, const FVector& Inward, double HalfDoorCm, double LaneLengthCm, double LaneMarginCm, double SpacingCm,
+		double ReachCm, int32 MaxSpots, TFunctionRef<bool(const FVector&)> IsFloor, TArray<FVector>& OutSpots);
 
 	// Whether Rider takes room in the cabin: aboard or walking in (one walking out is leaving)
 	inline bool TakesRoom(const FRider& Rider) { return Rider.Phase != ERiderPhase::Alighting; }

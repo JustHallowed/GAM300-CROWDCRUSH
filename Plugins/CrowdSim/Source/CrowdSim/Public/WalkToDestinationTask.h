@@ -4,6 +4,7 @@
 #include "StateTreeExecutionContext.h"
 #include "WalkToDestinationTask.generated.h"
 
+namespace CrowdLift { struct FLeg; }
 class UWaypointHandlerSubsystem;
 class UMassSignalSubsystem;
 struct FCrowdAgentFragment;
@@ -41,6 +42,31 @@ struct FWalkToDestinationInstanceData {
 	// Entered before its refused route's pause was over (FCrowdAgentFragment::NextRouteAttempt): it waits that out first
 	UPROPERTY()
 	bool bWaitingToPlan{ false };
+
+	// Its path ends at a lift's lobby (the route goes by a lift: Crowd Lanes -> Lift): the lift, the stops it rides between and the lobby. At the end
+	// of the path it asks the lift to board
+	UPROPERTY()
+	bool bLiftLeg{ false };
+
+	UPROPERTY()
+	int32 LegLiftId{ INDEX_NONE };
+
+	UPROPERTY()
+	int32 LegFromStop{ INDEX_NONE };
+
+	UPROPERTY()
+	int32 LegToStop{ INDEX_NONE };
+
+	UPROPERTY()
+	FVector LegLobby{ FVector::ZeroVector };
+
+	// The cabin was called as the agent came near (once per path)
+	UPROPERTY()
+	bool bLiftCalled{ false };
+
+	// It boarded a lift: it only waits to be let go (the lift moves it), then plans again from where it is let out
+	UPROPERTY()
+	bool bOnLift{ false };
 };
 
 // What a progress check decides about a walking agent
@@ -61,6 +87,10 @@ enum class EWalkProgress : uint8 { KeepWalking, ArrivedInCrowd, Stuck };
  *   RouteRetryByPatience): entered sooner than that, however the StateTree got back here, it waits the rest out first. So
  *   a refused agent plans at most once a pause, even if a state meant to make it wait doesn't (a per-frame loop of failing
  *   routes was the worst cost in a profile, 2026-11-17).
+ * - A route that goes by a lift (Crowd Lanes -> Lift) is walked in legs: the path ends at the lift's lobby, where the agent asks to board
+ *   (UCrowdLiftSubsystem::AskToBoard); queued, it hands over to Queue At Gate (the same Queue state as a gantry's), and let in it boards (back here,
+ *   EnterState); aboard it only waits (the lift moves it, UCrowdLiftRiderProcessor; no stuck check, no steering) until it is let go at its stop (or put
+ *   back at its lobby if the cabin left), then plans again from there. The ride's state is the lift subsystem's, by agent, so it survives the Queue state
  * Ticks only when the agent's StateTree is signalled (path done, waypoint moved, navmesh rebuilt, progress check due).
  */
 USTRUCT(meta = (DisplayName = "Walk To Destination"))
@@ -120,6 +150,20 @@ private:
 
 	// Remembers where the agent is and schedules the next progress check. bNewPath: also forget earlier stuck checks
 	void StartProgressCheck(FStateTreeExecutionContext& Context, bool bNewPath) const;
+
+	// On its way to a lift's lobby and near it: the cabin is called, so it is there when the agent is (once per path)
+	void PreCallLift(FStateTreeExecutionContext& Context) const;
+
+	// The agent has a ride (UCrowdLiftSubsystem::GetLegStep): boards, waits to board or rides. False if it has none: it walks its route. OutStatus: what
+	// the task returns
+	bool FollowLift(FStateTreeExecutionContext& Context, EStateTreeRunStatus& OutStatus) const;
+
+	// The agent stands at the lobby of Leg (the path ended there, or it was put back): asks to board (boards at once if let in; queued otherwise, the
+	// Queue state takes it); Failed, after a pause as for a refused route, if there is no such lift
+	EStateTreeRunStatus AskAtLobby(FStateTreeExecutionContext& Context, const CrowdLift::FLeg& Leg) const;
+
+	// It stands where it is (aboard a lift: the lift moves it)
+	void Stand(FStateTreeExecutionContext& Context) const;
 
 	// Calls the agent arrived though it isn't within ArrivalRadius (FCrowdAgentFragment::bArrivedInCrowd)
 	EStateTreeRunStatus ArriveInCrowd(FStateTreeExecutionContext& Context) const;

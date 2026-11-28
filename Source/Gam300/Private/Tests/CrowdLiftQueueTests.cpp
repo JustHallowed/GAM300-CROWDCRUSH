@@ -97,6 +97,79 @@ bool FCrowdCrushLiftQueueRule::RunTest(const FString& Parameters) {
 	return true;
 }
 
+// Those leaving first: the chance that a queued agent pushes in while some are still leaving is weighted by its patience and by how many are left, and
+// each agent has its own roll for an opening of the doors
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftQueueLeavers, "CrowdCrush.Lift.QueueLeavers", CC_TEST_FLAGS)
+bool FCrowdCrushLiftQueueLeavers::RunTest(const FString& Parameters) {
+	const FCrowdLiftTuning Rules;
+	using namespace CrowdLift;
+	// The chance
+	TestEqual(TEXT("Nobody still leaving: it goes in"), RushChance(0.9f, 0, 8, Rules), 1.f);
+	TestTrue(TEXT("One of eight leaving, average patience: (1 - 0.5) of the 7/8 room"), FMath::IsNearlyEqual(RushChance(0.5f, 1, 8, Rules), 0.5f * 0.875f));
+	TestTrue(TEXT("The more patient, the less likely (two of eight leaving)"), RushChance(0.9f, 2, 8, Rules) < RushChance(0.5f, 2, 8, Rules) && RushChance(0.5f, 2, 8, Rules) < RushChance(0.1f, 2, 8, Rules));
+	TestTrue(TEXT("The fewer left inside, the more likely"), RushChance(0.3f, 6, 8, Rules) < RushChance(0.3f, 3, 8, Rules) && RushChance(0.3f, 3, 8, Rules) < RushChance(0.3f, 1, 8, Rules));
+	TestEqual(TEXT("The most patient never pushes in"), RushChance(1.f, 1, 8, Rules), 0.f);
+	TestEqual(TEXT("A cabin all still leaving leaves no room to push into"), RushChance(0.f, 8, 8, Rules), 0.f);
+	FCrowdLiftTuning Never;
+	Never.RushChanceScale = 0.f;
+	TestEqual(TEXT("A scale of 0: nobody pushes in"), RushChance(0.f, 1, 8, Never), 0.f);
+
+	// The roll: it goes in if its roll falls under the chance, so over all the rolls the share that do is the chance
+	int32 In{ 0 };
+	for (int32 i{}; i < 1000; ++i) In += MayEnterNow(0.3f, 2, 8, (float(i) + 0.5f) / 1000.f, Rules) ? 1 : 0;
+	TestTrue(*FString::Printf(TEXT("Over every roll, the share that push in is the chance (%.3f of %.3f)"), In / 1000., RushChance(0.3f, 2, 8, Rules)),
+		FMath::Abs(In / 1000. - double(RushChance(0.3f, 2, 8, Rules))) < 0.005);
+	// One agent as those leaving thin out: waits, then goes in (the same roll)
+	TestFalse(TEXT("A middling roll with most of the cabin still leaving: it waits"), MayEnterNow(0.5f, 6, 8, 0.3f, Rules));
+	TestTrue(TEXT("... and with few left it goes in"), MayEnterNow(0.5f, 2, 8, 0.3f, Rules));
+	TestTrue(TEXT("Nobody left: any roll goes in"), MayEnterNow(1.f, 0, 8, 0.99f, Rules));
+
+	// In a queue at the stop: each agent's roll is its own seed's, the same each time, for the opening of the doors (the first: salt 1)
+	const auto RollOf = [](uint32 Seed) { return CrowdRandom(Seed, 1).FRand(); };
+	uint32 MidSeed{ 0 }, HighSeed{ 0 };
+	for (uint32 Seed{ 1 }; Seed < 2000 && !(MidSeed && HighSeed); ++Seed) {
+		const float Roll{ RollOf(Seed) };
+		if (!MidSeed && Roll > 0.4f && Roll < 0.6f) MidSeed = Seed;
+		if (!HighSeed && Roll > 0.95f) HighSeed = Seed;
+	}
+	if (!TestTrue(TEXT("Found agents with a middling and a high roll"), MidSeed && HighSeed)) return false;
+	const FCrowdGateTuning Tuning{ SingleFileGates() };
+	const FMassEntityHandle Patient(1, 1), Pushy(2, 1), Unlucky(3, 1);
+	const auto Ask = [&](uint32 Seed, float Patience) {
+		FCrowdQueueAsk Result{ Asker(-300., Seed) };
+		Result.Patience = Patience;
+		return Result;
+	};
+	FCrowdLiftStopQueue Queue;
+	FCrowdQueueSpot Spot;
+	Queue.Update(false, 8, 0, 8, 0., Tuning, Rules);
+	Queue.Ask(Patient, 0., Ask(MidSeed, 0.9f), Tuning, Spot);
+	// Doors open with one of eight still leaving: a patient agent with a middling roll waits
+	Queue.Update(true, 8, 1, 8, 0.2, Tuning, Rules);
+	TestFalse(TEXT("The doors are open but one is still leaving: the patient agent waits"), Queue.IsAdmitted(Patient));
+	Queue.Ask(Patient, 0.3, Ask(MidSeed, 0.9f), Tuning, Spot);
+	Queue.Update(true, 8, 0, 8, 0.4, Tuning, Rules);
+	TestTrue(TEXT("They are out: it goes in"), Queue.IsAdmitted(Patient));
+
+	// The same roll, an impatient agent: it pushes in with one still leaving
+	Queue.Reset();
+	Queue.Update(false, 8, 0, 8, 1., Tuning, Rules);
+	Queue.Ask(Pushy, 1., Ask(MidSeed, 0.f), Tuning, Spot);
+	Queue.Update(true, 8, 1, 8, 1.2, Tuning, Rules);
+	TestTrue(TEXT("The impatient agent (the same roll) pushes in with one still leaving"), Queue.IsAdmitted(Pushy));
+
+	// An impatient agent with a high roll is unlucky: it waits, then goes in once nobody is left (a new opening is a new roll)
+	Queue.Reset();
+	Queue.Update(false, 8, 0, 8, 2., Tuning, Rules);
+	Queue.Ask(Unlucky, 2., Ask(HighSeed, 0.f), Tuning, Spot);
+	Queue.Update(true, 8, 1, 8, 2.2, Tuning, Rules);
+	TestFalse(TEXT("An impatient agent with a high roll waits with one still leaving"), Queue.IsAdmitted(Unlucky));
+	Queue.Ask(Unlucky, 2.3, Ask(HighSeed, 0.f), Tuning, Spot);
+	Queue.Update(true, 8, 0, 8, 2.4, Tuning, Rules);
+	TestTrue(TEXT("Nobody left: it goes in"), Queue.IsAdmitted(Unlucky));
+	return true;
+}
+
 // The same queue as the gantry's: nothing in the lift's own code decides places or turns
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftQueueShared, "CrowdCrush.Lift.QueueShared", CC_TEST_FLAGS)
 bool FCrowdCrushLiftQueueShared::RunTest(const FString& Parameters) {
@@ -112,9 +185,14 @@ bool FCrowdCrushLiftQueueShared::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("The next stands behind it by both personal spaces (and a gap, none with this tuning)"), Spot.Along <= -double(Tuning.HoldDistance) - 2. * R);
 	Queue.Ask(C, 0.2, Asker(-300., 3), Tuning, Spot);
 	TestTrue(TEXT("The queue reaches back past the three of them"), Queue.GetQueueDepth() >= double(Tuning.HoldDistance) + 4. * R);
-	// One gives up asking: the others move up
+	// A lift's queue doesn't drop agents for being quiet (they wait at their places and ask once; their own task cancels them when they give up)
 	Queue.Update(false, 8, 0.2 + Tuning.AskLapseSeconds + 1., Tuning);
-	TestEqual(TEXT("Nobody asking: nobody queued"), Queue.NumQueued(), 0);
+	TestEqual(TEXT("Nobody asking again: all three still queued"), Queue.NumQueued(), 3);
+	// One gives up: the others move up
+	Queue.Leave(A);
+	Queue.Update(false, 8, 5., Tuning);
+	FCrowdQueueSpot Moved;
+	TestTrue(TEXT("A left: B is at the front now"), Queue.NumQueued() == 2 && Queue.GetPlace(B, Moved) && FMath::IsNearlyEqual(Moved.Along, -double(Tuning.HoldDistance)));
 	return true;
 }
 
@@ -137,7 +215,7 @@ bool FCrowdCrushLiftQueueSubsystem::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("A queues at the top"), Lifts->AskToBoard(Id, 1, A, Asker(-300., 1), Spot));
 	FVector FirstPlace, FirstInward;
 	TestTrue(TEXT("A's place"), Lifts->GetQueuePlace(Id, 1, A, FirstPlace, FirstInward));
-	TestTrue(TEXT("Beside is to the left of the way in, as the gantries' (way in -X: left is +Y)"), FMath::IsNearlyEqual(FirstPlace.Y, Spot.Beside, 0.01));
+	TestTrue(TEXT("The first in the queue stands outside the doorway (the 2 m cabin's door is within Y = 100), on the left of the way in"), FirstPlace.Y < -100.);
 	TestFalse(TEXT("... so does the disabled agent, who came later"), Lifts->AskToBoard(Id, 1, Disabled, Asker(-300., 2, CrowdLift::DisabledPriority), Spot));
 	CrowdLift::FView View;
 	Lifts->GetView(Id, View);
@@ -147,10 +225,10 @@ bool FCrowdCrushLiftQueueSubsystem::RunTest(const FString& Parameters) {
 	// Where they stand: back from the lobby along the way in, the disabled agent at the front
 	FVector Place, Inward;
 	TestTrue(TEXT("A's place"), Lifts->GetQueuePlace(Id, 1, A, Place, Inward));
-	TestTrue(TEXT("... on the lobby's floor, back from it (away from the door)"), FMath::IsNearlyEqual(Place.Z, 470.) && Place.X > 200. && Inward.Equals(FVector(-1., 0., 0.)));
+	TestTrue(TEXT("... on the lobby's floor, back from it (away from the door)"), FMath::IsNearlyEqual(Place.Z, 470.) && Place.X >= 199. && Inward.Equals(FVector(-1., 0., 0.)));
 	FVector FrontPlace;
 	TestTrue(TEXT("The disabled agent's place"), Lifts->GetQueuePlace(Id, 1, Disabled, FrontPlace, Inward));
-	TestTrue(TEXT("... is nearer the door than A's"), FrontPlace.X < Place.X);
+	TestTrue(TEXT("... first in the queue (left), A second beside it on the other side, level with it"), FrontPlace.Y < 0. && Place.Y > 0. && FMath::IsNearlyEqual(FrontPlace.X, Place.X, 25.));
 
 	TArray<FMassEntityHandle> Joined;
 	Lifts->TakeAgentsToWake(Joined);
@@ -178,6 +256,38 @@ bool FCrowdCrushLiftQueueSubsystem::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("Aboard: no longer let in"), Lifts->IsAdmitted(Id, 1, Disabled));
 	Lifts->GetView(Id, View);
 	TestEqual(TEXT("Only A is still queued"), View.WaitingAt(1), 1);
+	return true;
+}
+
+// Where those waiting stand: in two columns outside the doorway, alternately, the front pair nearest the door and each pair behind the one before; the
+// lane between the door and the lobby stays clear for those getting out
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftQueueSides, "CrowdCrush.Lift.QueueSides", CC_TEST_FLAGS)
+bool FCrowdCrushLiftQueueSides::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdLiftSubsystem* Lifts = TestWorld.World->GetSubsystem<UCrowdLiftSubsystem>();
+	if (!TestNotNull(TEXT("Lift subsystem"), Lifts)) return false;
+	FCrowdLiftSetup Setup;
+	Setup.StopHeightsCm = { 20.f, 470.f };
+	Setup.Lobbies = { FVector(200., 0., 20.), FVector(200., 0., 470.) };
+	Setup.CabinCentre = FVector(0., 0., 20.);
+	Setup.CabinSizeCm = FVector2D(200., 200.);
+	Setup.Inward = FVector(-1., 0., 0.);
+	const int32 Id = Lifts->AddLift(Setup);
+	const FMassEntityHandle Agents[4] = { FMassEntityHandle(1, 1), FMassEntityHandle(2, 1), FMassEntityHandle(3, 1), FMassEntityHandle(4, 1) };
+	FCrowdQueueSpot Spot;
+	// The cabin is away and the doors shut: all four queue, in the order they asked (the nearer the door when they came, the earlier)
+	for (int32 i{}; i < 4; ++i) Lifts->AskToBoard(Id, 1, Agents[i], Asker(-100. - 200. * i, uint32(i + 1)), Spot);
+	FVector Place[4], Inward;
+	for (int32 i{}; i < 4; ++i) {
+		if (!TestTrue(*FString::Printf(TEXT("Agent %d is queued"), i), Lifts->GetQueuePlace(Id, 1, Agents[i], Place[i], Inward))) return false;
+	}
+	const double Edge{ Setup.CabinSizeCm.Y * 0.5 };
+	bool bClear{ true };
+	for (const FVector& P : Place) bClear &= FMath::Abs(P.Y) > Edge;
+	TestTrue(TEXT("Nobody stands in the doorway's width: the lane out is clear"), bClear);
+	TestTrue(TEXT("The first two are on opposite sides"), Place[0].Y * Place[1].Y < 0.);
+	TestTrue(TEXT("The third is on the first's side, the fourth on the second's"), Place[2].Y * Place[0].Y > 0. && Place[3].Y * Place[1].Y > 0.);
+	TestTrue(TEXT("The first pair are nearest the door and level, the next pair behind them"), FMath::IsNearlyEqual(Place[0].X, Place[1].X, 25.) && Place[2].X > Place[0].X + 20. && Place[3].X > Place[1].X + 20.);
 	return true;
 }
 

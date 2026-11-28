@@ -17,6 +17,40 @@ namespace {
 	}
 }
 
+void CrowdLift::MakeWaitingSpots(const FVector& Lobby, const FVector& Inward, double HalfDoorCm, double LaneLengthCm, double LaneMarginCm, double SpacingCm,
+	double ReachCm, int32 MaxSpots, TFunctionRef<bool(const FVector&)> IsFloor, TArray<FVector>& OutSpots) {
+	OutSpots.Reset();
+	const double Step{ FMath::Max(SpacingCm, 20.) };
+	const FVector Outward{ -Inward.GetSafeNormal2D() };
+	const FVector Left{ Outward.Y * -1., Outward.X, 0. };
+	struct FSpot { FVector Point; double Score; };
+	TArray<FSpot> Candidates;
+	const int32 Cells{ FMath::CeilToInt(float(ReachCm / Step)) };
+	for (int32 Along{ 0 }; Along <= Cells; ++Along) {
+		for (int32 Across{ -Cells }; Across <= Cells; ++Across) {
+			const double U{ double(Along) * Step }, V{ double(Across) * Step };
+			const double Distance{ FMath::Sqrt(U * U + V * V) };
+			if (Distance > ReachCm) continue;
+			// The lane out of the door is kept clear
+			if (U < LaneLengthCm && FMath::Abs(V) < HalfDoorCm + LaneMarginCm) continue;
+			// Nearer the door first; at the same distance the two sides alternate
+			Candidates.Add({ Lobby + Outward * U + Left * V, Distance + (Across > 0 ? 0.01 : 0.) });
+		}
+	}
+	Candidates.Sort([](const FSpot& A, const FSpot& B) { return A.Score < B.Score; });
+	for (const FSpot& Candidate : Candidates) {
+		if (OutSpots.Num() >= MaxSpots) break;
+		if (IsFloor(Candidate.Point)) OutSpots.Add(Candidate.Point);
+	}
+}
+
+CrowdLift::ELegStep CrowdLift::DecideLegStep(const FLegFacts& Facts) {
+	if (Facts.bIsRider) return ELegStep::Riding;
+	if (!Facts.bHasRide) return ELegStep::NotOnALift;
+	if (Facts.bAdmitted) return ELegStep::Board;
+	return Facts.bQueued ? ELegStep::Queued : ELegStep::Ask;
+}
+
 FVector2D CrowdLift::SlotOffset(int32 Slot, int32 Capacity, const FVector2D& CabinSizeCm, float MarginCm) {
 	const int32 Places{ FMath::Max(Capacity, 1) };
 	const double Depth{ FMath::Max(double(CabinSizeCm.X) - 2. * double(MarginCm), 0.) };
@@ -45,12 +79,20 @@ CrowdLift::FRiderStep CrowdLift::StepRider(FRider& Rider, const FVector& Locatio
 				Step.bRelease = true;
 				break;
 			}
+			// In through the doorway: first to the lobby, unless it already stands nearer its place than the lobby is (it came in line with the door)
+			if (!Rider.bAtDoor) {
+				Rider.bAtDoor = FVector::Dist2D(Location, Context.Entry) <= double(ReachCm) * 2. || FVector::Dist2D(Location, Context.Slot) <= FVector::Dist2D(Context.Entry, Context.Slot);
+				if (!Rider.bAtDoor) {
+					Rider.bAtDoor = WalkTowards(Step.Location, Context.Entry, Distance, ReachCm * 2.f);
+					break;
+				}
+			}
 			if (WalkTowards(Step.Location, Context.Slot, Distance, ReachCm)) Rider.Phase = ERiderPhase::Riding;
 			break;
 		case ERiderPhase::Riding:
 			// In its place whatever the cabin does; the doors opening at its stop is its turn
 			Step.Location = Context.Slot;
-			if (Context.bDoorsOpenAtTo) Rider.Phase = ERiderPhase::Alighting;
+			if (Context.bDoorsOpenAtTo && Context.bMayLeave) Rider.Phase = ERiderPhase::Alighting;
 			break;
 		case ERiderPhase::Alighting:
 			if (WalkTowards(Step.Location, Context.Exit, Distance, ReachCm)) Step.bRelease = true;

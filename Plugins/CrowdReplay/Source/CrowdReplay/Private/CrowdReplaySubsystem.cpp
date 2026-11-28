@@ -6,6 +6,7 @@
 #include "ControllerIndexFragment.h"
 #include "ControllerStorageFragment.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdLiftSubsystem.h"
 #include "CrowdPersonalityProfile.h"
 #include "CrowdReplayLog.h"
 #include "CrowdReplaySettings.h"
@@ -227,6 +228,7 @@ bool UCrowdReplaySubsystem::SampleAgents(double Time) {
 	};
 	TMap<const FControllerStorageFragment*, int32> StepListOfStorage;
 	TArray<TPair<int32, FMassEntityHandle>> NewAgents;
+	const UCrowdLiftSubsystem* Lifts = GetWorld()->GetSubsystem<UCrowdLiftSubsystem>();
 
 	FMassEntityQuery Query;
 	Query.Initialize(EntityManager.AsShared());
@@ -276,6 +278,12 @@ bool UCrowdReplaySubsystem::SampleAgents(double Time) {
 			State.bArrivedInCrowd = Crowd.bArrivedInCrowd;
 			State.bLastWalkFailed = Crowd.bLastWalkFailed;
 			State.DecisionSeed = Crowd.DecisionSeed;
+			// In a lift's cabin: recorded as getting out where it is going (see FReplayAgentState::bAboardLift)
+			FVector LiftExit;
+			if (Lifts && Lifts->GetRiderExit(Handle, LiftExit)) {
+				State.bAboardLift = true;
+				State.LiftExit = FVector3f(LiftExit);
+			}
 			AgentTrack.AddState(AgentIndex, State);
 		}
 	});
@@ -673,7 +681,10 @@ int32 UCrowdReplaySubsystem::SpawnRecordedAgents(TConstArrayView<FReplayAgentAtT
 			if (!View.IsValid()) {
 				continue;
 			}
-			ASpawnerWaypoint::PlaceAgent(View, CrowdReplay::AgentTransform(At), *World);
+			FTransform Placed = CrowdReplay::AgentTransform(At);
+			// It was in a cabin: it stands where the lift would have let it out
+			if (At.State && At.State->bAboardLift) Placed.SetLocation(FVector(At.State->LiftExit));
+			ASpawnerWaypoint::PlaceAgent(View, Placed, *World);
 			if (FControllerIndexFragment* StepIndex = View.GetFragmentDataPtr<FControllerIndexFragment>()) {
 				StepIndex->Index = At.State ? At.State->StepIndex : 0;
 			}

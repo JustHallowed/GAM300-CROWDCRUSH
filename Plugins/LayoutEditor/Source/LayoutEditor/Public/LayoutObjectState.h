@@ -41,7 +41,8 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	// Lifts (ACrowdLift): how many floors it serves, how far apart (m) and how fast the cabin goes (m/s)
 	int32 LiftStops = 2;
 	float LiftSpacing = 4.5f;
-	float LiftSpeed = 1.f;
+	float LiftSpeed = 1.5f;
+	int32 LiftRearDoors = 0;	//Lifts: a bit for each floor whose door is at the back (the cabin has doors at both ends)
 
 	EFruinAreaType DensityAreaType = EFruinAreaType::Queuing;	//Density Areas (ADensityArea): the kind of area it marks
 

@@ -21,17 +21,31 @@ struct CROWDSIM_API FCrowdLiftSetup {
 	// The cabin's centre on the floor (world, cm) and its size (cm: depth towards the door, width): where its riders stand
 	FVector CabinCentre{ FVector::ZeroVector };
 	FVector2D CabinSizeCm{ 200., 200. };
-	// The way into the cabin from its lobbies (world, horizontal, unit): the queue at a lobby stands back along it
+	// The way into the cabin from its lobbies at the stops that open at the front (world, horizontal, unit): the queue at a lobby stands back along it.
+	// RearDoorStops: a bit for each stop whose door is at the back instead (the cabin has doors at both ends: a lift through to the other side), where
+	// the way in is the opposite one (InwardAt)
 	FVector Inward{ -1., 0., 0. };
+	int32 RearDoorStops{ 0 };
+
+	FVector InwardAt(int32 Stop) const { return (RearDoorStops >> FMath::Clamp(Stop, 0, 30)) & 1 ? -Inward : Inward; }
 	bool bInService{ true };
 
 	bool operator==(const FCrowdLiftSetup&) const = default;
+};
+
+// A ride an agent asked for: the lift and the stops (it is queued for it, let in or about to board)
+struct CROWDSIM_API FCrowdPlannedRide {
+	int32 LiftId{ INDEX_NONE };
+	int32 FromStop{ INDEX_NONE };
+	int32 ToStop{ INDEX_NONE };
 };
 
 /**
  * Every lift's cabin in the world, advanced once a frame (a few small state machines: nothing per agent, so the cost doesn't grow with the
  * crowd). The lift objects register and update their setup here (as lane zones do with UCrowdZoneSubsystem); what agents see of a lift for
  * their costs (CrowdLift::FView) and what they ask of it (call it from a stop, ask for a stop) go through it.
+ *
+ * Game thread only (the queues, the riders and the rides are not locked; the walk task, the Queue state and UCrowdLiftRiderProcessor all run there).
  */
 UCLASS()
 class CROWDSIM_API UCrowdLiftSubsystem : public UTickableWorldSubsystem {
@@ -77,6 +91,39 @@ public:
 	 */
 	bool AskToBoard(int32 LiftId, int32 Stop, FMassEntityHandle Agent, const FCrowdQueueAsk& Ask, FCrowdQueueSpot& OutSpot);
 
+	/**
+	 * An agent whose route goes by a lift (Leg: where the path search cut it, CrowdLift::FLeg) asks to board. Remembers its ride (GetRide), so the
+	 * walk task and the Queue state follow it by agent alone. Otherwise as the AskToBoard above: true if it may board (BoardPlanned), false: queued
+	 */
+	bool AskToBoard(FMassEntityHandle Agent, const CrowdLift::FLeg& Leg, const FCrowdQueueAsk& Ask, FCrowdQueueSpot& OutSpot);
+
+	// The ride Agent asked for, if it hasn't boarded or given up
+	bool GetRide(FMassEntityHandle Agent, FCrowdPlannedRide& OutRide) const;
+
+	// What the walk task does next for Agent (CrowdLift::DecideLegStep)
+	CrowdLift::ELegStep GetLegStep(FMassEntityHandle Agent) const;
+
+	// Agent is queued at the stop of its ride (the Queue state is its)
+	bool IsQueuedForLift(FMassEntityHandle Agent) const;
+
+	// Agent's place in the lift's queue in the world, and the way in from it; false if it isn't queued
+	bool GetRideQueuePlace(FMassEntityHandle Agent, FVector& OutPlace, FVector& OutInward) const;
+
+	// Whether Agent's queue is worth waiting in: false once it hasn't moved for the agent's patience (FCrowdGateTuning::GiveUpAfter) or it isn't queued
+	bool IsRideQueueWorthWaiting(FMassEntityHandle Agent, float Patience) const;
+
+	// Agent is on its way to Stop's lobby: the cabin comes (once it is near: FCrowdLiftTuning::PreCallDistanceCm), and its doors wait for it there
+	// (FCrowdLiftTuning::ApproachHoldSeconds) until it asks to board, gives up or is gone. Idempotent; the cabin is not called from a stop whose doors are
+	// closing (they would open again on a full cabin)
+	// bNear: it is close enough that the doors should wait for it (a few seconds away): the wait is only for those, refreshed each time it is asked
+	bool PreCall(FMassEntityHandle Agent, int32 LiftId, int32 Stop, bool bNear);
+
+	// Agent boards the lift it was let in at (Board with its ride); false if it wasn't let in or the cabin is full. Its ride is its rider record from here on
+	bool BoardPlanned(FMassEntityHandle Agent, float WalkSpeed);
+
+	// Agent gives up its ride: out of the queue, the ride forgotten. One already aboard stays aboard (it is let go at its stop)
+	void CancelRide(FMassEntityHandle Agent);
+
 	// Agent got aboard or no longer wants the lift from Stop
 	void LeaveQueue(int32 LiftId, int32 Stop, FMassEntityHandle Agent);
 
@@ -89,6 +136,9 @@ public:
 	 * False if it wasn't let in, or the cabin is full. Riding agents are no longer the queue's: the doors stay open while any is walking in or out
 	 */
 	bool Board(FMassEntityHandle Agent, int32 LiftId, int32 FromStop, int32 ToStop, float WalkSpeed);
+
+	// Where Agent will be let out: the lobby of the stop it rides to; false if it is no rider. What the replay records for an agent in a cabin
+	bool GetRiderExit(FMassEntityHandle Agent, FVector& OutExit) const;
 
 	// Whether a lift has Agent aboard, in whatever stage
 	bool IsRider(FMassEntityHandle Agent) const { return Riders.Contains(Agent); }
@@ -136,5 +186,25 @@ private:
 	TMap<FMassEntityHandle, FRiderRecord> Riders;
 	TArray<FMassEntityHandle> PendingRiders;
 	TArray<FMassEntityHandle> PendingReleases;
+	// Agents on their way to a lobby that called the cabin (the doors wait for them there) and when
+	struct FApproach {
+		int32 LiftId{ INDEX_NONE };
+		int32 Stop{ INDEX_NONE };
+		double Since{};
+	};
+	TMap<FMassEntityHandle, FApproach> Approaching;
+
+	// The rides agents asked for and haven't boarded
+	TMap<FMassEntityHandle, FCrowdPlannedRide> Rides;
+	// The waiting spots of a lift's stop (CrowdLift::MakeWaitingSpots), made again when the navmesh changes
+	struct FWaitingSpots {
+		TArray<FVector> Spots;
+		int32 NavGeneration{ INDEX_NONE };
+		bool bHadNavmesh{ false };
+	};
+	mutable TMap<TPair<int32, int32>, FWaitingSpots> WaitingSpotsOf;
+
+	// Agents whose StateTrees are to be woken at the end of the tick: let go of a lift
+	TArray<FMassEntityHandle> ToWake;
 	int32 NextId{ 0 };
 };

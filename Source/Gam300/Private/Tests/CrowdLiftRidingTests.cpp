@@ -129,6 +129,90 @@ bool FCrowdCrushLiftRidingSteps::RunTest(const FString& Parameters) {
 	return true;
 }
 
+// In through the doorway, and out one at a time
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingDoorway, "CrowdCrush.Lift.RidingDoorway", CC_TEST_FLAGS)
+bool FCrowdCrushLiftRidingDoorway::RunTest(const FString& Parameters) {
+	CrowdLift::FRiderContext Context;
+	Context.Slot = FVector(-50., 0., 20.);
+	Context.Entry = FVector(200., 0., 20.);
+	Context.Exit = FVector(200., 0., 470.);
+	Context.CabinHeightCm = 20.f;
+	Context.bDoorsOpenAtFrom = true;
+	// Let in from beside the doorway, off to the side and a few metres out: it goes to the lobby first, not straight across the cabin's side wall
+	CrowdLift::FRider Rider;
+	Rider.Speed = 100.f;
+	FVector Location(400., 300., 20.);
+	for (int32 i{}; i < 4; ++i) {
+		const CrowdLift::FRiderStep Step{ CrowdLift::StepRider(Rider, Location, Context, 0.5f, 5.f) };
+		Location = Step.Location;
+		TestTrue(*FString::Printf(TEXT("Step %d: still outside the cabin, heading for the lobby (x %.0f)"), i, Location.X), Location.X > 150. && Rider.Phase == CrowdLift::ERiderPhase::Boarding);
+	}
+	for (int32 i{}; i < 40 && Rider.Phase == CrowdLift::ERiderPhase::Boarding; ++i) Location = CrowdLift::StepRider(Rider, Location, Context, 0.5f, 5.f).Location;
+	TestTrue(TEXT("It came in through the door to its place"), Rider.Phase == CrowdLift::ERiderPhase::Riding && Location.Equals(Context.Slot, 0.01));
+
+	// Out one at a time: with the doors open and its turn not come, it stays; its turn come, it walks out
+	Context.bDoorsOpenAtTo = true;
+	Context.bMayLeave = false;
+	Context.Slot = FVector(-50., 0., 470.);
+	Location = Context.Slot;
+	CrowdLift::StepRider(Rider, Location, Context, 0.1f, 5.f);
+	TestTrue(TEXT("Doors open but not its turn: it stays in its place"), Rider.Phase == CrowdLift::ERiderPhase::Riding);
+	Context.bMayLeave = true;
+	CrowdLift::StepRider(Rider, Location, Context, 0.1f, 5.f);
+	TestTrue(TEXT("Its turn: it starts out"), Rider.Phase == CrowdLift::ERiderPhase::Alighting);
+	return true;
+}
+
+// The leavers' order in the lift: the one nearest the door goes first, the others a stagger apart
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingOneAtATime, "CrowdCrush.Lift.RidingOneAtATime", CC_TEST_FLAGS)
+bool FCrowdCrushLiftRidingOneAtATime::RunTest(const FString& Parameters) {
+	CrowdCrushTests::FTestWorld TestWorld;
+	UCrowdLiftSubsystem* Lifts = TestWorld.World->GetSubsystem<UCrowdLiftSubsystem>();
+	UMassEntitySubsystem* Mass = TestWorld.World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("Lift subsystem"), Lifts) || !TestNotNull(TEXT("Mass"), Mass)) return false;
+	FMassEntityManager& Entities = Mass->GetMutableEntityManager();
+	const FMassArchetypeHandle Archetype = Entities.CreateArchetype(TArray<const UScriptStruct*>{ FTransformFragment::StaticStruct() });
+	const FCrowdLiftTuning& Tuning = UCrowdLaneSettings::Get().Lift;
+	const int32 Id = Lifts->AddLift(TwoStopLift(8));
+	// Four ride up; they stand in the cabin's places in the order they boarded (the first at the back), the fourth nearest the door
+	TArray<FMassEntityHandle> Riders;
+	FCrowdQueueSpot Spot;
+	for (int32 i{}; i < 4; ++i) {
+		Riders.Add(Entities.CreateEntity(Archetype));
+		Lifts->AskToBoard(Id, 0, Riders[i], Asker(-100. - 200. * i, uint32(i + 1)), Spot);
+	}
+	for (int32 i{}; i < 100 && !Lifts->IsAdmitted(Id, 0, Riders[3]); ++i) Lifts->Tick(0.1f);
+	for (const FMassEntityHandle Rider : Riders) {
+		if (!TestTrue(TEXT("Boards"), Lifts->Board(Rider, Id, 0, 1, 400.f))) return false;
+	}
+	TArray<FVector> At;
+	for (int32 i{}; i < 4; ++i) At.Add(FVector(200., 0., 20.));
+	// Until the cabin is up there with its doors open, then a little: the nearest the door (the last to board) is the first away
+	int32 FirstOut{ INDEX_NONE };
+	double OutAt[4] = { -1., -1., -1., -1. };
+	double Opened{ -1. };
+	double Clock{ 0. };
+	for (int32 Step{}; Step < 2400 && (FirstOut == INDEX_NONE || OutAt[0] < 0. || OutAt[1] < 0. || OutAt[2] < 0. || OutAt[3] < 0.); ++Step) {
+		Lifts->Tick(0.05f);
+		Clock += 0.05;
+		const CrowdLift::FCabin* Cabin = Lifts->GetCabin(Id);
+		if (Opened < 0. && Cabin->AreDoorsOpen() && Cabin->Stop == 1) Opened = Clock;
+		for (int32 i{}; i < 4; ++i) {
+			if (!Lifts->IsRider(Riders[i])) continue;
+			FVector Next;
+			bool bRelease{ false };
+			Lifts->StepRider(Riders[i], 0.05f, At[i], Next, bRelease);
+			// It has set off once it has moved from where it stood in the cabin
+			if (Opened >= 0. && OutAt[i] < 0. && FVector::Dist2D(Next, At[i]) > 1. && Lifts->GetCabin(Id)->Stop == 1 && Clock >= Opened) OutAt[i] = Clock - Opened;
+			At[i] = Next;
+		}
+	}
+	if (!TestTrue(TEXT("The cabin got there and all four set off"), Opened >= 0. && OutAt[0] >= 0. && OutAt[1] >= 0. && OutAt[2] >= 0. && OutAt[3] >= 0.)) return false;
+	TestTrue(*FString::Printf(TEXT("The one nearest the door is out first (%.2f s after the doors were open)"), OutAt[3]), OutAt[3] <= OutAt[0] && OutAt[3] <= OutAt[1] && OutAt[3] <= OutAt[2]);
+	TestTrue(*FString::Printf(TEXT("The one at the back is last, a stagger or more after the first (%.2f against %.2f)"), OutAt[0], OutAt[3]), OutAt[0] >= OutAt[3] + double(Tuning.LeaveStaggerSeconds) * 0.9);
+	return true;
+}
+
 // The subsystem: only one let in boards, the cabin takes as many as it holds, the doors wait for those walking in, it carries them up and they walk out
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingSubsystem, "CrowdCrush.Lift.RidingSubsystem", CC_TEST_FLAGS)
 bool FCrowdCrushLiftRidingSubsystem::RunTest(const FString& Parameters) {
@@ -333,7 +417,8 @@ bool FCrowdCrushLiftRidingProcessor::RunTest(const FString& Parameters) {
 	TestFalse(TEXT("Let go at the top"), Lifts->IsRider(Agent));
 	TestEqual(TEXT("... and no longer tagged"), CountTagged(Entities), 0);
 	const FVector End{ Entities.GetFragmentDataChecked<FTransformFragment>(Agent).GetTransform().GetLocation() };
-	TestTrue(TEXT("It stands at the upper lobby"), End.Equals(FVector(200., 0., 470.), 1.));
+	// Out to the lobby, spread across the doorway by the place it stood in
+	TestTrue(TEXT("It stands at the upper lobby, on its floor"), FMath::IsNearlyEqual(End.X, 200., 1.) && FMath::IsNearlyEqual(End.Z, 470., 1.) && FMath::Abs(End.Y) < 100.);
 	TestFalse(TEXT("Its ground is forgotten, found afresh on the floor it came out on"), Entities.GetFragmentDataChecked<FCrowdGroundFragment>(Agent).bHasGround);
 	return true;
 }

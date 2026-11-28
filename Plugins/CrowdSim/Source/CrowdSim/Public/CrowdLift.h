@@ -35,6 +35,19 @@ namespace CrowdLift {
 		DoorsOpening,
 	};
 
+	/**
+	 * The chance (0..1) that an agent queued at a stop goes in while StillLeaving of those riding to it are not out yet (the cabin holds Capacity): 1 if
+	 * none are. Otherwise (1 - Patience) times the room they leave (1 less their share of the cabin) times FCrowdLiftTuning::RushChanceScale, so a patient
+	 * agent seldom pushes in and a less patient one the likelier, the fewer are left inside
+	 */
+	CROWDSIM_API float RushChance(float Patience, int32 StillLeaving, int32 Capacity, const FCrowdLiftTuning& Tuning);
+
+	/**
+	 * Whether it goes in now: Roll (0..1) is the agent's own for this opening of the doors (a fixed number: as those leaving thin out, the chance
+	 * rises past it and the agent goes in, and the same agent rolls the same each time, which the replay relies on) and goes in if it falls under RushChance
+	 */
+	CROWDSIM_API bool MayEnterNow(float Patience, int32 StillLeaving, int32 Capacity, float Roll, const FCrowdLiftTuning& Tuning);
+
 	// The priority a disabled agent asks with in a lift's queue (FCrowdQueueAsk::Priority): let in before any other
 	constexpr int32 DisabledPriority{ 1 };
 

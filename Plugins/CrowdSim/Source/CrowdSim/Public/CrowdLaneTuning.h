@@ -651,18 +651,18 @@ struct CROWDSIM_API FCrowdLiftTuning {
 
 	// The doors opening and closing (s); the cabin never moves with them open
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
-	float DoorOpenSeconds{ 2.5f };
+	float DoorOpenSeconds{ 1.5f };
 
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
-	float DoorCloseSeconds{ 2.5f };
+	float DoorCloseSeconds{ 1.5f };
 
 	// The doors stay open at least this long at a stop (s) while people get out and in, and for as long as anyone is still walking
 	// in (up to MaxDwellSeconds)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
-	float MinDwellSeconds{ 5.f };
+	float MinDwellSeconds{ 3.f };
 
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
-	float MaxDwellSeconds{ 20.f };
+	float MaxDwellSeconds{ 10.f };
 
 	// How long each person takes to board (s): a queue ahead of an agent delays it this much per person
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
@@ -670,7 +670,7 @@ struct CROWDSIM_API FCrowdLiftTuning {
 
 	// Speeding up and slowing down (s added to every trip, whatever its length)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
-	float AccelerationSeconds{ 3.f };
+	float AccelerationSeconds{ 1.5f };
 
 	// A stop on the way for somebody else (doors open, close and the dwell, s)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
@@ -693,10 +693,10 @@ struct CROWDSIM_API FCrowdLiftTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Seconds"))
 	float OthersReluctanceSeconds{ 20.f };
 
-	// Whether agents' routes go by lifts. Off, a lift's link is no way for a path search, so a lift in a layout leads nobody astray (see the
-	// Lift section of Docs/MassCrowd.md for what has to exist before it goes on)
+	// Whether agents' routes go by lifts: the walk task takes a route's lift leg (walk to the lobby, queue, ride, plan again from the exit). Off, a
+	// lift's link is no way for a path search and a lift in a layout leads nobody astray
 	UPROPERTY(EditAnywhere)
-	bool bRoutesUseLifts{ false };
+	bool bRoutesUseLifts{ true };
 
 	// How many people a cabin holds per square metre of its floor (a standing crowd: 3 is comfortable, 4 is packed)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0.5"))
@@ -713,6 +713,64 @@ struct CROWDSIM_API FCrowdLiftTuning {
 	// A disabled agent boards before the others waiting (priority for those who need it): only the disabled ahead of it count
 	UPROPERTY(EditAnywhere)
 	bool bDisabledBoardFirst{ true };
+
+	// An agent whose route goes by a lift calls the cabin once it is this close (cm) to the lobby, so it is there when it arrives instead of
+	// starting only then
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "10000"))
+	float PreCallDistanceCm{ 1500.f };
+
+	// How long (s) the doors wait at a stop for an agent that called the cabin there and is still on its way to the lobby (they are held open for it
+	// from the call, up to MaxDwellSeconds; an agent still not there by then is forgotten)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "60"))
+	float ApproachHoldSeconds{ 3.f };
+
+	// An agent walking up to a lift's lobby counts as nearly there, so the doors wait for it, once it is this close (cm: about four seconds' walk)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "3000"))
+	float DoorsWaitDistanceCm{ 700.f };
+
+	// Nobody more is let in once the doors have this little of their longest wait (MaxDwellSeconds) left: one that could not get in before they shut would be
+	// put back, so the queue waits for the cabin to come again
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "30"))
+	float AdmitCutoffSeconds{ 4.f };
+
+	// How much longer (s) than MaxDwellSeconds the doors stay open for someone already walking in or out of them, so nobody is shut out and put back
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "60"))
+	float DoorwayGraceSeconds{ 12.f };
+
+	// The chance that an agent queued at a stop goes in while some of those leaving are still in the cabin or its doorway: (1 - its Patience) times the
+	// room those leaving leave (1 less their share of the cabin), times this. So the patient mostly wait for everyone to get out, and the less patient
+	// are the likelier to push in the fewer are left inside. 1: as that says; 0: nobody pushes in
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float RushChanceScale{ 1.f };
+
+	// Those waiting for the lift stand on whatever floor there is around its door, nearest first, outside the lane between the door and the lobby that those
+	// getting out use. How far apart they stand (cm), how far from the lobby they may stand, and how long (cm from the lobby) and how much wider than the
+	// doorway (cm each side) that lane is
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "30", ClampMax = "200"))
+	float WaitingSpacingCm{ 70.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "100", ClampMax = "3000"))
+	float WaitingReachCm{ 900.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1000"))
+	float ExitLaneLengthCm{ 300.f };
+
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "200"))
+	float ExitLaneMarginCm{ 30.f };
+
+	// How far beside the doorway (cm) the floor pad in front of a lift's upper door reaches on each side, for those waiting there to stand on
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "300"))
+	float WaitingSideCm{ 70.f };
+
+	// Those getting out leave one at a time, the nearest the door first: each waits this long (s) for every rider nearer the door still aboard, so
+	// eight people do not meet in the doorway at once
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "3"))
+	float LeaveStaggerSeconds{ 0.6f };
+
+	// An agent whose route goes by a lift joins its queue once it is this close (cm) to the lobby, and walks to its own place beside the doorway,
+	// instead of walking to the middle of the lobby (the doorway's line) first
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "2000"))
+	float QueueJoinDistanceCm{ 500.f };
 
 	// How close (cm) a rider gets to its place in the cabin, or to the lobby it walks out to, before it counts as there
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", ClampMax = "100"))

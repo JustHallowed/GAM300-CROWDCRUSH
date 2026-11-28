@@ -72,7 +72,7 @@ double CrowdLift::FCabin::PhaseDuration(const FCrowdLiftTuning& Tuning) const {
 	}
 }
 
-bool CrowdLift::FCabin::Tick(float DeltaSeconds, const FCrowdLiftTuning& Tuning, bool bHoldDoors) {
+bool CrowdLift::FCabin::Tick(float DeltaSeconds, const FCrowdLiftTuning& Tuning, bool bHoldDoors, bool bPeopleInDoorway) {
 	if (StopHeightsCm.IsEmpty() || !bInService) return false;
 	bool bJustOpened{ false };
 	float Left{ DeltaSeconds };
@@ -124,7 +124,9 @@ bool CrowdLift::FCabin::Tick(float DeltaSeconds, const FCrowdLiftTuning& Tuning,
 			// Somebody calling it from the stop it stands at, doors open, is let on at once: its call is answered
 			if (IsPending(Stop)) ClearPending(Stop);
 			// Still boarding or getting out: the doors stay open, to the longest it waits; released, they shut once the minimum dwell is over
-			const float Remaining{ float(DwellLimit(Tuning, bHoldDoors)) - PhaseSeconds };
+			float Remaining{ float(DwellLimit(Tuning, bHoldDoors)) - PhaseSeconds };
+			// Someone is walking in or out: the doors stay for them past the usual limit, up to a hard one (they would be shut out and put back otherwise)
+			if (bPeopleInDoorway && PhaseSeconds < Tuning.MaxDwellSeconds + Tuning.DoorwayGraceSeconds) Remaining = FMath::Max(Remaining, Left + 0.001f);
 			if (Left < Remaining) {
 				PhaseSeconds += Left;
 				return bJustOpened;

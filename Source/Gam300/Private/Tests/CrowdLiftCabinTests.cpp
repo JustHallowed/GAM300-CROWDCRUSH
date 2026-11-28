@@ -190,7 +190,7 @@ bool FCrowdCrushCabinView::RunTest(const FString& Parameters) {
 	RunUntil(Cabin, Tuning, 10.f, [&] { return Cabin.Phase == EPhase::DoorsOpen; });
 	RunUntil(Cabin, Tuning, 2.f, [] { return false; });
 	Cabin.FillView(View, Tuning);
-	TestTrue(*FString::Printf(TEXT("Doors open, two seconds in: the dwell has 3 s left (%.2f)"), View.PhaseSecondsLeft), View.Phase == EPhase::DoorsOpen && FMath::IsNearlyEqual(View.PhaseSecondsLeft, 3.f, 0.15f));
+	TestTrue(*FString::Printf(TEXT("Doors open, two seconds in: the dwell has %.1f s left (%.2f)"), Tuning.MinDwellSeconds - 2.f, View.PhaseSecondsLeft), View.Phase == EPhase::DoorsOpen && FMath::IsNearlyEqual(View.PhaseSecondsLeft, Tuning.MinDwellSeconds - 2.f, 0.15f));
 
 	Cabin.Request(2);
 	RunUntil(Cabin, Tuning, 30.f, [&] { return Cabin.Phase == EPhase::Travelling; });

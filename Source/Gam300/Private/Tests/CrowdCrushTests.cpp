@@ -854,7 +854,7 @@ bool FCrowdCrushLayoutNames::RunTest(const FString& Parameters) {
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutFileFormat, "CrowdCrush.Layout.SaveLoad.FileFormat", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutFileFormat::RunTest(const FString& Parameters) {
 	// Bump this test together with FLayoutSaveFile::Version
-	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 14);
+	TestEqual(TEXT("Current file version"), FLayoutSaveFile().Version, 15);
 
 	FLayoutSaveFile File;
 	FLayoutSaveObject& Object = File.Objects.AddDefaulted_GetRef();
@@ -985,10 +985,13 @@ bool FCrowdCrushLayoutLift::RunTest(const FString& Parameters) {
 	TestTrue(TEXT("Reading it changes the state"), State.Refresh(*Lift));
 	TestTrue(TEXT("... floors, spacing and speed"), State.LiftStops == 4 && FMath::IsNearlyEqual(State.LiftSpacing, 5.f) && FMath::IsNearlyEqual(State.LiftSpeed, 2.f));
 	TestFalse(TEXT("Reading again changes nothing"), State.Refresh(*Lift));
+	// A door at the back of the third floor
+	Lift->SetRearDoor(2, true);
+	TestTrue(TEXT("A door at the back is a change the state sees"), State.Refresh(*Lift) && State.LiftRearDoors == 4);
 	ACrowdLift* Other = Cast<ACrowdLift>(Layout->SpawnObjectAt(LiftType, FTransform(FVector(3000, 0, 20))));
 	if (!TestNotNull(TEXT("A second lift"), Other)) return false;
 	State.ApplyTo(*Other);
-	TestTrue(TEXT("Put on another lift: it has them"), Other->StopCount == 4 && FMath::IsNearlyEqual(Other->StopSpacingMetres, 5.f) && FMath::IsNearlyEqual(Other->SpeedMetresPerSecond, 2.f));
+	TestTrue(TEXT("Put on another lift: it has them"), Other->StopCount == 4 && FMath::IsNearlyEqual(Other->StopSpacingMetres, 5.f) && FMath::IsNearlyEqual(Other->SpeedMetresPerSecond, 2.f) && Other->HasRearDoor(2) && !Other->HasRearDoor(0));
 	FLayoutObjectState Different = State;
 	Different.LiftSpeed = 1.f;
 	TestFalse(TEXT("A different speed is a different state (undo sees the change)"), Different == State);
@@ -1002,7 +1005,7 @@ bool FCrowdCrushLayoutLift::RunTest(const FString& Parameters) {
 		FMemoryReader Reader(Bytes);
 		Read.Serialize(Reader, FLayoutReplayTrack::Version);
 		TestFalse(TEXT("Read without error"), Reader.IsError());
-		TestTrue(TEXT("The current replay format keeps a lift's settings"), Read.LiftStops == 4 && FMath::IsNearlyEqual(Read.LiftSpacing, 5.f) && FMath::IsNearlyEqual(Read.LiftSpeed, 2.f));
+		TestTrue(TEXT("The current replay format keeps a lift's settings"), Read.LiftStops == 4 && FMath::IsNearlyEqual(Read.LiftSpacing, 5.f) && FMath::IsNearlyEqual(Read.LiftSpeed, 2.f) && Read.LiftRearDoors == 4);
 
 		TArray<uint8> OldBytes;
 		FMemoryWriter OldWriter(OldBytes);
@@ -1011,7 +1014,7 @@ bool FCrowdCrushLayoutLift::RunTest(const FString& Parameters) {
 		FMemoryReader OldReader(OldBytes);
 		OldRead.Serialize(OldReader, 4);
 		TestFalse(TEXT("A version 4 file reads without error"), OldReader.IsError());
-		TestTrue(TEXT("... with the defaults for a lift"), OldRead.LiftStops == 2 && FMath::IsNearlyEqual(OldRead.LiftSpacing, 4.5f) && FMath::IsNearlyEqual(OldRead.LiftSpeed, 1.f));
+		TestTrue(TEXT("... with the defaults for a lift"), OldRead.LiftStops == 2 && FMath::IsNearlyEqual(OldRead.LiftSpacing, 4.5f) && FMath::IsNearlyEqual(OldRead.LiftSpeed, 1.5f) && OldRead.LiftRearDoors == 0);
 	}
 
 	// The layout file
@@ -1031,6 +1034,7 @@ bool FCrowdCrushLayoutLift::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("Both lifts come back"), Lifts, 2);
 	if (!TestNotNull(TEXT("The first lift is back where it was"), Loaded)) return false;
 	TestTrue(TEXT("... with its floors, spacing and speed"), Loaded->StopCount == 4 && FMath::IsNearlyEqual(Loaded->StopSpacingMetres, 5.f) && FMath::IsNearlyEqual(Loaded->SpeedMetresPerSecond, 2.f));
+	TestTrue(TEXT("... and which floors open at the back"), Loaded->HasRearDoor(2) && !Loaded->HasRearDoor(1));
 	TestTrue(TEXT("... and its size and way round"), Loaded->GetActorScale3D().Equals(Placed.GetScale3D(), 0.01) && Loaded->GetActorRotation().Equals(Placed.Rotator(), 0.1));
 	TestEqual(TEXT("... so it holds what it did: 3 m by 2 m at 3 a square metre"), Loaded->GetCapacity(), 18);
 	return true;

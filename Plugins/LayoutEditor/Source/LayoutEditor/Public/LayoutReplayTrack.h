@@ -52,7 +52,7 @@ public:
 	// 3: waypoints' arrival area and arrival tolerance
 	// 4: Density Areas' kind of area
 	// 5: lifts' floors, spacing and speed
-	static constexpr int32 Version = 5;
+	static constexpr int32 Version = 6;
 
 	explicit FLayoutReplayTrack(UWorld& InWorld);
 

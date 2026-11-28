@@ -32,6 +32,18 @@ double CrowdLift::MatchLink(const FVector& A, const FVector& B, const FVector& L
 	return bOutAIsLow ? AtLow : AtHigh;
 }
 
+float CrowdLift::RushChance(float Patience, int32 StillLeaving, int32 Capacity, const FCrowdLiftTuning& Tuning) {
+	if (StillLeaving <= 0) return 1.f;
+	// The less patient push in; many still leaving leave no room to, and no use
+	const float Impatience{ 1.f - FMath::Clamp(Patience, 0.f, 1.f) };
+	const float Room{ 1.f - FMath::Clamp(float(StillLeaving) / float(FMath::Max(Capacity, 1)), 0.f, 1.f) };
+	return FMath::Clamp(Impatience * Room * Tuning.RushChanceScale, 0.f, 1.f);
+}
+
+bool CrowdLift::MayEnterNow(float Patience, int32 StillLeaving, int32 Capacity, float Roll, const FCrowdLiftTuning& Tuning) {
+	return StillLeaving <= 0 || Roll < RushChance(Patience, StillLeaving, Capacity, Tuning);
+}
+
 double CrowdLift::TravelSeconds(float FromHeightCm, float ToHeightCm, float SpeedCmPerSecond, const FCrowdLiftTuning& Tuning) {
 	const double Distance{ FMath::Abs(double(ToHeightCm) - double(FromHeightCm)) };
 	if (Distance < 1.) return 0.;

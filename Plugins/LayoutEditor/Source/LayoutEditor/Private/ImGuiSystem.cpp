@@ -1839,6 +1839,16 @@ void UImGuiSystem::DrawSelectedLiftSettings(ACrowdLift& Lift) {
 	float Speed = Lift.SpeedMetresPerSecond;
 	if (ImGui::DragFloat("Speed", &Speed, 0.05f, ACrowdLift::MinSpeedMetresPerSecond, ACrowdLift::MaxSpeedMetresPerSecond, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp)) Lift.SetSpeed(Speed);
 	ImGui::SetItemTooltip("How fast the cabin travels between floors.");
+	// Which end each floor's door is at: a lift through to the other side takes people in at one floor and out at another on opposite sides, so a floor's lobby
+	// can face open ground instead of the wall of the floor above
+	for (int32 Stop{}; Stop < Lift.StopCount; ++Stop) {
+		bool bRear = Lift.HasRearDoor(Stop);
+		char Label[48];
+		FCStringAnsi::Snprintf(Label, sizeof(Label), "Floor %d: door on the back", Stop + 1);
+		if (ImGui::Checkbox(Label, &bRear)) Lift.SetRearDoor(Stop, bRear);
+		ImGui::SetItemTooltip("Which end of the cabin this floor's door is at: ticked, the back (the -X end); not, the front (the +X end, the arrow).\n"
+			"A different end at different floors makes the cabin a lift through to the other side.");
+	}
 	ImGui::TextDisabled("The cabin holds %d people", Lift.GetCapacity());
 	ImGui::SetItemTooltip("From its floor area (scale mode, R: X is its length, Y its width, in metres; the door is on the +X end).");
 	ImGui::TextDisabled("Put an upper floor flush against each lobby");

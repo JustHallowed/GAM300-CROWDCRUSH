@@ -2,6 +2,7 @@
 #include "BaseControllerProcessor.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdLaneSettings.h"
+#include "CrowdLiftSubsystem.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
@@ -62,6 +63,14 @@ float FQueueAtGateTask::SpeedTo(const FCrowdGateTuning& Tuning, float Pace, floa
 	return float(double(WalkSpeed) * CrowdTuning::ByTrait(Tuning.StepUpSpeedByPace, Pace));
 }
 
+bool FQueueAtGateTask::GetPlace(FStateTreeExecutionContext& Context, const UCrowdZoneSubsystem& Zones, FMassEntityHandle Agent, double Z, FVector& OutPlace,
+	FVector& OutInward) {
+	if (Zones.GetQueuePlace(Agent, Z, OutPlace, OutInward)) return true;
+	// The queue is a lift's
+	const UCrowdLiftSubsystem* Lifts{ UWorld::GetSubsystem<UCrowdLiftSubsystem>(Context.GetWorld()) };
+	return Lifts && Lifts->GetRideQueuePlace(Agent, OutPlace, OutInward);
+}
+
 float FQueueAtGateTask::GetWalkSpeed(FStateTreeExecutionContext& Context) const {
 	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
 	return Context.GetExternalData(CrowdHandle).Personality.GetWalkSpeed(Movement.DefaultDesiredSpeed, Movement.MaxSpeed);
@@ -113,7 +122,7 @@ EStateTreeRunStatus FQueueAtGateTask::EnterState(FStateTreeExecutionContext& Con
 	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
 	FVector Place, Inward;
 	// Let in meanwhile, or in no queue (it left, or never was): on with its walk
-	if (!Zones->GetQueuePlace(MassContext.GetEntity(), Location.Z, Place, Inward)) return EStateTreeRunStatus::Succeeded;
+	if (!GetPlace(Context, *Zones, MassContext.GetEntity(), Location.Z, Place, Inward)) return EStateTreeRunStatus::Succeeded;
 
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
 	Data = FInstanceDataType();
@@ -128,9 +137,10 @@ EStateTreeRunStatus FQueueAtGateTask::EnterState(FStateTreeExecutionContext& Con
 void FQueueAtGateTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const {
 	// Let in, or switching gantry: Walk plans again at once, and its new route keeps the claims and place it needs (ClaimLanes)
 	if (Transition.CurrentRunStatus == EStateTreeRunStatus::Succeeded) return;
-	if (UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) }) {
-		Zones->ReleaseLanes(static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity());
-	}
+	const FMassEntityHandle Agent{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntity() };
+	if (UCrowdZoneSubsystem* Zones{ UWorld::GetSubsystem<UCrowdZoneSubsystem>(Context.GetWorld()) }) Zones->ReleaseLanes(Agent);
+	// Gave up a lift's queue: out of it, and no ride
+	if (UCrowdLiftSubsystem* Lifts{ UWorld::GetSubsystem<UCrowdLiftSubsystem>(Context.GetWorld()) }) Lifts->CancelRide(Agent);
 }
 
 EStateTreeRunStatus FQueueAtGateTask::Tick(FStateTreeExecutionContext& Context, const float) const {
@@ -140,8 +150,8 @@ EStateTreeRunStatus FQueueAtGateTask::Tick(FStateTreeExecutionContext& Context, 
 	const FMassEntityHandle Agent{ MassContext.GetEntity() };
 	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
 	FVector Place, Inward;
-	// Let in (or out of the queue): Walk takes it on, into the zone along its route
-	if (!Zones->GetQueuePlace(Agent, Location.Z, Place, Inward)) return EStateTreeRunStatus::Succeeded;
+	// Let in (or out of the queue): Walk takes it on, into the zone along its route (or aboard the lift)
+	if (!GetPlace(Context, *Zones, Agent, Location.Z, Place, Inward)) return EStateTreeRunStatus::Succeeded;
 
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
 	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
@@ -154,11 +164,17 @@ EStateTreeRunStatus FQueueAtGateTask::Tick(FStateTreeExecutionContext& Context, 
 	if (Now >= Data.NextLook) {
 		Data.NextLook = Now + Tuning.QueueLookSeconds;
 		WakeIn(Context, Tuning.QueueLookSeconds);
-		if (!Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience)) {
-			Zones->ReportStuck(Agent, Location);
-			return EStateTreeRunStatus::Failed;
+		if (Zones->IsQueued(Agent)) {
+			if (!Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience)) {
+				Zones->ReportStuck(Agent, Location);
+				return EStateTreeRunStatus::Failed;
+			}
+			if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context), Crowd.Personality.GetBlockedZones())) return EStateTreeRunStatus::Succeeded;
 		}
-		if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context), Crowd.Personality.GetBlockedZones())) return EStateTreeRunStatus::Succeeded;
+		else if (const UCrowdLiftSubsystem* Lifts{ UWorld::GetSubsystem<UCrowdLiftSubsystem>(Context.GetWorld()) }) {
+			// A lift's queue that doesn't move for its patience isn't worth it: it leaves (Failed: Retry, then a new route)
+			if (!Lifts->IsRideQueueWorthWaiting(Agent, Crowd.Personality.Patience)) return EStateTreeRunStatus::Failed;
+		}
 	}
 
 	// Its place moved: does it step up (or give way)?

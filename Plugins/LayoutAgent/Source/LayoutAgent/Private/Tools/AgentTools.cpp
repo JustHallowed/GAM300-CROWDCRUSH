@@ -143,6 +143,12 @@ TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& La
 		Json->SetField(TEXT("stop_spacing"), Number(Lift->StopSpacingMetres, 2));
 		Json->SetField(TEXT("speed"), Number(Lift->SpeedMetresPerSecond, 2));
 		Json->SetNumberField(TEXT("capacity"), Lift->GetCapacity());
+		// The floors (0 = the first) whose door is at the back of the cabin
+		TArray<TSharedPtr<FJsonValue>> Rear;
+		for (int32 Stop{}; Stop < Lift->StopCount; ++Stop) {
+			if (Lift->HasRearDoor(Stop)) Rear.Add(MakeShared<FJsonValueNumber>(Stop));
+		}
+		Json->SetArrayField(TEXT("rear_door_stops"), Rear);
 	}
 	if (const ADensityArea* DensityArea = Cast<ADensityArea>(Actor)) {
 		// Its scale is its size in metres

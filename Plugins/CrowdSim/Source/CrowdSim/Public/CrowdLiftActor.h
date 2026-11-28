@@ -6,6 +6,7 @@
 #include "CrowdLiftActor.generated.h"
 
 class UArrowComponent;
+class UMaterialInstanceDynamic;
 class UNavLinkComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
@@ -23,13 +24,18 @@ class UStaticMeshComponent;
  * places things, keeps the subsystem told of its setup and moves the cabin mesh.
  *
  * Like the escalator's, its parts keep their own world transforms (the root carries the scale the layout editor sets).
+ *
+ * The model is built to be known at a glance as a lift: an open cabin (floor, ceiling and its light, a back wall, corner posts and rails) whose doors
+ * slide open and shut with the cabin's own phases; at every stop a door frame with landing doors that open when the cabin is there and shut when it
+ * is not, an indicator above them with an up and a down arrow lit for the way the cabin goes, a call panel whose button lights while the lift is
+ * called, and a bright sill; four posts for the shaft. Visual only (no collision, nothing in the navmesh). CrowdLiftModel has the door rules.
  */
 UCLASS()
 class CROWDSIM_API ACrowdLift : public AActor {
 	GENERATED_BODY()
 
 public:
-	// Two stops 4.5 m apart, 1 m/s, a 2 m by 2 m cabin
+	// Two stops 4.5 m apart, 1.5 m/s, a 2 m by 2 m cabin
 	ACrowdLift();
 
 	// Fits its parts after a move, turn or scale, tells the subsystem of any change, and moves the cabin to where it is
@@ -44,12 +50,30 @@ public:
 	static constexpr float MinSpeedMetresPerSecond{ 0.2f };
 	static constexpr float MaxSpeedMetresPerSecond{ 5.f };
 
+	// The number of parts of the cabin's model, of a stop's, and of the shaft's
+	static constexpr int32 CabinPartCount{ 13 };
+	static constexpr int32 StopPartCount{ 11 };
+	static constexpr int32 ShaftPostCount{ 4 };
+
 	// How many floors it serves and how far apart (m), clamped to the limits; its parts and links are made again
 	void SetStops(int32 InStopCount, float InSpacingMetres);
 	void SetSpeed(float InMetresPerSecond);
 
+	// Which stops open at the back: a bit for each (0 = the front, the actor's +X, for all). A lift with doors at both ends takes people in on one side at one
+	// floor and out on the other side at another, so a floor's lobby can face open ground instead of the wall of the one above
+	UPROPERTY(EditAnywhere, Category = "Lift", meta = (ClampMin = "0"))
+	int32 RearDoorStops{ 0 };
+
+	void SetRearDoorStops(int32 Mask);
+	void SetRearDoor(int32 Stop, bool bRear);
+	bool HasRearDoor(int32 Stop) const { return Stop >= 0 && ((RearDoorStops >> FMath::Min(Stop, 30)) & 1) != 0; }
+
 	// How many people its cabin holds: its floor area times Crowd Lanes → Lift's people per square metre (at least one)
 	int32 GetCapacity() const;
+
+	// The left door of the cabin and of a stop's landing (what slides open: the tests watch them); null if there is none
+	const UStaticMeshComponent* GetCabinDoor() const;
+	const UStaticMeshComponent* GetLandingDoor(int32 Stop) const;
 
 	// Its id in UCrowdLiftSubsystem (INDEX_NONE until it has begun play)
 	int32 GetLiftId() const { return LiftId; }
@@ -72,7 +96,7 @@ public:
 
 	// How fast the cabin travels between floors (m/s)
 	UPROPERTY(EditAnywhere, Category = "Lift", meta = (ClampMin = "0.2", ClampMax = "5.0", Units = "MetersPerSecond"))
-	float SpeedMetresPerSecond{ 1.f };
+	float SpeedMetresPerSecond{ 1.5f };
 
 	// Model of the cabin and of the lobby pads, stretched to their sizes (any size; a 1 m cube by default)
 	UPROPERTY(EditAnywhere, Category = "Lift")
@@ -87,6 +111,30 @@ protected:
 	// Its root, carrying its size (its scale)
 	UPROPERTY(VisibleAnywhere, Category = "Lift")
 	TObjectPtr<USceneComponent> Foot;
+
+	// The parts of the cabin's model (made with the object) and of the stops' landings and the shaft (made as the stops change). The cabin's pick volume
+	// below stays: it is what the layout editor clicks, and stands where the cabin is, drawn or not
+	UPROPERTY(VisibleAnywhere, Category = "Lift")
+	TArray<TObjectPtr<UStaticMeshComponent>> CabinModel;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> StopModel;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> ShaftModel;
+
+	// The shaft's footprint at every stop (a box the size of the cabin and as high): hidden, blocking only Pawn, which is what takes it out of the
+	// navmesh, so nobody walks through the cabin's walls where the cabin is not (it is not in the navmesh itself: it moves)
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> ShaftBlocks;
+
+	// Each stop's up arrow, down arrow and call button, to light them
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInstanceDynamic>> StopLights;
+
+	// The mesh of the arrows (a cone)
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> ConeMesh;
 
 	// The cabin (clickable in the layout editor, not in the navmesh) and the arrow at its door
 	UPROPERTY(VisibleAnywhere, Category = "Lift")
@@ -128,6 +176,26 @@ private:
 	// Moves the cabin mesh to the height the subsystem has it at
 	void PlaceCabin();
 
+	// Where the cabin's floor is (world, cm): the subsystem's cabin once it has begun play, the first stop's until then
+	double GetCabinFloorZ() const;
+
+	// Makes or takes away the stops' parts and the shaft's posts for the number of stops
+	void BuildStopModel();
+
+	// Puts every part of the model where it goes (after a move, a turn, a resize or a change of stops)
+	void FitModel();
+
+	// The parts that move with the cabin: its body, the doors, the arrows and the call buttons follow the cabin's state (only what changed)
+	void AnimateModel();
+
+	// What the model was last drawn for: the cabin's floor, how open its doors are and at which stop, its direction and the stops called
+	double ModelFloor{ -1e9 };
+	float ModelDoors{ -1.f };
+	int32 ModelStop{ -1 };
+	int32 ModelDirection{ -2 };
+	uint32 ModelCalls{ ~0u };
+	bool bModelTinted{ false };
+
 	// The links are out of date, and for how long (s) the lift has stood still since
 	bool bLinksDirty{ false };
 	float LinksStillSeconds{ 0.f };
@@ -135,6 +203,7 @@ private:
 	// The transform and settings the parts were last fitted for
 	FTransform PartsTransform;
 	int32 PartsStopCount{ 0 };
+	int32 PartsRearDoors{ 0 };
 	float PartsSpacing{ 0.f };
 
 	// Its lift in UCrowdLiftSubsystem, and the setup it was last given

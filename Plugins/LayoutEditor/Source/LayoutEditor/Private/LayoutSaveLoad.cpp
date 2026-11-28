@@ -330,6 +330,7 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			SaveObject.LiftStops = Lift->StopCount;
 			SaveObject.LiftSpacing = Lift->StopSpacingMetres;
 			SaveObject.LiftSpeed = Lift->SpeedMetresPerSecond;
+			SaveObject.LiftRearDoors = Lift->RearDoorStops;
 		}
 		if (const ADensityArea* DensityArea = Cast<ADensityArea>(Object.Actor)) {
 			SaveObject.DensityAreaType = GetFruinAreaTypeName(DensityArea->AreaType);
@@ -645,6 +646,7 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 			if (ACrowdLift* Lift = Cast<ACrowdLift>(&NewActor)) {
 				Lift->SetStops(SaveObject.LiftStops >= 0 ? SaveObject.LiftStops : Lift->StopCount, SaveObject.LiftSpacing >= 0.f ? SaveObject.LiftSpacing : Lift->StopSpacingMetres);
 				if (SaveObject.LiftSpeed >= 0.f) Lift->SetSpeed(SaveObject.LiftSpeed);
+				if (SaveObject.LiftRearDoors >= 0) Lift->SetRearDoorStops(SaveObject.LiftRearDoors);
 			}
 			if (ADensityArea* DensityArea = Cast<ADensityArea>(&NewActor)) {
 				if (const TOptional<EFruinAreaType> AreaType = FindFruinAreaType(SaveObject.DensityAreaType)) {

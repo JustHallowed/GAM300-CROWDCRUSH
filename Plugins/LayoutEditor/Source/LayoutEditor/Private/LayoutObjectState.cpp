@@ -86,6 +86,7 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 		bChanged |= SetIfDifferent(LiftStops, Lift->StopCount);
 		bChanged |= SetIfDifferent(LiftSpacing, Lift->StopSpacingMetres);
 		bChanged |= SetIfDifferent(LiftSpeed, Lift->SpeedMetresPerSecond);
+		bChanged |= SetIfDifferent(LiftRearDoors, Lift->RearDoorStops);
 	}
 	if (const ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) {
 		bChanged |= SetIfDifferent(DensityAreaType, DensityArea->AreaType);
@@ -150,6 +151,10 @@ void FLayoutObjectState::ApplyLiftSettings(ACrowdLift& Lift) const {
 	}
 	if (!FMath::IsNearlyEqual(Lift.SpeedMetresPerSecond, LiftSpeed)) {
 		Lift.SetSpeed(LiftSpeed);
+	}
+	// After its floors (the bits are for those)
+	if (Lift.RearDoorStops != LiftRearDoors) {
+		Lift.SetRearDoorStops(LiftRearDoors);
 	}
 }
 
@@ -230,6 +235,10 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 	if (FileVersion >= 5) {
 		Ar << LiftStops << LiftSpacing << LiftSpeed;
 	}
+	// Format 6: which of a lift's floors open at the back
+	if (FileVersion >= 6) {
+		Ar << LiftRearDoors;
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
@@ -241,5 +250,5 @@ bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
 		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown
-		&& LiftStops == Other.LiftStops && LiftSpacing == Other.LiftSpacing && LiftSpeed == Other.LiftSpeed && DensityAreaType == Other.DensityAreaType;
+		&& LiftStops == Other.LiftStops && LiftSpacing == Other.LiftSpacing && LiftSpeed == Other.LiftSpeed && LiftRearDoors == Other.LiftRearDoors && DensityAreaType == Other.DensityAreaType;
 }

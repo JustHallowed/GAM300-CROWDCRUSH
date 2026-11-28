@@ -35,8 +35,10 @@ void FCrowdQueue::ExpireWaiting(double Now, const FCrowdGateTuning& Tuning) {
 		if (Now - It.Value().Since > Tuning.AskLapseSeconds) It.RemoveCurrent();
 	}
 	// Stopped asking: gave up, or went another way
-	for (auto It{ Queue.CreateIterator() }; It; ++It) {
-		if (Now - It.Value().LastAsked > Tuning.AskLapseSeconds) It.RemoveCurrent();
+	if (LapsesWhenQuiet()) {
+		for (auto It{ Queue.CreateIterator() }; It; ++It) {
+			if (Now - It.Value().LastAsked > Tuning.AskLapseSeconds) It.RemoveCurrent();
+		}
 	}
 	if (Queue.IsEmpty()) LastAdmittedWithQueue = 0.;
 }

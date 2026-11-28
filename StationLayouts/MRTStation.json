@@ -1,5 +1,5 @@
 {
-	"version": 12,
+	"version": 14,
 	"objects": [
 		{
 			"type": "Level",
@@ -29,6 +29,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -44,7 +50,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Box",
@@ -74,6 +85,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -89,7 +106,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Box",
@@ -119,6 +141,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -134,7 +162,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Box",
@@ -164,6 +197,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -179,7 +218,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Barrier",
@@ -209,6 +253,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -224,7 +274,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Barrier",
@@ -254,6 +309,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -269,7 +330,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Box",
@@ -299,6 +365,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -314,7 +386,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Floor",
@@ -344,6 +421,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -359,7 +442,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Barrier",
@@ -389,6 +477,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -404,7 +498,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Box",
@@ -434,6 +533,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -449,7 +554,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Spawner",
@@ -479,6 +589,12 @@
 			},
 			"waypointName": "SpawnerWaypoint_0",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": 1,
+				"y": 1
+			},
+			"arrivalTolerance": 0.20000000298023224,
 			"batchCount": 8,
 			"spawnDelay": 3,
 			"spawnArea":
@@ -507,7 +623,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Waypoint",
@@ -537,6 +658,12 @@
 			},
 			"waypointName": "Waypoint_0",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": 1,
+				"y": 1
+			},
+			"arrivalTolerance": 0.20000000298023224,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -552,7 +679,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Spawner",
@@ -582,6 +714,12 @@
 			},
 			"waypointName": "SpawnerWaypoint_1",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": 1,
+				"y": 1
+			},
+			"arrivalTolerance": 0.20000000298023224,
 			"batchCount": 3,
 			"spawnDelay": 5,
 			"spawnArea":
@@ -610,7 +748,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Waypoint",
@@ -640,6 +783,12 @@
 			},
 			"waypointName": "Waypoint_1",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": 1,
+				"y": 1
+			},
+			"arrivalTolerance": 0.20000000298023224,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -655,7 +804,12 @@
 			"beltSpeed": -1,
 			"maxHoldSeconds": -1,
 			"maxAgentsInside": -1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Escalator (2 lanes)",
@@ -685,6 +839,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -700,7 +860,12 @@
 			"beltSpeed": 0.5,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
-			"escalatorDown": 0
+			"escalatorDown": 0,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Escalator (2 lanes)",
@@ -730,6 +895,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -745,7 +916,12 @@
 			"beltSpeed": 0.5,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
-			"escalatorDown": 0
+			"escalatorDown": 0,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Escalator (2 lanes)",
@@ -775,6 +951,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -790,7 +972,12 @@
 			"beltSpeed": 0.5,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
-			"escalatorDown": 1
+			"escalatorDown": 1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Escalator (2 lanes)",
@@ -820,6 +1007,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -835,7 +1028,12 @@
 			"beltSpeed": 0.5,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
-			"escalatorDown": 1
+			"escalatorDown": 1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry",
@@ -865,6 +1063,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -880,7 +1084,12 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry (accessible)",
@@ -910,6 +1119,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -925,7 +1140,12 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry",
@@ -955,6 +1175,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -970,7 +1196,12 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry",
@@ -984,7 +1215,7 @@
 			{
 				"pitch": 0,
 				"yaw": 0,
-				"roll": -0
+				"roll": 0
 			},
 			"scale":
 			{
@@ -1000,6 +1231,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1015,7 +1252,12 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry",
@@ -1029,7 +1271,7 @@
 			{
 				"pitch": 0,
 				"yaw": 0,
-				"roll": -0
+				"roll": 0
 			},
 			"scale":
 			{
@@ -1045,6 +1287,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1060,7 +1308,12 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Escalator (2 lanes)",
@@ -1090,6 +1343,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1105,7 +1364,12 @@
 			"beltSpeed": 0.75,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
-			"escalatorDown": 1
+			"escalatorDown": 1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Escalator (2 lanes)",
@@ -1135,6 +1399,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1150,7 +1420,12 @@
 			"beltSpeed": 0.5,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
-			"escalatorDown": 0
+			"escalatorDown": 0,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Escalator (2 lanes)",
@@ -1180,6 +1455,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1195,7 +1476,12 @@
 			"beltSpeed": 0.5,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
-			"escalatorDown": 0
+			"escalatorDown": 0,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Escalator (2 lanes)",
@@ -1225,6 +1511,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1240,7 +1532,12 @@
 			"beltSpeed": 0.5,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 0,
-			"escalatorDown": 1
+			"escalatorDown": 1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry (accessible)",
@@ -1270,6 +1567,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1285,7 +1588,12 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry",
@@ -1315,6 +1623,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1330,7 +1644,12 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry",
@@ -1360,6 +1679,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1375,7 +1700,12 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry",
@@ -1405,6 +1735,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1420,7 +1756,12 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		},
 		{
 			"type": "Gantry",
@@ -1450,6 +1791,12 @@
 			},
 			"waypointName": "",
 			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
 			"batchCount": -1,
 			"spawnDelay": -1,
 			"spawnArea":
@@ -1465,8 +1812,182 @@
 			"beltSpeed": 0,
 			"maxHoldSeconds": 10,
 			"maxAgentsInside": 1,
-			"escalatorDown": -1
+			"escalatorDown": -1,
+			"liftStops": -1,
+			"liftSpacing": -1,
+			"liftSpeed": -1,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
+		},
+		{
+			"type": "Lift",
+			"location":
+			{
+				"x": 1387.2311792098826,
+				"y": 626.75246437307305,
+				"z": 29.472574403660246
+			},
+			"rotation":
+			{
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 0
+			},
+			"scale":
+			{
+				"x": 2,
+				"y": 2,
+				"z": 1
+			},
+			"levelActor": "",
+			"planeSize":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"waypointName": "",
+			"waypointSets": [],
+			"arrivalArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"arrivalTolerance": -1,
+			"batchCount": -1,
+			"spawnDelay": -1,
+			"spawnArea":
+			{
+				"x": -1,
+				"y": -1
+			},
+			"personality": "",
+			"steps": [],
+			"laneFlow": "",
+			"laneCount": -1,
+			"flowMandatory": -1,
+			"beltSpeed": -1,
+			"maxHoldSeconds": -1,
+			"maxAgentsInside": -1,
+			"escalatorDown": -1,
+			"liftStops": 2,
+			"liftSpacing": 4.7600002288818359,
+			"liftSpeed": 1.5,
+			"bFromFloorplan": false,
+			"densityAreaType": ""
 		}
 	],
-	"models": []
+	"models": [],
+	"floorplan":
+	{
+		"file": "",
+		"settings":
+		{
+			"metresPerPixel": 0.050000000000000003,
+			"threshold": -1,
+			"bInvert": false,
+			"minMarkSize": 0.5,
+			"maxGapWidth": 0.20000000000000001,
+			"cellSize": 0.10000000000000001,
+			"wallAngle": 0,
+			"wallHeight": 3,
+			"minLineThickness": 0,
+			"keepArea":
+			{
+				"min":
+				{
+					"x": 0,
+					"y": 0
+				},
+				"max":
+				{
+					"x": 0,
+					"y": 0
+				},
+				"bIsValid": false
+			}
+		},
+		"drawing":
+		{
+			"wallLayers": [],
+			"excludedBlocks": [],
+			"keepArea":
+			{
+				"min":
+				{
+					"x": 0,
+					"y": 0
+				},
+				"max":
+				{
+					"x": 0,
+					"y": 0
+				},
+				"bIsValid": false
+			},
+			"units": -1,
+			"origin":
+			{
+				"x": 0,
+				"y": 0
+			},
+			"bHasOrigin": false,
+			"maxPairGap": 0.59999999999999998,
+			"singleLineThickness": 0.14999999999999999,
+			"minSegmentLength": 0.050000000000000003,
+			"wallHeight": 3
+		},
+		"opacity": 0.5,
+		"bShowPicture": true
+	},
+	"heatmap":
+	{
+		"settings":
+		{
+			"scales":
+			{
+				"walkway":
+				{
+					"b": 0.31000000238418579,
+					"c": 0.43000000715255737,
+					"d": 0.72000002861022949,
+					"e": 1.0800000429153442,
+					"f": 2.1700000762939453
+				},
+				"stairway":
+				{
+					"b": 0.54000002145767212,
+					"c": 0.72000002861022949,
+					"d": 1.0800000429153442,
+					"e": 1.5399999618530273,
+					"f": 2.7000000476837158
+				},
+				"queuing":
+				{
+					"b": 0.82999998331069946,
+					"c": 1.0800000429153442,
+					"d": 1.5399999618530273,
+					"e": 3.5899999141693115,
+					"f": 5.380000114440918
+				}
+			},
+			"levels": [
+				{
+					"name": "Level 1",
+					"floorZ": 20,
+					"bVisible": true
+				},
+				{
+					"name": "Level 2",
+					"floorZ": 512,
+					"bVisible": true
+				}
+			],
+			"colorScale": "FruinLOS",
+			"maxDensity": 2.5,
+			"mode": "Live",
+			"smoothingTime": 1,
+			"cellSize": 100
+		},
+		"bAutoLevels": true
+	}
 }

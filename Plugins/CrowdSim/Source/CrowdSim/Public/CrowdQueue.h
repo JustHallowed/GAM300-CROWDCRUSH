@@ -108,6 +108,10 @@ protected:
 	// queue notes that it moved
 	virtual void Admit(FMassEntityHandle Agent, const FCrowdQueueAsk& AskedAs, double Joined, double Now, const FCrowdGateTuning& Tuning) = 0;
 
+	// Whether an agent that stops asking leaves the queue after AskLapseSeconds. A gantry's agents ask all the time while they walk up to it, so a quiet
+	// one went another way; an agent that queues somewhere else (a lift's: it waits at its place, asks once) is taken out by its owner when it gives up
+	virtual bool LapsesWhenQuiet() const { return true; }
+
 	// When an agent let in at Now, asking as AskedAs, must have taken its place by: the time to walk to the mouth at its speed plus AdmitSeconds
 	static double AdmissionDeadline(const FCrowdQueueAsk& AskedAs, double Now, const FCrowdGateTuning& Tuning);
 
