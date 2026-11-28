@@ -13,7 +13,7 @@
 DEFINE_LOG_CATEGORY_STATIC(LogRuntimeNavigation, Log, All);
 
 namespace RuntimeNavigation {
-	constexpr float AgentRadius = 40.f;			// Same as the Mass agents (and Prototype1's navmesh)
+	constexpr float AgentRadius = 70.f;			// A high margin such that the Nav refinement can adjust it on runtime
 	constexpr double Margin = 1000.0;			// Walkable area kept around the outermost objects (10 m)
 	constexpr double SnapSize = 1000.0;			// Box edges are rounded out to 10 m, so small moves don't resize it
 	constexpr double BelowObjects = 500.0;		// Height covered below the lowest object (5 m)
