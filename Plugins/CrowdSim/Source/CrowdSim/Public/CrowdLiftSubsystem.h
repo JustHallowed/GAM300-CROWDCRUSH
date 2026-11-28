@@ -180,6 +180,11 @@ private:
 		CrowdLift::FCabin Cabin;
 		// The queue at each stop, indexed like the stops
 		TArray<FCrowdLiftStopQueue> Queues;
+		// Seconds into the open doors' phase at which someone was last getting out at this stop: those waiting are let in for a window after that, so a slow
+		// exit doesn't use up their time
+		float LastLeavingAt{ 0.f };
+		// Seconds into the open doors' phase at which the last rider started walking out (far in the past when none has): the next waits a gap after it
+		float LastDepartureAt{ CrowdLift::NeverDeparted };
 	};
 	TMap<int32, FLift> Lifts;
 	// Every agent aboard any lift, by agent: walking in, aboard and walking out

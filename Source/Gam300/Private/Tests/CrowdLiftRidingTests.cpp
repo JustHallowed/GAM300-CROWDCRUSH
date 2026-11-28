@@ -80,6 +80,90 @@ bool FCrowdCrushLiftRidingSlots::RunTest(const FString& Parameters) {
 	return true;
 }
 
+// The cabin fills from the end far from the door a rider comes in by, whichever door that is
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftChooseSlot, "CrowdCrush.Lift.ChooseSlot", CC_TEST_FLAGS)
+bool FCrowdCrushLiftChooseSlot::RunTest(const FString& Parameters) {
+	const FVector2D Size(240., 180.);
+	const int32 Capacity{ 8 };
+	for (const bool bRear : { false, true }) {
+		TSet<int32> Taken;
+		double Previous{ -DBL_MAX };
+		bool bFarFirst{ true };
+		for (int32 Count{}; Count < Capacity; ++Count) {
+			const int32 Slot{ CrowdLift::ChooseSlot(Taken, Capacity, Size, Margin, bRear) };
+			TestTrue(TEXT("A free place is found"), Slot != INDEX_NONE && !Taken.Contains(Slot));
+			if (Slot == INDEX_NONE) return false;
+			const double X{ CrowdLift::SlotOffset(Slot, Capacity, Size, Margin).X };
+			// Each one takes a place no nearer the door than the one before
+			const double Depth{ bRear ? X : -X };
+			bFarFirst &= Count == 0 || Depth <= Previous + 1.;
+			Previous = Depth;
+			Taken.Add(Slot);
+		}
+		TestTrue(bRear ? TEXT("From the back door: fills from the front") : TEXT("From the front door: fills from the back"), bFarFirst);
+		TestEqual(TEXT("A full cabin has no place left"), CrowdLift::ChooseSlot(Taken, Capacity, Size, Margin, bRear), int32(INDEX_NONE));
+	}
+	return true;
+}
+
+// A rider let in from a spot beside the door goes in by the lobby, not diagonally across the cabin's side
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingByTheDoor, "CrowdCrush.Lift.RidingByTheDoor", CC_TEST_FLAGS)
+bool FCrowdCrushLiftRidingByTheDoor::RunTest(const FString& Parameters) {
+	CrowdLift::FRider Rider;
+	Rider.Speed = 100.f;
+	CrowdLift::FRiderContext Context;
+	// The cabin's front door at x = 100, its place just inside against the side wall, the lobby 100 cm in front of the door, the rider 300 cm to the side of it
+	Context.Slot = FVector(0., 80., 20.);
+	Context.Entry = FVector(200., 0., 20.);
+	Context.CabinHeightCm = 20.f;
+	Context.bDoorsOpenAtFrom = true;
+	FVector Location{ 200., 300., 20. };
+	bool bCrossedSide{ false };
+	bool bReachedDoorLineFirst{ true }, bAtLobby{ false };
+	for (int32 i{}; i < 300 && Rider.Phase == CrowdLift::ERiderPhase::Boarding; ++i) {
+		const CrowdLift::FRiderStep Step{ CrowdLift::StepRider(Rider, Location, Context, 0.05f, 5.f) };
+		Location = Step.Location;
+		// Inside the cabin's footprint (x < 100) beside the doorway: through the side
+		bCrossedSide |= Location.X < 100. && FMath::Abs(Location.Y) > 100.;
+		// It only passes the door line (x = 100) after it has been at the lobby
+		bAtLobby |= FVector::Dist2D(Location, Context.Entry) <= 12.;
+		bReachedDoorLineFirst &= Location.X >= 100. || bAtLobby;
+	}
+	TestTrue(TEXT("It goes in by the lobby: it was there before it passed the door line"), bReachedDoorLineFirst);
+	TestTrue(TEXT("It arrives in its place"), Rider.Phase == CrowdLift::ERiderPhase::Riding);
+	TestFalse(TEXT("It never cuts through the cabin's side"), bCrossedSide);
+	return true;
+}
+
+// The rules of leaving and of letting in, with explicit numbers
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftLeaveRules, "CrowdCrush.Lift.LeaveRules", CC_TEST_FLAGS)
+bool FCrowdCrushLiftLeaveRules::RunTest(const FString& Parameters) {
+	// One at a time: nobody ahead, and a gap after the last one started
+	TestTrue(TEXT("The first, doors just open, goes at once"), CrowdLift::CanLeaveNow(0, 0.f, CrowdLift::NeverDeparted, 1.f));
+	TestFalse(TEXT("One ahead still aboard waits"), CrowdLift::CanLeaveNow(1, 5.f, CrowdLift::NeverDeparted, 1.f));
+	TestFalse(TEXT("Nobody ahead but the last started less than a gap ago: waits"), CrowdLift::CanLeaveNow(0, 3.5f, 3.f, 1.f));
+	TestTrue(TEXT("A gap after the last, nobody ahead: goes"), CrowdLift::CanLeaveNow(0, 4.f, 3.f, 1.f));
+	// A big cabin shortens the gap so all are out inside the doors' budget
+	TestEqual(TEXT("A small cabin keeps the gap"), CrowdLift::LeaveGapSeconds(1.f, 8, 20.f), 1.f);
+	TestTrue(TEXT("A cabin of 40 gets a gap that fits 40 leavers in the budget"), CrowdLift::LeaveGapSeconds(1.f, 40, 20.f) * 40.f <= 20.01f);
+	// The window for letting in: from the last rider out, and not past the hard stop
+	TestTrue(TEXT("Nobody left yet, early in the opening: admitting"), CrowdLift::IsAdmitting(1.f, 0.f, 6.f, 18.f));
+	TestFalse(TEXT("Nobody left, window over: not"), CrowdLift::IsAdmitting(6.5f, 0.f, 6.f, 18.f));
+	TestTrue(TEXT("The last rider left at 8 s: the window runs on from there"), CrowdLift::IsAdmitting(10.f, 8.f, 6.f, 18.f));
+	TestFalse(TEXT("But not past the hard stop"), CrowdLift::IsAdmitting(18.5f, 17.f, 6.f, 18.f));
+	// Riders waiting their turn, walking out, or walking in hold the doors; one riding on to another stop doesn't
+	CrowdLift::FRider Rider;
+	Rider.FromStop = 0;
+	Rider.ToStop = 1;
+	Rider.Phase = CrowdLift::ERiderPhase::Riding;
+	TestTrue(TEXT("Riding, the cabin at its stop: holds the doors"), CrowdLift::HoldsDoors(Rider, 1));
+	TestFalse(TEXT("Riding, the cabin at another stop: doesn't"), CrowdLift::HoldsDoors(Rider, 0));
+	Rider.Phase = CrowdLift::ERiderPhase::Boarding;
+	TestTrue(TEXT("Boarding at its first stop: holds them"), CrowdLift::HoldsDoors(Rider, 0));
+	TestFalse(TEXT("Boarding, the cabin elsewhere: doesn't"), CrowdLift::HoldsDoors(Rider, 1));
+	return true;
+}
+
 // The three stages of a ride, with explicit positions
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLiftRidingSteps, "CrowdCrush.Lift.RidingSteps", CC_TEST_FLAGS)
 bool FCrowdCrushLiftRidingSteps::RunTest(const FString& Parameters) {

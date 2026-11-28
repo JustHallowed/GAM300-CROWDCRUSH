@@ -762,10 +762,10 @@ struct CROWDSIM_API FCrowdLiftTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "300"))
 	float WaitingSideCm{ 70.f };
 
-	// Those getting out leave one at a time, the nearest the door first: each waits this long (s) for every rider nearer the door still aboard, so
-	// eight people do not meet in the doorway at once
+	// Those getting out leave one at a time, the nearest the door first: each starts walking out only once every rider nearer the door has started and this
+	// long (s) after the last one did, so eight people do not meet in the doorway at once
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "3"))
-	float LeaveStaggerSeconds{ 0.6f };
+	float LeaveStaggerSeconds{ 1.f };
 
 	// An agent whose route goes by a lift joins its queue once it is this close (cm) to the lobby, and walks to its own place beside the doorway,
 	// instead of walking to the middle of the lobby (the doorway's line) first

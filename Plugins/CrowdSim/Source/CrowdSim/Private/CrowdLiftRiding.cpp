@@ -67,6 +67,22 @@ FVector2D CrowdLift::SlotOffset(int32 Slot, int32 Capacity, const FVector2D& Cab
 	return FVector2D(X, Y);
 }
 
+int32 CrowdLift::ChooseSlot(const TSet<int32>& Taken, int32 Capacity, const FVector2D& CabinSizeCm, float MarginCm, bool bFromRear) {
+	// x runs towards the front: the front door's entrants want the smallest x (the back), the rear door's the largest
+	int32 Best{ INDEX_NONE };
+	double BestDepth{ -DBL_MAX };
+	for (int32 Slot{ 0 }; Slot < FMath::Max(Capacity, 1); ++Slot) {
+		if (Taken.Contains(Slot)) continue;
+		const double X{ SlotOffset(Slot, Capacity, CabinSizeCm, MarginCm).X };
+		const double Depth{ bFromRear ? X : -X };
+		if (Depth > BestDepth + 1.) {
+			Best = Slot;
+			BestDepth = Depth;
+		}
+	}
+	return Best;
+}
+
 CrowdLift::FRiderStep CrowdLift::StepRider(FRider& Rider, const FVector& Location, const FRiderContext& Context, float DeltaSeconds, float ReachCm) {
 	FRiderStep Step;
 	Step.Location = Location;
@@ -79,13 +95,11 @@ CrowdLift::FRiderStep CrowdLift::StepRider(FRider& Rider, const FVector& Locatio
 				Step.bRelease = true;
 				break;
 			}
-			// In through the doorway: first to the lobby, unless it already stands nearer its place than the lobby is (it came in line with the door)
+			// In through the doorway: always by the lobby in front of the door first (a straight line from a spot beside the door to its place would cross the
+			// cabin's side), then to its place
 			if (!Rider.bAtDoor) {
-				Rider.bAtDoor = FVector::Dist2D(Location, Context.Entry) <= double(ReachCm) * 2. || FVector::Dist2D(Location, Context.Slot) <= FVector::Dist2D(Context.Entry, Context.Slot);
-				if (!Rider.bAtDoor) {
-					Rider.bAtDoor = WalkTowards(Step.Location, Context.Entry, Distance, ReachCm * 2.f);
-					break;
-				}
+				Rider.bAtDoor = WalkTowards(Step.Location, Context.Entry, Distance, ReachCm * 2.f);
+				if (!Rider.bAtDoor) break;
 			}
 			if (WalkTowards(Step.Location, Context.Slot, Distance, ReachCm)) Rider.Phase = ERiderPhase::Riding;
 			break;

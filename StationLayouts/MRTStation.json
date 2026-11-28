@@ -1,5 +1,5 @@
 {
-	"version": 14,
+	"version": 15,
 	"objects": [
 		{
 			"type": "Level",
@@ -54,6 +54,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -110,6 +111,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -166,6 +168,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -222,6 +225,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -278,6 +282,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -334,6 +339,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -390,6 +396,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -446,6 +453,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -502,6 +510,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -558,6 +567,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -627,6 +637,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -683,6 +694,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -752,6 +764,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -808,6 +821,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -864,6 +878,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -920,6 +935,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -976,6 +992,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1032,6 +1049,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1088,6 +1106,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1144,6 +1163,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1200,6 +1220,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1256,6 +1277,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1312,6 +1334,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1368,6 +1391,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1424,6 +1448,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1480,6 +1505,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1536,6 +1562,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1592,6 +1619,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1648,6 +1676,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1704,6 +1733,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1760,6 +1790,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1816,6 +1847,7 @@
 			"liftStops": -1,
 			"liftSpacing": -1,
 			"liftSpeed": -1,
+			"liftRearDoors": -1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		},
@@ -1872,6 +1904,7 @@
 			"liftStops": 2,
 			"liftSpacing": 4.7600002288818359,
 			"liftSpeed": 1.5,
+			"liftRearDoors": 1,
 			"bFromFloorplan": false,
 			"densityAreaType": ""
 		}

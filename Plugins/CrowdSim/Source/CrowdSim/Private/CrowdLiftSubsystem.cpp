@@ -66,13 +66,22 @@ void UCrowdLiftSubsystem::Tick(float DeltaTime) {
 		for (const TPair<FMassEntityHandle, FApproach>& Coming : Approaching) {
 			bHoldDoors |= Coming.Value.LiftId == Pair.Key && Cabin.AreDoorsOpen() && Cabin.Stop == Coming.Value.Stop;
 		}
+		if (!Cabin.AreDoorsOpen()) {
+			Lift.LastLeavingAt = 0.f;
+			Lift.LastDepartureAt = CrowdLift::NeverDeparted;
+		}
+		else if (Leaving.IsValidIndex(Cabin.Stop) && Leaving[Cabin.Stop] > 0) Lift.LastLeavingAt = Cabin.PhaseSeconds;
 		for (int32 Stop{}; Stop < Lift.Queues.Num(); ++Stop) {
 			FCrowdLiftStopQueue& Queue{ Lift.Queues[Stop] };
 			// The doors are open here: the queue lets agents in while the cabin has room (those aboard or walking in take it)
 			const bool bOpenHere{ Cabin.bInService && Cabin.AreDoorsOpen() && Cabin.Stop == Stop };
-			// The doors have been open nearly as long as they ever stay: nobody more is let in (one that could not get in before they shut would be shut out and
-			// put back); the queue waits for the cabin to come again
-			const bool bAdmitting{ bOpenHere && Settings.Lift.MaxDwellSeconds - Cabin.PhaseSeconds > Settings.Lift.AdmitCutoffSeconds };
+			// Nobody more is let in once the doors have nearly shut (one that could not get in before they shut would be put back): the window is MaxDwell less the
+			// cutoff after the last rider got out (a slow exit doesn't use it up), and in any case ends AdmitCutoffSeconds before the doors' hard limit (the longest
+			// they are held: an agent let in just before it has that long to walk in)
+			const bool bAdmitting{ bOpenHere && CrowdLift::IsAdmitting(Cabin.PhaseSeconds, Lift.LastLeavingAt, Settings.Lift.MaxDwellSeconds - Settings.Lift.AdmitCutoffSeconds,
+				Settings.Lift.MaxDwellSeconds + Settings.Lift.DoorwayGraceSeconds - Settings.Lift.AdmitCutoffSeconds) };
+			// Those waiting with room for them: the doors stay for them (up to the hard limit) rather than shut on a queue
+			if (bAdmitting && Queue.NumQueued() > 0 && Lift.Setup.Capacity - Aboard > 0) bPeopleInDoorway = true;
 			Queue.Update(bAdmitting, Lift.Setup.Capacity - Aboard, Leaving[Stop], Lift.Setup.Capacity, Now, Settings.Gates, Settings.Lift);
 			bHoldDoors |= bOpenHere && Queue.HasBoarding();
 			// A queue waiting for a cabin that is busy isn't stuck, however long the cabin takes
@@ -338,8 +347,10 @@ bool UCrowdLiftSubsystem::Board(FMassEntityHandle Agent, int32 LiftId, int32 Fro
 	for (const TPair<FMassEntityHandle, FRiderRecord>& Record : Riders) {
 		if (Record.Value.LiftId == LiftId && CrowdLift::TakesRoom(Record.Value.Rider)) Taken.Add(Record.Value.Rider.Slot);
 	}
-	int32 Slot{ 0 };
-	while (Taken.Contains(Slot)) ++Slot;
+	// The far end from the door it comes in by (a stop with its door at the back fills the cabin from the front)
+	const FCrowdLiftTuning& Tuning{ UCrowdLaneSettings::Get().Lift };
+	const int32 Slot{ CrowdLift::ChooseSlot(Taken, Lift->Setup.Capacity, Lift->Setup.CabinSizeCm, Tuning.CabinMarginCm, ((Lift->Setup.RearDoorStops >> FMath::Clamp(FromStop, 0, 30)) & 1) != 0) };
+	if (Slot == INDEX_NONE) return false;
 	Lift->Queues[FromStop].Leave(Agent);
 	FRiderRecord& Record{ Riders.Add(Agent) };
 	Record.LiftId = LiftId;
@@ -365,7 +376,6 @@ bool UCrowdLiftSubsystem::MakeRiderContext(int32 LiftId, const CrowdLift::FRider
 	if (!Lift || !Lift->Setup.Lobbies.IsValidIndex(Rider.FromStop) || !Lift->Setup.Lobbies.IsValidIndex(Rider.ToStop)) return false;
 	const FCrowdLiftSetup& Setup{ Lift->Setup };
 	const FCrowdLiftTuning& Tuning{ UCrowdLaneSettings::Get().Lift };
-	// The cabin's frame: x towards the door (opposite the way in), y to the left of the way in
 	// The cabin's frame, fixed: x towards its front end, y to the left of the way in at the front. (A stop that opens at the back is the same cabin entered from
 	// the other end: its lobby, and so the entry and exit points, are on that side; the places in the cabin are the same)
 	const FVector Inward{ Setup.Inward.GetSafeNormal2D() };
@@ -379,18 +389,24 @@ bool UCrowdLiftSubsystem::MakeRiderContext(int32 LiftId, const CrowdLift::FRider
 	OutContext.Entry = Setup.Lobbies[Rider.FromStop];
 	OutContext.bDoorsOpenAtFrom = Lift->Cabin.bInService && Lift->Cabin.AreDoorsOpen() && Lift->Cabin.Stop == Rider.FromStop;
 	OutContext.bDoorsOpenAtTo = Lift->Cabin.AreDoorsOpen() && Lift->Cabin.Stop == Rider.ToStop;
-	// Leaving one at a time, the nearest the door first: it goes once the doors have been open as long as the riders still aboard that are nearer the door
-	// need (each its stagger), so as they leave its turn comes sooner
-	int32 Ahead{ 0 };
+	// Only a rider in its place with the doors open at its stop asks whether it may leave
+	if (Rider.Phase != CrowdLift::ERiderPhase::Riding || !OutContext.bDoorsOpenAtTo) return true;
+	// One at a time, the nearest the exit first: a rider goes once every rider nearer the exit (by how far each stands from the lobby it gets out at; a tie goes by
+	// place) has started walking out, and a gap after the last one started (shortened for a big cabin so that all are out before the doors' hard limit)
+	int32 AheadStillAboard{ 0 };
+	const auto DistanceOf = [&](int32 Slot) {
+		const FVector2D At{ CrowdLift::SlotOffset(Slot, Setup.Capacity, Setup.CabinSizeCm, Tuning.CabinMarginCm) };
+		return FVector::Dist2D(Setup.CabinCentre + Door * At.X + Left * At.Y, Setup.Lobbies[Rider.ToStop]);
+	};
+	const double MyDistance{ DistanceOf(Rider.Slot) };
 	for (const TPair<FMassEntityHandle, FRiderRecord>& Other : Riders) {
 		const FRiderRecord& Record{ Other.Value };
-		if (Record.LiftId != LiftId || Record.Rider.Agent == Rider.Agent || Record.Rider.ToStop != Rider.ToStop || Record.Rider.Phase == CrowdLift::ERiderPhase::Boarding) continue;
-		const FVector2D Theirs{ CrowdLift::SlotOffset(Record.Rider.Slot, Setup.Capacity, Setup.CabinSizeCm, Tuning.CabinMarginCm) };
-		// Nearer the door it leaves by: the front end at a front stop, the back end at a rear one
-		const double Towards{ ((Setup.RearDoorStops >> Rider.ToStop) & 1) ? -1. : 1. };
-		Ahead += Towards * (Theirs.X - Offset.X) > 1. ? 1 : 0;
+		if (Record.LiftId != LiftId || Record.Rider.Agent == Rider.Agent || Record.Rider.ToStop != Rider.ToStop || Record.Rider.Phase != CrowdLift::ERiderPhase::Riding) continue;
+		const double Theirs{ DistanceOf(Record.Rider.Slot) };
+		AheadStillAboard += (Theirs < MyDistance - 1. || (FMath::Abs(Theirs - MyDistance) <= 1. && Record.Rider.Slot < Rider.Slot)) ? 1 : 0;
 	}
-	OutContext.bMayLeave = Lift->Cabin.PhaseSeconds >= float(Ahead) * Tuning.LeaveStaggerSeconds;
+	const float Gap{ CrowdLift::LeaveGapSeconds(Tuning.LeaveStaggerSeconds, Setup.Capacity, Tuning.MaxDwellSeconds + Tuning.DoorwayGraceSeconds - Tuning.AdmitCutoffSeconds) };
+	OutContext.bMayLeave = CrowdLift::CanLeaveNow(AheadStillAboard, Lift->Cabin.PhaseSeconds, Lift->LastDepartureAt, Gap);
 	return true;
 }
 
@@ -410,6 +426,10 @@ bool UCrowdLiftSubsystem::StepRider(FMassEntityHandle Agent, float DeltaSeconds,
 	const CrowdLift::FRiderStep Step{ CrowdLift::StepRider(Record->Rider, Location, Context, DeltaSeconds, UCrowdLaneSettings::Get().Lift.RiderReachCm) };
 	OutLocation = Step.Location;
 	bOutRelease = Step.bRelease;
+	const bool bStartedLeaving{ Before.Phase == CrowdLift::ERiderPhase::Riding && Record->Rider.Phase == CrowdLift::ERiderPhase::Alighting };
+	if (bStartedLeaving) {
+		if (FLift* Lift{ Lifts.Find(Record->LiftId) }) Lift->LastDepartureAt = Lift->Cabin.PhaseSeconds;
+	}
 	if (Step.bRelease) {
 		const int32 LiftId{ Record->LiftId };
 		Riders.Remove(Agent);

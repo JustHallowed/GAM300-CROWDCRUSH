@@ -93,12 +93,30 @@ namespace CrowdLift {
 	CROWDSIM_API void MakeWaitingSpots(const FVector& Lobby, const FVector& Inward, double HalfDoorCm, double LaneLengthCm, double LaneMarginCm, double SpacingCm,
 		double ReachCm, int32 MaxSpots, TFunctionRef<bool(const FVector&)> IsFloor, TArray<FVector>& OutSpots);
 
+	// A time long enough ago (s into the open doors' phase) that a gap after it is always over: no rider has started walking out yet
+	constexpr float NeverDeparted{ -1000.f };
+
+	/**
+	 * The gap (s) between one rider starting to walk out and the next: Stagger, shortened so that Riders leaving one after another finish within BudgetSeconds
+	 * (the doors can only be held so long: a big cabin with a long gap would shut on those still aboard)
+	 */
+	inline float LeaveGapSeconds(float Stagger, int32 Riders, float BudgetSeconds) { return FMath::Min(Stagger, BudgetSeconds / float(FMath::Max(Riders, 1))); }
+
+	// Whether a rider may start walking out: no rider nearer the exit is still in its place (RidersAhead), and Gap has passed since the last one started
+	inline bool CanLeaveNow(int32 RidersAhead, float PhaseSeconds, float LastDepartureAt, float Gap) { return RidersAhead == 0 && PhaseSeconds - LastDepartureAt >= Gap; }
+
+	/**
+	 * Whether agents waiting at the open stop are let in now: within WindowSeconds of the last rider getting out (LastLeavingAt, seconds into the open doors'
+	 * phase; a slow exit doesn't use the window up), and before HardStopSeconds (the doors' longest hold, less the time to walk in)
+	 */
+	inline bool IsAdmitting(float PhaseSeconds, float LastLeavingAt, float WindowSeconds, float HardStopSeconds) { return PhaseSeconds - LastLeavingAt < WindowSeconds && PhaseSeconds < HardStopSeconds; }
+
 	// Whether Rider takes room in the cabin: aboard or walking in (one walking out is leaving)
 	inline bool TakesRoom(const FRider& Rider) { return Rider.Phase != ERiderPhase::Alighting; }
 
-	// Whether Rider keeps the doors open: walking out, or walking in while the cabin stands open at its first stop (CabinStop)
+	// Whether Rider keeps the doors open: walking out, aboard and waiting its turn to at its stop, or walking in while the cabin stands open at its first stop (CabinStop)
 	inline bool HoldsDoors(const FRider& Rider, int32 CabinStop) {
-		return Rider.Phase == ERiderPhase::Alighting || (Rider.Phase == ERiderPhase::Boarding && CabinStop == Rider.FromStop);
+		return Rider.Phase == ERiderPhase::Alighting || (Rider.Phase == ERiderPhase::Riding && CabinStop == Rider.ToStop) || (Rider.Phase == ERiderPhase::Boarding && CabinStop == Rider.FromStop);
 	}
 
 	/**
@@ -107,6 +125,12 @@ namespace CrowdLift {
 	 * past Capacity wraps
 	 */
 	CROWDSIM_API FVector2D SlotOffset(int32 Slot, int32 Capacity, const FVector2D& CabinSizeCm, float MarginCm);
+
+	/**
+	 * The place a rider coming in takes: of those not in Taken, the one farthest from the door it comes in by (bFromRear: the back end's door, otherwise the
+	 * front's), so the cabin fills from the far end whichever door is used; of equal ones, the lowest. INDEX_NONE when none is free
+	 */
+	CROWDSIM_API int32 ChooseSlot(const TSet<int32>& Taken, int32 Capacity, const FVector2D& CabinSizeCm, float MarginCm, bool bFromRear);
 
 	/**
 	 * Advances Rider (its phase) by DeltaSeconds from Location. Boarding: walks to its place; the cabin leaving first puts it back at its lobby and
