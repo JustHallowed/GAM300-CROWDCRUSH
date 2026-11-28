@@ -64,4 +64,7 @@ public:
 
 	UPROPERTY(Config, EditAnywhere, Category = "Hesitate", meta = (ShowOnlyInnerProperties))
 	FCrowdHesitateTuning Hesitate;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Hurry", meta = (ShowOnlyInnerProperties))
+	FCrowdHurryTuning Hurry;
 };

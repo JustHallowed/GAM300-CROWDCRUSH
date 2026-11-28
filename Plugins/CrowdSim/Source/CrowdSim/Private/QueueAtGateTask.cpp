@@ -45,7 +45,6 @@ void FQueueAtGateTask::StopWalking(FStateTreeExecutionContext& Context, FInstanc
 void FQueueAtGateTask::WalkToSpot(FStateTreeExecutionContext& Context, FInstanceDataType& Data) const {
 	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
 	const FCrowdGateTuning& Tuning{ UCrowdLaneSettings::Get().Gates };
-	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
 	const double Distance{ FVector::Dist2D(Location, Data.Spot) };
 	// There already: it stands
 	if (Distance < double(Tuning.QueueArriveDistance)) {
@@ -54,7 +53,7 @@ void FQueueAtGateTask::WalkToSpot(FStateTreeExecutionContext& Context, FInstance
 	}
 	// A plain navmesh path (a queue place is never along a zone's lanes), at its pace for the distance; the engine's movement takes it there and slows it down as
 	// it arrives
-	Data.bWalking = WalkTo(Context, Data.Spot, SpeedTo(Tuning, Crowd.Personality.Pace, GetWalkSpeed(Context), Distance), /*bKeepOutOfZones*/ false);
+	Data.bWalking = WalkTo(Context, Data.Spot, SpeedTo(Tuning, GetTraits(Context).Pace, GetWalkSpeed(Context), Distance), /*bKeepOutOfZones*/ false);
 }
 
 EStateTreeRunStatus FQueueAtGateTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
@@ -95,6 +94,8 @@ EStateTreeRunStatus FQueueAtGateTask::Tick(FStateTreeExecutionContext& Context, 
 
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
 	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	// How it queues on this step: a hurried agent is briefer and less patient
+	const FCrowdPersonality Traits{ GetTraits(Context) };
 	const double Now{ Context.GetWorld()->GetTimeSeconds() };
 
 	// Now and then it looks at its queue (the owner knows what that means: a queue that doesn't move for its patience isn't worth it, Failed: it leaves it and
@@ -105,7 +106,7 @@ EStateTreeRunStatus FQueueAtGateTask::Tick(FStateTreeExecutionContext& Context, 
 		WakeIn(Context, Tuning.QueueLookSeconds);
 		FCrowdQueueLook Look;
 		Look.Location = Location;
-		Look.Patience = Crowd.Personality.Patience;
+		Look.Patience = Traits.Patience;
 		Look.Speed = GetWalkSpeed(Context);
 		Look.BlockedZones = Crowd.Personality.GetBlockedZones();
 		switch (Queues->LookAtQueue(Agent, Look)) {
@@ -117,13 +118,13 @@ EStateTreeRunStatus FQueueAtGateTask::Tick(FStateTreeExecutionContext& Context, 
 
 	// Its place moved: does it step up (or give way)?
 	const double Ahead{ FVector::DotProduct(FVector(Place.X - Data.Spot.X, Place.Y - Data.Spot.Y, 0.), Inward) };
-	const double StepUpDistance{ CrowdTuning::ByTrait(Tuning.StepUpDistanceByPatience, Crowd.Personality.Patience) };
+	const double StepUpDistance{ CrowdTuning::ByTrait(Tuning.StepUpDistanceByPatience, Traits.Patience) };
 	switch (DecideStep(Ahead, StepUpDistance, Data.StepUpAt, Now)) {
 		case ECrowdQueueStep::Stay:
 			Data.StepUpAt = -1.;
 			break;
 		case ECrowdQueueStep::Notice: {
-			const double Reaction{ ReactionSeconds(Tuning, Crowd.Personality.Pace, GetTypeHash(Agent), Data.StepUps) };
+			const double Reaction{ ReactionSeconds(Tuning, Traits.Pace, GetTypeHash(Agent), Data.StepUps) };
 			Data.StepUpAt = Now + Reaction;
 			WakeIn(Context, float(Reaction));
 			break;

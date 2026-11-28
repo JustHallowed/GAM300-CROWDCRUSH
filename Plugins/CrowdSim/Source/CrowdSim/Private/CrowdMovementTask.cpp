@@ -1,6 +1,8 @@
 #include "CrowdMovementTask.h"
 #include "BaseControllerProcessor.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdHurry.h"
+#include "CrowdLaneSettings.h"
 #include "MassCommonFragments.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
@@ -57,9 +59,20 @@ void FCrowdMovementTask::WakeIn(FStateTreeExecutionContext& Context, float Secon
 		UE::Mass::Signals::StateTreeActivate, MassContext.GetEntity(), FMath::Max(Seconds, 0.f));
 }
 
+bool FCrowdMovementTask::IsHurried(FStateTreeExecutionContext& Context) const {
+	return CrowdHurry::IsHurried(Context.GetExternalData(CrowdHandle));
+}
+
+FCrowdPersonality FCrowdMovementTask::GetTraits(FStateTreeExecutionContext& Context) const {
+	return CrowdHurry::TraitsOf(Context.GetExternalData(CrowdHandle));
+}
+
 float FCrowdMovementTask::GetWalkSpeed(FStateTreeExecutionContext& Context) const {
 	const FMassMovementParameters& Movement{ Context.GetExternalData(MovementParamsHandle) };
-	return Context.GetExternalData(CrowdHandle).Personality.GetWalkSpeed(Movement.DefaultDesiredSpeed, Movement.MaxSpeed);
+	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	const float Speed{ Crowd.Personality.GetWalkSpeed(Movement.DefaultDesiredSpeed, Movement.MaxSpeed) };
+	// In a hurry it walks faster, to the agents' top speed
+	return IsHurried(Context) ? FMath::Min(Speed * CrowdHurry::SpeedFactor(UCrowdLaneSettings::Get().Hurry, Crowd.Personality.Pace), Movement.MaxSpeed) : Speed;
 }
 
 bool FCrowdMovementTask::WalkTo(FStateTreeExecutionContext& Context, const FVector& Spot, float Speed, bool bKeepOutOfZones) const {

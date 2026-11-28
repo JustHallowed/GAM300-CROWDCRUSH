@@ -50,7 +50,7 @@ After implementing any feature (not for one-line fixes, questions or docs-only c
 - The editor throttles to ~3 fps when unfocused (*Editor Preferences → Performance → Use Less CPU when in Background*), which makes MCP `StartPIE` time out.
 - Live Coding can't apply `UPROPERTY`/USTRUCT/fragment changes, new `UFUNCTION`s or new module dependencies — those need a full build with the editor closed (use the project path of the clone you're in):
   `powershell.exe -NoProfile -Command "& 'C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat' Gam300Editor Win64 Development '-Project=<project path>\Gam300.uproject' -WaitMutex"` (game target: `Gam300` instead of `Gam300Editor`).
-- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 272 `CrowdCrush.*` tests.
+- Tests (editor closed): `UnrealEditor-Cmd.exe <project path>\Gam300.uproject -ExecCmds="Automation RunTests CrowdCrush; Quit" -unattended -nullrhi -nosplash -nopause -stdout -NoSound` — 274 `CrowdCrush.*` tests.
 - Windows Smart App Control blocks self-built DLLs (error 4551) — it must be off.
 - `Gam300.uproject` is shared with the team — don't enable plugins there without agreement. After merges, check its `"Plugins"` list: git has merged two new entries into one object with duplicate `"Name"` keys without reporting a conflict, which makes UBT fail and the editor exit on launch.
 
@@ -84,6 +84,10 @@ Details: [Docs/MassCrowd.md](Docs/MassCrowd.md).
 ## Hesitate (stopping to look at a choice point)
 
 (2026-11-28, `CrowdHesitate` pure, `FWalkToDestinationTask::TryHesitate`, tuning Crowd Lanes → **Hesitate** = `FCrowdHesitateTuning`; details [Docs/MassCrowd.md](Docs/MassCrowd.md#hesitate-stopping-to-look-at-a-choice-point-2026-11-28).) At Walk's 1 s progress check, an agent whose route heads into a lane-only zone (`UCrowdZoneSubsystem::GetChoicePointAhead`) or whose lift leg ends at a lobby, and who is in the band `BandCm` from it (outside the queue's room), rolls once for that choice point (`FCrowdChoicePoint`: kind zone or lift plus id; the rolls are hashes of its `DecisionSeed` and the point, nothing drawn from its stream): the chance rises with **Nervousness** and with the crowd (`CrowdChanceGain`); it never stops where Dwell wouldn't stand (`CrowdDwellFacts`, shared with Dwell), after a failed walk, or while queuing. It stands for `PauseSecondsByNervousness` and then **plans again** (the second look at the choice). No `ST_Crowd` change but Walk's instance data grew: recompiled and saved through the editor MCP (touching a state's property compiles). Seen in PIE: about 38 stops in 112 s over 17 zones and a lift lobby.
+
+## Hurry (running late)
+
+(2026-11-28, `CrowdHurry` pure, tuning Crowd Lanes → **Hurry** = `FCrowdHurryTuning`; details [Docs/MassCrowd.md](Docs/MassCrowd.md#hurry-running-late-2026-11-28).) On some steps an agent is **hurried**: a hash of its `DecisionSeed` against `ChanceByHurry` of its own Pace × (1 − Patience), so no new agent state and nothing drawn from its stream (replay-safe; decided afresh at each step). A hurried agent's personality is **shifted** for that step (`CrowdHurry::Effective`: Pace towards 1, Patience down): wherever walking, queuing and route choice read the personality they follow (the quicker route, escalators walked up, cutting in, stepping up sooner, giving up a jammed queue earlier); read it through `CrowdHurry::TraitsOf(Crowd)` (`FCrowdMovementTask::GetTraits` in a task), not `Crowd.Personality`, which is the baseline. It also walks faster (`GetWalkSpeed`, `SpeedFactorByPace`, capped at the top speed) and does not stop: Hesitate skips it and the **Personality Roll** has `bNotWhenHurried` (on by default; `ST_Crowd` recompiled for the new field).
 
 ## Smart pathing (route choice)
 

@@ -4080,6 +4080,8 @@ bool FCrowdCrushPersonalityRoll::RunTest(const FString& Parameters) {
 	Agent.Personality.Curiosity = 1.f;
 	FPersonalityRollInstanceData Roll;
 	Roll.ChanceAtOne = 0.5f;
+	// Whether the agent is hurried (its seed's roll) is tested by CrowdCrush.Hurry.Passes; here it is left out, so the default seed does not decide this test
+	Roll.bNotWhenHurried = false;
 	TestTrue(TEXT("Curious: passes under its chance"), FPersonalityRollCondition::Passes(Agent, Roll, 0.4f));
 	TestFalse(TEXT("... not over it"), FPersonalityRollCondition::Passes(Agent, Roll, 0.6f));
 	Agent.bLastWalkFailed = true;

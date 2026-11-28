@@ -85,7 +85,7 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 
 	// How it goes through lane zones, from its personality (Defiance: whether it goes against a zone's flow; Pace and
 	// Patience: whether it walks on belts or stands)
-	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, UCrowdLaneSettings::Get().Flow,
+	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(GetTraits(Context), UCrowdLaneSettings::Get().Flow,
 		UCrowdLaneSettings::Get().Belts) };
 	const FMassEntityHandle Entity{ GetEntity(Context) };
 
@@ -127,8 +127,8 @@ bool FWalkToDestinationTask::TryHesitate(FStateTreeExecutionContext& Context, FI
 	const FCrowdHesitateTuning& Hesitate{ UCrowdLaneSettings::Get().Hesitate };
 	FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
 	UWorld* World{ Context.GetWorld() };
-	// Off, trying to get somewhere after a failed walk, or already stopped: no
-	if (!Hesitate.bEnabled || !World || Crowd.bLastWalkFailed || Data.HesitateUntil >= 0.) return false;
+	// Off, trying to get somewhere after a failed walk, in a hurry (it does not stop to look), or already stopped: no
+	if (!Hesitate.bEnabled || !World || Crowd.bLastWalkFailed || Data.HesitateUntil >= 0. || IsHurried(Context)) return false;
 	const FMassEntityHandle Agent{ GetEntity(Context) };
 	// The choice point it is heading for: the nearest lane-only zone of its route, else the lobby of its lift. A zone's distance is from its strip's edge, a
 	// lobby's from the lobby's own point (it has no strip), so the band is a little nearer to a lobby's queue than to a zone's
@@ -222,8 +222,9 @@ EStateTreeRunStatus FWalkToDestinationTask::AskAtLobby(FStateTreeExecutionContex
 		Ask.Along = FVector::DotProduct(Location - Setup->Lobbies[Leg.FromStop], Setup->InwardAt(Leg.FromStop).GetSafeNormal2D());
 		Ask.PersonalSpace = Crowd.Personality.GetPersonalSpace(Context.GetExternalData(AgentRadiusHandle).Radius);
 		Ask.Speed = GetWalkSpeed(Context);
-		Ask.Patience = Crowd.Personality.Patience;
-		Ask.Pace = Crowd.Personality.Pace;
+		const FCrowdPersonality Traits{ GetTraits(Context) };
+		Ask.Patience = Traits.Patience;
+		Ask.Pace = Traits.Pace;
 		Ask.Seed = GetTypeHash(Agent);
 		Ask.Priority = Crowd.Personality.bDisabled ? CrowdLift::DisabledPriority : 0;
 		FCrowdQueueSpot Spot;
@@ -242,7 +243,7 @@ EStateTreeRunStatus FWalkToDestinationTask::AskAtLobby(FStateTreeExecutionContex
 	// No lift to ask (it was removed or is out of service): as for a route that is refused, it tries again after a pause
 	if (Lifts) Lifts->CancelRide(Agent);
 	Crowd.bLastWalkFailed = true;
-	Crowd.NextRouteAttempt = Now + CrowdTuning::ByTrait(UCrowdLaneSettings::Get().Waiting.RouteRetryByPatience, Crowd.Personality.Patience);
+	Crowd.NextRouteAttempt = Now + CrowdTuning::ByTrait(UCrowdLaneSettings::Get().Waiting.RouteRetryByPatience, GetTraits(Context).Patience);
 	return EStateTreeRunStatus::Failed;
 }
 
@@ -316,7 +317,7 @@ EStateTreeRunStatus FWalkToDestinationTask::PlanOrWait(FStateTreeExecutionContex
 	if (!RequestPath(Context)) {
 		// No route now (no path, a zone closed to it): still trying to get there, not before a pause
 		Crowd.bLastWalkFailed = true;
-		Crowd.NextRouteAttempt = Now + CrowdTuning::ByTrait(UCrowdLaneSettings::Get().Waiting.RouteRetryByPatience, Crowd.Personality.Patience);
+		Crowd.NextRouteAttempt = Now + CrowdTuning::ByTrait(UCrowdLaneSettings::Get().Waiting.RouteRetryByPatience, GetTraits(Context).Patience);
 		return EStateTreeRunStatus::Failed;
 	}
 	PreCallLift(Context);
@@ -379,10 +380,12 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// full zone with a Max inside (a gantry taken) isn't stuck: it's waiting its turn
 	const FMassEntityHandle Agent{ GetEntity(Context) };
 	if (Context.GetWorld()->GetTimeSeconds() >= Data.NextProgressCheckTime) {
+		// How it queues and gives up now: a hurried agent is less patient
+		const FCrowdPersonality Traits{ GetTraits(Context) };
 		// Waiting to get on an escalator: the belt keeps taking people, so it's given longer before it counts as stuck (a
 		// real jam at the mouth still is, in the end)
 		const bool bWaitingForBelt{ Zones && Zones->IsWaitingForBelt(Agent, Location) };
-		const bool bQueuedAtGate{ !bWaitingForBelt && Zones && Zones->IsQueuedAtGate(Agent, Location, Crowd.Personality.Patience) };
+		const bool bQueuedAtGate{ !bWaitingForBelt && Zones && Zones->IsQueuedAtGate(Agent, Location, Traits.Patience) };
 		// An unsure agent stops to look before a choice point (not one queuing or waiting for a belt: those are at it already)
 		if (!bWaitingForBelt && !bQueuedAtGate && TryHesitate(Context, Data, Location)) return EStateTreeRunStatus::Running;
 		if (bQueuedAtGate) {
@@ -390,11 +393,11 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 			Data.StuckChecks = 0;
 			// Another gantry it gets through sooner, by more than its patience lets it ignore: it goes there (still walking up to
 			// a full queue; once in one, Queue At Gate looks)
-			if (Zones->ChooseOtherGate(Agent, Location, Crowd.Personality.Patience, GetWalkSpeed(Context), Crowd.Personality.GetBlockedZones())) return PlanOrWait(Context);
+			if (Zones->ChooseOtherGate(Agent, Location, Traits.Patience, GetWalkSpeed(Context), Crowd.Personality.GetBlockedZones())) return PlanOrWait(Context);
 		}
 		// (The look's own check is repeated inside; asking first is so the route preference isn't built for every walking agent every second)
 		else if (!bWaitingForBelt && Zones && Zones->IsReconsiderLookDue(Agent, Context.GetWorld()->GetTimeSeconds())
-			&& Zones->ShouldReconsiderRoute(Agent, Location, MakeRoutePreference(Context), Crowd.Personality.Patience, Context.GetWorld()->GetTimeSeconds())) {
+			&& Zones->ShouldReconsiderRoute(Agent, Location, MakeRoutePreference(Context), Traits.Patience, Context.GetWorld()->GetTimeSeconds())) {
 			// The queue it is heading for has grown since it chose: another way may cost it less now
 			return PlanOrWait(Context);
 		}

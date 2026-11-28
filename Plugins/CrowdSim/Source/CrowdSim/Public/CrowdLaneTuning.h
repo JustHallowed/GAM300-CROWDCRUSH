@@ -963,3 +963,32 @@ struct CROWDSIM_API FCrowdHesitateTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
 	float PauseVariation{ 0.4f };
 };
+
+// Running late (CrowdHurry): on some steps an agent is in a hurry. Who, and what it does to them, all from here and their own traits
+USTRUCT()
+struct CROWDSIM_API FCrowdHurryTuning {
+	GENERATED_BODY()
+
+	// Off: nobody hurries
+	UPROPERTY(EditAnywhere)
+	bool bEnabled{ true };
+
+	// The chance an agent is hurried on a step (decided afresh at each step, by a hash of its seed), by how hurried it is by nature: its CrowdTuning::Hurry measure,
+	// Pace x (1 - Patience), the one route choice and the belts use (not the same thing as being hurried on a step). The defaults hurry about two in five of the
+	// brisk, impatient agents that most profiles make, and almost none of the patient and slow
+	UPROPERTY(EditAnywhere)
+	FFloatInterval ChanceByHurry{ 0.05f, 0.7f };
+
+	// A hurried agent is briefer: its Pace goes this share of the way to 1 (0..1)
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float PaceShareToOne{ 0.5f };
+
+	// ... and less patient: its Patience falls by this share of itself (0..1). Together they send it the quicker way, up an escalator rather than standing on it, into a
+	// queue ahead of others more readily, to a gap sooner, and away from a queue that doesn't move earlier
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", ClampMax = "1"))
+	float PatienceLossShare{ 0.6f };
+
+	// How many times faster it walks than it otherwise would (1 = no faster), by its Pace; never faster than the agents' top speed
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
+	FFloatInterval SpeedFactorByPace{ 1.1f, 1.35f };
+};

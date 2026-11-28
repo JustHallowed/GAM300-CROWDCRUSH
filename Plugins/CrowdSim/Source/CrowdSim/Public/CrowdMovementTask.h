@@ -3,6 +3,7 @@
 #include "MassStateTreeTypes.h"
 #include "StateTreeExecutionContext.h"
 #include "Mass/EntityHandle.h"
+#include "CrowdPersonality.h"
 #include "CrowdMovementTask.generated.h"
 
 class UMassSignalSubsystem;
@@ -50,7 +51,14 @@ protected:
 	// Wakes its StateTree after Seconds (a Mass StateTree only ticks when signalled)
 	void WakeIn(FStateTreeExecutionContext& Context, float Seconds) const;
 
-	// Its own walking speed (cm/s): its personality's, or the movement default. Not its move target's, which is 0 while it stands on a belt and a queue's step-up
+	// Whether the agent is in a hurry on this step (CrowdHurry)
+	bool IsHurried(FStateTreeExecutionContext& Context) const;
+
+	// The personality it walks with now: its own, shifted if it is hurried (briefer, less patient). Read this, not Crowd.Personality, for how it walks, queues and
+	// chooses a route
+	FCrowdPersonality GetTraits(FStateTreeExecutionContext& Context) const;
+
+	// Its own walking speed (cm/s): its personality's, or the movement default (faster if it is hurried). Not its move target's, which is 0 while it stands on a belt and a queue's step-up
 	// speed after Queue At Gate
 	float GetWalkSpeed(FStateTreeExecutionContext& Context) const;
 

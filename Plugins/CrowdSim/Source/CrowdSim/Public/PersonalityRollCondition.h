@@ -23,6 +23,10 @@ struct FPersonalityRollInstanceData {
 	// for stops on the way such as Linger and Wander (Wander has no stuck check: a jammed agent that wandered stayed stuck)
 	UPROPERTY(EditAnywhere, Category = Parameter)
 	bool bNotAfterFailedWalk{ true };
+
+	// Never passes while the agent is in a hurry (CrowdHurry): a hurried agent does not stop to dwell
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	bool bNotWhenHurried{ true };
 };
 
 USTRUCT(meta = (DisplayName = "Personality Roll"))

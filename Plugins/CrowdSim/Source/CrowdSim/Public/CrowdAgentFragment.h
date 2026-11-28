@@ -15,6 +15,8 @@ struct CROWDSIM_API FCrowdAgentFragment : public FMassFragment {
 	UPROPERTY()
 	TWeakObjectPtr<ACrowdSpawner> Spawner;
 
+	// How the agent is: its baseline. How it walks, queues and chooses a route on this step is CrowdHurry::TraitsOf(this), which shifts it while the agent is
+	// hurried: read that, not this, for those. (What a hurried agent never does, Dwell and Hesitate, and what is not about walking, reads this)
 	UPROPERTY()
 	FCrowdPersonality Personality;
 

@@ -1,6 +1,7 @@
 #include "CrowdRoutePreference.h"
 #include "CrowdAgentFragment.h"
 #include "CrowdLanePreference.h"
+#include "CrowdHurry.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdLaneTuning.h"
 #include "CrowdPersonality.h"
@@ -26,6 +27,8 @@ FCrowdRoutePreference FCrowdRoutePreference::FromPersonality(const FCrowdPersona
 }
 
 FCrowdRoutePreference FCrowdRoutePreference::FromAgent(const FCrowdAgentFragment& Crowd, float WalkSpeedCmPerSecond, const UCrowdLaneSettings& Settings) {
-	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Crowd.Personality, Settings.Flow, Settings.Belts) };
-	return FromPersonality(Crowd.Personality, WalkSpeedCmPerSecond, Crowd.DecisionSeed, LanePreference.bWalksOnBelts, Settings.RouteChoice);
+	// In a hurry on this step it weighs time and effort as the briefer, less patient agent it is now
+	const FCrowdPersonality Traits{ CrowdHurry::Effective(Settings.Hurry, Crowd.Personality, Crowd.DecisionSeed) };
+	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Traits, Settings.Flow, Settings.Belts) };
+	return FromPersonality(Traits, WalkSpeedCmPerSecond, Crowd.DecisionSeed, LanePreference.bWalksOnBelts, Settings.RouteChoice);
 }

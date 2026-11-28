@@ -7,6 +7,10 @@
 #include "CrowdDwell.h"
 #include "CrowdChoicePoint.h"
 #include "CrowdHesitate.h"
+#include "CrowdHurry.h"
+#include "CrowdLaneSettings.h"
+#include "CrowdAgentFragment.h"
+#include "PersonalityRollCondition.h"
 #include "CrowdDwellTask.h"
 #include "CrowdMovementTask.h"
 #include "QueueAtGateTask.h"
@@ -232,6 +236,81 @@ bool FCrowdCrushMovementTaskBase::RunTest(const FString& Parameters) {
 	int32 Properties{ 0 };
 	for (TFieldIterator<FProperty> It(FCrowdMovementTask::StaticStruct(), EFieldIterationFlags::None); It; ++It) ++Properties;
 	TestEqual(TEXT("The base declares no property of its own (the saved StateTree sees no change)"), Properties, 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushHurry, "CrowdCrush.Hurry.Rules", CC_TEST_FLAGS)
+bool FCrowdCrushHurry::RunTest(const FString& Parameters) {
+	const FCrowdHurryTuning Tuning;
+	FCrowdPersonality Brisk;
+	Brisk.Pace = 1.f;
+	Brisk.Patience = 0.f;
+	FCrowdPersonality Calm;
+	Calm.Pace = 0.f;
+	Calm.Patience = 1.f;
+	// Who is hurried: the inclined more often, never when it is off, and the same answer for the same seed
+	int32 BriskCount{ 0 }, CalmCount{ 0 };
+	for (int32 Seed{ 1 }; Seed <= 2000; ++Seed) {
+		BriskCount += CrowdHurry::IsHurried(Tuning, Brisk, Seed) ? 1 : 0;
+		CalmCount += CrowdHurry::IsHurried(Tuning, Calm, Seed) ? 1 : 0;
+		TestEqual(TEXT("The same seed gives the same answer"), CrowdHurry::IsHurried(Tuning, Brisk, Seed), CrowdHurry::IsHurried(Tuning, Brisk, Seed));
+	}
+	TestTrue(TEXT("The brisk and impatient are hurried far more often than the calm"), BriskCount > 4 * CalmCount && BriskCount > 800);
+	TestTrue(TEXT("The brisk share is about the tuning's top chance"), FMath::Abs(float(BriskCount) / 2000.f - Tuning.ChanceByHurry.Max) < 0.06f);
+	FCrowdHurryTuning Off;
+	Off.bEnabled = false;
+	bool bAnyOff{ false };
+	for (int32 Seed{ 1 }; Seed <= 200; ++Seed) bAnyOff |= CrowdHurry::IsHurried(Off, Brisk, Seed);
+	TestFalse(TEXT("Off: nobody is hurried"), bAnyOff);
+
+	// What it does to a hurried agent: briefer and less patient; an unhurried one is as it is
+	int32 HurriedSeed{ INDEX_NONE }, CalmSeed{ INDEX_NONE };
+	FCrowdPersonality Middling;
+	Middling.Pace = 0.6f;
+	Middling.Patience = 0.4f;
+	for (int32 Seed{ 1 }; Seed <= 2000 && (HurriedSeed == INDEX_NONE || CalmSeed == INDEX_NONE); ++Seed) {
+		if (CrowdHurry::IsHurried(Tuning, Middling, Seed)) { if (HurriedSeed == INDEX_NONE) HurriedSeed = Seed; }
+		else if (CalmSeed == INDEX_NONE) CalmSeed = Seed;
+	}
+	if (!TestTrue(TEXT("Both kinds of step occur"), HurriedSeed != INDEX_NONE && CalmSeed != INDEX_NONE)) return false;
+	const FCrowdPersonality Hurried{ CrowdHurry::Effective(Tuning, Middling, HurriedSeed) };
+	TestTrue(TEXT("Hurried: briefer"), Hurried.Pace > Middling.Pace && Hurried.Pace <= 1.f);
+	TestTrue(TEXT("Hurried: less patient"), Hurried.Patience < Middling.Patience && Hurried.Patience >= 0.f);
+	TestTrue(TEXT("Hurried: its other traits are its own"), Hurried.Curiosity == Middling.Curiosity && Hurried.Nervousness == Middling.Nervousness && Hurried.bDisabled == Middling.bDisabled);
+	const FCrowdPersonality Unhurried{ CrowdHurry::Effective(Tuning, Middling, CalmSeed) };
+	TestTrue(TEXT("Not hurried: as it is"), Unhurried.Pace == Middling.Pace && Unhurried.Patience == Middling.Patience);
+	TestTrue(TEXT("Hurried, its measure of hurry (Pace x (1 - Patience)) is higher, so route choice and the belts follow"),
+		CrowdTuning::Hurry(Hurried.Pace, Hurried.Patience) > CrowdTuning::Hurry(Middling.Pace, Middling.Patience));
+	// How much faster: never slower, more for the brisk
+	TestTrue(TEXT("Never slower"), CrowdHurry::SpeedFactor(Tuning, 0.f) >= 1.f);
+	TestTrue(TEXT("More for the brisk"), CrowdHurry::SpeedFactor(Tuning, 1.f) > CrowdHurry::SpeedFactor(Tuning, 0.f));
+	return true;
+}
+
+// The roll that gates Dwell fails while the agent is hurried (unless the state opts out), and the agent-level helpers agree with the pure ones
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushHurryPasses, "CrowdCrush.Hurry.Passes", CC_TEST_FLAGS)
+bool FCrowdCrushHurryPasses::RunTest(const FString& Parameters) {
+	const FCrowdHurryTuning Tuning;
+	// A seed it is hurried at, and one it is not, found by looking (not by relying on seed 0)
+	FCrowdAgentFragment Hurried, Calm;
+	Hurried.Personality.Curiosity = Calm.Personality.Curiosity = 1.f;
+	Hurried.Personality.Pace = Calm.Personality.Pace = 1.f;
+	Hurried.Personality.Patience = Calm.Personality.Patience = 0.f;
+	Hurried.DecisionSeed = INDEX_NONE;
+	Calm.DecisionSeed = INDEX_NONE;
+	for (int32 Seed{ 1 }; Seed <= 2000 && (Hurried.DecisionSeed == INDEX_NONE || Calm.DecisionSeed == INDEX_NONE); ++Seed) {
+		if (CrowdHurry::IsHurried(Tuning, Hurried.Personality, Seed)) { if (Hurried.DecisionSeed == INDEX_NONE) Hurried.DecisionSeed = Seed; }
+		else if (Calm.DecisionSeed == INDEX_NONE) Calm.DecisionSeed = Seed;
+	}
+	if (!TestTrue(TEXT("Both kinds of step occur"), Hurried.DecisionSeed != INDEX_NONE && Calm.DecisionSeed != INDEX_NONE)) return false;
+	// The agent-level helpers read the project's tuning (its defaults here): they agree with the pure ones, which the seeds above were found with
+	TestTrue(TEXT("The helper sees the hurried seed as hurried and the other as not"), CrowdHurry::IsHurried(Hurried) && !CrowdHurry::IsHurried(Calm));
+	FPersonalityRollInstanceData Roll;
+	Roll.ChanceAtOne = 1.f;
+	TestTrue(TEXT("Not hurried: the roll passes"), FPersonalityRollCondition::Passes(Calm, Roll, 0.f));
+	TestFalse(TEXT("Hurried: no stopping on the way"), FPersonalityRollCondition::Passes(Hurried, Roll, 0.f));
+	Roll.bNotWhenHurried = false;
+	TestTrue(TEXT("... unless the state opts out"), FPersonalityRollCondition::Passes(Hurried, Roll, 0.f));
 	return true;
 }
 
