@@ -110,6 +110,12 @@ public:
 	/** Names the track's section in replay files. Unique per track type. */
 	virtual FName GetTrackName() const = 0;
 
+	/** Tracks seek, record and save in ascending order (ties in the order they were added). A track that shows state other tracks can make or destroy (the lifts: the layout track may re-create a lift) goes after them */
+	virtual int32 GetOrder() const { return 0; }
+
+	/** A replay file was loaded that has no section for this track (made before it existed): forget what it held, which belongs to the run before the file */
+	virtual void OnLoadedWithoutSection() {}
+
 	/** A new recording starts at Time: forget everything and take the world as it is now. */
 	virtual void Reset(double Time) = 0;
 

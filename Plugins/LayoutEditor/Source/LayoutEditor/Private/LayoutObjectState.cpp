@@ -66,6 +66,15 @@ bool FLayoutObjectState::Refresh(const AActor& Actor) {
 		bChanged |= SetIfDifferent(SpawnLength, Spawner->spawnLength);
 		bChanged |= SetIfDifferent(SpawnWidth, Spawner->spawnWidth);
 		bChanged |= SetIfDifferent(Personality, FSoftObjectPath(Spawner->personality.Get()));
+		TArray<TPair<FSoftObjectPath, float>> Mix;
+		// Entries whose profile is gone are not kept (as saving and loading drop them), or the state would differ from itself after a round trip
+		for (const FPersonalityMixEntry& Entry : Spawner->personalityMix) {
+			if (Entry.Profile) Mix.Emplace(FSoftObjectPath(Entry.Profile.Get()), Entry.Weight);
+		}
+		if (Mix != PersonalityMix) {
+			PersonalityMix = MoveTemp(Mix);
+			bChanged = true;
+		}
 		if (!AreSameSteps(Steps, Spawner->controllers)) {
 			Steps = Spawner->controllers;
 			bChanged = true;
@@ -169,6 +178,14 @@ void FLayoutObjectState::ApplySpawnerSettings(ASpawnerWaypoint& Spawner) const {
 	Spawner.spawnLength = SpawnLength;
 	Spawner.spawnWidth = SpawnWidth;
 	Spawner.personality = Cast<UCrowdPersonalityProfile>(Personality.TryLoad());
+	Spawner.personalityMix.Reset();
+	for (const TPair<FSoftObjectPath, float>& Entry : PersonalityMix) {
+		if (UCrowdPersonalityProfile* Profile = Cast<UCrowdPersonalityProfile>(Entry.Key.TryLoad())) {
+			FPersonalityMixEntry& Added = Spawner.personalityMix.AddDefaulted_GetRef();
+			Added.Profile = Profile;
+			Added.Weight = FMath::IsFinite(Entry.Value) ? FMath::Clamp(Entry.Value, 0.f, 100.f) : 0.f;
+		}
+	}
 	Spawner.controllers = Steps;
 }
 
@@ -239,6 +256,14 @@ void FLayoutObjectState::Serialize(FArchive& Ar, int32 FileVersion) {
 	if (FileVersion >= 6) {
 		Ar << LiftRearDoors;
 	}
+	// Format 7: a spawner's mixed personalities (older files: not mixed)
+	if (FileVersion >= 7) {
+		ReplayArchive::SerializeArray(Ar, PersonalityMix, sizeof(int32) + sizeof(float), [](FArchive& EntryAr, TPair<FSoftObjectPath, float>& Entry) {
+			FString Path = Entry.Key.ToString();
+			EntryAr << Path << Entry.Value;
+			if (EntryAr.IsLoading()) Entry.Key = FSoftObjectPath(Path);
+		});
+	}
 }
 
 bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
@@ -246,7 +271,7 @@ bool FLayoutObjectState::operator==(const FLayoutObjectState& Other) const {
 	return AreSameTransforms(Transform, Other.Transform) && WaypointName == Other.WaypointName
 		&& WaypointSets == Other.WaypointSets && ArrivalArea == Other.ArrivalArea && ArrivalTolerance == Other.ArrivalTolerance
 		&& PlaneSize == Other.PlaneSize && BatchCount == Other.BatchCount && SpawnDelay == Other.SpawnDelay
-		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality
+		&& SpawnLength == Other.SpawnLength && SpawnWidth == Other.SpawnWidth && Personality == Other.Personality && PersonalityMix == Other.PersonalityMix
 		&& AreSameSteps(Steps, Other.Steps) && LaneFlow == Other.LaneFlow && bFlowMandatory == Other.bFlowMandatory
 		&& LaneCount == Other.LaneCount && BeltSpeed == Other.BeltSpeed && MaxHoldSeconds == Other.MaxHoldSeconds
 		&& MaxAgentsInside == Other.MaxAgentsInside && bEscalatorDown == Other.bEscalatorDown

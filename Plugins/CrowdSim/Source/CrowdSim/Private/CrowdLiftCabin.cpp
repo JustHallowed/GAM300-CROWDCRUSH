@@ -1,6 +1,35 @@
 #include "CrowdLiftCabin.h"
 #include "Algo/IsSorted.h"
 
+CrowdLift::FCabinPose CrowdLift::FCabin::GetPose() const {
+	FCabinPose Pose;
+	Pose.Phase = Phase;
+	Pose.Stop = int8(Stop);
+	Pose.TargetStop = int8(TargetStop);
+	Pose.Direction = int8(Direction);
+	Pose.PhaseSeconds = PhaseSeconds;
+	Pose.HeightCm = HeightCm;
+	for (int32 Index{}; Index < 32; ++Index) {
+		if (Calls.IsValidIndex(Index) && Calls[Index]) Pose.Calls |= 1u << Index;
+		if (Requests.IsValidIndex(Index) && Requests[Index]) Pose.Requests |= 1u << Index;
+	}
+	return Pose;
+}
+
+void CrowdLift::FCabin::SetPose(const FCabinPose& Pose) {
+	const int32 Stops{ StopHeightsCm.Num() };
+	if (Stops <= 0) return;
+	Phase = Pose.Phase;
+	Stop = FMath::Clamp(int32(Pose.Stop), 0, Stops - 1);
+	TargetStop = FMath::Clamp(int32(Pose.TargetStop), 0, Stops - 1);
+	Direction = FMath::Clamp(int32(Pose.Direction), -1, 1);
+	PhaseSeconds = FMath::Max(Pose.PhaseSeconds, 0.f);
+	// Within the floors it serves (a damaged recording can't put it anywhere else)
+	HeightCm = FMath::Clamp(FMath::IsFinite(Pose.HeightCm) ? Pose.HeightCm : StopHeightsCm[Stop], StopHeightsCm[0], StopHeightsCm.Last());
+	for (int32 Index{}; Index < Calls.Num() && Index < 32; ++Index) Calls[Index] = (Pose.Calls >> Index) & 1u;
+	for (int32 Index{}; Index < Requests.Num() && Index < 32; ++Index) Requests[Index] = (Pose.Requests >> Index) & 1u;
+}
+
 void CrowdLift::FCabin::Setup(TConstArrayView<float> InStopHeightsCm, float InSpeedCmPerSecond) {
 	StopHeightsCm = InStopHeightsCm;
 	ensureMsgf(Algo::IsSorted(StopHeightsCm), TEXT("A lift's stop heights must be ascending: its lobbies are indexed like them"));

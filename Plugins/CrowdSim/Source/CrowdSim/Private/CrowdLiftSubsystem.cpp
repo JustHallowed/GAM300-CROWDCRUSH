@@ -122,6 +122,34 @@ void UCrowdLiftSubsystem::GetLiftIds(TArray<int32>& Out) const {
 	for (const TPair<int32, FLift>& Pair : Lifts) Out.Add(Pair.Key);
 }
 
+bool UCrowdLiftSubsystem::GetCabinPose(int32 LiftId, CrowdLift::FCabinPose& OutPose, FVector& OutAnchor) const {
+	const FLift* Lift{ Lifts.Find(LiftId) };
+	if (!Lift) return false;
+	OutPose = Lift->Cabin.GetPose();
+	OutAnchor = Lift->Setup.CabinCentre;
+	return true;
+}
+
+bool UCrowdLiftSubsystem::HasPeopleUsing(int32 LiftId) const {
+	for (const TPair<FMassEntityHandle, FRiderRecord>& Rider : Riders) {
+		if (Rider.Value.LiftId == LiftId) return true;
+	}
+	for (const TPair<FMassEntityHandle, FCrowdPlannedRide>& Ride : Rides) {
+		if (Ride.Value.LiftId == LiftId) return true;
+	}
+	for (const TPair<FMassEntityHandle, FApproach>& Approach : Approaching) {
+		if (Approach.Value.LiftId == LiftId) return true;
+	}
+	return false;
+}
+
+bool UCrowdLiftSubsystem::SetCabinPose(int32 LiftId, const CrowdLift::FCabinPose& Pose) {
+	FLift* Lift{ Lifts.Find(LiftId) };
+	if (!Lift) return false;
+	Lift->Cabin.SetPose(Pose);
+	return true;
+}
+
 bool UCrowdLiftSubsystem::FindLeg(const FVector& A, const FVector& B, CrowdLift::FLeg& OutLeg) const {
 	double BestFit{ -1. };
 	for (const TPair<int32, FLift>& Pair : Lifts) {

@@ -34,7 +34,7 @@ also by their `name` (what spawner steps target).
 | `update_objects` | Moves, rotates, resizes, changes sets, arrival area/tolerance, gate size or a Density Area's area_type by id (one undo step); `[x,y]` keeps the height. An item with an error changes nothing |
 | `delete_objects` | By id, or every placed object (`all`) |
 | `undo`, `redo` | The editor's own history |
-| `configure_spawner` | Batch count, delay, spawn area, personality, steps (`walk` NAME/SET, `end`), within the editor's limits (`ASpawnerWaypoint::MaxBatchCount` etc.); returns problems and warnings |
+| `configure_spawner` | Batch count, delay, spawn area, personality or `personality_mix` (`[{personality, percent}]`: a mixed crowd, percents are relative weights), steps (`walk` NAME/SET, `end`), within the editor's limits (`ASpawnerWaypoint::MaxBatchCount` etc.); returns problems and warnings |
 | `list_personalities` | The `PP_*` profiles (walk speed, personal space) |
 | `validate_layout` | Every spawner's steps: targets exist, everything is on the navmesh, and a path goes from each step's waypoints to the next |
 | `simulation` | play / pause / restart (as the Simulation bar); optional `speed` 0.25–8 (the speed slider); its state has `following_recording` (true while a Run from Here in the editor still follows the recording) |

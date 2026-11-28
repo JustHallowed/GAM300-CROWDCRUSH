@@ -91,6 +91,14 @@ public:
 	const FCrowdLiftSetup* GetSetup(int32 LiftId) const;
 	const CrowdLift::FCabin* GetCabin(int32 LiftId) const;
 
+	// The lift's cabin pose and where its cabin stands (world, cm: how a recording tells lifts apart over a rebuilt layout); false if there's no such lift
+	bool GetCabinPose(int32 LiftId, CrowdLift::FCabinPose& OutPose, FVector& OutAnchor) const;
+	// Puts a lift's cabin in a pose (a replay's seek: the cabin then carries on from it). Nobody's aboard to be moved: riders are the replay's to place
+	bool SetCabinPose(int32 LiftId, const CrowdLift::FCabinPose& Pose);
+
+	// Whether anybody is using the lift now: aboard, or queued, let in or heading for it (a recording must not move a cabin under them)
+	bool HasPeopleUsing(int32 LiftId) const;
+
 	// Somebody at a stop wants the lift / a rider wants to get out at a stop
 	bool Call(int32 LiftId, int32 Stop);
 	bool Request(int32 LiftId, int32 Stop);

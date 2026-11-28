@@ -27,6 +27,7 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 	float SpawnLength = 0.f;
 	float SpawnWidth = 0.f;
 	FSoftObjectPath Personality;	//By path: the profile may be unloaded while no spawner uses it
+	TArray<TPair<FSoftObjectPath, float>> PersonalityMix;	//A mixed crowd: each profile's weight (percent), by path; empty: not mixed
 	TArray<FControllerEntry> Steps;
 
 	// Lane zones (ACrowdLaneZone's panel settings, as it holds them: belt speed in m/s)
@@ -72,6 +73,6 @@ struct LAYOUTEDITOR_API FLayoutObjectState {
 
 	// Writes or reads every field (replay files). Steps by path (FControllerEntryPaths); a damaged count sets Ar's error.
 	// FileVersion: the file's FLayoutReplayTrack::Version (lane zone settings from 2 on, arrival from 3, Density Area kind from
-	// 4, a lift's settings from 5); writing, always the current one
+	// 4, a lift's settings from 5, its back doors from 6, a spawner's personality mix from 7); writing, always the current one
 	void Serialize(FArchive& Ar, int32 FileVersion);
 };

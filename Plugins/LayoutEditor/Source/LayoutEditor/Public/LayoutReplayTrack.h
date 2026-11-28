@@ -52,7 +52,9 @@ public:
 	// 3: waypoints' arrival area and arrival tolerance
 	// 4: Density Areas' kind of area
 	// 5: lifts' floors, spacing and speed
-	static constexpr int32 Version = 6;
+	// 6: which of a lift's floors open at the back
+	// 7: spawners' mixed personalities
+	static constexpr int32 Version = 7;
 
 	explicit FLayoutReplayTrack(UWorld& InWorld);
 

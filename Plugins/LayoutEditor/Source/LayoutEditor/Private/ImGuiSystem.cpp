@@ -1956,24 +1956,53 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 	ImGui::DragFloat("Batch every", &Spawner.spawnDelay, 0.1f, ASpawnerWaypoint::MinEditableSpawnDelay, ASpawnerWaypoint::MaxEditableSpawnDelay, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip("Seconds between batches.");
 
-	// Each agent rolls its own traits and speed from the profile when it spawns (ASpawnerWaypoint::SpawnAgent)
+	// Each agent rolls its own traits and speed from the profile when it spawns (ASpawnerWaypoint::SpawnAgent). Mixed: each agent first picks a profile by the
+	// percentages below (ASpawnerWaypoint::PickPersonality)
+	if (!bPersonalityProfilesFound) {
+		PersonalityProfiles = UCrowdPersonalityProfile::FindAll();	// The game's content doesn't change while it runs
+		bPersonalityProfilesFound = true;
+	}
 	const UCrowdPersonalityProfile* Current = Spawner.personality;
-	if (ImGui::BeginCombo("Personality", Current ? TCHAR_TO_UTF8(*Current->GetDisplayName()) : "None")) {
-		if (ImGui::Selectable("None", !Current)) {
+	const bool bMixed = !Spawner.personalityMix.IsEmpty();
+	const FString Preview = bMixed ? TEXT("Mixed") : (Current ? Current->GetDisplayName() : FString(TEXT("None")));
+	if (ImGui::BeginCombo("Personality", TCHAR_TO_UTF8(*Preview))) {
+		if (ImGui::Selectable("None", !bMixed && !Current)) {
 			Spawner.personality = nullptr;
+			Spawner.personalityMix.Reset();
 		}
 		SetPersonalityTooltip(nullptr);
-		if (!bPersonalityProfilesFound) {
-			PersonalityProfiles = UCrowdPersonalityProfile::FindAll();	// The game's content doesn't change while it runs
-			bPersonalityProfilesFound = true;
+		// Mixed needs profiles to mix (and is shown as picked only once the mix has entries)
+		ImGui::BeginDisabled(PersonalityProfiles.IsEmpty());
+		if (ImGui::Selectable("Mixed", bMixed) && !bMixed) {
+			// Every profile in the mix: the one it had at 100, else all equal. The single profile is given up only once the mix exists
+			TArray<FPersonalityMixEntry> Mix;
+			for (UCrowdPersonalityProfile* Profile : PersonalityProfiles) {
+				if (!Profile) continue;
+				FPersonalityMixEntry& Entry = Mix.AddDefaulted_GetRef();
+				Entry.Profile = Profile;
+				Entry.Weight = Current ? (Profile == Current ? 100.f : 0.f) : 100.f / FMath::Max(1, PersonalityProfiles.Num());
+			}
+			// A profile that isn't in the list (its asset is not registered) still keeps its share
+			if (Current && !Mix.ContainsByPredicate([Current](const FPersonalityMixEntry& Entry) { return Entry.Profile == Current; })) {
+				FPersonalityMixEntry& Entry = Mix.AddDefaulted_GetRef();
+				Entry.Profile = Spawner.personality;
+				Entry.Weight = 100.f;
+			}
+			if (!Mix.IsEmpty()) {
+				Spawner.personalityMix = MoveTemp(Mix);
+				Spawner.personality = nullptr;
+			}
 		}
+		ImGui::EndDisabled();
+		ImGui::SetItemTooltip("A mix of personalities: set what share of the crowd each one is (weights, relative to each other).");
 		for (UCrowdPersonalityProfile* Profile : PersonalityProfiles) {
 			if (!Profile) {
 				continue;	// Its asset was deleted in the editor during PIE
 			}
 			ImGui::PushID(Profile);	// Two profiles may have the same name
-			if (ImGui::Selectable(TCHAR_TO_UTF8(*Profile->GetDisplayName()), Profile == Current)) {
+			if (ImGui::Selectable(TCHAR_TO_UTF8(*Profile->GetDisplayName()), !bMixed && Profile == Current)) {
 				Spawner.personality = Profile;
+				Spawner.personalityMix.Reset();
 			}
 			SetPersonalityTooltip(Profile);
 			ImGui::PopID();
@@ -1981,6 +2010,26 @@ void UImGuiSystem::DrawSelectedSpawnerSettings(const ULayoutEditorSystem& Layout
 		ImGui::EndCombo();
 	}
 	ImGui::SetItemTooltip("What kind of passengers it spawns: their walking speed, personal space and habits.\nApplies to agents spawned after the change.");
+	if (bMixed) {
+		const TArray<float, TInlineAllocator<16>> Weights{ CrowdPersonalityMix::WeightsOf(Spawner.personalityMix) };
+		const float Total = CrowdPersonalityMix::Total(Weights);
+		ImGui::Indent();
+		for (int32 Index = 0; Index < Spawner.personalityMix.Num(); ++Index) {
+			FPersonalityMixEntry& Entry = Spawner.personalityMix[Index];
+			if (!Entry.Profile) continue;
+			ImGui::PushID(Index);
+			ImGui::SetNextItemWidth(110.f);
+			ImGui::DragFloat("##Weight", &Entry.Weight, 0.5f, 0.f, 100.f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SetItemTooltip("Weight. The share of the crowd is this over the sum of all the weights, so they need not add up to 100. 0: none of this one.");
+			ImGui::SameLine();
+			ImGui::Text("%s  %.0f%%", TCHAR_TO_UTF8(*Entry.Profile->GetDisplayName()), CrowdPersonalityMix::ShareOf(Weights, Index) * 100.f);
+			ImGui::PopID();
+		}
+		if (Total <= 0.f) {
+			ImGui::TextColored(ImGuiTheme::WarningColor, "All weights are 0: the mix is not used");
+		}
+		ImGui::Unindent();
+	}
 
 	// Spawn area side by side like Position: X is along the spawner's arrow (spawnLength), Y across it (spawnWidth)
 	ImGui::TextUnformatted("Spawn area (m)");

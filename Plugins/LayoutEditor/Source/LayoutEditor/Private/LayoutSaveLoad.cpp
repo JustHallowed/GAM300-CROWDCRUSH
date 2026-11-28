@@ -346,6 +346,12 @@ bool FLayoutSaveLoad::SaveToFile(const ULayoutEditorSystem& Layout, const FStrin
 			SaveObject.SpawnDelay = Spawner->spawnDelay;
 			SaveObject.SpawnArea = FVector2D(Spawner->spawnLength, Spawner->spawnWidth);
 			SaveObject.Personality = FSoftObjectPath(Spawner->personality.Get()).ToString();
+			for (const FPersonalityMixEntry& Entry : Spawner->personalityMix) {
+				if (!Entry.Profile) continue;
+				FLayoutSaveMixEntry& Saved = SaveObject.PersonalityMix.AddDefaulted_GetRef();
+				Saved.Path = FSoftObjectPath(Entry.Profile.Get()).ToString();
+				Saved.Weight = Entry.Weight;
+			}
 			for (const FControllerEntry& Entry : Spawner->controllers) {
 				SaveObject.Steps.Add(ToSaveStep(Entry));
 			}
@@ -665,6 +671,14 @@ bool FLayoutSaveLoad::LoadFromFile(ULayoutEditorSystem& Layout, const FString& F
 					Spawner->spawnWidth = SaveObject.SpawnArea.Y;
 				}
 				Spawner->personality = LoadPersonality(SaveObject.Personality);
+				Spawner->personalityMix.Reset();
+				for (const FLayoutSaveMixEntry& Saved : SaveObject.PersonalityMix) {
+					if (UCrowdPersonalityProfile* Profile = LoadPersonality(Saved.Path)) {
+						FPersonalityMixEntry& Entry = Spawner->personalityMix.AddDefaulted_GetRef();
+						Entry.Profile = Profile;
+						Entry.Weight = FMath::Clamp(Saved.Weight, 0.f, 100.f);
+					}
+				}
 				Spawner->controllers.Reset();
 				for (const FLayoutSaveStep& Step : SaveObject.Steps) {
 					FControllerEntry Entry;

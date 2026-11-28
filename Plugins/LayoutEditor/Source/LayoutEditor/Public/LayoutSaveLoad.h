@@ -29,6 +29,18 @@ struct FLayoutSaveStep {
 	FString Target;
 };
 
+/** One personality of a mixed spawner's crowd */
+USTRUCT()
+struct FLayoutSaveMixEntry {
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString Path;
+
+	UPROPERTY()
+	float Weight = 0.f;
+};
+
 /**
  * One placed object as stored in a layout file: its type and transform, plus a few per-type settings (a gate's Plane
  * Size, a waypoint's name, a spawner's batch, personality and steps). Other settings of actor classes come back with their class defaults.
@@ -78,6 +90,9 @@ struct FLayoutSaveObject {
 
 	UPROPERTY()
 	FString Personality;	//Spawners only: its personality profile's asset path, e.g. "/Game/Mass/Config/Personalities/PP_Tourist.PP_Tourist". Empty: none
+
+	UPROPERTY()
+	TArray<FLayoutSaveMixEntry> PersonalityMix;	//Spawners only: a mixed crowd, each profile's path and relative weight. Empty: not mixed (added without a version bump: an older build drops it when it saves again)
 
 	UPROPERTY()
 	TArray<FLayoutSaveStep> Steps;	//Spawners only: the steps its agents go through

@@ -164,6 +164,17 @@ TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& La
 		Json->SetField(TEXT("spawn_delay"), Number(Spawner->spawnDelay, 2));
 		Json->SetArrayField(TEXT("spawn_area"), ToJson(FVector2D(Spawner->spawnLength, Spawner->spawnWidth)));
 		Json->SetStringField(TEXT("personality"), Spawner->personality ? Spawner->personality->GetDisplayName() : FString());
+		if (!Spawner->personalityMix.IsEmpty()) {
+			TArray<TSharedPtr<FJsonValue>> Mix;
+			for (const FPersonalityMixEntry& Entry : Spawner->personalityMix) {
+				if (!Entry.Profile) continue;
+				TSharedPtr<FJsonObject> EntryJson = MakeShared<FJsonObject>();
+				EntryJson->SetStringField(TEXT("personality"), Entry.Profile->GetDisplayName());
+				EntryJson->SetNumberField(TEXT("percent"), Entry.Weight);
+				Mix.Add(MakeShared<FJsonValueObject>(EntryJson));
+			}
+			Json->SetArrayField(TEXT("personality_mix"), Mix);
+		}
 		Json->SetBoolField(TEXT("spawning_paused"), Spawner->bSpawningPaused);
 		TArray<TSharedPtr<FJsonValue>> Steps;
 		for (const FControllerEntry& Step : Spawner->controllers) {

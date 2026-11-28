@@ -84,6 +84,7 @@ namespace {
 		double SpawnDelay = Spawner->spawnDelay;
 		FVector2D SpawnArea(Spawner->spawnLength, Spawner->spawnWidth);
 		UCrowdPersonalityProfile* Personality = Spawner->personality;
+		TArray<FPersonalityMixEntry> Mix = Spawner->personalityMix;
 		TArray<FControllerEntry> Steps = Spawner->controllers;
 		FString Error;
 		Args.TryGetNumberField(TEXT("batch_count"), BatchCount);
@@ -98,6 +99,31 @@ namespace {
 				Done(FLayoutAgentToolResult::Error(FString::Printf(TEXT("No personality '%s' (see list_personalities)."), *PersonalityName)));
 				return;
 			}
+		}
+		// A mix: [{personality, percent}, ...]; replaces a single personality (an empty list goes back to the single one)
+		if (const TArray<TSharedPtr<FJsonValue>>* MixValues = nullptr; Args.TryGetArrayField(TEXT("personality_mix"), MixValues)) {
+			Mix.Reset();
+			for (int32 Index = 0; Index < MixValues->Num(); ++Index) {
+				const TSharedPtr<FJsonObject>* EntryJson = nullptr;
+				FString Name;
+				double Percent = 0.;
+				if (!(*MixValues)[Index]->TryGetObject(EntryJson) || !(*EntryJson)->TryGetStringField(TEXT("personality"), Name) || !(*EntryJson)->TryGetNumberField(TEXT("percent"), Percent) || !FMath::IsFinite(Percent) || Percent < 0.) {
+					Done(FLayoutAgentToolResult::Error(FString::Printf(TEXT("personality_mix entry %d needs a personality name and a percent of 0 or more."), Index + 1)));
+					return;
+				}
+				UCrowdPersonalityProfile* Profile = FindPersonality(Name);
+				if (!Profile) {
+					Done(FLayoutAgentToolResult::Error(FString::Printf(TEXT("No personality '%s' (see list_personalities)."), *Name)));
+					return;
+				}
+				FPersonalityMixEntry& Entry = Mix.AddDefaulted_GetRef();
+				Entry.Profile = Profile;
+				Entry.Weight = FMath::Clamp(float(Percent), 0.f, 100.f);
+			}
+			if (!Mix.IsEmpty()) Personality = nullptr;
+		} else if (Args.HasField(TEXT("personality"))) {
+			// A single personality set on its own ends a mix
+			Mix.Reset();
 		}
 		if (const TArray<TSharedPtr<FJsonValue>>* StepValues = nullptr; Args.TryGetArrayField(TEXT("steps"), StepValues)) {
 			Steps.Reset();
@@ -118,6 +144,7 @@ namespace {
 			Spawner->spawnLength = FMath::Clamp(float(SpawnArea.X), MinSpawnAreaSize, ASpawnerWaypoint::MaxSpawnAreaSize);
 			Spawner->spawnWidth = FMath::Clamp(float(SpawnArea.Y), MinSpawnAreaSize, ASpawnerWaypoint::MaxSpawnAreaSize);
 			Spawner->personality = Personality;
+			Spawner->personalityMix = Mix;
 			Spawner->controllers = Steps;
 			Spawner->UpdateSpawnAreaDisplay();
 		};
@@ -255,7 +282,7 @@ void AgentTools::RegisterCrowdTools(FMcpServer& Server) {
 	AddLayoutTool(Server, TEXT("configure_spawner"), *FString::Printf(
 		TEXT("Sets up a spawner (one undo step). Any of: batch_count (agents per batch, 1-%d), spawn_delay (seconds between "
 			"batches, %g-%g), spawn_area [length,width] m (where agents appear, around the spawner, up to %g), personality (a name "
-			"from list_personalities, empty for none), spawning_paused, and steps, which replace all its steps. Each step: {type: "
+			"from list_personalities, empty for none), personality_mix (a mixed crowd: a list of {personality, percent}; each agent gets one of them by its share, the percents over their sum; replaces personality, and an empty list or setting personality goes back to a single one), spawning_paused, and steps, which replace all its steps. Each step: {type: "
 			"walk|end, mode: NAME|SET, target, target_class: waypoint|spawner}. walk goes to the waypoint named target, or in SET mode "
 			"to a random member of that set (e.g. one of several gantries); end despawns the agent where it is, so finish with "
 			"walk-to-exit then end. loop and queue are placeholders that only wait. New steps apply to agents spawned afterwards "
@@ -267,6 +294,7 @@ void AgentTools::RegisterCrowdTools(FMcpServer& Server) {
 			"spawn_delay":{"type":"number","minimum":%g,"maximum":%g},
 			"spawn_area":{"type":"array","items":{"type":"number","minimum":%g,"maximum":%g},"minItems":2,"maxItems":2},
 			"personality":{"type":"string"},
+			"personality_mix":{"type":"array","items":{"type":"object","required":["personality","percent"],"properties":{"personality":{"type":"string"},"percent":{"type":"number","minimum":0,"maximum":100}}}},
 			"spawning_paused":{"type":"boolean"},
 			"steps":{"type":"array","items":{"type":"object","required":["type"],"properties":{
 				"type":{"type":"string","enum":["walk","end","loop","queue"]},

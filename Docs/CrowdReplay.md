@@ -352,6 +352,10 @@ Needs replay work, or it's lost on resume:
   preview draws `PreviewMeshFallback` instead (nothing if it's empty), unposed: `AReplayPreviewActor` would need to
   learn the new representation.
 
+## Lifts
+
+`FLiftReplayTrack` (CrowdReplay, registered by `UCrowdReplaySubsystem` itself; track name `Lifts`, version 1) records every lift's cabin pose (`CrowdLift::FCabinPose`: phase, stop, target, direction, seconds into the phase, height, calls and requests) every 0.1 s, only when one differs from the last sample (a resting cabin costs nothing). A seek puts each lift's cabin in the pose recorded at that moment (height and phase seconds eased between two samples of the same trip); the lift actor draws it on its next tick, which runs while paused, so the cabin travels, its doors open and its arrows light in the replay, with the recorded riders (their poses are the agent track's) in it. Lifts are matched by where their cabin stands (`FCrowdLiftSetup::CabinCentre`, within 1 m), not by id, since ids are made again whenever a lift is. Run from Here carries on from the pose with riders placed where the lift would let them out (`bAboardLift`), so the cabin runs empty. Test `CrowdCrush.Replay.Lift`. Not seen by eye.
+
 ## Adding something to the recording
 
 - **New per-agent state** that matters on resume:

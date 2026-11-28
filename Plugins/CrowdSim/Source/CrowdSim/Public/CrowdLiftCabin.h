@@ -13,7 +13,25 @@
  * with its doors shut when nothing is pending. A trip takes CrowdLift::TravelSeconds, the height easing in and out over it.
  */
 namespace CrowdLift {
+	// What a recording keeps of a cabin and puts back (CrowdReplay): where it is and what it is doing, not its setup. Calls: a bit for each stop (at most 32)
+	struct CROWDSIM_API FCabinPose {
+		EPhase Phase{ EPhase::Idle };
+		int8 Stop{ 0 };
+		int8 TargetStop{ 0 };
+		int8 Direction{ 0 };
+		float PhaseSeconds{ 0.f };
+		float HeightCm{ 0.f };
+		uint32 Calls{ 0 };
+		uint32 Requests{ 0 };
+
+		bool operator==(const FCabinPose&) const = default;
+	};
+
 	struct CROWDSIM_API FCabin {
+		// The pose it is in, and puts it there (a replay's seek): the stops, speed and service are its own and stay. Stops that don't exist are left out
+		FCabinPose GetPose() const;
+		void SetPose(const FCabinPose& Pose);
+
 		// The floors it serves (cm, ascending)
 		TArray<float> StopHeightsCm;
 		float SpeedCmPerSecond{ 100.f };
