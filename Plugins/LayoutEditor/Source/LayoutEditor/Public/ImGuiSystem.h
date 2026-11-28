@@ -856,6 +856,9 @@ private:
 
 	// Opening and loading (ImGuiLayoutFiles.cpp), the selection labels' limit and the Objects list's search
 
+	/** True once this frame (or an earlier one) asked to open a level: OpenLevel travels at the start of the next frame */
+	bool IsLevelOpening() const;
+
 	/** Over everything while a level is being opened: "Opening <name>..." for a project or station, else "Loading..." */
 	void DrawLevelOpeningOverlay() const;
 

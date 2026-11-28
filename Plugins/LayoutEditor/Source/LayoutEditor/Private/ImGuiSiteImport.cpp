@@ -1582,6 +1582,12 @@ void UImGuiSystem::SetSiteImportMessage(const FString& Message, bool bFailed) {
 
 void UImGuiSystem::DrawSiteImportWindow() {
 	USiteImportSubsystem* Importer = GetWorld()->GetSubsystem<USiteImportSubsystem>();
+	// Leaving the level (Back to Menu, opening a project, ...): the panel closes, as the last frame stays on screen
+	// while the next level loads, and its pictures are the importer's, which go with this world. Drawn, they would be
+	// painted after they were freed (an ensure in SImGuiOverlay::OnPaint, or a crash)
+	if (IsLevelOpening()) {
+		bShowSiteImportWindow = false;
+	}
 	if (!bShowSiteImportWindow || !Importer) {
 		// Measuring and drawing the keep area belong to the panel: closing it stops them
 		StopFloorplanClicks();

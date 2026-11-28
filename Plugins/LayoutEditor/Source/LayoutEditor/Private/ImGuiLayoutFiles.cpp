@@ -10,11 +10,15 @@
 
 #include <imgui.h>
 
+bool UImGuiSystem::IsLevelOpening() const {
+	const FWorldContext* Context = GEngine ? GEngine->GetWorldContextFromWorld(GetWorld()) : nullptr;
+	return Context && !Context->TravelURL.IsEmpty();
+}
+
 void UImGuiSystem::DrawLevelOpeningOverlay() const {
 	// OpenLevel travels at the start of the next frame and holds the window while the level loads, so this frame is
 	// what stays on screen meanwhile
-	const FWorldContext* Context = GEngine ? GEngine->GetWorldContextFromWorld(GetWorld()) : nullptr;
-	if (!Context || Context->TravelURL.IsEmpty()) {
+	if (!IsLevelOpening()) {
 		return;
 	}
 	const ImGui::FScopedContext ScopedContext;

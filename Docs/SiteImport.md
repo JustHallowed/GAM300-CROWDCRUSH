@@ -1037,6 +1037,14 @@ floor in the wrong place, is worse than a second click); spawners aren't given m
 - Nothing new is saved and there's no layout version bump: the Simple view only fills in the settings All settings has. The panel opens at 85 % of
   the window's height (fitted to the empty panel it stayed too small once a floorplan filled it: found in the game).
   A set-up redraws the drawing on the floor a few times (each setter); fine so far.
+- **The panel closes when the level is left** (Back to Menu, opening a project, Load, Back to Map; 2026-11-28): the
+  frame a level change is asked for stays on screen while the next level loads (`SImGuiOverlay` paints its last draw
+  data), and the panel's pictures (the overview, the floors' ghosts) are `USiteImportSubsystem`'s, freed with the old
+  world, so painting them gave an ensure (`CanRenderResourceObject`) and sometimes a crash in `SImGuiOverlay::OnPaint`
+  (found 2026-11-28, already at `d00d8e1`). `DrawSiteImportWindow` closes the panel once `UImGuiSystem::IsLevelOpening`
+  (the world's `TravelURL` is set), and is drawn **after** the confirm and project popups, so a leave from *Don't save*
+  or *Create* is seen the same frame. Keep it after them. Other ImGui pictures owned by a world (report, replay
+  snapshots) could do the same; the general fix would be weak texture pointers in the ImGui plugin's draw data.
 
 Checked headless on PunggolCoast.dxf (`CrowdCrush.SiteImport.AutoSetUp.PunggolCoast`): its three views by their titles,
 SECTION A-A's five levels 0 / 3 / 6 / 11 / 16 m, PLATFORM LEVEL PLAN the main floor at 0 m, CONCOURSE LEVEL PLAN at 6 m,
