@@ -1,5 +1,5 @@
 ; ============================================================
-;  CrowdCrush.iss - Windows installer for the packaged game (Inno Setup 6)
+;  CrowdCrush.iss - Windows installer for the packaged game (Inno Setup 7 or 6)
 ;
 ;  1. Package the game first: PackageProject.bat Release (or Development).
 ;  2. Build the installer:    Installer\BuildInstaller.bat Release
@@ -36,8 +36,9 @@
   #error No packaged game found at the BuildDir. Run PackageProject.bat first (or pass /DBuildDir=...).
 #endif
 
-; The UE prerequisites installer (Visual C++ runtime), staged by -prereqs (Release only)
-#define PrereqRel "Engine\Extras\Redist\en-us\UEPrereqSetup_x64.exe"
+; The Visual C++ runtime installer, staged by -prereqs (Release only). UE 5.8 stages
+; Microsoft's vc_redist.x64.exe here (older engines staged UEPrereqSetup_x64.exe).
+#define PrereqRel "Engine\Extras\Redist\en-us\vc_redist.x64.exe"
 
 [Setup]
 ; AppId identifies the app for upgrades and uninstall: never change it.
@@ -64,7 +65,10 @@ OutputBaseFilename={#AppName}-Setup-{#AppVersion}-{#Config}
 ; The .pak files are already compressed; LZMA2 still shrinks the loose files (OSM database, models).
 Compression=lzma2/max
 SolidCompression=yes
+; Inno Setup 7 dropped LZMAUseSeparateProcess (warns if given)
+#if Ver < EncodeVer(7, 0, 0)
 LZMAUseSeparateProcess=yes
+#endif
 LZMANumBlockThreads=4
 ; If ISCC says the setup is too big for one file, uncomment these (it then writes .bin files beside the .exe):
 ;DiskSpanning=yes
@@ -93,7 +97,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 ; Only when the Visual C++ runtime is missing or old; it asks for admin rights (UAC) itself.
-Filename: "{tmp}\UEPrereqSetup_x64.exe"; Parameters: "/passive /norestart"; \
+Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /passive /norestart"; \
   StatusMsg: "Installing the Microsoft Visual C++ runtime..."; \
   Verb: "runas"; Flags: shellexec waituntilterminated skipifdoesntexist; Check: NeedsVCRuntime
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; \

@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================
-rem  BuildInstaller.bat - makes the Windows installer (Inno Setup 6)
+rem  BuildInstaller.bat - makes the Windows installer (Inno Setup 7 or 6)
 rem  from a game packaged by PackageProject.bat.
 rem
 rem  Usage:  BuildInstaller.bat [Release or Development] [version]
@@ -27,12 +27,14 @@ if not "%~2"=="" set "DEFINES=!DEFINES! /DAppVersion=%~2"
 
 set "ISCC="
 if defined INNO_PATH if exist "%INNO_PATH%\ISCC.exe" set "ISCC=%INNO_PATH%\ISCC.exe"
-if not defined ISCC if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
-if not defined ISCC if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
-if not defined ISCC if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
+if not defined ISCC for %%v in (7 6) do (
+    if not defined ISCC if exist "%ProgramFiles%\Inno Setup %%v\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup %%v\ISCC.exe"
+    if not defined ISCC if exist "%ProgramFiles(x86)%\Inno Setup %%v\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup %%v\ISCC.exe"
+    if not defined ISCC if exist "%LOCALAPPDATA%\Programs\Inno Setup %%v\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup %%v\ISCC.exe"
+)
 if not defined ISCC for %%i in (ISCC.exe) do if not "%%~$PATH:i"=="" set "ISCC=%%~$PATH:i"
 if not defined ISCC (
-    echo ERROR: Inno Setup 6 not found. Install it from https://jrsoftware.org/isdl.php
+    echo ERROR: Inno Setup 7 or 6 not found. Install it from https://jrsoftware.org/isdl.php
     echo        or set INNO_PATH to the folder that holds ISCC.exe.
     exit /b 1
 )
