@@ -491,6 +491,9 @@ UAudioComponent* UCrowdAudioSubsystem::GetOrCreateAmbienceComponent(const UCrowd
 	// Non-spatial 2D sound that is not destroyed when it stops, so it can be restarted
 	AudioComponent = UGameplayStatics::CreateSound2D(GetWorld(), Sound, 0.f, 1.f, 0.f, nullptr, false, false);
 	if (!AudioComponent) return nullptr;
+	// CreateSound2D makes it a UI sound, and UI sounds play on through the game pause: the crowd's ambience pauses with the
+	// world, as the voices do
+	AudioComponent->bIsUISound = false;
 	// A 2D sound with no attenuation sends only its sound class's Default2DReverbSendAmount (0 by default) to the
 	// reverb. Attenuation that neither attenuates nor spatialises keeps it 2D but gives it the full reverb send;
 	// bAllowSpatialization has to be on, otherwise the component ignores its attenuation altogether.
