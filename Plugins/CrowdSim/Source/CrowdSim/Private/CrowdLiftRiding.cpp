@@ -114,3 +114,14 @@ CrowdLift::FRiderStep CrowdLift::StepRider(FRider& Rider, const FVector& Locatio
 	}
 	return Step;
 }
+
+const TCHAR* CrowdLift::GetLegStepName(CrowdLift::ELegStep Step) {
+	switch (Step) {
+		case CrowdLift::ELegStep::NotOnALift: return TEXT("not_on_a_lift");
+		case CrowdLift::ELegStep::Riding: return TEXT("riding");
+		case CrowdLift::ELegStep::Board: return TEXT("boarding");
+		case CrowdLift::ELegStep::Queued: return TEXT("queued");
+		case CrowdLift::ELegStep::Ask: return TEXT("asking");
+	}
+	return TEXT("unknown");
+}

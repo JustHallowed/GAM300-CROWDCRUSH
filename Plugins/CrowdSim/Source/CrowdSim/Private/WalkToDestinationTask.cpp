@@ -2,6 +2,7 @@
 #include "BaseControllerProcessor.h"
 #include "BaseWaypoint.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdAgentDiagnostics.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdLiftSubsystem.h"
 #include "CrowdQueueOwner.h"
@@ -68,10 +69,13 @@ FCrowdRoutePreference FWalkToDestinationTask::MakeRoutePreference(FStateTreeExec
 	return FCrowdRoutePreference::FromAgent(Context.GetExternalData(CrowdHandle), GetWalkSpeed(Context), UCrowdLaneSettings::Get());
 }
 
-bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) const {
+bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context, ECrowdPathFailure& OutFailure) const {
 	UWorld* World{ Context.GetWorld() };
 	UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) };
-	if (!World || !NavSys) return false;
+	if (!World || !NavSys) {
+		OutFailure = ECrowdPathFailure::NoNavmesh;
+		return false;
+	}
 
 	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
@@ -98,7 +102,7 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 		Context.GetExternalData(TransformHandle).GetTransform().GetLocation(), Crowd.Destination,
 		Context.GetExternalData(AgentRadiusHandle).Radius, Context.GetExternalData(AgentHeightHandle).Height, Speed,
 		Context.GetExternalData(CachedPathHandle), Context.GetExternalData(ShortPathHandle), MoveTarget, LanePreference, Entity, true,
-		&RoutePreference, &Leg) };
+		&RoutePreference, &Leg, /*bKeepOutOfZones*/ false, &OutFailure) };
 	Data.bLiftLeg = bFound && Leg.IsValid();
 	Data.bLiftCalled = false;
 	if (Data.bLiftLeg) {
@@ -108,6 +112,10 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context) co
 		Data.LegLobby = Leg.Lobby;
 	}
 	return bFound;
+}
+
+void FWalkToDestinationTask::NoteFailure(FStateTreeExecutionContext& Context, ECrowdPathFailure Reason) const {
+	UCrowdAgentDiagnostics::NoteFailureIn(Context.GetWorld(), GetEntity(Context), Reason, Context.GetExternalData(TransformHandle).GetTransform().GetLocation());
 }
 
 void FWalkToDestinationTask::PreCallLift(FStateTreeExecutionContext& Context) const {
@@ -242,6 +250,7 @@ EStateTreeRunStatus FWalkToDestinationTask::AskAtLobby(FStateTreeExecutionContex
 	}
 	// No lift to ask (it was removed or is out of service): as for a route that is refused, it tries again after a pause
 	if (Lifts) Lifts->CancelRide(Agent);
+	NoteFailure(Context, ECrowdPathFailure::NoLiftToAsk);
 	Crowd.bLastWalkFailed = true;
 	Crowd.NextRouteAttempt = Now + CrowdTuning::ByTrait(UCrowdLaneSettings::Get().Waiting.RouteRetryByPatience, GetTraits(Context).Patience);
 	return EStateTreeRunStatus::Failed;
@@ -293,7 +302,10 @@ EStateTreeRunStatus FWalkToDestinationTask::ArriveInCrowd(FStateTreeExecutionCon
 }
 
 EStateTreeRunStatus FWalkToDestinationTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult&) const {
-	if (!Context.GetExternalData(CrowdHandle).TargetWaypoint.IsValid()) return EStateTreeRunStatus::Failed;
+	if (!Context.GetExternalData(CrowdHandle).TargetWaypoint.IsValid()) {
+		NoteFailure(Context, ECrowdPathFailure::NoTarget);
+		return EStateTreeRunStatus::Failed;
+	}
 	// Back from the Queue state let in at a lift (or already aboard): its ride goes on
 	EStateTreeRunStatus LiftStatus;
 	if (FollowLift(Context, LiftStatus)) return LiftStatus;
@@ -314,8 +326,9 @@ EStateTreeRunStatus FWalkToDestinationTask::PlanOrWait(FStateTreeExecutionContex
 		return EStateTreeRunStatus::Running;
 	}
 	Data.bWaitingToPlan = false;
-	if (!RequestPath(Context)) {
+	if (ECrowdPathFailure Failure{ ECrowdPathFailure::None }; !RequestPath(Context, Failure)) {
 		// No route now (no path, a zone closed to it): still trying to get there, not before a pause
+		NoteFailure(Context, Failure);
 		Crowd.bLastWalkFailed = true;
 		Crowd.NextRouteAttempt = Now + CrowdTuning::ByTrait(UCrowdLaneSettings::Get().Waiting.RouteRetryByPatience, GetTraits(Context).Patience);
 		return EStateTreeRunStatus::Failed;
@@ -330,9 +343,11 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	const FVector Location{ Context.GetExternalData(TransformHandle).GetTransform().GetLocation() };
 
 	// The waypoint was deleted: give up, the state tree claims the step's target again
-	if (!Crowd.TargetWaypoint.IsValid()) return EStateTreeRunStatus::Failed;
 	ABaseWaypoint* TargetWaypoint{ Cast<ABaseWaypoint>(Crowd.TargetWaypoint.Get()) };
-	if (!TargetWaypoint) return EStateTreeRunStatus::Failed;
+	if (!TargetWaypoint) {
+		NoteFailure(Context, ECrowdPathFailure::NoTarget);
+		return EStateTreeRunStatus::Failed;
+	}
 
 	FInstanceDataType& Data{ Context.GetInstanceData(*this) };
 
@@ -410,6 +425,7 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 					// Its next routes avoid the jam it's in (a zone, its lane), so it doesn't plan straight back into it
 					if (Zones) Zones->ReportStuck(Agent, Location);
 					UE_LOG(LogCrowdStuck, Verbose, TEXT("Agent stuck at %s, %.0f cm from its goal %s"), *Location.ToCompactString(), FVector::Dist2D(Location, Crowd.Destination), *Crowd.Destination.ToCompactString());
+					NoteFailure(Context, ECrowdPathFailure::Stuck);
 					return EStateTreeRunStatus::Failed;
 				case EWalkProgress::KeepWalking: break;
 			}
@@ -437,5 +453,6 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 	// unreachable spot): fail so the state tree waits before trying again
 	if (IsAtDestination(Context)) return EStateTreeRunStatus::Succeeded;
 	if(TargetWaypoint->IsWithinCrowdArrival(Location, Crowd.Destination)) return ArriveInCrowd(Context);
+	NoteFailure(Context, ECrowdPathFailure::EndOfPartialPath);
 	return EStateTreeRunStatus::Failed;
 }

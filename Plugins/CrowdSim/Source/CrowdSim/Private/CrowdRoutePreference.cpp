@@ -28,7 +28,10 @@ FCrowdRoutePreference FCrowdRoutePreference::FromPersonality(const FCrowdPersona
 
 FCrowdRoutePreference FCrowdRoutePreference::FromAgent(const FCrowdAgentFragment& Crowd, float WalkSpeedCmPerSecond, const UCrowdLaneSettings& Settings) {
 	// In a hurry on this step it weighs time and effort as the briefer, less patient agent it is now
-	const FCrowdPersonality Traits{ CrowdHurry::Effective(Settings.Hurry, Crowd.Personality, Crowd.DecisionSeed) };
+	return FromEffectiveTraits(CrowdHurry::Effective(Settings.Hurry, Crowd.Personality, Crowd.DecisionSeed), WalkSpeedCmPerSecond, Crowd.DecisionSeed, Settings);
+}
+
+FCrowdRoutePreference FCrowdRoutePreference::FromEffectiveTraits(const FCrowdPersonality& Traits, float WalkSpeedCmPerSecond, int32 Seed, const UCrowdLaneSettings& Settings) {
 	const FCrowdLanePreference LanePreference{ FCrowdLanePreference::FromPersonality(Traits, Settings.Flow, Settings.Belts) };
-	return FromPersonality(Traits, WalkSpeedCmPerSecond, Crowd.DecisionSeed, LanePreference.bWalksOnBelts, Settings.RouteChoice);
+	return FromPersonality(Traits, WalkSpeedCmPerSecond, Seed, LanePreference.bWalksOnBelts, Settings.RouteChoice);
 }

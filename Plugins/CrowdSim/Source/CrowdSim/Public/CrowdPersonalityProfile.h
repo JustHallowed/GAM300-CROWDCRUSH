@@ -137,6 +137,10 @@ public:
 	// Same, unseeded
 	FCrowdPersonality Roll() const;
 
+	// Its typical agent, with nothing drawn: every trait and stat in the middle of its range, disabled (with BlockedZones) or not as asked.
+	// For checking routes as its agents plan them (the layout agent's explain_route and validate_layout)
+	FCrowdPersonality Typical(bool bDisabled) const;
+
 	FString GetDisplayName() const;
 
 	// Its name is Name, trimmed and in any case: how personalities are looked up by name (names are unique that way)

@@ -38,6 +38,23 @@ FCrowdPersonality UCrowdPersonalityProfile::Roll(const FRandomStream& Random) co
 	return P;
 }
 
+FCrowdPersonality UCrowdPersonalityProfile::Typical(bool bDisabled) const {
+	const auto Middle = [](float Min, float Max) { return (Min + Max) * 0.5f; };
+	FCrowdPersonality P;
+	P.Pace = Middle(Pace.Min, Pace.Max);
+	P.Curiosity = Middle(Curiosity.Min, Curiosity.Max);
+	P.Sociability = Middle(Sociability.Min, Sociability.Max);
+	P.Patience = Middle(Patience.Min, Patience.Max);
+	P.Nervousness = Middle(Nervousness.Min, Nervousness.Max);
+	P.Defiance = Middle(Defiance.Min, Defiance.Max);
+	// m to cm
+	P.WalkSpeed = Middle(WalkSpeed.Min, WalkSpeed.Max) * 100.f;
+	P.PersonalSpace = Middle(PersonalSpace.Min, PersonalSpace.Max) * 100.f;
+	P.bDisabled = bDisabled;
+	if (bDisabled) P.BlockedZones = BlockedZones;
+	return P;
+}
+
 TArray<FProperty*> UCrowdPersonalityProfile::GetValueProperties() {
 	TArray<FProperty*> Properties;
 	for (TFieldIterator<FProperty> It(StaticClass(), EFieldIteratorFlags::ExcludeSuper); It; ++It) {

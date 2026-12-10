@@ -10,6 +10,7 @@ namespace CrowdLift { struct FLeg; }
 class UWaypointHandlerSubsystem;
 struct FCrowdAgentFragment;
 struct FCrowdRoutePreference;
+enum class ECrowdPathFailure : uint8;
 
 USTRUCT()
 struct FWalkToDestinationInstanceData {
@@ -127,8 +128,11 @@ struct CROWDSIM_API FWalkToDestinationTask : public FCrowdMovementTask {
 private:
 	bool IsAtDestination(FStateTreeExecutionContext& Context) const;
 
-	// Asks for a path from where the agent stands to its destination and starts it walking. False if there's none
-	bool RequestPath(FStateTreeExecutionContext& Context) const;
+	// Asks for a path from where the agent stands to its destination and starts it walking. False if there's none (OutFailure: why)
+	bool RequestPath(FStateTreeExecutionContext& Context, ECrowdPathFailure& OutFailure) const;
+
+	// Notes in UCrowdAgentDiagnostics that its walk failed for Reason where it stands (debugging only)
+	void NoteFailure(FStateTreeExecutionContext& Context, ECrowdPathFailure Reason) const;
 
 	// How the agent weighs the cost of a route (smart pathing)
 	FCrowdRoutePreference MakeRoutePreference(FStateTreeExecutionContext& Context) const;

@@ -650,6 +650,18 @@ bool UCrowdZoneSubsystem::IsAtGate(FMassEntityHandle Agent) const {
 	return false;
 }
 
+bool UCrowdZoneSubsystem::GetZoneStatus(int32 ZoneId, FCrowdZoneStatus& OutStatus) const {
+	FScopeLock Lock(&FlowLock);
+	const FCrowdZone* Zone{ Zones.Find(ZoneId) };
+	if (!Zone || Zone->bRemoved) return false;
+	OutStatus.AgentsInside = Zone->AgentsInside;
+	OutStatus.GateLoad = Zone->Gate.GetLoad();
+	OutStatus.QueuedCount = Zone->Gate.NumQueued();
+	OutStatus.FlowDirection = GetFlowDirection(ZoneId);
+	OutStatus.bSwitchRequested = Zone->Alternating.bSwitchRequested;
+	return true;
+}
+
 ECrowdZoneKind UCrowdZoneSubsystem::KindsOf(const FCrowdZone& Zone) const {
 	const double Rise{ Zone.BuiltCentreLine.Num() >= 2 ? Zone.BuiltCentreLine.Last().Z - Zone.BuiltCentreLine[0].Z : 0. };
 	return CrowdZoneFlow::KindsOf(Zone.BuiltSettings, Rise, double(UCrowdLaneSettings::Get().RouteChoice.EscalatorMinRiseCm));

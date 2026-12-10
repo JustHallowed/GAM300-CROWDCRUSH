@@ -84,6 +84,9 @@ namespace CrowdLift {
 
 	CROWDSIM_API ELegStep DecideLegStep(const FLegFacts& Facts);
 
+	// A leg step's snake_case name ("not_on_a_lift", "riding", "boarding", "queued", "asking"), for debugging tools
+	CROWDSIM_API const TCHAR* GetLegStepName(ELegStep Step);
+
 	/**
 	 * The places those waiting for a lift stand, nearest the door first (the n-th in the queue takes the n-th): the points of a grid (Spacing cm apart, out to
 	 * Reach from the lobby) that have floor under them (IsFloor), outside the lane people get out by (the doorway's width, HalfDoor either side, and a margin,

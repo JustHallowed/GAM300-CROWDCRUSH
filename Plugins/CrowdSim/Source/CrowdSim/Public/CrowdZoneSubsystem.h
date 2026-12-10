@@ -119,6 +119,17 @@ enum class ECrowdRouteResult : uint8 {
 	ToWaitingSpot,
 };
 
+// What a zone with a Max inside or an alternating flow is doing now (UCrowdZoneSubsystem::GetZoneStatus), for debugging tools (the layout
+// agent's get_layout): how many are in it (moving, past its entrances), its gate's load (in it or let in) and how many queue, the way it lets
+// agents go now (+1 along its line, -1 against; an alternating zone's turns) and whether it is waiting to turn
+struct FCrowdZoneStatus {
+	int32 AgentsInside{ 0 };
+	int32 GateLoad{ 0 };
+	int32 QueuedCount{ 0 };
+	int32 FlowDirection{ 1 };
+	bool bSwitchRequested{ false };
+};
+
 // Where a path first runs along a zone: the zone, the run, and its lanes going the run's way (none in a one-way zone the
 // other way)
 struct FCrowdZoneHit {
@@ -353,6 +364,34 @@ public:
 	int32 GetFlowDirection(int32 ZoneId) const {
 		const FCrowdZone* Zone{ Zones.Find(ZoneId) };
 		return Zone && !Zone->bRemoved && CrowdZoneFlow::CanTurn(Zone->BuiltSettings.Flow) ? Zone->BuiltDirection : 1;
+	}
+
+	// Whether going through a zone Direction (+1 along its line, -1 against) goes against the way its lanes go now (a one-way or
+	// alternating zone); false for a two-way zone or no such zone
+	bool IsAgainstFlow(int32 ZoneId, int32 Direction) const {
+		const FCrowdZone* Zone{ Zones.Find(ZoneId) };
+		return Zone && !Zone->bRemoved && CrowdZoneFlow::IsDirectional(Zone->BuiltSettings.Flow) && Direction != GetFlowDirection(ZoneId);
+	}
+
+	// The way from Start to End round the LeftOut zones, as a route goes round zones closed to it (FindWayRound: a whole path that runs along
+	// none of them), for an agent of Properties; null if there is none. A zone Start or End stands in isn't left out (a route starting or
+	// ending in it may use it). Changes nothing: for route checks (UBaseControllerProcessor::ExplainPath)
+	FNavPathSharedPtr FindPathRoundZones(const ANavigationData& NavData, const FNavAgentProperties& Properties, const FVector& Start, const FVector& End,
+		TConstArrayView<int32> LeftOut) const;
+
+	// What a zone is doing now (FCrowdZoneStatus); false for no such zone
+	bool GetZoneStatus(int32 ZoneId, FCrowdZoneStatus& OutStatus) const;
+
+	// Whether a built zone's flow is mandatory (no agent goes against it); false for no such zone
+	bool IsFlowMandatory(int32 ZoneId) const {
+		const FCrowdZone* Zone{ Zones.Find(ZoneId) };
+		return Zone && !Zone->bRemoved && Zone->BuiltSettings.bFlowMandatory;
+	}
+
+	// What kinds of zone a built zone is (KindsOf); None for no such zone
+	ECrowdZoneKind GetZoneKinds(int32 ZoneId) const {
+		const FCrowdZone* Zone{ Zones.Find(ZoneId) };
+		return Zone && !Zone->bRemoved ? KindsOf(*Zone) : ECrowdZoneKind::None;
 	}
 
 	// Whether any built zone has a belt (escalator, travelator)

@@ -130,6 +130,28 @@ bool UCrowdLiftSubsystem::GetCabinPose(int32 LiftId, CrowdLift::FCabinPose& OutP
 	return true;
 }
 
+bool UCrowdLiftSubsystem::GetStatus(int32 LiftId, FCrowdLiftStatus& OutStatus) const {
+	const FLift* Lift{ Lifts.Find(LiftId) };
+	if (!Lift) return false;
+	const CrowdLift::FCabin& Cabin{ Lift->Cabin };
+	OutStatus = FCrowdLiftStatus();
+	OutStatus.Phase = Cabin.Phase;
+	OutStatus.Stop = Cabin.Stop;
+	OutStatus.TargetStop = Cabin.TargetStop;
+	OutStatus.HeightCm = Cabin.HeightCm;
+	OutStatus.bInService = Cabin.bInService;
+	OutStatus.CalledAtStop = Cabin.Calls;
+	OutStatus.RequestedAtStop = Cabin.Requests;
+	for (const FCrowdLiftStopQueue& Queue : Lift->Queues) {
+		OutStatus.QueuedPerStop.Add(Queue.NumQueued());
+		OutStatus.BoardingPerStop.Add(Queue.NumBoarding());
+	}
+	for (const TPair<FMassEntityHandle, FRiderRecord>& Rider : Riders) {
+		OutStatus.RiderCount += Rider.Value.LiftId == LiftId ? 1 : 0;
+	}
+	return true;
+}
+
 bool UCrowdLiftSubsystem::HasPeopleUsing(int32 LiftId) const {
 	for (const TPair<FMassEntityHandle, FRiderRecord>& Rider : Riders) {
 		if (Rider.Value.LiftId == LiftId) return true;

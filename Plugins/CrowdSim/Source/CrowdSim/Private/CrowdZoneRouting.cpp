@@ -381,6 +381,20 @@ FNavPathSharedPtr UCrowdZoneSubsystem::KeepOutOfZones(const ANavigationData& Nav
 	return FindWayRound(NavData, FCrowdRouteAgent{ Properties }, Points[0].Location, Points.Last().Location, Path->IsPartial(), KeptOut, OutFilter);
 }
 
+FNavPathSharedPtr UCrowdZoneSubsystem::FindPathRoundZones(const ANavigationData& NavData, const FNavAgentProperties& Properties, const FVector& Start,
+	const FVector& End, TConstArrayView<int32> LeftOut) const {
+	const double FloorTolerance{ UCrowdLaneSettings::Get().Layout.FloorTolerance };
+	TArray<int32> RoundZones;
+	for (const int32 ZoneId : LeftOut) {
+		const FCrowdZone* Zone{ Zones.Find(ZoneId) };
+		if (!Zone || CrowdLaneRouting::IsInZone(Zone->BuiltCentreLine, Zone->BuiltWidth, Start, FloorTolerance)
+			|| CrowdLaneRouting::IsInZone(Zone->BuiltCentreLine, Zone->BuiltWidth, End, FloorTolerance)) continue;
+		RoundZones.Add(ZoneId);
+	}
+	FSharedConstNavQueryFilter Filter;
+	return FindWayRound(NavData, FCrowdRouteAgent{ Properties }, Start, End, /*bPartialAllowed*/ false, RoundZones, Filter);
+}
+
 FNavPathSharedPtr UCrowdZoneSubsystem::FindWayRound(const ANavigationData& NavData, const FCrowdRouteAgent& Agent, const FVector& Start,
 	const FVector& End, bool bPartialAllowed, TConstArrayView<int32> LeftOut, FSharedConstNavQueryFilter& OutFilter) const {
 	// One list for both the filter and the check after

@@ -57,6 +57,11 @@ struct CROWDSIM_API FCrowdRoutePreference {
 	// tuning, at WalkSpeedCmPerSecond (its own: the task knows its movement parameters)
 	static FCrowdRoutePreference FromAgent(const FCrowdAgentFragment& Crowd, float WalkSpeedCmPerSecond, const UCrowdLaneSettings& Settings);
 
+	// From the traits an agent walks by now (its hurry already applied: CrowdHurry::Effective), its seed and the settings' tuning. Unlike
+	// FromPersonality it works out the belt etiquette from the traits itself. FromAgent uses it, and route checks with a typical agent of a
+	// profile (UCrowdPersonalityProfile::Typical)
+	static FCrowdRoutePreference FromEffectiveTraits(const FCrowdPersonality& Traits, float WalkSpeedCmPerSecond, int32 Seed, const UCrowdLaneSettings& Settings);
+
 	// From its traits (Pace, Patience, Nervousness, Curiosity), its own walking speed (cm/s), its seed and whether its belt etiquette
 	// has it walk on belts (FCrowdLanePreference::bWalksOnBelts)
 	static FCrowdRoutePreference FromPersonality(const FCrowdPersonality& Personality, float WalkSpeedCmPerSecond, int32 Seed, bool bInMayWalkOnBelts,

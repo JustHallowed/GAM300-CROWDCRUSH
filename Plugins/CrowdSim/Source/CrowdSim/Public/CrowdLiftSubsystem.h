@@ -34,6 +34,23 @@ struct CROWDSIM_API FCrowdLiftSetup {
 	bool operator==(const FCrowdLiftSetup&) const = default;
 };
 
+// What a lift is doing now (UCrowdLiftSubsystem::GetStatus), for debugging tools (the layout agent's get_layout)
+struct CROWDSIM_API FCrowdLiftStatus {
+	CrowdLift::EPhase Phase{ CrowdLift::EPhase::Idle };
+	// The stop it is at (or leaving) and the one it is going to; its height (cm)
+	int32 Stop{ 0 };
+	int32 TargetStop{ 0 };
+	float HeightCm{ 0.f };
+	bool bInService{ true };
+	// Per stop: called from there, asked for by a rider, how many queue there and how many were let in and are boarding
+	TArray<bool> CalledAtStop;
+	TArray<bool> RequestedAtStop;
+	TArray<int32> QueuedPerStop;
+	TArray<int32> BoardingPerStop;
+	// How many agents are aboard (walking in, riding, walking out)
+	int32 RiderCount{ 0 };
+};
+
 // A ride an agent asked for: the lift and the stops (it is queued for it, let in or about to board)
 struct CROWDSIM_API FCrowdPlannedRide {
 	int32 LiftId{ INDEX_NONE };
@@ -95,6 +112,9 @@ public:
 	bool GetCabinPose(int32 LiftId, CrowdLift::FCabinPose& OutPose, FVector& OutAnchor) const;
 	// Puts a lift's cabin in a pose (a replay's seek: the cabin then carries on from it). Nobody's aboard to be moved: riders are the replay's to place
 	bool SetCabinPose(int32 LiftId, const CrowdLift::FCabinPose& Pose);
+
+	// What the lift is doing now; false if there's no such lift
+	bool GetStatus(int32 LiftId, FCrowdLiftStatus& OutStatus) const;
 
 	// Whether anybody is using the lift now: aboard, or queued, let in or heading for it (a recording must not move a cabin under them)
 	bool HasPeopleUsing(int32 LiftId) const;
