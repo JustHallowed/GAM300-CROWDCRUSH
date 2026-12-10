@@ -663,6 +663,7 @@ bool FCrowdCrushReportJourneys::RunTest(const FString& Parameters) {
 
 	const FCrowdReport Report = FCrowdReportBuilder::Build(MakeInput(Track));
 	const FCrowdReportJourneys& Journeys = Report.Journeys;
+	TestTrue(TEXT("The journeys-only build gives the same journeys"), SameJourneys(FCrowdReportBuilder::BuildJourneys(Track, MakeInput(Track).Params), Journeys));
 	TestEqual(TEXT("Completed: spawned and gone within the recording"), Journeys.Completed, 5);
 	TestEqual(TEXT("Still inside: alive at the end, also the one there from the start"), Journeys.StillInside, 2);
 	TestEqual(TEXT("Partial: there at the first sample and gone"), Journeys.Partial, 1);
@@ -738,6 +739,7 @@ bool FCrowdCrushReportJourneyRoutes::RunTest(const FString& Parameters) {
 
 	const FCrowdReport Report = FCrowdReportBuilder::Build(MakeInput(Track));
 	const TArray<FCrowdReportRoute>& Routes = Report.Journeys.Routes;
+	TestTrue(TEXT("The journeys-only build gives the same routes"), SameJourneys(FCrowdReportBuilder::BuildJourneys(Track, MakeInput(Track).Params), Report.Journeys));
 	TestEqual(TEXT("All completed"), Report.Journeys.Completed, 7);
 	if (!TestEqual(TEXT("One route per spawner and destination"), Routes.Num(), 4)) return false;
 

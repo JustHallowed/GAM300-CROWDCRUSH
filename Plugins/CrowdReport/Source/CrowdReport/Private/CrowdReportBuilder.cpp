@@ -776,6 +776,25 @@ const FCrowdReport& FCrowdReportBuilder::GetReport() const {
 	return Report;
 }
 
+FCrowdReportJourneys FCrowdReportBuilder::BuildJourneys(const FReplayAgentTrack& Track, const FCrowdReportParams& Params) {
+	FCrowdReport Report;
+	if (Track.IsEmpty()) {
+		return Report.Journeys;
+	}
+	FState BuildState;
+	BuildState.Input.Track = &Track;
+	BuildState.Input.Params = Params;
+	BuildState.FirstSample = BuildState.NextSample = Track.GetBaseSample();
+	BuildState.EndSample = Track.GetEndSample();
+	BuildState.NumAgents = Track.GetAgents().Num();
+	BuildState.BeginAgentPaths(Report);
+	for (const FReplayAgent& Agent : Track.GetAgents()) {
+		BuildState.MeasureAgentPath(Report, Agent);
+	}
+	BuildState.FinishAgentPaths(Report);
+	return Report.Journeys;
+}
+
 FCrowdReport FCrowdReportBuilder::Build(FCrowdReportInput Input) {
 	FCrowdReportBuilder Builder;
 	Builder.Begin(MoveTemp(Input));

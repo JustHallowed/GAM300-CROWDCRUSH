@@ -37,6 +37,12 @@ public:
 	/** Begin + Step until done */
 	static FCrowdReport Build(FCrowdReportInput Input);
 
+	/**
+	 * Only §18's journeys (spawn to despawn, per route) of Track, at once: one walk over the agents' poses, none of the density pass over
+	 * every sample that Build makes even with no heatmap regions. For a quick look at outcomes (the layout agent's get_metrics)
+	 */
+	static FCrowdReportJourneys BuildJourneys(const FReplayAgentTrack& Track, const FCrowdReportParams& Params);
+
 private:
 	// Implementation state (CrowdReportBuilder.cpp)
 	struct FState;
