@@ -223,7 +223,7 @@ public:
 
 	/**
 	 * Height in cm of Actor's pivot above the point it stands on, as SpawnObject lifts it: a block's bottom, half a gate's
-	 * plane, zero for waypoints and spawners. Ignores pitch and roll.
+	 * plane, half a lane zone's box (an escalator's foot: zero), zero for waypoints and spawners. Ignores pitch and roll.
 	 */
 	static double GetPivotHeightAboveBase(const AActor& Actor);
 

@@ -14,6 +14,9 @@ struct FNavRefinementSettings
 	/** Category -> distance (cm), only for the categories that differ from the default. */
 	TMap<FName, float> CategoryTolerance;
 
+	/** The largest tolerance (cm) the settings panel and the layout agent offer. */
+	static constexpr float MaxTolerance{ 500.f };
+
 	bool operator==(const FNavRefinementSettings& other) const {
 		return FMath::IsNearlyEqual(MaxSlopeDegrees, other.MaxSlopeDegrees)
 			&& FMath::IsNearlyEqual(DefaultTolerance, other.DefaultTolerance)

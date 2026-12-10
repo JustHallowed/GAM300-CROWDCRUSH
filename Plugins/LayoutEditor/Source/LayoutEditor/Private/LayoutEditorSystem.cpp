@@ -47,10 +47,8 @@ namespace {
 
 	/** How far above Location an actor class's pivot goes so it stands on the floor. Waypoints have their pivot at their feet. */
 	double GetPivotHeight(TSubclassOf<AActor> ActorClass) {
-		if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(ActorClass->GetDefaultObject())) return Zone->GetHalfHeight();
-		if (const ADensityArea* DensityArea = Cast<ADensityArea>(ActorClass->GetDefaultObject())) return DensityArea->GetHalfHeight();
-		const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(ActorClass->GetDefaultObject());
-		return Gate ? Gate->GetPlaneHalfHeight() : 0.0;
+		// The class default object's, as an object's own (GetPivotHeightAboveBase reads the CDO right: a lane zone its box's relative scale)
+		return ULayoutEditorSystem::GetPivotHeightAboveBase(*ActorClass->GetDefaultObject<AActor>());
 	}
 
 	/** An actor class's root's own transform (its default scale: a Lane Zone's box is 10 m by 3 m by it) */
@@ -638,6 +636,10 @@ FBox ULayoutEditorSystem::GetTypeLocalBounds(int32 TypeIndex) const {
 double ULayoutEditorSystem::GetPivotHeightAboveBase(const AActor& Actor) {
 	if (const ADensityArea* DensityArea = Cast<ADensityArea>(&Actor)) {
 		return DensityArea->GetHalfHeight();
+	}
+	// The middle of its box (an escalator's pivot is its foot: 0), as SpawnObject lifts it
+	if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(&Actor)) {
+		return Zone->GetHalfHeight();
 	}
 	if (const AThroughputTrigger* Gate = Cast<AThroughputTrigger>(&Actor)) {
 		return Gate->GetPlaneHalfHeight() * Actor.GetActorScale3D().Z;

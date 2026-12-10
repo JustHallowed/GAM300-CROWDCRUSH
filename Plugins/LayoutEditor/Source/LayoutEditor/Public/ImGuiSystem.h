@@ -756,7 +756,8 @@ private:
 
 	// Navmesh refinement (UNavRefinementSubsystem): edited here, and only applied to the world when Apply is pressed
 	FNavRefinementSettings PendingNavSettings;
-	bool bNavSettingsLoaded{};
+	// What was applied when PendingNavSettings was last taken from it (unset until the panel is first drawn)
+	TOptional<FNavRefinementSettings> LastAppliedNavSettings;
 
 	/** Actors currently drawn into Custom Depth, i.e. currently outlined */
 	TArray<TWeakObjectPtr<AActor>> OutlinedActors;

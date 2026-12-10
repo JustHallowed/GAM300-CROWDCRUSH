@@ -2964,18 +2964,19 @@ void UImGuiSystem::DrawNavRefinementSection() {
 
 	ImGui::SeparatorText("Navmesh");
 
-	// Edited on a copy: nothing changes in the world until Apply
+	// Edited on a copy: nothing changes in the world until Apply. Applied from elsewhere (the layout agent), the copy
+	// starts again from what's applied, or it would show the old values as unapplied changes
 	const FNavRefinementSettings Applied = Refinement->GetSettings();
-	if (!bNavSettingsLoaded) {
+	if (!LastAppliedNavSettings || *LastAppliedNavSettings != Applied) {
 		PendingNavSettings = Applied;
-		bNavSettingsLoaded = true;
+		LastAppliedNavSettings = Applied;
 	}
 
 	const float GeneratedSlope = Refinement->GetGeneratedSlope();
 	ImGui::SliderFloat("Max slope", &PendingNavSettings.MaxSlopeDegrees, 0.f, GeneratedSlope, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip("Slopes steeper than this are blocked for agents.\nThe navmesh was generated up to %.0f degrees, so that is the most it can allow.", GeneratedSlope);
 
-	ImGui::DragFloat("Default tolerance", &PendingNavSettings.DefaultTolerance, 1.f, 0.f, 500.f, "%.0f cm", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::DragFloat("Default tolerance", &PendingNavSettings.DefaultTolerance, 1.f, 0.f, FNavRefinementSettings::MaxTolerance, "%.0f cm", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SetItemTooltip("How far agents keep from obstacles.\nThe navmesh keeps %.0f cm clear by itself, so lower values change nothing.", Refinement->GetGeneratedClearance());
 
 	// One value per kind of obstacle that is in the layout. Untouched ones follow the default
@@ -2989,7 +2990,7 @@ void UImGuiSystem::DrawNavRefinementSection() {
 		const FString Label = Category.ToString() + (Own ? TEXT("") : TEXT(" (default)")) + TEXT("###Tolerance");
 
 		ImGui::PushID(Index);
-		if (ImGui::DragFloat(TCHAR_TO_UTF8(*Label), &Value, 1.f, 0.f, 500.f, "%.0f cm", ImGuiSliderFlags_AlwaysClamp)) {
+		if (ImGui::DragFloat(TCHAR_TO_UTF8(*Label), &Value, 1.f, 0.f, FNavRefinementSettings::MaxTolerance, "%.0f cm", ImGuiSliderFlags_AlwaysClamp)) {
 			PendingNavSettings.CategoryTolerance.Add(Category, Value);
 		}
 		ImGui::PopID();
