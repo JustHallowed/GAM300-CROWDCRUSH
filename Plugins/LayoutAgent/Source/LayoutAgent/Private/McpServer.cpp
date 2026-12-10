@@ -189,7 +189,11 @@ TSharedPtr<FJsonObject> FMcpServer::HandleInitialize(const FJsonObject* Params) 
 		"Units: metres and degrees; Z is up; an object's location is the point it stands on (bottom centre). "
 		"Start with get_layout and list_object_types. Agents walk only on Floor objects (or the level's floor) covered by the navmesh; "
 		"walls, pillars, barriers and boxes block them. Spawners send agents through their steps (walk to a waypoint by NAME or a random member of a SET, then end = despawn). "
+		"A station can also be built from a floorplan drawing with import_floorplan. "
+		"When a new station's layout is finished (before run_simulation and save_layout), call fit_floor so the level's 300 x 300 m "
+		"default platform fits the layout. Call it again if you later build outside it. "
 		"After building, run validate_layout, then run_simulation and get_metrics; capture_view shows the layout from above. "
+		"heatmap_settings and navmesh_settings change what the heatmap measures and where agents may walk. "
 		"Changes appear live in the user's editor and can be undone there."));
 	return Result;
 }

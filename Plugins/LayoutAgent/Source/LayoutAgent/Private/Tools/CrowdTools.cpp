@@ -3,13 +3,16 @@
 
 #include "ControllerEndFragment.h"
 #include "ControllerFloorFragment.h"
+#include "CrowdLiftActor.h"
 #include "CrowdPersonalityLibrary.h"
 #include "CrowdPersonalityProfile.h"
+#include "CrowdRouteExplanation.h"
 #include "JsonObjectConverter.h"
 #include "Engine/World.h"
 #include "LayoutEditorSystem.h"
+#include "AI/Navigation/NavLinkDefinition.h"
 #include "LayoutUndoRedoSystem.h"
-#include "NavigationPath.h"
+#include "NavRefinementSubsystem.h"
 #include "NavigationSystem.h"
 #include "SpawnerWaypoint.h"
 #include "WaypointHandlerSubsystem.h"
@@ -20,7 +23,7 @@ namespace {
 	// How far from a point the navmesh may be for it to count as on the navmesh: agents stand within about this of a waypoint
 	const FVector NavmeshSearchExtent(100.0, 100.0, 300.0);
 
-	// Most start-target pairs validate_layout checks per step (SET steps can fan out)
+	// Most start-target pairs validate_layout checks per step (SET steps can fan out); each pair is checked for every kind of agent
 	constexpr int32 MaxPathChecksPerStep = 64;
 
 	// Smallest spawn area side, in metres. The editor's panel allows 0, but an agent asking for 0 would stack every agent
@@ -64,11 +67,6 @@ namespace {
 		if (!bHasEnd) {
 			Warnings.Add(TEXT("No end step: its agents never despawn and pile up at the last waypoint."));
 		}
-	}
-
-	FString GetLabel(const ULayoutEditorSystem& Layout, const AActor* Actor) {
-		const int32 Index = Layout.FindObject(Actor);
-		return Index != INDEX_NONE ? Layout.GetObjectName(Layout.GetObjects()[Index]) : Actor->GetName();
 	}
 
 	void RunConfigureSpawner(UWorld& World, ULayoutEditorSystem& Layout, const FJsonObject& Args, FLayoutAgentToolDone Done) {
@@ -216,6 +214,25 @@ namespace {
 		Done(FLayoutAgentToolResult::Ok(Result));
 	}
 
+	/**
+	 * Agents that never use the same kinds of zone reach the same places (their other weights only change which way is cheapest), so
+	 * validation checks one of each, labelled with all their names
+	 */
+	TArray<FRouteCheckAgent> MergeByBlockedZones(const TArray<FRouteCheckAgent>& Agents) {
+		TArray<FRouteCheckAgent> Merged;
+		for (const FRouteCheckAgent& Agent : Agents) {
+			FRouteCheckAgent* Same = Merged.FindByPredicate([&Agent](const FRouteCheckAgent& Other) {
+				return Other.Preference.BlockedZones == Agent.Preference.BlockedZones;
+			});
+			if (Same) {
+				Same->Label += TEXT(", ") + Agent.Label;
+			} else {
+				Merged.Add(Agent);
+			}
+		}
+		return Merged;
+	}
+
 	/** validate_layout's check of one spawner: its steps, and a path from each step's waypoints to the next's */
 	void ValidateSpawner(UWorld& World, const ULayoutEditorSystem& Layout, const ASpawnerWaypoint& Spawner, UNavigationSystemV1* Nav,
 		TSet<const AActor*>& Targeted, TArray<FString>& Problems, TArray<FString>& Warnings) {
@@ -229,7 +246,10 @@ namespace {
 			Problems.Add(TEXT("It isn't on the navmesh (no floor under it, or inside a wall)."));
 		}
 
-		// Agents go from the spawner to step 1's waypoints, from those to step 2's, ...
+		// Agents go from the spawner to step 1's waypoints, from those to step 2's, ...: checked as each of its personalities plans a route
+		// (its own path search: the zones its disabled agents never use, mandatory flows, lifts), not as a plain navmesh path
+		const TArray<FRouteCheckAgent> Agents = MergeByBlockedZones(GetRouteCheckAgents(Spawner));
+		const FZoneAndLiftLabels ZoneAndLiftLabels(World, Layout);
 		TArray<const AActor*> From = { &Spawner };
 		for (int32 Index = 0; Waypoints && Index < Spawner.controllers.Num(); ++Index) {
 			const FControllerEntry& Step = Spawner.controllers[Index];
@@ -240,28 +260,61 @@ namespace {
 			if (Targets.IsEmpty()) {
 				break;	// Reported by CheckSteps; nothing to walk on from
 			}
-			int32 Checks = 0;
+			int32 PairCount = 0;
+			int32 CheckedPairCount = 0;
 			for (const AActor* Target : Targets) {
 				Targeted.Add(Target);
 				if (!Nav) {
 					continue;
 				}
 				if (!IsOnNavmesh(*Target)) {
-					Problems.Add(FString::Printf(TEXT("Step %d: '%s' isn't on the navmesh."), Index + 1, *GetLabel(Layout, Target)));
+					Problems.Add(FString::Printf(TEXT("Step %d: '%s' isn't on the navmesh."), Index + 1, *GetActorLabel(Layout, Target)));
 					continue;
 				}
 				for (const AActor* Start : From) {
-					if (++Checks > MaxPathChecksPerStep || Start == Target) {
+					if (Start == Target || ++PairCount > MaxPathChecksPerStep) {
 						continue;
 					}
-					const UNavigationPath* Path = UNavigationSystemV1::FindPathToLocationSynchronously(&World, GetBaseLocation(*Start), GetBaseLocation(*Target));
-					if (!Path || !Path->IsValid() || Path->IsPartial()) {
-						Problems.Add(FString::Printf(TEXT("Step %d: no path from '%s' to '%s' (walled off, or a gap under 0.9 m)."),
-							Index + 1, *GetLabel(Layout, Start), *GetLabel(Layout, Target)));
+					++CheckedPairCount;
+					for (const FRouteCheckAgent& Agent : Agents) {
+						FCrowdRouteExplanation Route;
+						if (!ExplainRoute(World, GetBaseLocation(*Start), GetBaseLocation(*Target), Agent, Route)) {
+							continue;
+						}
+						if (!Route.bReached) {
+							Problems.Add(FString::Printf(TEXT("Step %d: %s agents can't get from '%s' to '%s': %s (explain_route says more)"),
+								Index + 1, *Agent.Label, *GetActorLabel(Layout, Start), *GetActorLabel(Layout, Target), *DescribeRouteProblem(Route)));
+						} else if (Route.Lift.IsValid()) {
+							// Reached by riding a lift: right only if the lift works, which a path search can't tell
+							Warnings.AddUnique(FString::Printf(TEXT("Step %d: %s agents from '%s' to '%s' ride '%s' (stop %d to %d): check in a run that they do (get_agents)."),
+								Index + 1, *Agent.Label, *GetActorLabel(Layout, Start), *GetActorLabel(Layout, Target), *ZoneAndLiftLabels.GetLiftLabel(Route.Lift.LiftId),
+								Route.Lift.FromStop, Route.Lift.ToStop));
+						}
 					}
 				}
 			}
+			if (CheckedPairCount < PairCount) {
+				Warnings.Add(FString::Printf(TEXT("Step %d: only the first %d of %d routes were checked (explain_route checks one)."), Index + 1, CheckedPairCount, PairCount));
+			}
 			From = TArray<const AActor*>(Targets);
+		}
+	}
+
+	/**
+	 * A lift's lobbies must be on the navmesh, within the snap of its link's ends (FNavigationLink's defaults), or the link joins nothing and no route
+	 * takes the lift: a floor whose edge stops short of the door, or a raised floor over a lobby (a placed floor fills collision down to the ground)
+	 */
+	void ValidateLift(const ULayoutEditorSystem& Layout, const ACrowdLift& Lift, const UNavigationSystemV1& Nav, TArray<FString>& Problems) {
+		const FNavigationLink Link;
+		const FVector SnapExtent(Link.SnapRadius, Link.SnapRadius, Link.SnapHeight);
+		for (int32 Stop = 0; Stop < Lift.StopCount; ++Stop) {
+			const FVector Lobby = Lift.GetLobbyLocation(Stop);
+			FNavLocation Projected;
+			if (!Nav.ProjectPointToNavigation(Lobby, Projected, SnapExtent)) {
+				Problems.Add(FString::Printf(TEXT("Lift '%s': its lobby at stop %d (%.1f, %.1f, %.1f) isn't on the navmesh, so no route can take the lift. "
+					"Extend that floor to the door, move the lift, or open the door on the other side (rear_door_stops); a raised floor above a lobby "
+					"blocks it, as it fills down to the ground."), *GetActorLabel(Layout, &Lift), Stop, Lobby.X / CmPerMetre, Lobby.Y / CmPerMetre, Lobby.Z / CmPerMetre));
+			}
 		}
 	}
 
@@ -295,14 +348,28 @@ namespace {
 			Warnings.Add(TEXT("There are no spawners: nobody will walk."));
 		}
 		for (const FLayoutObject& Object : Layout.GetObjects()) {
+			if (const ACrowdLift* Lift = Cast<ACrowdLift>(Object.Actor); Lift && bHasNavmesh) {
+				ValidateLift(Layout, *Lift, *Nav, Problems);
+			}
+		}
+		for (const FLayoutObject& Object : Layout.GetObjects()) {
 			if (Layout.IsWaypointType(Object.TypeIndex) && !Layout.IsSpawnerType(Object.TypeIndex) && !Targeted.Contains(Object.Actor)) {
 				Warnings.Add(FString::Printf(TEXT("Waypoint '%s' isn't the target of any step."), *Layout.GetObjectName(Object)));
 			}
 		}
 
+		// A change made a moment ago may not be in the navmesh yet: its rebuild is queued (dirty areas) or running, and the refinement's
+		// slope blockers come in after a rebuild and rebuild it again
+		const bool bRebuilding = IsNavmeshRebuilding(Nav);
+		if (bRebuilding) {
+			Warnings.Add(TEXT("The navmesh is still rebuilding: these results may change. Validate again in a moment."));
+		}
 		TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
 		Result->SetBoolField(TEXT("ok"), Problems.IsEmpty());
-		Result->SetBoolField(TEXT("navmesh_rebuilding"), Nav && Nav->IsNavigationBuildInProgress());
+		Result->SetBoolField(TEXT("navmesh_rebuilding"), bRebuilding);
+		if (const UNavRefinementSubsystem* Refinement = World.GetSubsystem<UNavRefinementSubsystem>()) {
+			Result->SetNumberField(TEXT("slope_blockers"), Refinement->GetSlopeBlockerCount());
+		}
 		Result->SetArrayField(TEXT("problems"), ToJson(Problems));
 		Result->SetArrayField(TEXT("warnings"), ToJson(Warnings));
 		Done(FLayoutAgentToolResult::Ok(Result));
@@ -350,8 +417,10 @@ void AgentTools::RegisterCrowdTools(FMcpServer& Server) {
 
 	AddLayoutTool(Server, TEXT("validate_layout"),
 		TEXT("Checks the layout before running it: every spawner has steps, its targets exist, and each step's waypoints can be "
-			"reached on the navmesh from the previous step's (and from the spawner). Lists problems (agents will get stuck or "
-			"never spawn) and warnings. If the navmesh is still rebuilding after a change, call it again in a moment."),
+			"reached from the previous step's (and from the spawner) as each of the spawner's personalities plans a route: its own path "
+			"search, so a disabled agent's route avoids standard gantries and escalators and may take a lift, and no route goes against "
+			"a mandatory flow (explain_route shows one such route). Lists problems (agents will get stuck or never spawn) and warnings. "
+			"If the navmesh is still rebuilding after a change, call it again in a moment."),
 		TEXT(R"({"type":"object","properties":{}})"),
 		RunValidateLayout);
 }

@@ -1,14 +1,20 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CrowdRoutePreference.h"
+#include "CrowdZoneTypes.h"
 #include "Dom/JsonObject.h"
 #include "McpServer.h"
 
 class AActor;
+class ASpawnerWaypoint;
+class AStaticMeshActor;
 class UCrowdPersonalityProfile;
 class ULayoutEditorSystem;
+class UNavigationSystemV1;
 class UWorld;
 struct FControllerEntry;
+struct FCrowdRouteExplanation;
 struct FLayoutObject;
 
 // What the tool groups share. The API is in metres and degrees; Unreal works in centimetres.
@@ -16,12 +22,16 @@ struct FLayoutObject;
 namespace AgentTools {
 	inline constexpr double CmPerMetre = 100.0;
 
-	// Each tool group adds its tools (LayoutTools.cpp, CrowdTools.cpp, SimulationTools.cpp, CaptureTool.cpp, FileTools.cpp)
+	// Each tool group adds its tools (LayoutTools.cpp, CrowdTools.cpp, SimulationTools.cpp, CaptureTool.cpp, FileTools.cpp,
+	// SettingsTools.cpp, FloorplanTools.cpp, DebugTools.cpp; RouteCheck.cpp has what validate_layout and explain_route share)
 	void RegisterLayoutTools(FMcpServer& Server);
 	void RegisterCrowdTools(FMcpServer& Server);
 	void RegisterSimulationTools(FMcpServer& Server);
 	void RegisterCaptureTool(FMcpServer& Server);
 	void RegisterFileTools(FMcpServer& Server);
+	void RegisterSettingsTools(FMcpServer& Server);
+	void RegisterFloorplanTools(FMcpServer& Server);
+	void RegisterDebugTools(FMcpServer& Server);
 
 	/** Ends a run_simulation still running, answering it with Reason as an error (LayoutAgentTools::CancelPendingCalls). */
 	void CancelActiveRun(const FString& Reason);
@@ -42,8 +52,23 @@ namespace AgentTools {
 	/** The id the tools use for Actor (its list name), or empty if it isn't a layout object. */
 	FString GetObjectId(const ULayoutEditorSystem& Layout, const AActor* Actor);
 
-	/** Kind of objects of a type: "block", "waypoint", "spawner", "gate" or "level" (the level's own objects). */
+	/**
+	 * How the tools name Actor in what they report: a layout object's name (a waypoint's or spawner's own, else its id: FindObject takes
+	 * both), a waypoint's name, else the actor's; empty for null.
+	 */
+	FString GetActorLabel(const ULayoutEditorSystem& Layout, const AActor* Actor);
+
+	/**
+	 * Kind of objects of a type: "block", "waypoint", "spawner", "gate", "density_area", "lane_zone", "escalator", "gantry",
+	 * "lift" or "level" (the level's own objects).
+	 */
 	FString GetKind(const ULayoutEditorSystem& Layout, int32 TypeIndex);
+
+	/** A lane zone's flow as the tools name it: two_way, one_way or alternating */
+	const TCHAR* GetFlowName(ECrowdLaneFlow Flow);
+
+	/** The flow named Name (as GetFlowName, any case), or unset */
+	TOptional<ECrowdLaneFlow> FindFlow(const FString& Name);
 
 	/** Everything the tools can read and set on an object, as JSON. */
 	TSharedRef<FJsonObject> DescribeObject(const ULayoutEditorSystem& Layout, const FLayoutObject& Object);
@@ -64,12 +89,24 @@ namespace AgentTools {
 	/** Strings as a JSON array */
 	TArray<TSharedPtr<FJsonValue>> ToJson(const TArray<FString>& Strings);
 
+	/** Whole numbers (counts) as a JSON array */
+	TArray<TSharedPtr<FJsonValue>> ToJson(const TArray<int32>& Numbers);
+
 	/**
 	 * Reads Field as an array of numbers: 3 for a FVector (2 allowed when bAllowXY, Z then 0), 2 for a FVector2D.
 	 * False if the field is absent (OutError empty) or malformed (OutError set).
 	 */
 	bool ReadVector(const FJsonObject& Args, const TCHAR* Field, FVector& Out, FString& OutError, bool bAllowXY = false);
 	bool ReadVector2D(const FJsonObject& Args, const TCHAR* Field, FVector2D& Out, FString& OutError);
+
+	/** Value as [x, y, z] (three finite numbers), or false. For points inside a list */
+	bool ReadVectorValue(const TSharedPtr<FJsonValue>& Value, FVector& Out);
+
+	/**
+	 * Whether the navmesh may still change from what the tools see: a rebuild running, or changes queued for one (dirty areas: an object
+	 * placed a moment ago). What every tool reports as navmesh_rebuilding
+	 */
+	bool IsNavmeshRebuilding(UNavigationSystemV1* Nav);
 
 	/** Field as an array of strings, or false if absent or not one. */
 	bool ReadStrings(const FJsonObject& Args, const TCHAR* Field, TArray<FString>& Out);
@@ -90,4 +127,42 @@ namespace AgentTools {
 	/** The shared personality (UCrowdPersonalityLibrary) with this id or name (any case), else the first made from
 	 *  the PP_* asset of that name or path (e.g. "PP_Tourist"), or null. */
 	UCrowdPersonalityProfile* FindPersonality(UWorld& World, const FString& NameOrId);
+
+	/** The level's default platform (the empty station's 300 x 300 m floor): its largest flat block whose top is at the ground, or null */
+	AStaticMeshActor* FindDefaultPlatform(const ULayoutEditorSystem& Layout);
+
+	/** Whether the placed objects reach past the default platform across (it was fitted to a smaller layout); false without one */
+	bool IsLayoutPastDefaultPlatform(const ULayoutEditorSystem& Layout);
+
+	/** The labels (GetActorLabel) of the lane zones and lifts by their ids in the zone and lift subsystems, for one report */
+	struct FZoneAndLiftLabels {
+		FZoneAndLiftLabels(UWorld& World, const ULayoutEditorSystem& Layout);
+
+		// The label of a zone or lift, or "zone 3" / "lift 1" if no actor has that id
+		FString GetZoneLabel(int32 ZoneId) const;
+		FString GetLiftLabel(int32 LiftId) const;
+
+	private:
+		TMap<int32, FString> ZoneLabelById;
+		TMap<int32, FString> LiftLabelById;
+	};
+
+	/** An agent whose routes a check plans (explain_route, validate_layout): a typical agent of a personality, and how it weighs routes */
+	struct FRouteCheckAgent {
+		// Its personality's name, "(disabled)" added for the disabled agents of a profile that has both
+		FString Label;
+		FCrowdRoutePreference Preference;
+	};
+
+	/** Profile's typical agents (null: an agent with no personality): an able one unless all are disabled, and a disabled one if any are. */
+	void AddRouteCheckAgents(const UCrowdPersonalityProfile* Profile, TArray<FRouteCheckAgent>& Out);
+
+	/** The typical agents of each personality Spawner gives (its mix, or its one personality). */
+	TArray<FRouteCheckAgent> GetRouteCheckAgents(const ASpawnerWaypoint& Spawner);
+
+	/** The route Agent would plan from Start to End (cm), or why it has none (UBaseControllerProcessor::ExplainPath). False: no navigation system */
+	bool ExplainRoute(UWorld& World, const FVector& Start, const FVector& End, const FRouteCheckAgent& Agent, FCrowdRouteExplanation& Out);
+
+	/** What stands in the way of a route that isn't reached, in a sentence for the agent (empty if it is reached). */
+	FString DescribeRouteProblem(const FCrowdRouteExplanation& Explanation);
 }

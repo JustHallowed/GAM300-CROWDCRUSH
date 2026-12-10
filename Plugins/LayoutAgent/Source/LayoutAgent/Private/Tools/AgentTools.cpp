@@ -1,5 +1,9 @@
 #include "AgentTools.h"
+#include "CrowdEscalator.h"
+#include "CrowdGantry.h"
 #include "CrowdLiftActor.h"
+#include "CrowdLiftSubsystem.h"
+#include "CrowdZoneSubsystem.h"
 #include "DensityArea.h"
 
 #include "BaseWaypoint.h"
@@ -16,6 +20,7 @@
 #include "LayoutEditorSystem.h"
 #include "LayoutObjectState.h"
 #include "MainMenuGameMode.h"
+#include "NavigationSystem.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "SpawnerWaypoint.h"
@@ -92,6 +97,114 @@ FString AgentTools::GetObjectId(const ULayoutEditorSystem& Layout, const AActor*
 	return Index != INDEX_NONE ? Layout.GetObjects()[Index].Name : FString();
 }
 
+namespace {
+	const TCHAR* GetCabinPhaseName(CrowdLift::EPhase Phase) {
+		switch (Phase) {
+			case CrowdLift::EPhase::Idle: return TEXT("idle");
+			case CrowdLift::EPhase::DoorsOpen: return TEXT("doors_open");
+			case CrowdLift::EPhase::DoorsClosing: return TEXT("doors_closing");
+			case CrowdLift::EPhase::Travelling: return TEXT("travelling");
+			case CrowdLift::EPhase::DoorsOpening: return TEXT("doors_opening");
+		}
+		return TEXT("unknown");
+	}
+
+	/** The stops (0-based) whose flag is set */
+	TArray<TSharedPtr<FJsonValue>> GetFlaggedStops(const TArray<bool>& Flags) {
+		TArray<TSharedPtr<FJsonValue>> Stops;
+		for (int32 Stop = 0; Stop < Flags.Num(); ++Stop) {
+			if (Flags[Stop]) {
+				Stops.Add(MakeShared<FJsonValueNumber>(Stop));
+			}
+		}
+		return Stops;
+	}
+
+	/** What a lift's cabin and lobbies are doing now, or null without a running lift */
+	TSharedPtr<FJsonObject> DescribeLiftNow(const ACrowdLift& Lift) {
+		const UCrowdLiftSubsystem* Lifts = Lift.GetWorld() ? Lift.GetWorld()->GetSubsystem<UCrowdLiftSubsystem>() : nullptr;
+		FCrowdLiftStatus Status;
+		if (!Lifts || !Lifts->GetStatus(Lift.GetLiftId(), Status)) {
+			return nullptr;
+		}
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetStringField(TEXT("phase"), GetCabinPhaseName(Status.Phase));
+		Json->SetNumberField(TEXT("stop"), Status.Stop);
+		Json->SetNumberField(TEXT("target_stop"), Status.TargetStop);
+		Json->SetField(TEXT("height"), AgentTools::Number(Status.HeightCm / AgentTools::CmPerMetre, 2));
+		Json->SetBoolField(TEXT("in_service"), Status.bInService);
+		Json->SetArrayField(TEXT("called_from"), GetFlaggedStops(Status.CalledAtStop));
+		Json->SetArrayField(TEXT("requested"), GetFlaggedStops(Status.RequestedAtStop));
+		Json->SetArrayField(TEXT("queued"), AgentTools::ToJson(Status.QueuedPerStop));
+		Json->SetArrayField(TEXT("boarding"), AgentTools::ToJson(Status.BoardingPerStop));
+		Json->SetNumberField(TEXT("riders"), Status.RiderCount);
+		return Json;
+	}
+
+	/** What a zone with a gate (Max inside) or a way that turns is doing now, or null for one with neither or not built */
+	TSharedPtr<FJsonObject> DescribeZoneNow(const ACrowdLaneZone& Zone) {
+		if (Zone.MaxAgentsInside <= 0 && Zone.Flow != ECrowdLaneFlow::Alternating) {
+			return nullptr;
+		}
+		const UCrowdZoneSubsystem* Zones = Zone.GetWorld() ? Zone.GetWorld()->GetSubsystem<UCrowdZoneSubsystem>() : nullptr;
+		FCrowdZoneStatus Status;
+		if (!Zones || !Zones->GetZoneStatus(Zone.GetZoneId(), Status)) {
+			return nullptr;
+		}
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetNumberField(TEXT("inside"), Status.AgentsInside);
+		Json->SetNumberField(TEXT("gate_load"), Status.GateLoad);
+		Json->SetNumberField(TEXT("queued"), Status.QueuedCount);
+		if (Zone.Flow == ECrowdLaneFlow::Alternating) {
+			Json->SetStringField(TEXT("way"), Status.FlowDirection > 0 ? TEXT("along_line") : TEXT("against_line"));
+			Json->SetBoolField(TEXT("turning"), Status.bSwitchRequested);
+		}
+		return Json;
+	}
+}
+
+AStaticMeshActor* AgentTools::FindDefaultPlatform(const ULayoutEditorSystem& Layout) {
+	// How far from the ground (z 0) a level floor's top may be to be taken as the default platform, in cm
+	constexpr double GroundToleranceCm = 50.0;
+	AStaticMeshActor* BestPlatform = nullptr;
+	double BestArea = 0.0;
+	for (const FLayoutObject& Object : Layout.GetObjects()) {
+		AStaticMeshActor* Block = Cast<AStaticMeshActor>(Object.Actor);
+		if (!Block || !Layout.IsLevelObject(Block)) {
+			continue;
+		}
+		const FBox Bounds = Block->GetComponentsBoundingBox(true);
+		const double Area = Bounds.GetSize().X * Bounds.GetSize().Y;
+		if (Bounds.IsValid && FMath::Abs(Bounds.Max.Z) <= GroundToleranceCm && Area > BestArea) {
+			BestPlatform = Block;
+			BestArea = Area;
+		}
+	}
+	return BestPlatform;
+}
+
+bool AgentTools::IsLayoutPastDefaultPlatform(const ULayoutEditorSystem& Layout) {
+	const AStaticMeshActor* Platform = FindDefaultPlatform(Layout);
+	const FBox LayoutBounds = Layout.GetLayoutBounds();
+	if (!Platform || !LayoutBounds.IsValid) {
+		return false;
+	}
+	const FBox PlatformBounds = Platform->GetComponentsBoundingBox(true);
+	return !PlatformBounds.IsInsideOrOnXY(LayoutBounds.Min) || !PlatformBounds.IsInsideOrOnXY(LayoutBounds.Max);
+}
+
+FString AgentTools::GetActorLabel(const ULayoutEditorSystem& Layout, const AActor* Actor) {
+	if (!Actor) {
+		return FString();
+	}
+	const int32 Index = Layout.FindObject(Actor);
+	if (Index != INDEX_NONE) {
+		return Layout.GetObjectName(Layout.GetObjects()[Index]);
+	}
+	const ABaseWaypoint* Waypoint = Cast<ABaseWaypoint>(Actor);
+	return Waypoint ? Waypoint->GetWaypointName() : Actor->GetName();
+}
+
 FString AgentTools::GetKind(const ULayoutEditorSystem& Layout, int32 TypeIndex) {
 	if (Layout.IsSpawnerType(TypeIndex)) {
 		return TEXT("spawner");
@@ -108,7 +221,41 @@ FString AgentTools::GetKind(const ULayoutEditorSystem& Layout, int32 TypeIndex) 
 	if (!Layout.IsPlaceableType(TypeIndex)) {
 		return TEXT("level");
 	}
+	// Escalators and gantries are lane zones too: the more particular first
+	const UClass* Class = Layout.GetObjectTypes()[TypeIndex].ActorClass;
+	if (Class && Class->IsChildOf<ACrowdEscalator>()) {
+		return TEXT("escalator");
+	}
+	if (Class && Class->IsChildOf<ACrowdGantry>()) {
+		return TEXT("gantry");
+	}
+	if (Class && Class->IsChildOf<ACrowdLaneZone>()) {
+		return TEXT("lane_zone");
+	}
+	if (Class && Class->IsChildOf<ACrowdLift>()) {
+		return TEXT("lift");
+	}
 	return TEXT("block");
+}
+
+namespace {
+	// In ECrowdLaneFlow's order (the index is the value)
+	const TCHAR* const FlowNames[] = { TEXT("two_way"), TEXT("one_way"), TEXT("alternating") };
+	constexpr int32 FlowCount = UE_ARRAY_COUNT(FlowNames);
+	static_assert(FlowCount == int32(ECrowdLaneFlow::Alternating) + 1, "A name for each ECrowdLaneFlow, in its order");
+}
+
+const TCHAR* AgentTools::GetFlowName(ECrowdLaneFlow Flow) {
+	return FlowNames[FMath::Min(int32(Flow), FlowCount - 1)];
+}
+
+TOptional<ECrowdLaneFlow> AgentTools::FindFlow(const FString& Name) {
+	for (int32 Index = 0; Index < FlowCount; ++Index) {
+		if (Name.Equals(FlowNames[Index], ESearchCase::IgnoreCase)) {
+			return ECrowdLaneFlow(Index);
+		}
+	}
+	return {};
 }
 
 TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& Layout, const FLayoutObject& Object) {
@@ -155,6 +302,35 @@ TSharedRef<FJsonObject> AgentTools::DescribeObject(const ULayoutEditorSystem& La
 			if (Lift->HasRearDoor(Stop)) Rear.Add(MakeShared<FJsonValueNumber>(Stop));
 		}
 		Json->SetArrayField(TEXT("rear_door_stops"), Rear);
+		// Where agents wait at each stop (its link's ends): it must be on that floor's navmesh, or no route takes the lift
+		TArray<TSharedPtr<FJsonValue>> Lobbies;
+		for (int32 Stop = 0; Stop < Lift->StopCount; ++Stop) {
+			Lobbies.Add(MakeShared<FJsonValueArray>(ToJson(Lift->GetLobbyLocation(Stop) / CmPerMetre)));
+		}
+		Json->SetArrayField(TEXT("lobbies"), Lobbies);
+		if (const TSharedPtr<FJsonObject> Now = DescribeLiftNow(*Lift)) {
+			Json->SetObjectField(TEXT("live"), Now.ToSharedRef());
+		}
+	}
+	if (const ACrowdLaneZone* Zone = Cast<ACrowdLaneZone>(Actor)) {
+		// Its scale is its size in metres (an escalator's: run, width, rise from its foot)
+		Json->SetArrayField(TEXT("size"), ToJson(Zone->GetActorScale3D().GetAbs()));
+		Json->SetStringField(TEXT("flow"), GetFlowName(Zone->Flow));
+		Json->SetBoolField(TEXT("flow_fixed"), Zone->IsFlowFixed());
+		Json->SetBoolField(TEXT("flow_mandatory"), Zone->bFlowMandatory);
+		Json->SetNumberField(TEXT("lanes"), Zone->LaneCount);
+		Json->SetNumberField(TEXT("effective_lanes"), Zone->GetEffectiveLaneCount());
+		Json->SetField(TEXT("belt_speed"), Number(Zone->BeltSpeed, 2));
+		Json->SetField(TEXT("max_hold"), Number(Zone->MaxHoldSeconds, 1));
+		Json->SetNumberField(TEXT("max_inside"), Zone->MaxAgentsInside);
+		Json->SetBoolField(TEXT("accessible"), Zone->IsAccessible());
+		if (const ACrowdEscalator* Escalator = Cast<ACrowdEscalator>(Zone)) {
+			Json->SetBoolField(TEXT("runs_down"), Escalator->bRunsDown);
+			Json->SetField(TEXT("min_width"), Number(Escalator->GetMinWidth() / CmPerMetre, 2));
+		}
+		if (const TSharedPtr<FJsonObject> Now = DescribeZoneNow(*Zone)) {
+			Json->SetObjectField(TEXT("live"), Now.ToSharedRef());
+		}
 	}
 	if (const ADensityArea* DensityArea = Cast<ADensityArea>(Actor)) {
 		// Its scale is its size in metres
@@ -222,6 +398,14 @@ TArray<TSharedPtr<FJsonValue>> AgentTools::ToJson(const TArray<FString>& Strings
 	return Values;
 }
 
+TArray<TSharedPtr<FJsonValue>> AgentTools::ToJson(const TArray<int32>& Numbers) {
+	TArray<TSharedPtr<FJsonValue>> Values;
+	for (const int32 Value : Numbers) {
+		Values.Add(MakeShared<FJsonValueNumber>(Value));
+	}
+	return Values;
+}
+
 namespace {
 	// Field as N numbers (MinCount..MaxCount of them), or false: absent (OutError empty) or malformed (OutError set)
 	bool ReadNumbers(const FJsonObject& Args, const TCHAR* Field, int32 MinCount, int32 MaxCount, TArray<double>& Out, FString& OutError) {
@@ -252,6 +436,25 @@ bool AgentTools::ReadVector(const FJsonObject& Args, const TCHAR* Field, FVector
 	}
 	Out = FVector(Numbers[0], Numbers[1], Numbers.Num() > 2 ? Numbers[2] : 0.0);
 	return true;
+}
+
+bool AgentTools::ReadVectorValue(const TSharedPtr<FJsonValue>& Value, FVector& Out) {
+	const TArray<TSharedPtr<FJsonValue>>* Coordinates = nullptr;
+	if (!Value || !Value->TryGetArray(Coordinates) || Coordinates->Num() != 3) {
+		return false;
+	}
+	for (int32 Axis = 0; Axis < 3; ++Axis) {
+		double Coordinate = 0.0;
+		if (!(*Coordinates)[Axis] || !(*Coordinates)[Axis]->TryGetNumber(Coordinate) || !FMath::IsFinite(Coordinate)) {
+			return false;
+		}
+		Out[Axis] = Coordinate;
+	}
+	return true;
+}
+
+bool AgentTools::IsNavmeshRebuilding(UNavigationSystemV1* Nav) {
+	return Nav && (Nav->IsNavigationBuildInProgress() || Nav->HasDirtyAreasQueued());
 }
 
 bool AgentTools::ReadVector2D(const FJsonObject& Args, const TCHAR* Field, FVector2D& Out, FString& OutError) {

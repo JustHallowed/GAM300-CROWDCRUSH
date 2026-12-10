@@ -14,10 +14,10 @@ public class LayoutAgent : ModuleRules
 		// Only the .cpp files: the MCP endpoint (HTTPServer), path checks (NavigationSystem), the top-down capture as PNG
 		// (ImageWrapper), personality values as JSON (JsonUtilities). Our plugins: the layout editor it drives, the spawners
 		// and waypoints (CrowdSim), gates (CrowdAnalytics), heatmaps (CrowdHeatmap), going back to the end of the replay
-		// timeline (CrowdReplay)
+		// timeline (CrowdReplay), a floorplan's settings (SiteImport), journey times from the recording (CrowdReport)
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"HTTPServer", "NavigationSystem", "ImageWrapper", "JsonUtilities",
-			"LayoutEditor", "CrowdSim", "CrowdAnalytics", "CrowdHeatmap", "CrowdReplay"
+			"LayoutEditor", "CrowdSim", "CrowdAnalytics", "CrowdHeatmap", "CrowdReplay", "SiteImport", "CrowdReport"
 		});
 	}
 }

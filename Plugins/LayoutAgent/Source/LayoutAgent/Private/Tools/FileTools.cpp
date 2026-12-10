@@ -22,7 +22,8 @@ void AgentTools::RegisterFileTools(FMcpServer& Server) {
 		TEXT("Saves the layout. With no name: to the open project or station (File > Save). With a name: as the named layout "
 			"of that name, which is a station in the start menu (in the editor, StationLayouts/<name>.json, shared with the team "
 			"through git; in the game, the user's own copy). Overwrites a layout of the same name. Refuses to save over the open "
-			"project's layout when it couldn't be loaded (list_layouts: open.load_error), unless replace_unreadable is true."),
+			"project's layout when it couldn't be loaded (list_layouts: open.load_error), unless replace_unreadable is true. Before "
+			"saving a new station, call fit_floor so its default 300 x 300 m floor fits the layout (saved with it)."),
 		TEXT(R"({"type":"object","properties":{
 			"name":{"type":"string","description":"Save as this named layout (station) instead of the open project."},
 			"replace_unreadable":{"type":"boolean","description":"Save over the open project's layout even though it couldn't be loaded: it is replaced (the old file, with its models and floorplan, is kept among the backups)."}
@@ -130,7 +131,8 @@ void AgentTools::RegisterFileTools(FMcpServer& Server) {
 	AddTool(Server, TEXT("open_project"),
 		TEXT("Opens a station (station: its name), a project folder (project_file: path of its .ccproj), or creates a new empty "
 			"project (new_project: a name) and opens it. Works from the start menu too. The level loads over the next moments: "
-			"call get_layout after a few seconds (it fails while loading). Unsaved changes to the open layout are lost."),
+			"call get_layout after a few seconds (it fails while loading). Unsaved changes to the open layout are lost. A new project "
+			"opens on a 300 x 300 m floor: once its layout is finished, call fit_floor to fit the floor to it."),
 		TEXT(R"({"type":"object","properties":{
 			"station":{"type":"string"},
 			"project_file":{"type":"string"},

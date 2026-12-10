@@ -124,6 +124,8 @@
 #include "Components/TextRenderComponent.h"
 
 #include "CrowdCrushTestHelpers.h"
+#include "LayoutAgentTestHelpers.h"
+#include "CaptureOverlay.h"
 
 /** Test-only access to AThroughputTrigger's private crossing queue (the processor does this once per frame). */
 struct FThroughputTriggerTestAccess {
@@ -11287,117 +11289,6 @@ bool FCrowdCrushReplaySubsystem::RunTest(const FString& Parameters) {
 // Layout agent (LayoutAgent plugin: the MCP server's protocol and tools, driven without HTTP)
 // ---------------------------------------------------------------------------------------------------------------------
 
-namespace LayoutAgentTests {
-	/** One JSON-RPC exchange: the HTTP status and the parsed response (null for an empty one, or no answer yet). */
-	struct FExchange {
-		int32 Status = 0;
-		TSharedPtr<FJsonObject> Response;
-	};
-
-	/** Sends Body; the exchange fills in when the server answers (at once, except for run_simulation) */
-	TSharedRef<FExchange> SendAsync(FMcpServer& Server, const FString& Body) {
-		TSharedRef<FExchange> Exchange = MakeShared<FExchange>();
-		Server.HandleMessage(Body, [Exchange](int32 Status, const FString& ResponseBody) {
-			Exchange->Status = Status;
-			FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ResponseBody), Exchange->Response);
-		});
-		return Exchange;
-	}
-
-	FExchange Send(FMcpServer& Server, const FString& Body) {
-		return *SendAsync(Server, Body);
-	}
-
-	FString ToolCallBody(const FString& Name, const FString& ArgsJson) {
-		return FString::Printf(TEXT("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s}}"), *Name, *ArgsJson);
-	}
-
-	/** A server for World with every tool */
-	TUniquePtr<FMcpServer> MakeServer(UWorld* World) {
-		TUniquePtr<FMcpServer> Server = MakeUnique<FMcpServer>([World]() { return World; });
-		LayoutAgentTools::RegisterAll(*Server);
-		return Server;
-	}
-
-	/** What a tools/call returned: whether it answered with a result, isError, and the tool's JSON (its last text item) or message. */
-	struct FToolCall {
-		bool bAnswered = false;
-		bool bIsError = false;
-		TSharedPtr<FJsonObject> Json;
-		FString Text;
-	};
-
-	FToolCall ReadToolCall(const FExchange& Exchange) {
-		FToolCall Call;
-		const TSharedPtr<FJsonObject>* Result = nullptr;
-		if (!Exchange.Response || !Exchange.Response->TryGetObjectField(TEXT("result"), Result)) {
-			return Call;
-		}
-		Call.bAnswered = true;
-		(*Result)->TryGetBoolField(TEXT("isError"), Call.bIsError);
-		for (const TSharedPtr<FJsonValue>& Item : (*Result)->GetArrayField(TEXT("content"))) {
-			if (Item->AsObject()->GetStringField(TEXT("type")) == TEXT("text")) {
-				Call.Text = Item->AsObject()->GetStringField(TEXT("text"));
-			}
-		}
-		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Call.Text), Call.Json);
-		return Call;
-	}
-
-	FToolCall CallTool(FMcpServer& Server, const FString& Name, const FString& ArgsJson = TEXT("{}")) {
-		return ReadToolCall(Send(Server, ToolCallBody(Name, ArgsJson)));
-	}
-
-	/** True if the call answered with an error result (a failed tool, not a protocol error or no answer) */
-	bool FailedWithError(const FToolCall& Call) {
-		return Call.bAnswered && Call.bIsError;
-	}
-
-	/** Answered without an error, with JSON */
-	bool Succeeded(const FToolCall& Call) {
-		return Call.bAnswered && !Call.bIsError && Call.Json;
-	}
-
-	FVector ReadVector(const FJsonObject& Json, const TCHAR* Field) {
-		const TArray<TSharedPtr<FJsonValue>>& Values = Json.GetArrayField(Field);
-		return FVector(Values[0]->AsNumber(), Values[1]->AsNumber(), Values.Num() > 2 ? Values[2]->AsNumber() : 0.0);
-	}
-
-	/** The object with this id or waypoint name in get_layout's list, or null */
-	TSharedPtr<FJsonObject> FindInLayout(FMcpServer& Server, const FString& Id) {
-		const FToolCall Layout = CallTool(Server, TEXT("get_layout"));
-		if (Layout.Json) {
-			for (const TSharedPtr<FJsonValue>& Object : Layout.Json->GetArrayField(TEXT("objects"))) {
-				if (Object->AsObject()->GetStringField(TEXT("id")) == Id || Object->AsObject()->GetStringField(TEXT("name")) == Id) {
-					return Object->AsObject();
-				}
-			}
-		}
-		return nullptr;
-	}
-
-	/** The id of the Index-th object place_objects placed, or empty */
-	FString PlacedId(const FToolCall& Call, int32 Index) {
-		const TArray<TSharedPtr<FJsonValue>>* Placed = nullptr;
-		return Call.Json && Call.Json->TryGetArrayField(TEXT("placed"), Placed) && Placed->IsValidIndex(Index)
-			? (*Placed)[Index]->AsObject()->GetStringField(TEXT("id")) : FString();
-	}
-
-	/** The layout object whose list name is Id, or null */
-	const FLayoutObject* FindLayoutObject(const ULayoutEditorSystem& Layout, const FString& Id) {
-		return Layout.GetObjects().FindByPredicate([&Id](const FLayoutObject& Object) { return Object.Name == Id; });
-	}
-
-	/** The spawner registered under Name, or null */
-	ASpawnerWaypoint* FindSpawner(UWorld* World, const FString& Name) {
-		for (TActorIterator<ASpawnerWaypoint> It(World); It; ++It) {
-			if (It->GetWaypointName() == Name) {
-				return *It;
-			}
-		}
-		return nullptr;
-	}
-}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentProtocol, "CrowdCrush.LayoutAgent.Protocol", CC_TEST_FLAGS)
 bool FCrowdCrushLayoutAgentProtocol::RunTest(const FString& Parameters) {
@@ -11429,7 +11320,8 @@ bool FCrowdCrushLayoutAgentProtocol::RunTest(const FString& Parameters) {
 		TestTrue(TEXT("Every tool has an object schema"), Tool->AsObject()->GetObjectField(TEXT("inputSchema"))->GetStringField(TEXT("type")) == TEXT("object"));
 	}
 	for (const TCHAR* Expected : { TEXT("get_layout"), TEXT("place_objects"), TEXT("update_objects"), TEXT("delete_objects"), TEXT("configure_spawner"),
-		TEXT("validate_layout"), TEXT("run_simulation"), TEXT("get_metrics"), TEXT("capture_view"), TEXT("save_layout"), TEXT("open_project") }) {
+		TEXT("validate_layout"), TEXT("run_simulation"), TEXT("get_metrics"), TEXT("capture_view"), TEXT("save_layout"), TEXT("open_project"),
+		TEXT("fit_floor"), TEXT("heatmap_settings"), TEXT("navmesh_settings"), TEXT("import_floorplan"), TEXT("get_agents"), TEXT("explain_route"), TEXT("query_navmesh"), TEXT("get_log") }) {
 		TestTrue(FString::Printf(TEXT("tools/list has %s"), Expected), Names.Contains(Expected));
 	}
 
@@ -11565,7 +11457,15 @@ bool FCrowdCrushLayoutAgentUpdateUndo::RunTest(const FString& Parameters) {
 	TestEqual(TEXT("The pillar is deleted"), Deleted.Json->GetArrayField(TEXT("deleted")).Num(), 1);
 	TestNull(TEXT("It's gone from the layout"), FindInLayout(*Server, Pillar).Get());
 	const FToolCall Undone = CallTool(*Server, TEXT("undo"));
-	TestTrue(TEXT("Undo brings it back"), Succeeded(Undone) && Undone.Json->GetBoolField(TEXT("applied")) && Undone.Json->GetArrayField(TEXT("changed")).Num() == 1);
+	if (!TestTrue(TEXT("Undo brings it back, as an object made again"), Succeeded(Undone) && Undone.Json->GetBoolField(TEXT("applied"))
+		&& Undone.Json->GetArrayField(TEXT("added")).Num() == 1 && Undone.Json->GetArrayField(TEXT("deleted")).IsEmpty())) return false;
+	const FString MadeAgain = Undone.Json->GetArrayField(TEXT("added"))[0]->AsString();
+	TestFalse(TEXT("... not also listed as changed"), Undone.Json->GetArrayField(TEXT("changed")).ContainsByPredicate(
+		[&MadeAgain](const TSharedPtr<FJsonValue>& Value) { return Value->AsString() == MadeAgain; }));
+	const FToolCall Redone = CallTool(*Server, TEXT("redo"));
+	TestTrue(TEXT("Redo deletes it again, by the id undo made it with"), Succeeded(Redone) && Redone.Json->GetArrayField(TEXT("deleted")).Num() == 1
+		&& Redone.Json->GetArrayField(TEXT("deleted"))[0]->AsString() == MadeAgain);
+	CallTool(*Server, TEXT("undo"));
 
 	TestTrue(TEXT("ids and all together are refused"), FailedWithError(CallTool(*Server, TEXT("delete_objects"), FString::Printf(TEXT(R"({"ids":["%s"],"all":true})"), *Box))));
 	CallTool(*Server, TEXT("delete_objects"), TEXT(R"({"all":true})"));
@@ -11692,8 +11592,12 @@ bool FCrowdCrushLayoutAgentSimulation::RunTest(const FString& Parameters) {
 	const FToolCall Metrics = CallTool(*Server, TEXT("get_metrics"));
 	if (!TestTrue(TEXT("get_metrics answers"), Succeeded(Metrics))) return false;
 	TestEqual(TEXT("It lists the spawner"), Metrics.Json->GetArrayField(TEXT("spawners")).Num(), 1);
+	const TSharedPtr<FJsonObject> SpawnerMetrics = Metrics.Json->GetArrayField(TEXT("spawners"))[0]->AsObject();
+	TestTrue(TEXT("... with its outcomes: none arrived or failing yet"), SpawnerMetrics->GetIntegerField(TEXT("arrived")) == 0 && SpawnerMetrics->GetIntegerField(TEXT("failing")) == 0);
+	TestFalse(TEXT("No recording yet: no journeys"), Metrics.Json->HasField(TEXT("journeys")));
 	TestEqual(TEXT("... and the gate"), Metrics.Json->GetArrayField(TEXT("gates")).Num(), 1);
 	TestTrue(TEXT("... and the agents"), Metrics.Json->HasField(TEXT("agents")));
+	TestTrue(TEXT("... and both clocks"), Metrics.Json->HasField(TEXT("time")) && Metrics.Json->HasField(TEXT("timeline_time")));
 
 	// The test world has no game mode, so the engine's game pause doesn't take: only the answer is checked
 	const FToolCall Paused = CallTool(*Server, TEXT("simulation"), TEXT(R"({"action":"pause"})"));
@@ -11742,6 +11646,358 @@ bool FCrowdCrushLayoutAgentSave::RunTest(const FString& Parameters) {
 	const TSharedPtr<FJsonObject> Waypoint = FindInLayout(*Server, TEXT("Exit"));
 	TestTrue(TEXT("The waypoint keeps its name and place"), Waypoint && ReadVector(*Waypoint, TEXT("location")).Equals(FVector(3.0, 0.0, 0.0), 0.01));
 	TestTrue(TEXT("An unknown layout fails"), FailedWithError(CallTool(*Server, TEXT("load_layout"), TEXT(R"({"name":"NoSuchLayout"})"))));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentZoneSettings, "CrowdCrush.LayoutAgent.ZoneSettings", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentZoneSettings::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	// A new one's size before any is placed: the types whose size is their scale give it too
+	const FToolCall Types = CallTool(*Server, TEXT("list_object_types"));
+	if (!TestTrue(TEXT("list_object_types answers"), Succeeded(Types))) return false;
+	for (const TCHAR* Scaled : { TEXT("Lane Zone"), TEXT("Lift"), TEXT("Gantry"), TEXT("Density Area") }) {
+		const TSharedPtr<FJsonValue>* Type = Types.Json->GetArrayField(TEXT("types")).FindByPredicate(
+			[Scaled](const TSharedPtr<FJsonValue>& Value) { return Value->AsObject()->GetStringField(TEXT("name")) == Scaled; });
+		const TArray<TSharedPtr<FJsonValue>>* Size = nullptr;
+		TestTrue(*FString::Printf(TEXT("%s has a default size"), Scaled), Type && (*Type)->AsObject()->TryGetArrayField(TEXT("default_size"), Size)
+			&& Size->Num() == 3 && (*Size)[0]->AsNumber() > 0.0);
+	}
+
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"json({"objects":[
+		{"type":"Lane Zone","location":[0,0],"size":[12,4,0.2],"flow":"one_way","flow_mandatory":false,"lanes":2,"max_inside":3,"belt_speed":0.5},
+		{"type":"Escalator (2 lanes)","location":[20,0],"runs_down":true},
+		{"type":"Lane Zone","location":[0,10]},
+		{"type":"Escalator (2 lanes)","location":[30,0],"flow":"two_way"},
+		{"type":"Wall","location":[5,5],"lanes":2},
+		{"type":"Lane Zone","location":[0,20],"flow":"sideways"}
+	]})json"));
+	if (!TestTrue(TEXT("Placing succeeds"), Succeeded(Placed))) return false;
+	TestEqual(TEXT("Three are placed"), Placed.Json->GetArrayField(TEXT("placed")).Num(), 3);
+	TestEqual(TEXT("An escalator's flow, a wall's lanes and an unknown flow are errors"), Placed.Json->GetArrayField(TEXT("errors")).Num(), 3);
+
+	const FString ZoneId = PlacedId(Placed, 0);
+	TSharedPtr<FJsonObject> Zone = FindInLayout(*Server, ZoneId);
+	if (!TestNotNull(TEXT("The zone is in the layout"), Zone.Get())) return false;
+	TestEqual(TEXT("It's a lane zone"), Zone->GetStringField(TEXT("kind")), FString(TEXT("lane_zone")));
+	TestTrue(TEXT("Its size"), ReadVector(*Zone, TEXT("size")).Equals(FVector(12.0, 4.0, 0.2), 0.01));
+	TestTrue(TEXT("It stands on its location"), ReadVector(*Zone, TEXT("location")).Equals(FVector(0.0, 0.0, 0.0), 0.01));
+	TestEqual(TEXT("One-way"), Zone->GetStringField(TEXT("flow")), FString(TEXT("one_way")));
+	TestFalse(TEXT("Not mandatory"), Zone->GetBoolField(TEXT("flow_mandatory")));
+	TestEqual(TEXT("Two lanes"), Zone->GetIntegerField(TEXT("lanes")), 2);
+	TestEqual(TEXT("Three inside at most"), Zone->GetIntegerField(TEXT("max_inside")), 3);
+	TestEqual(TEXT("Its belt"), Zone->GetNumberField(TEXT("belt_speed")), 0.5, 0.001);
+
+	const TSharedPtr<FJsonObject> Escalator = FindInLayout(*Server, PlacedId(Placed, 1));
+	if (TestNotNull(TEXT("The escalator is in the layout"), Escalator.Get())) {
+		TestEqual(TEXT("It's an escalator"), Escalator->GetStringField(TEXT("kind")), FString(TEXT("escalator")));
+		TestTrue(TEXT("It runs down"), Escalator->GetBoolField(TEXT("runs_down")));
+		TestTrue(TEXT("Its flow is fixed"), Escalator->GetBoolField(TEXT("flow_fixed")));
+		TestTrue(TEXT("At its class's own size (8.5 m run, 4.5 m rise)"), ReadVector(*Escalator, TEXT("size")).Equals(FVector(8.5, 2.0, 4.5), 0.01));
+	}
+	const TSharedPtr<FJsonObject> DefaultZone = FindInLayout(*Server, PlacedId(Placed, 2));
+	TestTrue(TEXT("A zone without a size is its class's 10 x 3 m"), DefaultZone && ReadVector(*DefaultZone, TEXT("size")).Equals(FVector(10.0, 3.0, 0.2), 0.01));
+
+	// Changed by update_objects (clamped as the panel does), one undo step
+	const FToolCall Updated = CallTool(*Server, TEXT("update_objects"), FString::Printf(
+		TEXT(R"({"objects":[{"id":"%s","flow":"alternating","max_hold":30,"max_inside":500},{"id":"%s","runs_down":false}]})"), *ZoneId, *PlacedId(Placed, 1)));
+	if (!TestTrue(TEXT("Updating succeeds"), Succeeded(Updated))) return false;
+	Zone = FindInLayout(*Server, ZoneId);
+	TestEqual(TEXT("Alternating"), Zone->GetStringField(TEXT("flow")), FString(TEXT("alternating")));
+	TestEqual(TEXT("Its hold"), Zone->GetNumberField(TEXT("max_hold")), 30.0, 0.01);
+	TestEqual(TEXT("Max inside clamped"), Zone->GetIntegerField(TEXT("max_inside")), ACrowdLaneZone::MaxAgentsInsideLimit);
+	TestFalse(TEXT("The escalator runs up"), FindInLayout(*Server, PlacedId(Placed, 1))->GetBoolField(TEXT("runs_down")));
+	TestFalse(TEXT("Undo works"), CallTool(*Server, TEXT("undo")).bIsError);
+	Zone = FindInLayout(*Server, ZoneId);
+	TestEqual(TEXT("Undo puts the flow back"), Zone->GetStringField(TEXT("flow")), FString(TEXT("one_way")));
+	TestEqual(TEXT("... and max inside"), Zone->GetIntegerField(TEXT("max_inside")), 3);
+	TestTrue(TEXT("... and the escalator's way"), FindInLayout(*Server, PlacedId(Placed, 1))->GetBoolField(TEXT("runs_down")));
+
+	// Narrower than its lanes need: kept at its minimum at once (its Tick would do it after the undo step recorded the narrow one)
+	const FToolCall Narrowed = CallTool(*Server, TEXT("update_objects"), FString::Printf(TEXT(R"({"objects":[{"id":"%s","size":[8.5,0.2,4.5]}]})"), *PlacedId(Placed, 1)));
+	if (TestTrue(TEXT("Narrowing succeeds"), Succeeded(Narrowed))) {
+		const TSharedPtr<FJsonObject> Narrow = Narrowed.Json->GetArrayField(TEXT("updated"))[0]->AsObject();
+		TestEqual(TEXT("At its minimum width"), ReadVector(*Narrow, TEXT("size")).Y, Narrow->GetNumberField(TEXT("min_width")), 0.01);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentLiftSettings, "CrowdCrush.LayoutAgent.LiftSettings", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentLiftSettings::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FToolCall Placed = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[
+		{"type":"Lift","location":[0,0],"size":[3,2.5,7],"stops":3,"stop_spacing":5,"speed":2,"rear_door_stops":[1]}
+	]})"));
+	if (!TestTrue(TEXT("Placing succeeds"), Succeeded(Placed))) return false;
+	const FString LiftId = PlacedId(Placed, 0);
+	TSharedPtr<FJsonObject> Lift = FindInLayout(*Server, LiftId);
+	if (!TestNotNull(TEXT("The lift is in the layout"), Lift.Get())) return false;
+	TestEqual(TEXT("It's a lift"), Lift->GetStringField(TEXT("kind")), FString(TEXT("lift")));
+	TestEqual(TEXT("Three floors"), Lift->GetIntegerField(TEXT("stops")), 3);
+	TestEqual(TEXT("5 m apart"), Lift->GetNumberField(TEXT("stop_spacing")), 5.0, 0.01);
+	TestEqual(TEXT("2 m/s"), Lift->GetNumberField(TEXT("speed")), 2.0, 0.01);
+	const TArray<TSharedPtr<FJsonValue>> Rear = Lift->GetArrayField(TEXT("rear_door_stops"));
+	TestTrue(TEXT("The second floor's door at the back"), Rear.Num() == 1 && Rear[0]->AsNumber() == 1.0);
+	const TArray<TSharedPtr<FJsonValue>>& Lobbies = Lift->GetArrayField(TEXT("lobbies"));
+	if (TestEqual(TEXT("A lobby per floor"), Lobbies.Num(), 3)) {
+		const auto LobbyAt = [&Lobbies](int32 Stop) {
+			const TArray<TSharedPtr<FJsonValue>>& Values = Lobbies[Stop]->AsArray();
+			return FVector(Values[0]->AsNumber(), Values[1]->AsNumber(), Values[2]->AsNumber());
+		};
+		TestTrue(TEXT("... 5 m apart in height"), FMath::IsNearlyEqual(LobbyAt(1).Z - LobbyAt(0).Z, 5.0, 0.01));
+		TestTrue(TEXT("... the rear door's on the other side of the cabin"), LobbyAt(0).X * LobbyAt(1).X < 0.0);
+	}
+	const TSharedPtr<FJsonObject>* Live = nullptr;
+	TestTrue(TEXT("Its live state: at the first floor, doors shut, nobody waiting or aboard"), Lift->TryGetObjectField(TEXT("live"), Live)
+		&& (*Live)->GetStringField(TEXT("phase")) == TEXT("idle") && (*Live)->GetIntegerField(TEXT("stop")) == 0 && (*Live)->GetIntegerField(TEXT("riders")) == 0
+		&& (*Live)->GetArrayField(TEXT("queued")).Num() == 3);
+	const FVector Size = ReadVector(*Lift, TEXT("size"));
+	TestTrue(TEXT("A 3 x 2.5 m cabin, its height its class's own"), FMath::IsNearlyEqual(Size.X, 3.0, 0.01) && FMath::IsNearlyEqual(Size.Y, 2.5, 0.01)
+		&& FMath::IsNearlyEqual(Size.Z, 1.0, 0.01));
+
+	// Clamped as the panel does; a floor number past the last is an error, changing nothing
+	TestTrue(TEXT("Updating succeeds"), Succeeded(CallTool(*Server, TEXT("update_objects"), FString::Printf(TEXT(R"({"objects":[{"id":"%s","stops":20,"speed":0.01}]})"), *LiftId))));
+	Lift = FindInLayout(*Server, LiftId);
+	TestEqual(TEXT("Floors clamped"), Lift->GetIntegerField(TEXT("stops")), ACrowdLift::MaxStops);
+	TestEqual(TEXT("Speed clamped"), Lift->GetNumberField(TEXT("speed")), double(ACrowdLift::MinSpeedMetresPerSecond), 0.01);
+	TestTrue(TEXT("A floor past the last is an error"), FailedWithError(CallTool(*Server, TEXT("update_objects"),
+		FString::Printf(TEXT(R"({"objects":[{"id":"%s","rear_door_stops":[9]}]})"), *LiftId))));
+	// Checked against the floors it has after the edit: SetRearDoorStops would drop floor 2 of a 2-floor lift without a word
+	TestTrue(TEXT("A floor past the edited count is an error"), FailedWithError(CallTool(*Server, TEXT("update_objects"),
+		FString::Printf(TEXT(R"({"objects":[{"id":"%s","stops":2,"rear_door_stops":[2]}]})"), *LiftId))));
+	TestEqual(TEXT("... changing nothing"), FindInLayout(*Server, LiftId)->GetIntegerField(TEXT("stops")), ACrowdLift::MaxStops);
+	TestTrue(TEXT("A lift has no lanes"), FailedWithError(CallTool(*Server, TEXT("update_objects"), FString::Printf(TEXT(R"({"objects":[{"id":"%s","lanes":2}]})"), *LiftId))));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentHeatmapSettings, "CrowdCrush.LayoutAgent.HeatmapSettings", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentHeatmapSettings::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FToolCall Read = CallTool(*Server, TEXT("heatmap_settings"));
+	if (!TestTrue(TEXT("Reading succeeds"), Succeeded(Read))) return false;
+	TestEqual(TEXT("Live by default"), Read.Json->GetStringField(TEXT("mode")), FString(TEXT("live")));
+
+	const FToolCall Set = CallTool(*Server, TEXT("heatmap_settings"), TEXT(R"({"mode":"cumulative","cell_size":0.5,
+		"levels":[{"name":"Platform","floor_z":0},{"name":"Concourse","floor_z":6}],"tables":{"queuing":{"E":3.0}}})"));
+	if (!TestTrue(TEXT("Setting succeeds"), Succeeded(Set))) return false;
+	TestEqual(TEXT("Cumulative"), Set.Json->GetStringField(TEXT("mode")), FString(TEXT("cumulative")));
+	TestEqual(TEXT("Half-metre cells"), Set.Json->GetNumberField(TEXT("cell_size")), 0.5, 0.001);
+	const TArray<TSharedPtr<FJsonValue>> Levels = Set.Json->GetArrayField(TEXT("levels"));
+	TestTrue(TEXT("Two levels, the concourse at 6 m"), Levels.Num() == 2 && FMath::IsNearlyEqual(Levels[1]->AsObject()->GetNumberField(TEXT("floor_z")), 6.0, 0.01));
+	TestFalse(TEXT("Set by hand: not found in the navmesh"), Set.Json->GetBoolField(TEXT("auto_levels")));
+	TestEqual(TEXT("The queuing table's E"), Set.Json->GetObjectField(TEXT("tables"))->GetObjectField(TEXT("queuing"))->GetNumberField(TEXT("E")), 3.0, 0.01);
+
+	const FToolCall Clamped = CallTool(*Server, TEXT("heatmap_settings"), TEXT(R"({"cell_size":100})"));
+	TestTrue(TEXT("A cell size is clamped"), Succeeded(Clamped) && FMath::IsNearlyEqual(Clamped.Json->GetNumberField(TEXT("cell_size")),
+		double(FDensityHeatmapSettings::MaxCellSize) / 100.0, 0.001));
+	TestTrue(TEXT("An unknown mode is an error"), FailedWithError(CallTool(*Server, TEXT("heatmap_settings"), TEXT(R"({"mode":"sometimes"})"))));
+	TestTrue(TEXT("... changing nothing"), Succeeded(CallTool(*Server, TEXT("heatmap_settings")))
+		&& CallTool(*Server, TEXT("heatmap_settings")).Json->GetStringField(TEXT("mode")) == TEXT("cumulative"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentNavmeshSettings, "CrowdCrush.LayoutAgent.NavmeshSettings", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentNavmeshSettings::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	const FToolCall Set = CallTool(*Server, TEXT("navmesh_settings"), TEXT(R"({"max_slope":30,"default_tolerance":0.8,"category_tolerances":{"Wall":1.2,"Pillar":9}})"));
+	if (!TestTrue(TEXT("Setting succeeds"), Succeeded(Set))) return false;
+	TestEqual(TEXT("Max slope"), Set.Json->GetNumberField(TEXT("max_slope")), 30.0, 0.1);
+	TestEqual(TEXT("Default tolerance"), Set.Json->GetNumberField(TEXT("default_tolerance")), 0.8, 0.001);
+	const TSharedPtr<FJsonObject> Categories = Set.Json->GetObjectField(TEXT("category_tolerances"));
+	TestEqual(TEXT("The walls' tolerance"), Categories->GetNumberField(TEXT("Wall")), 1.2, 0.001);
+	TestEqual(TEXT("A tolerance is clamped to 5 m"), Categories->GetNumberField(TEXT("Pillar")), 5.0, 0.001);
+
+	const FToolCall Cleared = CallTool(*Server, TEXT("navmesh_settings"), TEXT(R"({"clear_category_tolerances":true})"));
+	TestTrue(TEXT("Clearing drops the categories' own"), Succeeded(Cleared) && Cleared.Json->GetObjectField(TEXT("category_tolerances"))->Values.IsEmpty());
+	TestTrue(TEXT("A slope that isn't a number is an error"), FailedWithError(CallTool(*Server, TEXT("navmesh_settings"), TEXT(R"({"max_slope":"steep"})"))));
+	return true;
+}
+
+// get_agents and explain_route: their answers and refusals (what they find on a real navmesh is CrowdCrush.Disabled.ExplainPath's)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentDebugTools, "CrowdCrush.LayoutAgent.DebugTools", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentDebugTools::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld([](UWorld& World) {
+		FNavigationSystem::AddNavigationSystemToWorld(World, FNavigationSystemRunMode::GameMode);
+	});
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+	CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Spawner","location":[0,0],"name":"Entrance"},{"type":"Waypoint","location":[8,0],"name":"Exit"}]})"));
+
+	const FToolCall Agents = CallTool(*Server, TEXT("get_agents"));
+	if (!TestTrue(TEXT("get_agents answers"), Succeeded(Agents))) return false;
+	TestEqual(TEXT("No agents yet"), Agents.Json->GetIntegerField(TEXT("total")), 0);
+	TestTrue(TEXT("... with the counts and an empty list"), Agents.Json->HasField(TEXT("by_state")) && Agents.Json->HasField(TEXT("failing_by_reason"))
+		&& Agents.Json->GetArrayField(TEXT("agents")).IsEmpty());
+	TestTrue(TEXT("Filtering by a spawner that exists works"), Succeeded(CallTool(*Server, TEXT("get_agents"), TEXT(R"({"spawner":"Entrance","box_min":[-5,-5],"box_max":[5,5]})"))));
+	TestTrue(TEXT("An unknown spawner is refused"), FailedWithError(CallTool(*Server, TEXT("get_agents"), TEXT(R"({"spawner":"Nowhere"})"))));
+	TestTrue(TEXT("Half a box is refused"), FailedWithError(CallTool(*Server, TEXT("get_agents"), TEXT(R"({"box_min":[0,0]})"))));
+
+	TestTrue(TEXT("explain_route needs a start"), FailedWithError(CallTool(*Server, TEXT("explain_route"), TEXT(R"({"to":"Exit"})"))));
+	TestTrue(TEXT("... an object that exists"), FailedWithError(CallTool(*Server, TEXT("explain_route"), TEXT(R"({"from":"Nowhere","to":"Exit"})"))));
+	TestTrue(TEXT("... and a personality that exists"), FailedWithError(CallTool(*Server, TEXT("explain_route"), TEXT(R"({"from":"Entrance","to":"Exit","personality":"Nobody"})"))));
+	TestTrue(TEXT("Keeping only disabled agents of a spawner with none is refused"),
+		FailedWithError(CallTool(*Server, TEXT("explain_route"), TEXT(R"({"from":"Entrance","to":"Exit","spawner":"Entrance","disabled":true})"))));
+
+	// No floor, so no route: one agent (the spawner has no personality), not reached, with what stands in the way
+	const FToolCall Route = CallTool(*Server, TEXT("explain_route"), TEXT(R"({"from":"Entrance","to":[8,0,0],"spawner":"Entrance"})"));
+	if (!TestTrue(TEXT("explain_route answers"), Succeeded(Route))) return false;
+	TestEqual(TEXT("From the spawner, by its name"), Route.Json->GetStringField(TEXT("from")), FString(TEXT("Entrance")));
+	TestTrue(TEXT("A point needs its height"), FailedWithError(CallTool(*Server, TEXT("explain_route"), TEXT(R"({"from":[0,0],"to":"Exit"})"))));
+	const TArray<TSharedPtr<FJsonValue>>& Routes = Route.Json->GetArrayField(TEXT("routes"));
+	if (!TestEqual(TEXT("One kind of agent walks it"), Routes.Num(), 1)) return false;
+	const TSharedPtr<FJsonObject> Only = Routes[0]->AsObject();
+	TestEqual(TEXT("... one with no personality"), Only->GetStringField(TEXT("agent")), FString(TEXT("(no personality)")));
+	TestFalse(TEXT("... which doesn't get there with no floor"), Only->GetBoolField(TEXT("reached")));
+	TestFalse(TEXT("... and is told why"), Only->GetStringField(TEXT("failure")).IsEmpty() || Only->GetStringField(TEXT("problem")).IsEmpty());
+
+	// get_log: kept from the first call on (no server running here), filtered by verbosity, category and text
+	TestTrue(TEXT("get_log answers"), Succeeded(CallTool(*Server, TEXT("get_log"))));
+	// Its own marker: the log is kept for the whole process, so a run before this one left its lines in it
+	const FString Marker = FString::Printf(TEXT("get_log test marker %s"), *FGuid::NewGuid().ToString());
+	UE_LOG(LogTemp, Display, TEXT("%s"), *Marker);
+	UE_LOG(LogTemp, Log, TEXT("%s, quieter"), *Marker);
+	const FToolCall Log = CallTool(*Server, TEXT("get_log"), FString::Printf(TEXT(R"({"min_verbosity":"display","categories":["LogTemp"],"contains":"%s"})"), *Marker));
+	if (!TestTrue(TEXT("get_log answers with filters"), Succeeded(Log))) return false;
+	const TArray<TSharedPtr<FJsonValue>>& Lines = Log.Json->GetArrayField(TEXT("lines"));
+	TestTrue(TEXT("... the display line only, not the quieter one"), Lines.Num() == 1 && Lines[0]->AsObject()->GetStringField(TEXT("verbosity")) == TEXT("display")
+		&& Lines[0]->AsObject()->GetStringField(TEXT("category")) == TEXT("LogTemp"));
+	TestTrue(TEXT("An unknown verbosity is refused"), FailedWithError(CallTool(*Server, TEXT("get_log"), TEXT(R"({"min_verbosity":"loud"})"))));
+	return true;
+}
+
+// What capture_view draws over its picture, on a plain pixel buffer (the capture itself needs a renderer): a navmesh polygon tints the pixels
+// under it the right way up (top = +X, left = -Y), once however many overlap, by the highest one; a lift lobby is a white dot; agents are
+// dots, the later over the earlier; the heatmap is what showing it changes in a lit picture, laid over the flat one
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentCaptureOverlay, "CrowdCrush.LayoutAgent.CaptureOverlay", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentCaptureOverlay::RunTest(const FString& Parameters) {
+	// 10 x 10 m, 100 x 100 pixels: 10 cm a pixel. X from 0 (bottom) to 1000 (top), Y from 0 (left) to 1000 (right)
+	const CaptureOverlay::FPictureFrame Frame{ FVector2D(0.0, 0.0), FVector2D(1000.0, 1000.0), 100, 100 };
+	const FColor Grey(100, 100, 100);
+	const auto Pixel = [&Frame](const TArray<FColor>& Pixels, int32 U, int32 V) { return Pixels[V * Frame.Width + U]; };
+	const auto Square = [](double MinX, double MinY, double MaxX, double MaxY, double Z, bool bDefaultArea) {
+		CaptureOverlay::FNavPolygon Polygon;
+		Polygon.Verts = { FVector(MinX, MinY, Z), FVector(MaxX, MinY, Z), FVector(MaxX, MaxY, Z), FVector(MinX, MaxY, Z) };
+		Polygon.Z = Z;
+		Polygon.bDefaultArea = bDefaultArea;
+		return Polygon;
+	};
+
+	// A walkable square in the picture's top-left quarter (high X, low Y)
+	TArray<FColor> Pixels;
+	Pixels.Init(Grey, Frame.Width * Frame.Height);
+	CaptureOverlay::DrawNavmesh(Pixels, Frame, { Square(500.0, 0.0, 1000.0, 500.0, 0.0, true) }, {});
+	TestTrue(TEXT("The square's corner of the picture is tinted"), Pixel(Pixels, 10, 10) != Grey);
+	TestEqual(TEXT("... and the opposite corner isn't"), Pixel(Pixels, 90, 90), Grey);
+	TestEqual(TEXT("... nor the bottom left (low X)"), Pixel(Pixels, 10, 90), Grey);
+	const FColor Walkable = Pixel(Pixels, 10, 10);
+	TestTrue(TEXT("... towards cyan"), Walkable.B > Grey.B && Walkable.R < Grey.R);
+
+	// Two floors over the same spot: tinted once (as one floor alone), by the higher one's area
+	TArray<FColor> Stacked;
+	Stacked.Init(Grey, Frame.Width * Frame.Height);
+	CaptureOverlay::DrawNavmesh(Stacked, Frame, { Square(500.0, 0.0, 1000.0, 500.0, 600.0, false), Square(500.0, 0.0, 1000.0, 500.0, 0.0, true) }, {});
+	TArray<FColor> UpperOnly;
+	UpperOnly.Init(Grey, Frame.Width * Frame.Height);
+	CaptureOverlay::DrawNavmesh(UpperOnly, Frame, { Square(500.0, 0.0, 1000.0, 500.0, 600.0, false) }, {});
+	TestEqual(TEXT("Overlapping floors: tinted once, by the upper one"), Pixel(Stacked, 10, 10), Pixel(UpperOnly, 10, 10));
+
+	// A lobby in the middle
+	TArray<FColor> WithLobby;
+	WithLobby.Init(Grey, Frame.Width * Frame.Height);
+	CaptureOverlay::DrawNavmesh(WithLobby, Frame, {}, { FVector(500.0, 500.0, 0.0) });
+	TestEqual(TEXT("A lift lobby is a white dot"), Pixel(WithLobby, 50, 50), CaptureOverlay::LobbyColor);
+	TestEqual(TEXT("... a small one"), Pixel(WithLobby, 60, 50), Grey);
+
+	// Agents as dots in their colours, the later over the earlier
+	TArray<FColor> WithAgents;
+	WithAgents.Init(Grey, Frame.Width * Frame.Height);
+	CaptureOverlay::DrawDots(WithAgents, Frame, { { FVector(250.0, 750.0, 0.0), FColor::Red }, { FVector(250.0, 750.0, 0.0), FColor::Yellow } }, 2);
+	TestEqual(TEXT("An agent's dot at the bottom right (low X, high Y), the later one on top"), Pixel(WithAgents, 75, 75), FColor::Yellow);
+	TestEqual(TEXT("... of radius two pixels"), Pixel(WithAgents, 78, 75), Grey);
+
+	// The heatmap: what showing it changes in the lit picture, laid over the flat one. A bright floorplan picture that is there either way stays out
+	TArray<FColor> Flat;
+	Flat.Init(Grey, 4);
+	const TArray<FColor> WithHeatmap = { FColor(5, 5, 5), FColor(0, 200, 0), FColor(250, 250, 250), FColor(250, 0, 200) };
+	const TArray<FColor> WithoutHeatmap = { FColor(5, 5, 5), FColor(5, 5, 5), FColor(250, 250, 250), FColor(240, 240, 240) };
+	CaptureOverlay::LayChangedOver(Flat, WithHeatmap, WithoutHeatmap, 24);
+	TestTrue(TEXT("Only what the heatmap changes covers the flat picture"), Flat[0] == Grey && Flat[1] == FColor(0, 200, 0) && Flat[2] == Grey && Flat[3] == FColor(250, 0, 200));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentFitFloor, "CrowdCrush.LayoutAgent.FitFloor", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentFitFloor::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!TestNotNull(TEXT("Cube mesh"), Cube)) return false;
+	// The level's own 300 x 300 m floor, 20 cm thick, its top at the ground (as a new station's level has)
+	CrowdCrushTests::FTestWorld TestWorld([Cube](UWorld& World) {
+		AStaticMeshActor* Floor = World.SpawnActor<AStaticMeshActor>(FVector(0.0, 0.0, -10.0), FRotator::ZeroRotator);
+		Floor->SetMobility(EComponentMobility::Movable);
+		Floor->GetStaticMeshComponent()->SetStaticMesh(Cube);
+		Floor->SetActorScale3D(FVector(300.0, 300.0, 0.2));
+	});
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+	ULayoutEditorSystem* Layout = TestWorld.World->GetSubsystem<ULayoutEditorSystem>();
+	TestTrue(TEXT("Nothing placed: nothing to fit to"), FailedWithError(CallTool(*Server, TEXT("fit_floor"))));
+
+	CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Wall","location":[10,0]},{"type":"Waypoint","location":[-20,5]}]})"));
+	const FBox Placed = Layout->GetLayoutBounds();
+	const FToolCall Fitted = CallTool(*Server, TEXT("fit_floor"), TEXT(R"({"margin":2})"));
+	if (!TestTrue(TEXT("Fitting succeeds"), Succeeded(Fitted))) return false;
+	const FVector Expected((Placed.Max.X - Placed.Min.X) / 100.0 + 4.0, (Placed.Max.Y - Placed.Min.Y) / 100.0 + 4.0, 0.2);
+	TestTrue(TEXT("The footprint plus 2 m a side, as thick as before"), ReadVector(*Fitted.Json, TEXT("new_size")).Equals(Expected, 0.01));
+	TestTrue(TEXT("It was 300 m"), ReadVector(*Fitted.Json, TEXT("old_size")).Equals(FVector(300.0, 300.0, 0.2), 0.01));
+	const FVector Location = ReadVector(*Fitted.Json, TEXT("location"));
+	TestTrue(TEXT("Centred on the objects, its top still at the ground"), FMath::IsNearlyEqual(Location.X, Placed.GetCenter().X / 100.0, 0.01)
+		&& FMath::IsNearlyEqual(Location.Y, Placed.GetCenter().Y / 100.0, 0.01) && FMath::IsNearlyEqual(Location.Z, -0.2, 0.01));
+
+	TestFalse(TEXT("Undo works"), CallTool(*Server, TEXT("undo")).bIsError);
+	const TSharedPtr<FJsonObject> Floor = FindInLayout(*Server, Fitted.Json->GetStringField(TEXT("id")));
+	TestTrue(TEXT("Undo gives it its 300 m back"), Floor && ReadVector(*Floor, TEXT("size")).Equals(FVector(300.0, 300.0, 0.2), 0.01));
+
+	// A placed floor is in the footprint it would be fitted to (it would grow on every call): refused
+	const FToolCall PlacedFloor = CallTool(*Server, TEXT("place_objects"), TEXT(R"({"objects":[{"type":"Floor","location":[0,0,3]}]})"));
+	TestTrue(TEXT("A placed floor's id is refused"), FailedWithError(CallTool(*Server, TEXT("fit_floor"), FString::Printf(TEXT(R"({"id":"%s"})"), *PlacedId(PlacedFloor, 0)))));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushLayoutAgentFloorplan, "CrowdCrush.LayoutAgent.Floorplan", CC_TEST_FLAGS)
+bool FCrowdCrushLayoutAgentFloorplan::RunTest(const FString& Parameters) {
+	using namespace LayoutAgentTests;
+	CrowdCrushTests::FTestWorld TestWorld;
+	TUniquePtr<FMcpServer> Server = MakeServer(TestWorld.World);
+
+	TestTrue(TEXT("A missing file is an error"), FailedWithError(CallTool(*Server, TEXT("import_floorplan"), TEXT(R"({"action":"open","path":"NoSuchPlan.dxf"})"))));
+	// Relative to the team's Floorplans folder; a drawing is set up by itself
+	const FToolCall Opened = CallTool(*Server, TEXT("import_floorplan"), TEXT(R"({"action":"open","path":"PunggolCoast.dxf"})"));
+	if (!TestTrue(FString::Printf(TEXT("Opens PunggolCoast.dxf (%s)"), *Opened.Text), Succeeded(Opened))) return false;
+	TestTrue(TEXT("A drawing"), Opened.Json->GetBoolField(TEXT("is_drawing")));
+	TestEqual(TEXT("Its two plans and a section"), Opened.Json->GetArrayField(TEXT("areas")).Num(), 3);
+	TestTrue(TEXT("What it found"), !Opened.Json->GetArrayField(TEXT("findings")).IsEmpty());
+	TestTrue(TEXT("What it will make"), Opened.Json->GetObjectField(TEXT("preview"))->GetBoolField(TEXT("ok")));
+
+	const FToolCall Generated = CallTool(*Server, TEXT("import_floorplan"), TEXT(R"({"action":"generate"})"));
+	if (!TestTrue(FString::Printf(TEXT("Generates (%s)"), *Generated.Text), Succeeded(Generated))) return false;
+	const int32 Made = Generated.Json->GetIntegerField(TEXT("generated_count"));
+	TestTrue(TEXT("Walls and objects were made"), Made > 0);
+	TestEqual(TEXT("They're in the layout"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->GetPlacedObjectCount(), Made);
+	TestTrue(TEXT("Its spawners have no steps yet"), !Generated.Json->GetArrayField(TEXT("spawners_without_steps")).IsEmpty());
+
+	TestFalse(TEXT("Undo works"), CallTool(*Server, TEXT("undo")).bIsError);
+	TestEqual(TEXT("One undo step takes them all away"), TestWorld.World->GetSubsystem<ULayoutEditorSystem>()->GetPlacedObjectCount(), 0);
+	TestTrue(TEXT("An unknown action is an error"), FailedWithError(CallTool(*Server, TEXT("import_floorplan"), TEXT(R"({"action":"print"})"))));
 	return true;
 }
 

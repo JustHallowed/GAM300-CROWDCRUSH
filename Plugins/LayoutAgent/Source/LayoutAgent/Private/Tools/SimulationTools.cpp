@@ -4,6 +4,8 @@
 #include "Components/BoxComponent.h"
 #include "CongestionMarkerSubsystem.h"
 #include "Containers/Ticker.h"
+#include "CrowdAgentInspector.h"
+#include "CrowdReportBuilder.h"
 #include "CrowdReplaySubsystem.h"
 #include "CrowdSimulationSubsystem.h"
 #include "DensityHeatmap.h"
@@ -77,12 +79,24 @@ namespace {
 		LayoutSimulation::Restart(Simulation);
 	}
 
+	/**
+	 * The two clocks: time is the world's seconds since the level opened (it runs on over restarts); timeline_time is the replay timeline's
+	 * now (its head: the end while live, the moment shown while scrubbing, the simulation's moment during a guided run), the axis the
+	 * congestion spans are on (a restart begins a new recording at 0)
+	 */
+	void AddClocks(const UWorld& World, FJsonObject& Json) {
+		Json.SetField(TEXT("time"), Number(World.GetTimeSeconds(), 2));
+		if (const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&World)) {
+			Json.SetField(TEXT("timeline_time"), Number(Replay->GetHeadTime(), 2));
+		}
+	}
+
 	TSharedRef<FJsonObject> DescribeState(const UWorld& World, const UCrowdSimulationSubsystem& Simulation) {
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
 		Json->SetBoolField(TEXT("paused"), Simulation.IsPaused());
 		Json->SetField(TEXT("speed"), Number(Simulation.GetSpeed(), 2));
 		Json->SetField(TEXT("effective_speed"), Number(Simulation.GetEffectiveSpeed(), 2));
-		Json->SetField(TEXT("time"), Number(World.GetTimeSeconds(), 2));
+		AddClocks(World, *Json);
 		// Run from Here in the editor: the crowd follows the recording until its end, then simulates freely
 		if (const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&World)) {
 			Json->SetBoolField(TEXT("following_recording"), Replay->IsGuiding());
@@ -90,14 +104,66 @@ namespace {
 		return Json;
 	}
 
+	TSharedRef<FJsonObject> JourneyStatsToJson(const FCrowdReportJourneyStats& Stats) {
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetNumberField(TEXT("count"), Stats.Count);
+		Json->SetField(TEXT("mean"), Number(Stats.Mean, 1));
+		Json->SetField(TEXT("median"), Number(Stats.Median, 1));
+		Json->SetField(TEXT("p95"), Number(Stats.P95, 1));
+		Json->SetField(TEXT("mean_waiting"), Number(Stats.MeanWaiting, 1));
+		return Json;
+	}
+
+	/**
+	 * The recording's journeys (spawn to despawn) as JSON, as the analysis report's §18 counts them: how many finished within the kept
+	 * recording, are still under way or began before it, their times overall and per route (spawner to last waypoint). Also fills
+	 * OutArrivedBySpawnerLabel: journeys finished per spawner, by the name it had when its agents were recorded. Null without a recording
+	 */
+	TSharedPtr<FJsonObject> JourneysToJson(UWorld& World, TMap<FString, int32>& OutArrivedBySpawnerLabel) {
+		const UCrowdReplaySubsystem* Replay = UCrowdReplaySubsystem::Get(&World);
+		if (!Replay || Replay->GetAgentTrack().IsEmpty()) {
+			return nullptr;
+		}
+		const FCrowdReportJourneys Journeys = FCrowdReportBuilder::BuildJourneys(Replay->GetAgentTrack(), FCrowdReportParams::FromSettings());
+
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetNumberField(TEXT("arrived"), Journeys.Completed);
+		Json->SetNumberField(TEXT("still_inside"), Journeys.StillInside);
+		Json->SetNumberField(TEXT("began_before_recording"), Journeys.Partial);
+		Json->SetObjectField(TEXT("times"), JourneyStatsToJson(Journeys.Overall));
+		TArray<TSharedPtr<FJsonValue>> Routes;
+		for (const FCrowdReportRoute& Route : Journeys.Routes) {
+			TSharedRef<FJsonObject> Entry = JourneyStatsToJson(Route.Stats);
+			Entry->SetStringField(TEXT("from"), Route.Origin);
+			Entry->SetStringField(TEXT("to"), Route.Destination);
+			Routes.Add(MakeShared<FJsonValueObject>(Entry));
+			OutArrivedBySpawnerLabel.FindOrAdd(Route.Origin) += Route.Stats.Count;
+		}
+		Json->SetArrayField(TEXT("routes"), Routes);
+		return Json;
+	}
+
 	/** Agents, heatmaps, gates and (GridCell > 0) a density grid over the layout, in metres and people/m². */
 	TSharedRef<FJsonObject> CollectMetrics(UWorld& World, const ULayoutEditorSystem& Layout, double GridCell) {
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
-		Json->SetField(TEXT("time"), Number(World.GetTimeSeconds(), 2));
+		AddClocks(World, *Json);
 		if (const UCrowdSimulationSubsystem* Simulation = World.GetSubsystem<UCrowdSimulationSubsystem>()) {
 			Json->SetBoolField(TEXT("paused"), Simulation->IsPaused());
 			Json->SetField(TEXT("speed"), Number(Simulation->GetSpeed(), 2));
 			Json->SetField(TEXT("effective_speed"), Number(Simulation->GetEffectiveSpeed(), 2));
+		}
+
+		// Outcomes: arrivals from the recording, and the agents whose last walk failed (get_agents says why)
+		TMap<FString, int32> ArrivedBySpawnerLabel;
+		const TSharedPtr<FJsonObject> Journeys = JourneysToJson(World, ArrivedBySpawnerLabel);
+		TMap<const AActor*, int32> FailingBySpawner;
+		TArray<FCrowdAgentSnapshot> Agents;
+		if (CrowdAgentInspector::CollectAgents(World, Agents)) {
+			for (const FCrowdAgentSnapshot& Agent : Agents) {
+				if (Agent.bLastWalkFailed) {
+					++FailingBySpawner.FindOrAdd(Agent.Spawner.Get());
+				}
+			}
 		}
 
 		int32 TotalAgents = 0;
@@ -106,11 +172,16 @@ namespace {
 			TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
 			Entry->SetStringField(TEXT("id"), GetObjectId(Layout, *It));
 			Entry->SetNumberField(TEXT("agents"), It->GetAgentCount());
+			Entry->SetNumberField(TEXT("arrived"), ArrivedBySpawnerLabel.FindRef(GetActorLabel(Layout, *It)));
+			Entry->SetNumberField(TEXT("failing"), FailingBySpawner.FindRef(*It));
 			TotalAgents += It->GetAgentCount();
 			Spawners.Add(MakeShared<FJsonValueObject>(Entry));
 		}
 		Json->SetNumberField(TEXT("agents"), TotalAgents);
 		Json->SetArrayField(TEXT("spawners"), Spawners);
+		if (Journeys) {
+			Json->SetObjectField(TEXT("journeys"), Journeys.ToSharedRef());
+		}
 
 		TArray<ADensityHeatmap*> Heatmaps;
 		TArray<TSharedPtr<FJsonValue>> HeatmapValues;
@@ -367,7 +438,11 @@ void AgentTools::RegisterSimulationTools(FMcpServer& Server) {
 		RunTimedRunTool);
 
 	AddLayoutTool(Server, TEXT("get_metrics"),
-		TEXT("Reads the simulation now: time, whether it's paused, agents per spawner, each heatmap's peak density (people/m², with "
+		TEXT("Reads the simulation now: time (the world's seconds, running on over restarts) and timeline_time (the replay timeline's now, "
+			"the axis congestion spans are on: a restart begins it again at 0), whether it's paused, agents per spawner (agents now, arrived = journeys it finished within the "
+			"kept replay recording (its last minutes: older ones drop out), matched by the spawner's name then, failing = whose last walk failed: get_agents says why), journeys (from the replay recording, as the analysis report: "
+			"arrived, still_inside, began_before_recording, times overall and per route from spawner to last waypoint: count, mean, median, "
+			"p95, mean_waiting, in seconds), each heatmap's peak density (people/m², with "
 			"peak_level = the worst Fruin level of service A-F of any spot, each judged by its kind of area's table (walkway, stairway "
 			"for escalators, queuing for Density Areas marked so); E and F are crowded; and per level of the station in "
 			"'levels': name, floor_z, peak_density, worst_los, worst_density, worst_area_type), each gate's count and flow per minute, congestion (the stretches of "

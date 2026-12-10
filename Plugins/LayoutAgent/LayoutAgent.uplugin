@@ -34,6 +34,14 @@
 		{
 			"Name": "CrowdReplay",
 			"Enabled": true
+		},
+		{
+			"Name": "SiteImport",
+			"Enabled": true
+		},
+		{
+			"Name": "CrowdReport",
+			"Enabled": true
 		}
 	]
 }

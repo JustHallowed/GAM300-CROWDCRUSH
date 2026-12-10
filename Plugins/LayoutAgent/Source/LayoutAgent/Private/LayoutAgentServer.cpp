@@ -9,6 +9,7 @@
 #include "HttpServerResponse.h"
 #include "IHttpRouter.h"
 #include "LayoutAgentLog.h"
+#include "LayoutAgentLogBuffer.h"
 #include "LayoutAgentSettings.h"
 #include "LayoutAgentTools.h"
 #include "McpServer.h"
@@ -132,6 +133,8 @@ bool ULayoutAgentServer::Start(int32 Port) {
 		return false;
 	}
 	RunningPort = Port;
+	// get_log reads the log from now on
+	FLayoutAgentLogBuffer::Get().Attach();
 	UE_LOGF(LogLayoutAgent, Display, "Layout agent MCP server listening on http://localhost:%d%ls", Port, McpPath);
 	return true;
 }
@@ -154,4 +157,5 @@ void ULayoutAgentServer::Stop() {
 	OtherVerbsHandle.Reset();
 	Router.Reset();
 	RunningPort = 0;
+	FLayoutAgentLogBuffer::Get().Detach();
 }

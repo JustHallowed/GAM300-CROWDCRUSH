@@ -52,7 +52,7 @@ CrowdAudio  CrowdHeatmap  CrowdAnalytics  CrowdSim  StationMap  SiteImport    ba
      │           │              │            ↑          │          │
      └───────────┴──────── LayoutEditor ─────┴──────────┴──────────┘          LayoutEditor → all eight
                                 ↑
-                           LayoutAgent                                        LayoutAgent → LayoutEditor, CrowdSim, CrowdHeatmap, CrowdAnalytics, CrowdReplay
+                           LayoutAgent                                        LayoutAgent → LayoutEditor, CrowdSim, CrowdHeatmap, CrowdAnalytics, CrowdReplay, SiteImport, CrowdReport
 
 Gam300 (tests) depends on all ten
 ```

@@ -8,6 +8,9 @@ void LayoutAgentTools::RegisterAll(FMcpServer& Server) {
 	AgentTools::RegisterSimulationTools(Server);
 	AgentTools::RegisterCaptureTool(Server);
 	AgentTools::RegisterFileTools(Server);
+	AgentTools::RegisterSettingsTools(Server);
+	AgentTools::RegisterFloorplanTools(Server);
+	AgentTools::RegisterDebugTools(Server);
 }
 
 void LayoutAgentTools::CancelPendingCalls(const FString& Reason) {

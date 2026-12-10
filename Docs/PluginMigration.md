@@ -46,7 +46,7 @@ not part of the migration) is a fifth such plugin: LayoutEditor places the walls
 
 Since 2026-11-15 there is a sixth plugin, **CrowdReplay** (the replay timeline), between them: CrowdReplay depends on
 CrowdSim and CrowdAnalytics, and LayoutEditor on CrowdReplay. Since 2026-11-16 a seventh, **LayoutAgent** (an MCP
-server for AI agents, [LayoutAgent.md](LayoutAgent.md)), sits on top of LayoutEditor; nothing but the tests depends on it.
+server for AI agents, [LayoutAgent.md](LayoutAgent.md)), sits on top of LayoutEditor (and uses CrowdSim, CrowdHeatmap, CrowdAnalytics, CrowdReplay and, since 2026-12-09, SiteImport and CrowdReport directly); nothing but the tests depends on it.
 On 2026-11-17 the heatmap moved out of CrowdAnalytics into an eighth base plugin, **CrowdHeatmap** (with the density
 probe, [CrowdHeatmap.md](CrowdHeatmap.md)), and CrowdReplay's heatmap code into a LayoutEditor replay track, so
 CrowdReplay now depends on CrowdSim only. On 2026-11-22 a tenth, **CrowdReport** (the analysis report,
