@@ -11,7 +11,7 @@ enum class ENavBlockMode : uint8
 {
 	Auto,		// blocks while the slope it covers is steeper than the cap
 	ForceBlock,	// always blocks, whatever its slope: e.g. a decoration that is gentle but not meant to be walked on
-	ForceAllow	// never blocks, whatever its slope: e.g. an escalator that is steeper than the cap
+	ForceAllow	// never blocks, whatever its slope: e.g. a hand-built ramp steeper than the cap that the user decides to allow
 };
 
 /** One box of a region: upright, turned around the vertical axis only. Its centre and turn are in Transform. */
@@ -47,6 +47,13 @@ struct FNavBlockRegion
 
 	TArray<FNavBlockBox> Boxes;
 
+	/**
+	 * At least half of its boxes are in allow zones (UNavRefinementSubsystem::AddAllowZone): something built to be walked
+	 * whatever its angle, e.g. an escalator, so in Auto it never blocks. Worked out again whenever the blockers are
+	 * refreshed; an Auto region that leaves its allow zones is forgotten then (see UNavRefinementSubsystem::RemoveAllowZone).
+	 */
+	bool bInAllowZone{ false };
+
 	/** One per box while the region blocks, empty otherwise */
 	TArray<TWeakObjectPtr<ANavRefinementBlocker>> Blockers;
 
@@ -56,8 +63,31 @@ struct FNavBlockRegion
 		switch (Mode) {
 		case ENavBlockMode::ForceBlock: return true;
 		case ENavBlockMode::ForceAllow: return false;
-		default: return AngleDegrees > capDegrees;
+		default: return !bInAllowZone && AngleDegrees > capDegrees;
 		}
+	}
+
+	/**
+	 * True if at least half of its boxes have their centre in one of the zones (on a zone's face counts as in). A slope
+	 * that belongs to an allowed one can run on past its zone (an escalator's landing meeting its ramp: 2-4 m onto the floor
+	 * on PunggolCoast), and a region blocks whole or not at all. One that only touches a zone is still a slope of its own.
+	 */
+	bool IsAtLeastHalfInZones(const TArray<FNavBlockBox>& zones) const
+	{
+		int32 boxesInZones{};
+		for (const FNavBlockBox& box : Boxes) {
+			const FVector centre{ box.Transform.GetLocation() };
+			boxesInZones += zones.ContainsByPredicate([&centre](const FNavBlockBox& zone) { return zone.Contains(centre); });
+		}
+		return boxesInZones > 0 && boxesInZones * 2 >= Boxes.Num();
+	}
+
+	/** Where its middle box is, to show or report where the region is. False for a region without boxes. */
+	bool GetMiddleLocation(FVector& outLocation) const
+	{
+		if (Boxes.IsEmpty()) return false;
+		outLocation = Boxes[Boxes.Num() / 2].Transform.GetLocation();
+		return true;
 	}
 
 	/** True if the world position is inside any of its boxes, grown by skin (cm). */

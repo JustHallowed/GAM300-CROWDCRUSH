@@ -94,6 +94,8 @@ public:
 protected:
 	// Fits the ramp before its lanes are first built (a level-placed one in a cooked build doesn't run OnConstruction)
 	virtual void BeginPlay() override;
+	// Its slopes stop being a slope allow zone of the navmesh refinement
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	// Gives the escalators alongside their nav edges back (no longer halfway to this one)
 	virtual void Destroyed() override;
 

@@ -34,6 +34,7 @@ void UNavRefinementSubsystem::Deinitialize()
 	// The world is going away and takes the blockers with it
 	slopeRegions.Empty();
 	obstacles.Empty();
+	allowZones.Empty();
 
 	if (UWorld * world{ GetWorld() }) {
 		if (UNavigationSystemV1 * navSys{ Cast<UNavigationSystemV1>(world->GetNavigationSystem()) }) {
@@ -173,6 +174,9 @@ void UNavRefinementSubsystem::ScanSlopes()
 			maxSlopeDegrees, navMesh->AgentMaxSlope);
 	}
 
+	// First, so a slope an allow zone has just moved off is found again in this scan rather than counted as known
+	UpdateAllowZoneRegions();
+
 	// Every tilted polygon that isn't inside a region yet. Polygons inside one (blocking or not) are already dealt with
 	// Never below a few degrees: flat floor is not a slope, whatever the cap
 	const float threshold{ FMath::Max(FMath::Min(detectionAngle, maxSlopeDegrees), 3.f) };
@@ -232,13 +236,38 @@ void UNavRefinementSubsystem::ScanSlopes()
 	UE_LOG(LogTemp, Log, TEXT("[NAV REFINEMENT] Scan: %d polygons, steepest %.1f degrees, %d tilted polygons in known regions, %d outside; %d new regions (%d in total, %d blocking)"),
 		scanned, steepest, known, steep.Num(), added, slopeRegions.Num(), GetBlockingRegionCount());
 
-	if (added > 0) {
-		RefreshSlopeBlockers();
+	// Always: an allow zone's actor moved onto a known slope changes whether it blocks, with no new region
+	RefreshSlopeBlockers();
+}
+
+void UNavRefinementSubsystem::UpdateAllowZoneRegions()
+{
+	const TArray<FNavBlockBox> allowZoneBoxes{ GetAllowZoneBoxes() };
+	for (int32 i{ slopeRegions.Num() - 1 }; i >= 0; --i) {
+		FNavBlockRegion& region{ slopeRegions[i] };
+		const bool bWasIn{ region.bInAllowZone };
+		region.bInAllowZone = region.IsAtLeastHalfInZones(allowZoneBoxes);
+
+		// An Auto region whose allow zone moved or went is forgotten, not blocked: its slope may have gone with the zone's
+		// actor (a deleted escalator would leave blockers over bare floor), or moved with it (an old region over a moved
+		// escalator's new landing would cut it off). The move or deletion rebuilds the navmesh, and the scan then finds
+		// whatever slope is still there and judges it afresh
+		if (bWasIn && !region.bInAllowZone && region.Mode == ENavBlockMode::Auto) {
+			DestroyRegionBlockers(region);
+			slopeRegions.RemoveAt(i);
+		}
 	}
 }
 
 void UNavRefinementSubsystem::RefreshSlopeBlockers()
 {
+	// RemoveAllowZone runs from actors' EndPlay, also while the world tears down: a refresh then would spawn blockers
+	// into a dying world
+	const UWorld* world{ GetWorld() };
+	if (!world || world->bIsTearingDown) return;
+
+	UpdateAllowZoneRegions();
+
 	// All of it happens in this call, so the navigation system gets every change as one batch of dirty tiles
 	for (FNavBlockRegion& region : slopeRegions) {
 		const bool bShouldBlock{ region.ShouldBlock(maxSlopeDegrees) };
@@ -282,6 +311,72 @@ bool UNavRefinementSubsystem::IsInsideAnyRegion(const FVector& worldPosition) co
 	return false;
 }
 
+int32 UNavRefinementSubsystem::AddAllowZone(const FBox& zone)
+{
+	FAllowZone& added{ allowZones.AddDefaulted_GetRef() };
+	added.handle = nextAllowZoneHandle++;
+	added.fixedBox.Transform = FTransform(zone.GetCenter());
+	added.fixedBox.HalfExtent = zone.GetExtent();
+	RefreshSlopeBlockers();
+	return added.handle;
+}
+
+int32 UNavRefinementSubsystem::AddAllowZone(const AActor* actor, float marginCm)
+{
+	if (!actor) return INDEX_NONE;
+
+	FAllowZone* zone{ allowZones.FindByPredicate([actor](const FAllowZone& z) { return z.bFollowsActor && z.actor.Get() == actor; }) };
+	if (!zone) {
+		zone = &allowZones.AddDefaulted_GetRef();
+		zone->handle = nextAllowZoneHandle++;
+		zone->actor = actor;
+		zone->bFollowsActor = true;
+	}
+	zone->marginCm = FMath::Max(marginCm, 0.f);
+	RefreshSlopeBlockers();
+	return zone->handle;
+}
+
+bool UNavRefinementSubsystem::RemoveAllowZone(int32 handle)
+{
+	if (allowZones.RemoveAll([handle](const FAllowZone& z) { return z.handle == handle; }) == 0) return false;
+	RefreshSlopeBlockers();
+	return true;
+}
+
+bool UNavRefinementSubsystem::RemoveAllowZone(const AActor* actor)
+{
+	if (!actor || allowZones.RemoveAll([actor](const FAllowZone& z) { return z.bFollowsActor && z.actor.Get() == actor; }) == 0) return false;
+	RefreshSlopeBlockers();
+	return true;
+}
+
+TArray<FNavBlockBox> UNavRefinementSubsystem::GetAllowZoneBoxes() const
+{
+	TArray<FNavBlockBox> boxes;
+	for (const FAllowZone& zone : allowZones) {
+		if (!zone.bFollowsActor) {
+			boxes.Add(zone.fixedBox);
+			continue;
+		}
+
+		// Gone (destroyed without EndPlay, or being destroyed): it allows nothing any more
+		const AActor* actor{ zone.actor.Get() };
+		if (!actor || actor->IsActorBeingDestroyed()) continue;
+
+		// Its parts' box in its own frame, turned with it: a turned actor's world-aligned box would be far bigger than it.
+		// The local box has no scale, so the scale goes on its size and the box's transform has none
+		const FBox local{ actor->CalculateComponentsBoundingBoxInLocalSpace(/*bNonColliding*/ false) };
+		if (!local.IsValid) continue;
+
+		const FTransform& actorTransform{ actor->GetActorTransform() };
+		FNavBlockBox& box{ boxes.AddDefaulted_GetRef() };
+		box.Transform = FTransform(actorTransform.GetRotation(), actorTransform.TransformPosition(local.GetCenter()));
+		box.HalfExtent = local.GetExtent() * actorTransform.GetScale3D().GetAbs() + FVector(zone.marginCm);
+	}
+	return boxes;
+}
+
 void UNavRefinementSubsystem::DrawDebug() const
 {
 	UWorld* world{ GetWorld() };
@@ -300,14 +395,18 @@ void UNavRefinementSubsystem::DrawDebug() const
 			colour = FColor::Green;
 			note = TEXT(" (allowed)");
 		}
+		else if (region.bInAllowZone) {
+			colour = FColor::Green;
+			note = TEXT(" (allow zone)");
+		}
 
 		for (const FNavBlockBox& box : region.Boxes) {
 			DrawDebugBox(world, box.Transform.GetLocation(), box.HalfExtent, box.Transform.GetRotation(), colour, false, -1.f, 0, bBlocking ? 3.f : 1.f);
 		}
 
-		if (!region.Boxes.IsEmpty()) {
-			const FNavBlockBox& middle{ region.Boxes[region.Boxes.Num() / 2] };
-			DrawDebugString(world, middle.Transform.GetLocation() + FVector(0.0, 0.0, 60.0),
+		FVector middle;
+		if (region.GetMiddleLocation(middle)) {
+			DrawDebugString(world, middle + FVector(0.0, 0.0, 60.0),
 				FString::Printf(TEXT("#%d  %.0f deg%s"), region.Id, region.AngleDegrees, note), nullptr, colour, 0.f, true);
 		}
 	}
@@ -351,8 +450,9 @@ static FAutoConsoleCommandWithWorldAndArgs CmdListRegions(TEXT("nav.refine.list"
 		UE_LOG(LogTemp, Log, TEXT("[NAV REFINEMENT] Slope cap %.1f degrees, %d regions, %d blocking"),
 			refinement->GetMaxSlope(), refinement->GetSlopeRegions().Num(), refinement->GetBlockingRegionCount());
 		for (const FNavBlockRegion& region : refinement->GetSlopeRegions()) {
-			UE_LOG(LogTemp, Log, TEXT("  #%d: %.1f degrees, %.1f m2, %d boxes, mode %s, %s"), region.Id, region.AngleDegrees, region.AreaSquareMetres, region.Boxes.Num(),
+			UE_LOG(LogTemp, Log, TEXT("  #%d: %.1f degrees, %.1f m2, %d boxes, mode %s%s, %s"), region.Id, region.AngleDegrees, region.AreaSquareMetres, region.Boxes.Num(),
 				region.Mode == ENavBlockMode::Auto ? TEXT("auto") : region.Mode == ENavBlockMode::ForceBlock ? TEXT("block") : TEXT("allow"),
+				region.bInAllowZone ? TEXT(" (allow zone)") : TEXT(""),
 				refinement->IsRegionBlocking(region) ? TEXT("BLOCKING") : TEXT("walkable"));
 		}
 	}));

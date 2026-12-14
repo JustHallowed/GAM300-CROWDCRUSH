@@ -373,6 +373,13 @@ struct CROWDSIM_API FCrowdBeltTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1"))
 	int32 BeltQueueStuckChecks{ 15 };
 
+	// How far (cm) beyond an escalator's parts its slope allow zone reaches (UNavRefinementSubsystem::AddAllowZone: the max
+	// slope never blocks a slope at least half in it). Where a landing meets the ramp Recast makes polygons much steeper than
+	// the ramp (62 degrees on a 29 degree escalator), and blocking them cut the escalator off at its foot. Read as an
+	// escalator begins play
+	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
+	float SlopeAllowZoneMargin{ 50.f };
+
 	// Whether an agent with this Pace and Patience (0..1) walks on belts (WalkerThreshold)
 	bool WalksOnBelts(float Pace, float Patience) const {
 		return CrowdTuning::Hurry(Pace, Patience) >= double(WalkerThreshold);

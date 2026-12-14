@@ -7,6 +7,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
+#include "NavRefinementSubsystem.h"
 #include "UObject/ConstructorHelpers.h"
 
 ACrowdEscalator::ACrowdEscalator() {
@@ -63,6 +64,18 @@ void ACrowdEscalator::BeginPlay() {
 	KeepMinWidth();
 	UpdateParts();
 	Super::BeginPlay();
+
+	// An escalator is a slope on purpose, however steep: the max slope mustn't block it (its parts are read at every refresh, so it may move)
+	if (UNavRefinementSubsystem* Refinement{ GetWorld()->GetSubsystem<UNavRefinementSubsystem>() }) {
+		Refinement->AddAllowZone(this, UCrowdLaneSettings::Get().Belts.SlopeAllowZoneMargin);
+	}
+}
+
+void ACrowdEscalator::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+	if (UNavRefinementSubsystem* Refinement{ GetWorld()->GetSubsystem<UNavRefinementSubsystem>() }) {
+		Refinement->RemoveAllowZone(this);
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void ACrowdEscalator::Destroyed() {

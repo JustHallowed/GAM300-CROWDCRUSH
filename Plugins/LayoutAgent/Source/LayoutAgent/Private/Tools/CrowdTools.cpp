@@ -368,7 +368,20 @@ namespace {
 		Result->SetBoolField(TEXT("ok"), Problems.IsEmpty());
 		Result->SetBoolField(TEXT("navmesh_rebuilding"), bRebuilding);
 		if (const UNavRefinementSubsystem* Refinement = World.GetSubsystem<UNavRefinementSubsystem>()) {
-			Result->SetNumberField(TEXT("slope_blockers"), Refinement->GetSlopeBlockerCount());
+			// Every slope the max slope judges, and where each blocking one is, so a route cut off by one can be matched to it
+			Result->SetNumberField(TEXT("slope_regions"), Refinement->GetSlopeRegions().Num());
+			TArray<TSharedPtr<FJsonValue>> BlockingSlopes;
+			for (const FNavBlockRegion& Region : Refinement->GetSlopeRegions()) {
+				FVector Middle;
+				if (!Refinement->IsRegionBlocking(Region) || !Region.GetMiddleLocation(Middle)) continue;
+				TSharedRef<FJsonObject> SlopeJson = MakeShared<FJsonObject>();
+				SlopeJson->SetNumberField(TEXT("id"), Region.Id);
+				SlopeJson->SetField(TEXT("angle"), Number(Region.AngleDegrees, 1));
+				SlopeJson->SetField(TEXT("area"), Number(Region.AreaSquareMetres, 1));
+				SlopeJson->SetArrayField(TEXT("location"), ToJson(Middle / CmPerMetre));
+				BlockingSlopes.Add(MakeShared<FJsonValueObject>(SlopeJson));
+			}
+			Result->SetArrayField(TEXT("blocking_slopes"), BlockingSlopes);
 		}
 		Result->SetArrayField(TEXT("problems"), ToJson(Problems));
 		Result->SetArrayField(TEXT("warnings"), ToJson(Warnings));
