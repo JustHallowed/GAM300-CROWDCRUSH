@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 #include "CrowdLaneTuning.h"
 
+struct FMassMoveTargetFragment;
+
 // How two agents walking towards each other pass: each steers to its own left (as people keep left in Singapore, and as lanes do), so
 // they slide past each other instead of mirroring each other into a stand-off. The maths, free of the world (UCrowdPassingProcessor
 // applies it). All vectors are in the floor plane (Z ignored); Unreal's X is forward and Y is right
@@ -26,8 +28,8 @@ namespace CrowdPassing {
 	CROWDSIM_API bool IsOncoming(const FVector& Forward, const FVector& OtherForward, float MinOpposition);
 
 	/**
-	 * What one other agent asks of an agent heading along Forward (unit): Offset is where it is relative to this one, Velocity its
-	 * velocity; Reach is how far this agent looks (ReachFor). 0 if it is too slow to have a heading, not oncoming, or not in the way (Ask). The position is judged first: most
+	 * What one other agent asks of an agent heading along Forward (unit): Offset is where it is relative to this one, Velocity the
+	 * velocity it means to walk at (the processor passes its move target's, not its actual velocity, so a stalled pair still passes); Reach is how far this agent looks (ReachFor). 0 if it is too slow to have a heading, not oncoming, or not in the way (Ask). The position is judged first: most
 	 * neighbours in a crowd are out of the way
 	 */
 	CROWDSIM_API float AskOfNeighbour(const FVector& Forward, const FVector& Offset, const FVector& Velocity, float HalfWidth, float Reach, const FCrowdPassingTuning& Tuning);
@@ -44,4 +46,15 @@ namespace CrowdPassing {
 	 * frame stride (the force is applied one frame in FrameStride, so the average is the same)
 	 */
 	CROWDSIM_API FVector SideAcceleration(const FVector& Forward, float TotalAsk, float Defiance, const FCrowdPassingTuning& Tuning);
+
+	// The velocity an agent means to walk at: its move target's way at its desired speed while it walks towards a goal, else nothing.
+	// Not its actual velocity: two agents that avoidance has braked to a stand-off still mean to walk at each other, and must go on
+	// passing until they are past (on their velocities they fell under MinSpeed, passing let go of them and they stayed stuck)
+	CROWDSIM_API FVector IntendedVelocity(const FMassMoveTargetFragment& MoveTarget);
+
+	// How far to the side of an agent of Radius another counts as in its way: both bodies taken as this agent's size, and the margin
+	CROWDSIM_API float HalfWidthFor(float Radius, const FCrowdPassingTuning& Tuning);
+
+	// The box ahead of an agent at Location heading along Forward (unit) that holds everyone Ask can count: Reach ahead, HalfWidth to either side
+	CROWDSIM_API FBox LookAheadBox(const FVector& Location, const FVector& Forward, float Reach, float HalfWidth);
 }

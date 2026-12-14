@@ -74,15 +74,23 @@ private:
 	CrowdLift::FTrip Trips[2][2];
 };
 
+// A navmesh polygon's zones (IDs): the one it is in (CrowdLaneRouting::IsPolygonInZone), INDEX_NONE for none, and every one it overlaps
+// (MeasurePolygonInZone; the one it is in too), which a step through it may go along. Copied out of the cache for each step: room for
+// a bank of gantries without allocating
+struct FCrowdZonesOfPolygon {
+	int32 InZoneId{ INDEX_NONE };
+	TArray<int32, TInlineAllocator<8>> OverlappedZoneIds;
+};
+
 /**
- * Which zone each navmesh polygon is in (a polygon is in a zone if its centre is, as FCrowdZoneQueryFilter finds it), found as
- * the searches reach polygons and kept: it depends only on the navmesh and the zones' shapes, so it outlives the snapshots (the
- * zone subsystem starts it again when either changes). Under its own lock: searches look polygons up as they go.
+ * Each navmesh polygon's zones, found as the searches reach polygons and kept: they depend only on the navmesh and the zones' shapes,
+ * so they outlive the snapshots (the zone subsystem starts them again when either changes). Under its own lock: searches look polygons
+ * up as they go.
  */
 struct FCrowdPolygonZones {
 	mutable FCriticalSection Lock;
-	// Polygon (navmesh node reference) -> zone ID, or INDEX_NONE for none
-	mutable TMap<uint64, int32> ZoneIdOf;
+	// Polygon (navmesh node reference) -> its zones
+	mutable TMap<uint64, FCrowdZonesOfPolygon> ZonesOf;
 };
 
 /**

@@ -134,6 +134,10 @@ private:
 	// Notes in UCrowdAgentDiagnostics that its walk failed for Reason where it stands (debugging only)
 	void NoteFailure(FStateTreeExecutionContext& Context, ECrowdPathFailure Reason) const;
 
+	// The agent was declared stuck at Location: what was in its way and where (CrowdStuckCause), logged (LogCrowdStuck Verbose) and tallied in
+	// UCrowdAgentDiagnostics (debugging only). Reads the neighbours through the Mass obstacle grid
+	void NoteStuck(FStateTreeExecutionContext& Context, const FVector& Location) const;
+
 	// How the agent weighs the cost of a route (smart pathing)
 	FCrowdRoutePreference MakeRoutePreference(FStateTreeExecutionContext& Context) const;
 

@@ -5,15 +5,19 @@
 #include "CrowdAgentDiagnostics.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdLiftSubsystem.h"
+#include "CrowdPassing.h"
 #include "CrowdQueueOwner.h"
 #include "CrowdDwellFacts.h"
 #include "CrowdHesitate.h"
 #include "CrowdRouteChoice.h"
 #include "CrowdRoutePreference.h"
+#include "CrowdStuckCause.h"
 #include "CrowdZoneSubsystem.h"
 #include "MassCommonFragments.h"
+#include "MassEntityView.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
+#include "MassNavigationSubsystem.h"
 #include "MassNavMeshNavigationFragments.h"
 #include "MassNavMeshNavigationUtils.h"
 #include "NavigationSystem.h"
@@ -23,7 +27,7 @@
 #include "MassStateTreeExecutionContext.h"
 #include "MassSignalSubsystem.h"
 
-// Where walking agents are declared stuck (Verbose: log LogCrowdStuck Verbose): position and distance from the goal, to find jams
+// Where walking agents are declared stuck (Verbose: log LogCrowdStuck Verbose): position, distance from the goal, and what it was stuck on (CrowdStuckCause), to find jams
 DEFINE_LOG_CATEGORY_STATIC(LogCrowdStuck, Log, All);
 
 namespace {
@@ -116,6 +120,53 @@ bool FWalkToDestinationTask::RequestPath(FStateTreeExecutionContext& Context, EC
 
 void FWalkToDestinationTask::NoteFailure(FStateTreeExecutionContext& Context, ECrowdPathFailure Reason) const {
 	UCrowdAgentDiagnostics::NoteFailureIn(Context.GetWorld(), GetEntity(Context), Reason, Context.GetExternalData(TransformHandle).GetTransform().GetLocation());
+}
+
+void FWalkToDestinationTask::NoteStuck(FStateTreeExecutionContext& Context, const FVector& Location) const {
+	UWorld* World{ Context.GetWorld() };
+	if (!World) return;
+	const FCrowdAgentFragment& Crowd{ Context.GetExternalData(CrowdHandle) };
+	const FCrowdPassingTuning& Passing{ UCrowdLaneSettings::Get().Passing };
+
+	// Where it means to go; a stuck agent may have stopped meaning to: then the way its path faces, else the way to its goal
+	const FMassMoveTargetFragment& MoveTarget{ Context.GetExternalData(MoveTargetHandle) };
+	FVector Forward{ CrowdPassing::IntendedVelocity(MoveTarget).GetSafeNormal2D() };
+	if (Forward.IsNearlyZero()) Forward = MoveTarget.Forward.GetSafeNormal2D();
+	if (Forward.IsNearlyZero()) Forward = (Crowd.Destination - Location).GetSafeNormal2D();
+	const float Radius{ Context.GetExternalData(AgentRadiusHandle).Radius };
+	// As far ahead as passing looks for a slow agent
+	const float Reach{ Passing.MinReachCm };
+
+	// The others in passing's box ahead of it, on its floor (the grid is flat; being stuck is rare: one grid query and a view per neighbour)
+	TArray<FCrowdStuckNeighbour, TInlineAllocator<16>> Neighbours;
+	if (const UMassNavigationSubsystem* Navigation{ World->GetSubsystem<UMassNavigationSubsystem>() }; Navigation && !Forward.IsNearlyZero()) {
+		TArray<FMassNavigationObstacleItem, TInlineAllocator<16>> Items;
+		Navigation->GetObstacleGrid().Query(CrowdPassing::LookAheadBox(Location, Forward, Reach, CrowdPassing::HalfWidthFor(Radius, Passing)), Items);
+		FMassEntityManager& EntityManager{ static_cast<FMassStateTreeExecutionContext&>(Context).GetEntityManager() };
+		const FMassEntityHandle Self{ GetEntity(Context) };
+		const double FloorTolerance{ double(UCrowdLaneSettings::Get().Layout.FloorTolerance) };
+		for (const FMassNavigationObstacleItem& Item : Items) {
+			if (Item.Entity == Self) continue;
+			const FMassEntityView Other{ FMassEntityView::TryMakeView(EntityManager, Item.Entity) };
+			if (!Other.IsValid()) continue;
+			const FTransformFragment* OtherTransform{ Other.GetFragmentDataPtr<FTransformFragment>() };
+			const FMassMoveTargetFragment* OtherMoveTarget{ Other.GetFragmentDataPtr<FMassMoveTargetFragment>() };
+			if (!OtherTransform || !OtherMoveTarget) continue;
+			const FVector Offset{ OtherTransform->GetTransform().GetLocation() - Location };
+			if (FMath::Abs(Offset.Z) > FloorTolerance) continue;
+			Neighbours.Add({ Offset, CrowdPassing::IntendedVelocity(*OtherMoveTarget) });
+		}
+	}
+	// Ranked by who physically blocks it, not by passing's wider width
+	const ECrowdStuckBlocker Blocker{ CrowdStuckCause::ClassifyBlocker(Forward, Neighbours, Reach, CrowdStuckCause::BodyHalfWidth(Radius), Passing) };
+	const UCrowdQueueDirectory* Queues{ World->GetSubsystem<UCrowdQueueDirectory>() };
+	const float ClearCm{ Queues ? Queues->GetKeepClearDistance(Location) : CrowdDwell::NoneNear };
+	const ECrowdStuckPlace Place{ CrowdStuckCause::ClassifyPlace(ClearCm, UCrowdLaneSettings::Get().Dwell.KeepClearCm) };
+
+	UE_LOG(LogCrowdStuck, Verbose, TEXT("Agent stuck at %s, %.0f cm from its goal %s: %s, %s (%s from a place kept clear)"), *Location.ToCompactString(),
+		FVector::Dist2D(Location, Crowd.Destination), *Crowd.Destination.ToCompactString(), CrowdStuckCause::NameOf(Place), CrowdStuckCause::NameOf(Blocker),
+		ClearCm < CrowdDwell::NoneNear ? *FString::Printf(TEXT("%.0f cm"), ClearCm) : TEXT("none near"));
+	if (UCrowdAgentDiagnostics* Diagnostics{ World->GetSubsystem<UCrowdAgentDiagnostics>() }) Diagnostics->NoteStuck(Place, Blocker);
 }
 
 void FWalkToDestinationTask::PreCallLift(FStateTreeExecutionContext& Context) const {
@@ -424,7 +475,7 @@ EStateTreeRunStatus FWalkToDestinationTask::Tick(FStateTreeExecutionContext& Con
 				case EWalkProgress::Stuck:
 					// Its next routes avoid the jam it's in (a zone, its lane), so it doesn't plan straight back into it
 					if (Zones) Zones->ReportStuck(Agent, Location);
-					UE_LOG(LogCrowdStuck, Verbose, TEXT("Agent stuck at %s, %.0f cm from its goal %s"), *Location.ToCompactString(), FVector::Dist2D(Location, Crowd.Destination), *Crowd.Destination.ToCompactString());
+					NoteStuck(Context, Location);
 					NoteFailure(Context, ECrowdPathFailure::Stuck);
 					return EStateTreeRunStatus::Failed;
 				case EWalkProgress::KeepWalking: break;

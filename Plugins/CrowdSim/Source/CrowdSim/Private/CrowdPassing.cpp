@@ -1,5 +1,22 @@
 #include "CrowdPassing.h"
 
+#include "MassNavigationFragments.h"
+
+FVector CrowdPassing::IntendedVelocity(const FMassMoveTargetFragment& MoveTarget) {
+	if (MoveTarget.GetCurrentAction() != EMassMovementAction::Move || MoveTarget.DistanceToGoal <= 0.f) return FVector::ZeroVector;
+	return FVector(MoveTarget.Forward.X, MoveTarget.Forward.Y, 0.).GetSafeNormal() * MoveTarget.DesiredSpeed.Get();
+}
+
+float CrowdPassing::HalfWidthFor(float Radius, const FCrowdPassingTuning& Tuning) {
+	return Radius * 2.f + Tuning.WidthMarginCm;
+}
+
+FBox CrowdPassing::LookAheadBox(const FVector& Location, const FVector& Forward, float Reach, float HalfWidth) {
+	const FVector Centre{ Location + Forward * (Reach * 0.5f) };
+	const float Half{ Reach * 0.5f + HalfWidth };
+	return FBox(Centre - FVector(Half, Half, 0.), Centre + FVector(Half, Half, 0.));
+}
+
 FVector CrowdPassing::LeftOf(const FVector& Forward) {
 	return FVector(Forward.Y, -Forward.X, 0.);
 }

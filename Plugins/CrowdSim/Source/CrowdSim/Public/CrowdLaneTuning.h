@@ -809,7 +809,8 @@ struct CROWDSIM_API FCrowdPassingTuning {
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "0", Units = "Centimeters"))
 	float WidthMarginCm{ 40.f };
 
-	// Below this speed an agent has no heading to pass on, and one this slow isn't passed (never counted below 1)
+	// An agent meaning to walk slower than this (its move target's desired speed, not its actual speed: one braked to a stand-off
+	// still passes) has no heading to pass on, and one this slow isn't passed (never counted below 1)
 	UPROPERTY(EditAnywhere, meta = (ClampMin = "1", Units = "CentimetersPerSecond"))
 	float MinSpeedCmPerSecond{ 30.f };
 

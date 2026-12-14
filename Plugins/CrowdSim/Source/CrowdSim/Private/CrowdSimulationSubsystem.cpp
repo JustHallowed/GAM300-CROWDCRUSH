@@ -1,5 +1,6 @@
 #include "CrowdSimulationSubsystem.h"
 #include "Components/InputComponent.h"
+#include "CrowdAgentDiagnostics.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -158,6 +159,10 @@ void UCrowdSimulationSubsystem::Restart() {
 	UWaypointHandlerSubsystem* Waypoints = GetWorld()->GetSubsystem<UWaypointHandlerSubsystem>() ;
 	if (Waypoints) {
 		Waypoints->ForgetDestroyedAgents();
+	}
+	//Count stuck agents of the new run only
+	if (UCrowdAgentDiagnostics* Diagnostics = GetWorld()->GetSubsystem<UCrowdAgentDiagnostics>()) {
+		Diagnostics->ResetStuckTally();
 	}
 	//If current simulation is pause, run one frame to make the old agents to be removed, then pause the simulation again
 	if (IsPaused()) {

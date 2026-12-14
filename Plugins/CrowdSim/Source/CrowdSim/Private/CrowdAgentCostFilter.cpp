@@ -2,6 +2,7 @@
 #include "CrowdLaneRouting.h"
 #include "CrowdLaneSettings.h"
 #include "CrowdLift.h"
+#include "CrowdNavPolygon.h"
 #include "CrowdRouteChoice.h"
 #include "NavigationData.h"
 #include "NavMesh/RecastHelpers.h"
@@ -34,10 +35,10 @@ namespace {
 				Direction = Segment;
 			}
 		}
-		// Against the line only when the step clearly goes against it (more than 120 degrees from it): a step across a wide zone, or a
-		// side entry, is not a way against its flow (which is not a way at all where it is mandatory)
+		// Against the line only when the step clearly goes against it (more than 120 degrees from it, AlongZoneCos): a step across a wide zone,
+		// or a side entry, is not a way against its flow (which is not a way at all where it is mandatory); it counts as along it
 		const FVector2D Step{ FVector2D(B - A) };
-		return FVector2D::DotProduct(Step, Direction) < -0.5 * Step.Size() * Direction.Size() ? 1 : 0;
+		return FVector2D::DotProduct(Step, Direction) < -CrowdLaneRouting::AlongZoneCos * Step.Size() * Direction.Size() ? 1 : 0;
 	}
 }
 
@@ -102,39 +103,63 @@ FSharedConstNavQueryFilter FCrowdAgentCostFilter::Make(const ANavigationData& Na
 	return Filter;
 }
 
-int32 FCrowdAgentCostFilter::ZoneOf(dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const {
-	if (!Tile || !Poly || Poly->vertCount == 0 || Snapshot->Zones.IsEmpty() || !Snapshot->Polygons.IsValid()) return INDEX_NONE;
+int32 FCrowdAgentCostFilter::IndexOfZone(int32 ZoneId) const {
+	return ZoneId == INDEX_NONE ? INDEX_NONE : Snapshot->IndexOfZone.FindRef(ZoneId, INDEX_NONE);
+}
+
+FCrowdZonesOfPolygon FCrowdAgentCostFilter::FindPolygonZones(dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const {
+	if (!Tile || !Poly || Poly->vertCount == 0 || Snapshot->Zones.IsEmpty() || !Snapshot->Polygons.IsValid()) return {};
 	const FCrowdPolygonZones& Known{ *Snapshot->Polygons };
-	const auto IndexOf = [this](int32 ZoneId) { return ZoneId == INDEX_NONE ? INDEX_NONE : Snapshot->IndexOfZone.FindRef(ZoneId, INDEX_NONE); };
 	{
 		FScopeLock Lock(&Known.Lock);
-		if (const int32* Found{ Known.ZoneIdOf.Find(Ref) }) return IndexOf(*Found);
+		if (const FCrowdZonesOfPolygon* Cached{ Known.ZonesOf.Find(Ref) }) return *Cached;
 	}
-	// The polygon's centre, in Unreal space (as FCrowdZoneQueryFilter finds it)
-	dtReal Sum[3]{};
-	TArray<FVector, TInlineAllocator<8>> Corners;
-	for (int32 i{}; i < Poly->vertCount; ++i) {
-		dtReal Vertex[3];
-		Tile->verts[Poly->verts[i]].toWorld(Tile->header->bmin, Vertex);
-		for (int32 Axis{}; Axis < 3; ++Axis) Sum[Axis] += Vertex[Axis];
-		Corners.Add(Recast2UnrealPoint(FVector(Vertex[0], Vertex[1], Vertex[2])));
-	}
-	const FVector Centre{ Recast2UnrealPoint(FVector(Sum[0], Sum[1], Sum[2]) / double(Poly->vertCount)) };
-	int32 FoundId{ INDEX_NONE };
-	FBox PolygonBox(ForceInit);
-	for (const FVector& Corner : Corners) PolygonBox += Corner;
-	PolygonBox = PolygonBox.ExpandBy(FVector(0., 0., Snapshot->FloorTolerance));
+	const FCrowdNavPolygon Polygon(*Tile, *Poly);
+	const FBox PolygonBox{ Polygon.Box.ExpandBy(FVector(0., 0., Snapshot->FloorTolerance)) };
+	FCrowdZonesOfPolygon PolygonZones;
 	for (const FCrowdZoneCost& Zone : Snapshot->Zones) {
-		// The polygon's centre in the zone, or the zone's line through it (a large polygon of a passage has its centre outside)
-		if (Zone.Bounds.Intersect(PolygonBox)
-			&& CrowdLaneRouting::IsPolygonInZone(Corners, Centre, Zone.CentreLine, Zone.Width, Snapshot->FloorTolerance)) {
-			FoundId = Zone.ZoneId;
-			break;
-		}
+		if (!Zone.Bounds.Intersect(PolygonBox)) continue;
+		// The zone it is in: its centre in the zone, or the zone's line through it (a large polygon of a passage has its centre outside); the
+		// first such zone
+		const bool bIn{ Polygon.IsIn(Zone.CentreLine, Zone.Width, Snapshot->FloorTolerance) };
+		if (bIn && PolygonZones.InZoneId == INDEX_NONE) PolygonZones.InZoneId = Zone.ZoneId;
+		if (bIn || Polygon.MeasureInZone(Zone.CentreLine, Zone.Width, Snapshot->FloorTolerance).bOverlaps) PolygonZones.OverlappedZoneIds.Add(Zone.ZoneId);
 	}
 	FScopeLock Lock(&Known.Lock);
-	Known.ZoneIdOf.Add(Ref, FoundId);
-	return IndexOf(FoundId);
+	Known.ZonesOf.Add(Ref, PolygonZones);
+	return PolygonZones;
+}
+
+int32 FCrowdAgentCostFilter::ZoneIndexOfPolygon(dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const {
+	if (Snapshot->Polygons.IsValid()) {
+		const FCrowdPolygonZones& Known{ *Snapshot->Polygons };
+		FScopeLock Lock(&Known.Lock);
+		if (const FCrowdZonesOfPolygon* Cached{ Known.ZonesOf.Find(Ref) }) return IndexOfZone(Cached->InZoneId);
+	}
+	return IndexOfZone(FindPolygonZones(Ref, Tile, Poly).InZoneId);
+}
+
+bool FCrowdAgentCostFilter::IsForbiddenWay(int32 ZoneIndex, int32 Way, const FVector& StepEnd) const {
+	const FZoneJudgement& Judgement{ Judged[ZoneIndex] };
+	if (!Judgement.Ways[Way].bForbidden) return false;
+	// Backing out of the zone it stands in: not through it (how far from where it stands the step ends, going that way along the line)
+	const FCrowdZoneCost& Cost{ Snapshot->Zones[ZoneIndex] };
+	const double AlongFromOriginCm{ (Way == 0 ? 1. : -1.) * (CrowdLaneRouting::DepthInZone(Cost.CentreLine, StepEnd, 1) - Judgement.OriginAlong) };
+	return !Judgement.bOriginInside || AlongFromOriginCm > double(Tuning.ZoneBackOutCm);
+}
+
+bool FCrowdAgentCostFilter::IsForbiddenStepThrough(int32 ZoneIndex, const FVector& A, const FVector& B) const {
+	const FCrowdZoneCost& Cost{ Snapshot->Zones[ZoneIndex] };
+	const CrowdLaneRouting::FStepInZone StepInZone{ CrowdLaneRouting::MeasureStepInZone(Cost.CentreLine, Cost.Width, A, B, Snapshot->FloorTolerance) };
+	// Only grazing its mouth: not through it
+	if (StepInZone.InsideCm <= 0. || StepInZone.DepthCm < CrowdLaneRouting::ThroughDepthCm(Cost.CentreLine)) return false;
+	const int32 Way{ StepInZone.AlongCm >= 0. ? 0 : 1 };
+	// A kind of zone it never uses: no way in it at all, across it too (as a step in the zone's own polygons)
+	const FZoneJudgement& Judgement{ Judged[ZoneIndex] };
+	if (Judgement.Ways[0].bForbidden && Judgement.Ways[1].bForbidden) return IsForbiddenWay(ZoneIndex, Way, B);
+	// Otherwise only a step along it goes one of its ways: one across it goes neither
+	if (FMath::Abs(StepInZone.AlongCm) < CrowdLaneRouting::AlongZoneCos * StepInZone.InsideCm) return false;
+	return IsForbiddenWay(ZoneIndex, Way, B);
 }
 
 bool FCrowdAgentCostFilter::LiftLinkCost(const dtReal* Start, const dtMeshTile* Tile, const dtPoly* Poly, double& OutCm) const {
@@ -192,7 +217,14 @@ dtReal FCrowdAgentCostFilter::getVirtualCost(const dtReal* pa, const dtReal* pb,
 	// Recast's up is its second axis
 	Step.ClimbCm = float(pb[1] - pa[1]);
 
-	const int32 Zone{ ZoneOf(CurRef, CurTile, CurPoly) };
+	const FVector A{ Recast2UnrealPoint(FVector(pa[0], pa[1], pa[2])) }, B{ Recast2UnrealPoint(FVector(pb[0], pb[1], pb[2])) };
+	const FCrowdZonesOfPolygon PolygonZones{ FindPolygonZones(CurRef, CurTile, CurPoly) };
+	// Through a zone a way it may not go: not a way at all (Detour skips a step of this cost), whichever polygon the step is in
+	for (const int32 OverlappedZoneId : PolygonZones.OverlappedZoneIds) {
+		const int32 OverlappedIndex{ IndexOfZone(OverlappedZoneId) };
+		if (OverlappedIndex != INDEX_NONE && IsForbiddenStepThrough(OverlappedIndex, A, B)) return dtReal(DT_UNWALKABLE_POLY_COST);
+	}
+	const int32 Zone{ IndexOfZone(PolygonZones.InZoneId) };
 	if (Zone == INDEX_NONE) {
 		// Open floor: how crowded it is where the step is (its middle)
 		if (Density.IsValid()) {
@@ -206,14 +238,11 @@ dtReal FCrowdAgentCostFilter::getVirtualCost(const dtReal* pa, const dtReal* pb,
 
 	const FCrowdZoneCost& Cost{ Snapshot->Zones[Zone] };
 	const FZoneJudgement& Judgement{ Judged[Zone] };
-	const int32 Way{ WayOf(Cost, Recast2UnrealPoint(FVector(pa[0], pa[1], pa[2])), Recast2UnrealPoint(FVector(pb[0], pb[1], pb[2]))) };
+	const int32 Way{ WayOf(Cost, A, B) };
 	const CrowdRouteChoice::FWayJudgement& ThisWay{ Judgement.Ways[Way] };
-	// Against a mandatory flow: not a way at all (Detour skips a step of this cost)
-	if (ThisWay.bForbidden) {
-		// Backing out of the zone it stands in: not through it (how far from where it stands the step ends, going that way along the line)
-		const double Progress{ (Way == 0 ? 1. : -1.) * (CrowdLaneRouting::DepthInZone(Cost.CentreLine, Recast2UnrealPoint(FVector(pb[0], pb[1], pb[2])), 1) - Judgement.OriginAlong) };
-		if (!Judgement.bOriginInside || Progress > double(Tuning.ZoneBackOutCm)) return dtReal(DT_UNWALKABLE_POLY_COST);
-	}
+	// In the zone's own polygons any step is one of its ways (WayOf: across counts as along), so a kind of zone the agent never uses refuses
+	// a step across it too, as IsForbiddenStepThrough does; against a mandatory flow is no way either. Backing out a little still is
+	if (IsForbiddenWay(Zone, Way, B)) return dtReal(DT_UNWALKABLE_POLY_COST);
 	// Inside a zone only the zone's own numbers count (its zone graph: line, belt, lane loads, gate), not the navmesh's: the climb is the
 	// zone line's slope, not the polygons' heights, and the navmesh's area cost doesn't scale it. The steps only say how far along it goes
 	const double ClimbPerCm{ Cost.LengthCm > 0.f && Cost.CentreLine.Num() >= 2 ? (Cost.CentreLine.Last().Z - Cost.CentreLine[0].Z) / double(Cost.LengthCm) : 0. };
@@ -225,6 +254,6 @@ dtReal FCrowdAgentCostFilter::getVirtualCost(const dtReal* pa, const dtReal* pb,
 	double Total{ double(CrowdRouteChoice::StepCost(Step, ThisWay.bWalks, Preference, Tuning).Total) * Walk * Judgement.Noise };
 	// Getting in: where a queue forms, once, not for every polygon of the zone. Not for a path that starts in the zone (no polygon
 	// before: it is in already)
-	if (PrevPoly && ZoneOf(PrevRef, PrevTile, PrevPoly) != Zone) Total += ThisWay.EntryCm;
+	if (PrevPoly && ZoneIndexOfPolygon(PrevRef, PrevTile, PrevPoly) != Zone) Total += ThisWay.EntryCm;
 	return dtReal(Total);
 }

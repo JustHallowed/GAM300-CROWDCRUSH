@@ -4,6 +4,7 @@
 #include "Components/BoxComponent.h"
 #include "CongestionMarkerSubsystem.h"
 #include "Containers/Ticker.h"
+#include "CrowdAgentDiagnostics.h"
 #include "CrowdAgentInspector.h"
 #include "CrowdReportBuilder.h"
 #include "CrowdReplaySubsystem.h"
@@ -143,6 +144,21 @@ namespace {
 		return Json;
 	}
 
+	/** The agents declared stuck since the run began: total, seconds counted, and per place the count on each kind of blocker (CrowdStuckCause). */
+	TSharedRef<FJsonObject> StuckTallyToJson(const UWorld& World, const FCrowdStuckTally& Tally) {
+		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+		Json->SetNumberField(TEXT("total"), Tally.Total());
+		Json->SetField(TEXT("seconds"), Number(World.GetTimeSeconds() - Tally.StartSeconds, 1));
+		for (int32 Place = 0; Place < int32(ECrowdStuckPlace::Num); ++Place) {
+			TSharedRef<FJsonObject> ByBlocker = MakeShared<FJsonObject>();
+			for (int32 Blocker = 0; Blocker < int32(ECrowdStuckBlocker::Num); ++Blocker) {
+				ByBlocker->SetNumberField(CrowdStuckCause::NameOf(ECrowdStuckBlocker(Blocker)), Tally.Get(ECrowdStuckPlace(Place), ECrowdStuckBlocker(Blocker)));
+			}
+			Json->SetObjectField(CrowdStuckCause::NameOf(ECrowdStuckPlace(Place)), ByBlocker);
+		}
+		return Json;
+	}
+
 	/** Agents, heatmaps, gates and (GridCell > 0) a density grid over the layout, in metres and people/m². */
 	TSharedRef<FJsonObject> CollectMetrics(UWorld& World, const ULayoutEditorSystem& Layout, double GridCell) {
 		TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
@@ -179,6 +195,9 @@ namespace {
 		}
 		Json->SetNumberField(TEXT("agents"), TotalAgents);
 		Json->SetArrayField(TEXT("spawners"), Spawners);
+		if (const UCrowdAgentDiagnostics* Diagnostics = World.GetSubsystem<UCrowdAgentDiagnostics>()) {
+			Json->SetObjectField(TEXT("stuck"), StuckTallyToJson(World, Diagnostics->GetStuckTally()));
+		}
 		if (Journeys) {
 			Json->SetObjectField(TEXT("journeys"), Journeys.ToSharedRef());
 		}
@@ -440,7 +459,9 @@ void AgentTools::RegisterSimulationTools(FMcpServer& Server) {
 	AddLayoutTool(Server, TEXT("get_metrics"),
 		TEXT("Reads the simulation now: time (the world's seconds, running on over restarts) and timeline_time (the replay timeline's now, "
 			"the axis congestion spans are on: a restart begins it again at 0), whether it's paused, agents per spawner (agents now, arrived = journeys it finished within the "
-			"kept replay recording (its last minutes: older ones drop out), matched by the spawner's name then, failing = whose last walk failed: get_agents says why), journeys (from the replay recording, as the analysis report: "
+			"kept replay recording (its last minutes: older ones drop out), matched by the spawner's name then, failing = whose last walk failed: get_agents says why), stuck (agents declared stuck since the run began or a restart: total, seconds, and "
+			"for each place (in_keep_clear = inside a place agents queue or pass: a gantry's, escalator's or one-way zone's strip, a lift lobby; near_keep_clear = "
+			"within Dwell's keep-clear distance of one, e.g. a zone's mouth; open_floor) the count by what was in the way: oncoming, same_way, crossing, standing, nothing = no agent, a wall or the path), journeys (from the replay recording, as the analysis report: "
 			"arrived, still_inside, began_before_recording, times overall and per route from spawner to last waypoint: count, mean, median, "
 			"p95, mean_waiting, in seconds), each heatmap's peak density (people/m², with "
 			"peak_level = the worst Fruin level of service A-F of any spot, each judged by its kind of area's table (walkway, stairway "

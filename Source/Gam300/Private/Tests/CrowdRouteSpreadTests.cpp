@@ -16,11 +16,15 @@
 #include "CrowdLanePreference.h"
 #include "CrowdLaneZone.h"
 #include "CrowdRouteChoice.h"
+#include "CrowdRouteExplanation.h"
 #include "CrowdRoutePreference.h"
 #include "HAL/PlatformTime.h"
+#include "NavMesh/RecastNavMesh.h"
 #include "CrowdZoneCostSnapshot.h"
 #include "CrowdZoneSubsystem.h"
+#include "EngineUtils.h"
 #include "LayoutEditorSystem.h"
+#include "LayoutSaveLoad.h"
 #include "MassNavMeshNavigationFragments.h"
 #include "Misc/ScopeExit.h"
 #include "NavigationSystem.h"
@@ -605,6 +609,153 @@ bool FCrowdCrushRoutesAgainstGantry::RunTest(const FString& Parameters) {
 	Through(3, Left, Right, bEast, bWest);
 	TestTrue(*FString::Printf(TEXT("Going east, 40 queued at its gantry: never through the west gantry (east %d, west %d)"), bEast, bWest), !bWest);
 	for (int32 i{}; i < 40; ++i) Zones->ReleaseLanes(FMassEntityHandle(100 + i, 1));
+	return true;
+}
+
+// How much of a navmesh polygon and of a step is inside a zone: what both zone filters judge a polygon or a step through a zone by, whichever
+// polygon it is in. The thin polygon is one a navmesh tile's edge cut through a gantry's passage on PunggolCoast (2026-12-11): it reaches 6.5 m
+// out of the passage, so its centre and the zone's line are both outside it, and searches slipped through the gantry along it
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesStepThroughZone, "CrowdCrush.Routes.StepThroughZone", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesStepThroughZone::RunTest(const FString& Parameters) {
+	// A gantry's passage: 150 cm along Y, 100 cm wide, its line at X = 110
+	const TArray<FVector> Line{ FVector(110., -75., 0.), FVector(110., 75., 0.) };
+	constexpr float Width{ 100.f };
+	constexpr double Floor{ 20. };
+	const double Through{ CrowdLaneRouting::ThroughDepthCm(Line) };
+	TestEqual(TEXT("Through a 150 cm gantry: a quarter of it deep"), Through, 37.5, 0.01);
+	TestEqual(TEXT("Through a long zone: at most MaxGrazeCm deep"), CrowdLaneRouting::ThroughDepthCm({ FVector::ZeroVector, FVector(2000., 0., 0.) }), CrowdLaneRouting::MaxGrazeCm, 0.01);
+
+	const auto Polygon = [](std::initializer_list<FVector2D> Corners) {
+		TArray<FVector> Out;
+		for (const FVector2D& Corner : Corners) Out.Add(FVector(Corner, 0.));
+		return Out;
+	};
+	const auto Measure = [&](const TArray<FVector>& Corners) { return CrowdLaneRouting::MeasurePolygonInZone(Corners, Line, Width, Floor); };
+	const TArray<FVector> Sliver{ Polygon({ { 80., -5. }, { 70., -5. }, { 70., 85. }, { 80., 655. } }) };
+	TestFalse(TEXT("The sliver isn't in the zone (its centre and the line are outside it)"), CrowdLaneRouting::IsPolygonInZone(Sliver, FVector(75., 182., 0.), Line, Width, Floor));
+	TestTrue(TEXT("... but it overlaps it"), Measure(Sliver).bOverlaps);
+	TestEqual(TEXT("... reaching 75 cm in from its north end: through it"), Measure(Sliver).DepthCm, 75., 0.5);
+	TestEqual(TEXT("... 10 cm wide across it, narrower than the zone"), Measure(Sliver).AcrossCm, 10., 0.01);
+	const CrowdLaneRouting::FPolygonInZone OpenFloor{ Measure(Polygon({ { -500., -400. }, { 700., -400. }, { 700., 400. }, { -500., 400. } })) };
+	TestTrue(TEXT("Open floor a zone is painted on: overlaps it, to its middle"), OpenFloor.bOverlaps && OpenFloor.DepthCm >= Through);
+	TestTrue(TEXT("... but is far wider than it (not the zone's polygon)"), OpenFloor.AcrossCm > Width);
+	TestTrue(TEXT("The passage's own polygon overlaps it"), Measure(Polygon({ { 70., -95. }, { 70., -5. }, { 80., -5. }, { 80., -195. } })).bOverlaps);
+	TestFalse(TEXT("The navmesh in front of it doesn't"), Measure(Polygon({ { 0., 120. }, { 200., 120. }, { 200., 600. }, { 0., 600. } })).bOverlaps);
+	TestFalse(TEXT("One beside it, only meeting its side, doesn't"), Measure(Polygon({ { 160., -75. }, { 300., -75. }, { 300., 75. }, { 160., 75. } })).bOverlaps);
+	TestFalse(TEXT("No polygon (under 3 corners) doesn't"), Measure(Polygon({ { 100., 0. }, { 120., 0. } })).bOverlaps);
+	const CrowdLaneRouting::FPolygonInZone Corner{ Measure(Polygon({ { 140., 60. }, { 300., 60. }, { 300., 300. }, { 140., 300. } })) };
+	TestTrue(TEXT("A polygon over the corner of its mouth overlaps it"), Corner.bOverlaps);
+	TestTrue(TEXT("... but only grazes it"), Corner.DepthCm < Through);
+	TestFalse(TEXT("The sliver on another floor: not"), CrowdLaneRouting::MeasurePolygonInZone({ FVector(80., -5., 500.), FVector(70., -5., 500.), FVector(70., 85., 500.),
+		FVector(80., 655., 500.) }, Line, Width, Floor).bOverlaps);
+
+	const auto Step = [&](const FVector& A, const FVector& B) { return CrowdLaneRouting::MeasureStepInZone(Line, Width, A, B, Floor); };
+	// Down the sliver, out of the passage's south end: 80 cm against the line (from its north end at 75 to -5), all of it inside, 75 cm deep
+	const CrowdLaneRouting::FStepInZone Down{ Step(FVector(75., 655., 0.), FVector(75., -5., 0.)) };
+	TestEqual(TEXT("Down the sliver: against the line, as far as it is in the zone"), Down.AlongCm, -80., 0.01);
+	TestEqual(TEXT("... that part inside"), Down.InsideCm, 80., 0.01);
+	TestTrue(TEXT("... through it"), Down.DepthCm >= Through);
+	const CrowdLaneRouting::FStepInZone Along{ Step(FVector(110., -300., 0.), FVector(110., 300., 0.)) };
+	TestEqual(TEXT("Through it along the line"), Along.AlongCm, 150., 0.01);
+	TestEqual(TEXT("... to its middle"), Along.DepthCm, 75., 0.01);
+	const CrowdLaneRouting::FStepInZone Across{ Step(FVector(-100., 0., 0.), FVector(300., 0., 0.)) };
+	TestEqual(TEXT("Across it: nothing along it"), Across.AlongCm, 0., 0.01);
+	TestEqual(TEXT("... while it walks its width in it"), Across.InsideCm, 100., 0.01);
+	// Diagonally past its north mouth at 45 degrees, clipping the corner of the passage (from Y 75 to 55 inside): 20 cm along it, 20 cm deep
+	const CrowdLaneRouting::FStepInZone Graze{ Step(FVector(200., 155., 0.), FVector(100., 55., 0.)) };
+	TestEqual(TEXT("Diagonally past its mouth: along it as much as across"), Graze.AlongCm, -20., 0.01);
+	TestTrue(*FString::Printf(TEXT("Diagonally past its mouth: in it a little (%.0f cm)"), Graze.InsideCm), Graze.InsideCm > 0.);
+	TestTrue(*FString::Printf(TEXT("... but only grazing it (%.0f cm deep)"), Graze.DepthCm), Graze.DepthCm < Through);
+	TestEqual(TEXT("Beside it: not in it"), Step(FVector(200., -300., 0.), FVector(200., 300., 0.)).InsideCm, 0., 0.01);
+	TestEqual(TEXT("On another floor: not in it"), Step(FVector(110., -300., 500.), FVector(110., 300., 500.)).InsideCm, 0., 0.01);
+	TestEqual(TEXT("A point, no step: nothing"), Step(FVector(110., 0., 0.), FVector(110., 0., 0.)).InsideCm, 0., 0.01);
+	// An escalator's line climbs: a step on the ramp is on its floor, one on the floor under its top end isn't
+	const TArray<FVector> Ramp{ FVector(0., 0., 0.), FVector(1000., 0., 600.) };
+	TestEqual(TEXT("Up the ramp: along it"), CrowdLaneRouting::MeasureStepInZone(Ramp, 200.f, FVector(400., 0., 240.), FVector(600., 0., 360.), Floor).AlongCm, 200., 0.01);
+	TestEqual(TEXT("Under its top end: not in it"), CrowdLaneRouting::MeasureStepInZone(Ramp, 200.f, FVector(900., 0., 0.), FVector(700., 0., 0.), Floor).InsideCm, 0., 0.01);
+	return true;
+}
+
+// PunggolCoast as saved (2026-12-11: four of the west bank's six gantries carrying agents out, north): going south through the bank from north of
+// it, and the way in from the west exit to a platform door, a route never goes through a gantry against its flow: an agent's own cost search
+// (smart pathing) and, with smart pathing off, the way round zones (FCrowdZoneQueryFilter; through the bank only). Both slipped through the north-bound Gantry_6 along a
+// thin polygon a navmesh tile's edge cut in its passage; the route check refused each route, and every agent entering from the west exit retried
+// for ever. Tied to the team's station (the queries are where its west bank's gantries are), so skipped with a warning when it is missing, and
+// it warns when the navmesh no longer cuts such a polygon there (it then no longer checks this case)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrowdCrushRoutesStationGantryBank, "CrowdCrush.Routes.StationGantryBank", CC_TEST_FLAGS)
+bool FCrowdCrushRoutesStationGantryBank::RunTest(const FString& Parameters) {
+	const FString Station{ FPaths::ProjectDir() / TEXT("StationLayouts/PunggolCoast.json") };
+	if (!FPaths::FileExists(Station)) {
+		AddWarning(TEXT("PunggolCoast.json is missing: nothing to check"));
+		return true;
+	}
+	CrowdCrushTests::FTestWorld TestWorld([](UWorld& World) {
+		FNavigationSystem::AddNavigationSystemToWorld(World, FNavigationSystemRunMode::GameMode);
+	});
+	UWorld* World = TestWorld.World;
+	ULayoutEditorSystem* Layout = World->GetSubsystem<ULayoutEditorSystem>();
+	UCrowdZoneSubsystem* Zones = World->GetSubsystem<UCrowdZoneSubsystem>();
+	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	if (!TestNotNull(TEXT("Layout editor"), Layout) || !TestNotNull(TEXT("Zone subsystem"), Zones) || !TestNotNull(TEXT("Navigation system"), NavSys)) return false;
+	FString Message;
+	if (!TestTrue(TEXT("The station loads"), FLayoutSaveLoad::LoadFromFile(*Layout, Station, Message))) return false;
+	if (!TestTrue(TEXT("Navmesh built, every zone made"), CrowdCrushTests::BuildNavAndZones(*World))) return false;
+
+	// The west bank: the gantries on the concourse west of the middle; the queries go south through it from 2.5 m north of each, and from the west exit
+	TArray<ACrowdGantry*> Bank;
+	for (ACrowdGantry* Gantry : TActorRange<ACrowdGantry>(World)) {
+		if (Gantry->GetActorLocation().X < 0. && Gantry->GetActorLocation().Z > 300.) Bank.Add(Gantry);
+	}
+	if (!TestTrue(TEXT("The west bank's gantries"), Bank.Num() >= 2)) return false;
+	TArray<int32> BankZones;
+	for (const ACrowdGantry* Gantry : Bank) BankZones.Add(Gantry->GetZoneId());
+
+	// The case this checks: a polygon going through a bank gantry that isn't in it (as FCrowdNavPolygon::GoesThrough judges it, which is CrowdSim's own)
+	const TSharedRef<const FCrowdZoneCostSnapshot> Snapshot{ Zones->GetZoneCostSnapshot() };
+	bool bSliver{ false };
+	if (const ARecastNavMesh* NavMesh = Cast<ARecastNavMesh>(NavSys->GetDefaultNavDataInstance())) {
+		for (const FCrowdZoneCost& Zone : Snapshot->Zones) {
+			if (!BankZones.Contains(Zone.ZoneId)) continue;
+			TArray<FNavPoly> Polys;
+			NavMesh->GetPolysInBox(Zone.Bounds, Polys);
+			for (const FNavPoly& Poly : Polys) {
+				TArray<FVector> Corners;
+				NavMesh->GetPolyVerts(Poly.Ref, Corners);
+				const CrowdLaneRouting::FPolygonInZone Inside{ CrowdLaneRouting::MeasurePolygonInZone(Corners, Zone.CentreLine, Zone.Width, Snapshot->FloorTolerance) };
+				bSliver |= !CrowdLaneRouting::IsPolygonInZone(Corners, Poly.Center, Zone.CentreLine, Zone.Width, Snapshot->FloorTolerance)
+					&& Inside.AcrossCm <= Zone.Width && Inside.DepthCm >= CrowdLaneRouting::ThroughDepthCm(Zone.CentreLine);
+			}
+		}
+	}
+	if (!bSliver) AddWarning(TEXT("No polygon goes through a west bank gantry without being in it any more: this no longer checks the slip"));
+
+	TArray<TPair<FVector, FVector>> Queries;
+	for (const ACrowdGantry* Gantry : Bank) {
+		const FVector At{ Gantry->GetActorLocation() };
+		Queries.Add({ At + FVector(0., 250., 10.), At + FVector(0., -300., 10.) });
+	}
+	// From the west exit to a platform door: only by an agent's own costs. The shortest path takes the up escalator and then each north-bound
+	// gantry in turn, more zones to go round than a route may (MaxClosedZonesPerRoute)
+	const TPair<FVector, FVector> FromWestExit{ FVector(-6802., 2791., 1110.), FVector(-4500., 500., 10.) };
+	const FCrowdRoutePreference Preference = FCrowdRoutePreference::Default();
+	UCrowdLaneSettings* Settings = GetMutableDefault<UCrowdLaneSettings>();
+	const bool bOldEnabled{ Settings->RouteChoice.bEnabled };
+	ON_SCOPE_EXIT { Settings->RouteChoice.bEnabled = bOldEnabled; };
+	for (const bool bSmartPathing : { true, false }) {
+		Settings->RouteChoice.bEnabled = bSmartPathing;
+		TArray<TPair<FVector, FVector>> These{ Queries };
+		if (bSmartPathing) These.Add(FromWestExit);
+		for (const TPair<FVector, FVector>& Query : These) {
+			FCrowdRouteExplanation Explained;
+			UBaseControllerProcessor::ExplainPath(*World, *NavSys, Query.Key, Query.Value, 40.f, 180.f, Preference, Explained);
+			const FString From{ FString::Printf(TEXT("%s from %s"), bSmartPathing ? TEXT("Smart pathing") : TEXT("Shortest path"), *Query.Key.ToCompactString()) };
+			if (!TestTrue(*FString::Printf(TEXT("%s: a route"), *From), Explained.bReached)) continue;
+			TestTrue(*FString::Printf(TEXT("%s: through a gantry"), *From), Explained.ZoneRuns.ContainsByPredicate([&](const FCrowdRouteZoneRun& Run) { return BankZones.Contains(Run.ZoneId); }));
+			for (const FCrowdRouteZoneRun& Run : Explained.ZoneRuns) {
+				TestFalse(*FString::Printf(TEXT("%s: never through a zone against its mandatory flow (zone %d)"), *From, Run.ZoneId), Run.bAgainstFlow && Run.bFlowMandatory);
+			}
+		}
+	}
 	return true;
 }
 

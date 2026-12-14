@@ -11,10 +11,15 @@
 #include "ControllerFloorFragment.h"
 #include "ControllerIndexFragment.h"
 #include "CrowdAgentFragment.h"
+#include "CrowdLaneZone.h"
 #include "CrowdPersonalityLibrary.h"
 #include "CrowdReplaySubsystem.h"
+#include "CrowdZoneSubsystem.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
+#include "NavigationSystem.h"
+#include "RuntimeNavigationSubsystem.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
 #include "LayoutEditorSystem.h"
@@ -204,6 +209,33 @@ namespace CrowdCrushTests {
 			IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Directory), false, true);
 		}
 	};
+
+	/**
+	 * Settles the world's lane zones (gantries, escalators, ...: as if they had stood still) and ticks the runtime navmesh, the navigation
+	 * system and the zone subsystem until the navmesh is built and every zone made, then applies the zones' changes. By hand: ticking the
+	 * world draws the layout editor's ImGui panels, which it refuses twice in a frame once an earlier test made its context. False if that
+	 * didn't happen within MaxFrames (0.05 s each).
+	 */
+	inline bool BuildNavAndZones(UWorld& World, int32 MaxFrames = 6000) {
+		TArray<ACrowdLaneZone*> LaneZones;
+		for (ACrowdLaneZone* Zone : TActorRange<ACrowdLaneZone>(&World)) LaneZones.Add(Zone);
+		for (ACrowdLaneZone* Zone : LaneZones) Zone->Tick(ACrowdLaneZone::SettleTime + 0.1f);
+		UNavigationSystemV1* NavSys{ FNavigationSystem::GetCurrent<UNavigationSystemV1>(&World) };
+		URuntimeNavigationSubsystem* RuntimeNavigation{ World.GetSubsystem<URuntimeNavigationSubsystem>() };
+		UCrowdZoneSubsystem* Zones{ World.GetSubsystem<UCrowdZoneSubsystem>() };
+		if (!NavSys || !RuntimeNavigation || !Zones) return false;
+		const auto Built = [&]() { return NavSys->GetDefaultNavDataInstance() && !NavSys->IsNavigationBuildInProgress() && Zones->GetNumZones() == LaneZones.Num(); };
+		for (int32 Frame{}; Frame < MaxFrames; ++Frame) {
+			RuntimeNavigation->Tick(0.05f);
+			NavSys->Tick(0.05f);
+			Zones->Tick(0.05f);
+			if (Frame > 40 && Built()) break;
+			FPlatformProcess::Sleep(0.005f);
+		}
+		if (!Built()) return false;
+		Zones->ApplyChanges();
+		return true;
+	}
 }
 
 #endif

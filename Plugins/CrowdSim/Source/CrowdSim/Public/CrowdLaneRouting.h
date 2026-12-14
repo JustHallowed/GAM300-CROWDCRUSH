@@ -99,6 +99,37 @@ namespace CrowdLaneRouting {
 	// 5 m from that point: a big open polygon the line crosses is not in the zone)
 	CROWDSIM_API bool IsPolygonInZone(TConstArrayView<FVector> Corners, const FVector& Centre, TConstArrayView<FVector> CentreLine, float Width, double FloorTolerance);
 
+	// The part of a navmesh polygon inside a zone (between its ends, within half its width of its line, on its floor): whether there is one
+	// (more than a centimetre each way: a polygon only meeting the zone's side has none) and how deep it reaches into the zone, cm along the
+	// line from the zone's nearer end (at most half its length). Also the thin polygon along a navmesh tile's edge that runs from inside a
+	// gantry's passage far out of it, which IsPolygonInZone says is not in it. AcrossCm: how wide the whole polygon is across the zone's line
+	// (the widest across a segment it overlaps): the sliver is narrower than the zone, open floor a zone is painted on far wider
+	struct FPolygonInZone {
+		bool bOverlaps{ false };
+		double DepthCm{};
+		double AcrossCm{};
+	};
+	// One box per segment of the line: exact for a straight zone (gantries and escalators); at a bend of a lane zone the boxes overlap and leave a gap
+	CROWDSIM_API FPolygonInZone MeasurePolygonInZone(TConstArrayView<FVector> Corners, TConstArrayView<FVector> CentreLine, float Width, double FloorTolerance);
+
+	// The part of a step from A to B inside a zone (as MeasurePolygonInZone): how far it goes along the zone's line (cm, + along, - against),
+	// how long it is, and how deep it reaches. A step through the zone goes as far along its line as it walks in it, one across it little
+	struct FStepInZone {
+		double AlongCm{};
+		double InsideCm{};
+		double DepthCm{};
+	};
+	CROWDSIM_API FStepInZone MeasureStepInZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& A, const FVector& B, double FloorTolerance);
+
+	// How deep (cm from its nearer end) a step or polygon must reach into a zone to go through it, not graze its mouth: ThroughDepthShare of
+	// its length, at most MaxGrazeCm (anything going through a zone reaches its middle)
+	constexpr double ThroughDepthShare{ 0.25 };
+	constexpr double MaxGrazeCm{ 50. };
+	CROWDSIM_API double ThroughDepthCm(TConstArrayView<FVector> CentreLine);
+
+	// A step goes along a zone, not across it, when it goes along its line by at least this share of what it walks in it (cos 60 degrees)
+	constexpr double AlongZoneCos{ 0.5 };
+
 	// In a zone, or in front of one of its ends (within half its width plus NearEnd, cm)
 	CROWDSIM_API bool IsAtZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, double NearEnd, double FloorTolerance);
 

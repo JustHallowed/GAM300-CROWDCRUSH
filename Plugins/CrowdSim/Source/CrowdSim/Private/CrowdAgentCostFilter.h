@@ -25,8 +25,13 @@ class ANavigationData;
  *
  * It sees only what is near it (Origin, FCrowdRouteChoiceTuning::VisionReachCm): a queue or crowd far away counts as not there.
  *
- * Per step: a lookup of the polygon's zone (one short lock; found once per polygon and kept) and a few multiplications; no claims
- * or gates are read.
+ * A step that goes through a zone a way the agent may not go (against a mandatory flow; any way through a kind of zone it never uses) is
+ * no way at all, in any polygon that overlaps the zone, judged by the step's part inside it (CrowdLaneRouting::MeasureStepInZone): a
+ * navmesh tile's edge through a gantry's passage leaves a thin polygon reaching far out of it that is in no zone, and the search slipped
+ * through the gantry along it.
+ *
+ * Per step: a lookup of the polygon's zones (one short lock; found once per polygon and kept), a few multiplications, and for a polygon
+ * overlapping a zone the step clipped to it; no claims or gates are read.
  */
 class FCrowdAgentCostFilter : public FRecastQueryFilter {
 public:
@@ -73,8 +78,22 @@ private:
 	// Whether Poly (a link) is a lift's, and what it costs the agent to go from the point Start along it; false if it is not a lift's link
 	bool LiftLinkCost(const dtReal* Start, const dtMeshTile* Tile, const dtPoly* Poly, double& OutCm) const;
 
-	// The index in the snapshot's Zones of the zone a polygon is in (a polygon is in one if its centre is), INDEX_NONE for none
-	int32 ZoneOf(dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const;
+	// A polygon's zones (found once and kept in the snapshot's Polygons)
+	FCrowdZonesOfPolygon FindPolygonZones(dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const;
+
+	// The index in the snapshot's Zones of the zone a polygon is in (IsPolygonInZone), INDEX_NONE for none. Reads only that from the cache
+	int32 ZoneIndexOfPolygon(dtPolyRef Ref, const dtMeshTile* Tile, const dtPoly* Poly) const;
+
+	// A zone's index in the snapshot's Zones by its ID, INDEX_NONE for none
+	int32 IndexOfZone(int32 ZoneId) const;
+
+	// Whether going Way (0 along its line, 1 against) through the zone at ZoneIndex, to StepEnd, is no way for this agent: a way it may not go
+	// (FWayJudgement::bForbidden), unless it stands in the zone and only backs out of it a little (ZoneBackOutCm)
+	bool IsForbiddenWay(int32 ZoneIndex, int32 Way, const FVector& StepEnd) const;
+
+	// Whether a step from A to B through the zone at ZoneIndex is no way for this agent (IsForbiddenWay): it reaches past the zone's mouth
+	// (ThroughDepthCm), and goes along its line (AlongZoneCos) a way it may not go, or it may go neither way (a kind of zone it never uses)
+	bool IsForbiddenStepThrough(int32 ZoneIndex, const FVector& A, const FVector& B) const;
 
 	TSharedRef<const FCrowdZoneCostSnapshot> Snapshot;
 	// How crowded the open floor is (null: no crowd known)

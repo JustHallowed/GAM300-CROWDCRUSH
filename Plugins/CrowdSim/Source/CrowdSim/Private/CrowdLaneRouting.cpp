@@ -208,6 +208,134 @@ namespace CrowdLaneRouting {
 		return false;
 	}
 
+	namespace {
+		// A part of something inside a zone is more than this (cm) each way: a polygon only meeting the zone's side has none
+		constexpr double MinInZoneCm{ 1. };
+
+		// One segment of a zone's line: where it starts along the line (cm), its frame (along it, across it to the left) and length
+		struct FZoneSegment {
+			FVector2D From;
+			FVector2D Along;
+			FVector2D Across;
+			double Length{};
+			double Start{};
+			double FromZ{}, ToZ{};
+
+			double LineZ(double U) const { return FMath::Lerp(FromZ, ToZ, Length > 0. ? FMath::Clamp(U / Length, 0., 1.) : 0.); }
+			// A point in the segment's frame: X along it from its start, Y across it, Z as it is
+			FVector Local(const FVector& Point) const {
+				const FVector2D Offset{ FVector2D(Point) - From };
+				return FVector(FVector2D::DotProduct(Offset, Along), FVector2D::DotProduct(Offset, Across), Point.Z);
+			}
+		};
+
+		// Calls Visit(Segment) for each segment of the line that has a length
+		template <class FVisit> void ForEachZoneSegment(TConstArrayView<FVector> CentreLine, FVisit&& Visit) {
+			double Start{};
+			for (int32 i{ 1 }; i < CentreLine.Num(); ++i) {
+				const FVector2D Segment{ FVector2D(CentreLine[i]) - FVector2D(CentreLine[i - 1]) };
+				const double Length{ Segment.Size() };
+				if (Length > UE_SMALL_NUMBER) {
+					const FVector2D Along{ Segment / Length };
+					Visit(FZoneSegment{ FVector2D(CentreLine[i - 1]), Along, FVector2D(-Along.Y, Along.X), Length, Start, CentreLine[i - 1].Z, CentreLine[i].Z });
+				}
+				Start += Length;
+			}
+		}
+
+		// How deep (cm from the zone's nearer end, at most half its length) something inside it reaches, from the stretch of its line, From to To
+		// cm along it, it spans
+		double DepthOfSpan(double From, double To, double LineLength) {
+			const double Middle{ LineLength * 0.5 };
+			if (To < Middle) return FMath::Max(To, 0.);
+			if (From > Middle) return FMath::Max(LineLength - From, 0.);
+			return Middle;
+		}
+	}
+
+	FPolygonInZone MeasurePolygonInZone(TConstArrayView<FVector> Corners, TConstArrayView<FVector> CentreLine, float Width, double FloorTolerance) {
+		FPolygonInZone Out;
+		if (Corners.Num() < 3) return Out;
+		const double HalfWidth{ Width * 0.5 };
+		double SpanFrom{ TNumericLimits<double>::Max() }, SpanTo{ TNumericLimits<double>::Lowest() };
+		ForEachZoneSegment(CentreLine, [&](const FZoneSegment& Segment) {
+			// The polygon in the segment's frame, clipped to its box (Sutherland-Hodgman, heights carried along)
+			TArray<FVector, TInlineAllocator<12>> Clipped;
+			double AcrossMin{ TNumericLimits<double>::Max() }, AcrossMax{ TNumericLimits<double>::Lowest() };
+			for (const FVector& Corner : Corners) {
+				Clipped.Add(Segment.Local(Corner));
+				AcrossMin = FMath::Min(AcrossMin, Clipped.Last().Y);
+				AcrossMax = FMath::Max(AcrossMax, Clipped.Last().Y);
+			}
+			const auto ClipTo = [&](int32 Axis, double Limit, double Sign) {
+				// Keeps the part where Sign * (Point[Axis] - Limit) <= 0
+				TArray<FVector, TInlineAllocator<12>> Kept;
+				for (int32 i{}; i < Clipped.Num(); ++i) {
+					const FVector& P{ Clipped[i] };
+					const FVector& Q{ Clipped[(i + 1) % Clipped.Num()] };
+					const double DP{ Sign * (P[Axis] - Limit) }, DQ{ Sign * (Q[Axis] - Limit) };
+					if (DP <= 0.) Kept.Add(P);
+					if ((DP < 0.) != (DQ < 0.) && DP != DQ) Kept.Add(FMath::Lerp(P, Q, DP / (DP - DQ)));
+				}
+				Clipped = MoveTemp(Kept);
+			};
+			ClipTo(0, 0., -1.);
+			ClipTo(0, Segment.Length, 1.);
+			ClipTo(1, -HalfWidth, -1.);
+			ClipTo(1, HalfWidth, 1.);
+			if (Clipped.Num() < 3) return;
+			FBox Box(ForceInit);
+			for (const FVector& Point : Clipped) Box += Point;
+			if (Box.Max.X - Box.Min.X <= MinInZoneCm || Box.Max.Y - Box.Min.Y <= MinInZoneCm) return;
+			// On the zone's floor there: the inside part's middle against the line's height at it
+			const FVector Middle{ Box.GetCenter() };
+			if (FMath::Abs(Middle.Z - Segment.LineZ(Middle.X)) > FloorTolerance) return;
+			Out.bOverlaps = true;
+			Out.AcrossCm = FMath::Max(Out.AcrossCm, AcrossMax - AcrossMin);
+			SpanFrom = FMath::Min(SpanFrom, Segment.Start + Box.Min.X);
+			SpanTo = FMath::Max(SpanTo, Segment.Start + Box.Max.X);
+		});
+		if (Out.bOverlaps) Out.DepthCm = DepthOfSpan(SpanFrom, SpanTo, Length2D(CentreLine));
+		return Out;
+	}
+
+	FStepInZone MeasureStepInZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& A, const FVector& B, double FloorTolerance) {
+		FStepInZone Out;
+		const double HalfWidth{ Width * 0.5 };
+		const double StepLength{ FVector::Dist2D(A, B) };
+		if (StepLength <= UE_SMALL_NUMBER) return Out;
+		double SpanFrom{ TNumericLimits<double>::Max() }, SpanTo{ TNumericLimits<double>::Lowest() };
+		ForEachZoneSegment(CentreLine, [&](const FZoneSegment& Segment) {
+			// The step in the segment's frame, clipped to its box (Liang-Barsky): the part of it, T0 to T1 of the way from A to B, inside
+			const FVector Start{ Segment.Local(A) }, End{ Segment.Local(B) };
+			const double DU{ End.X - Start.X }, DV{ End.Y - Start.Y };
+			double T0{ 0. }, T1{ 1. };
+			const auto Clip = [&](double P, double Q) {
+				// Keeps the part where P * T <= Q
+				if (FMath::Abs(P) <= UE_SMALL_NUMBER) return Q >= 0.;
+				const double T{ Q / P };
+				if (P < 0.) T0 = FMath::Max(T0, T);
+				else T1 = FMath::Min(T1, T);
+				return T0 < T1;
+			};
+			if (!Clip(-DU, Start.X) || !Clip(DU, Segment.Length - Start.X) || !Clip(-DV, Start.Y + HalfWidth) || !Clip(DV, HalfWidth - Start.Y)) return;
+			// On the zone's floor there (an escalator's line climbs: its height where the inside part's middle is along it)
+			const double TMiddle{ (T0 + T1) * 0.5 };
+			if (FMath::Abs(FMath::Lerp(A.Z, B.Z, TMiddle) - Segment.LineZ(Start.X + DU * TMiddle)) > FloorTolerance) return;
+			Out.AlongCm += DU * (T1 - T0);
+			Out.InsideCm += StepLength * (T1 - T0);
+			const double U0{ Segment.Start + Start.X + DU * T0 }, U1{ Segment.Start + Start.X + DU * T1 };
+			SpanFrom = FMath::Min(SpanFrom, FMath::Min(U0, U1));
+			SpanTo = FMath::Max(SpanTo, FMath::Max(U0, U1));
+		});
+		if (Out.InsideCm > 0.) Out.DepthCm = DepthOfSpan(SpanFrom, SpanTo, Length2D(CentreLine));
+		return Out;
+	}
+
+	double ThroughDepthCm(TConstArrayView<FVector> CentreLine) {
+		return FMath::Min(ThroughDepthShare * Length2D(CentreLine), MaxGrazeCm);
+	}
+
 	bool IsAtZone(TConstArrayView<FVector> CentreLine, float Width, const FVector& Point, double NearEnd, double FloorTolerance) {
 		if (CentreLine.Num() < 2) return false;
 		const double Reach{ Width * 0.5 + NearEnd };
