@@ -2,11 +2,17 @@
 
 #include "NavRefinementSubsystem.h"
 #include "NavRefinementBlocker.h"
+#include "NavSlopeFit.h"
 #include "Components/PrimitiveComponent.h"
+#include "DrawDebugHelpers.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "NavigationSystem.h"
 #include "NavMesh/RecastNavMesh.h"
 #include "Stats/Stats.h"
+
+static TAutoConsoleVariable<int32> CVarNavRefinementDebug(TEXT("nav.refine.debug"), 0,
+	TEXT("1: draw the slope regions every frame (red: blocking, orange: not blocking, magenta: forced, green: allowed)"));
 
 void UNavRefinementSubsystem::Initialize(FSubsystemCollectionBase& Collection) {
 	Super::Initialize(Collection);
@@ -26,9 +32,8 @@ void UNavRefinementSubsystem::OnWorldBeginPlay(UWorld& InWorld) {
 void UNavRefinementSubsystem::Deinitialize()
 {
 	// The world is going away and takes the blockers with it
-	slopeBlockers.Empty();
+	slopeRegions.Empty();
 	obstacles.Empty();
-	allowZones.Empty();
 
 	if (UWorld * world{ GetWorld() }) {
 		if (UNavigationSystemV1 * navSys{ Cast<UNavigationSystemV1>(world->GetNavigationSystem()) }) {
@@ -67,7 +72,7 @@ ANavRefinementBlocker* UNavRefinementSubsystem::SpawnBlocker(const FTransform& t
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Slope
+// Slope regions
 // ---------------------------------------------------------------------------------------------------------------------
 
 void UNavRefinementSubsystem::SetMaxSlope(float degrees)
@@ -75,61 +80,84 @@ void UNavRefinementSubsystem::SetMaxSlope(float degrees)
 	degrees = FMath::Clamp(degrees, 0.f, 90.f);
 	if (FMath::IsNearlyEqual(degrees, maxSlopeDegrees)) return;
 
-	const bool bRaised{ degrees > maxSlopeDegrees };
 	maxSlopeDegrees = degrees;
-
-	if (bRaised) {
-		RebuildSlopeBlockers();
-	}
-	else {
-		ScanAndBlock();
-	}
+	RefreshSlopeBlockers();
 }
 
 void UNavRefinementSubsystem::NotifyNavMeshUpdated(ANavigationData*)
 {
-	UE_LOG(LogTemp, Log, TEXT("[NAV REFINEMENT] Navmesh update detected, running scan to update refinement\n"));
-	ScanAndBlock();
+	ScanSlopes();
 }
 
-void UNavRefinementSubsystem::RebuildSlopeBlockers()
+bool UNavRefinementSubsystem::SetRegionMode(int32 regionId, ENavBlockMode mode)
 {
-	const bool bHadBlockers{ !slopeBlockers.IsEmpty() };
-	ClearSlopeBlockers();
+	for (FNavBlockRegion& region : slopeRegions) {
+		if (region.Id == regionId) {
+			region.Mode = mode;
+			RefreshSlopeBlockers();
+			return true;
+		}
+	}
+	return false;
+}
 
-	// Removing blockers rebuilds the tiles under them, and NotifyNavMeshUpdated then runs the scan. With none to remove, nothing
+int32 UNavRefinementSubsystem::FindRegionAt(const FVector& worldPosition) const
+{
+	// A skin so a point on the surface the boxes follow (which is inside them) or just beside it still finds its slope
+	constexpr float Skin{ 10.f };
+
+	int32 found{ INDEX_NONE };
+	float foundDistance{ TNumericLimits<float>::Max() };
+	for (const FNavBlockRegion& region : slopeRegions) {
+		for (const FNavBlockBox& box : region.Boxes) {
+			if (!box.Contains(worldPosition, Skin)) continue;
+
+			const float distance{ static_cast<float>(FVector::Dist(box.Transform.GetLocation(), worldPosition)) };
+			if (distance < foundDistance) {
+				foundDistance = distance;
+				found = region.Id;
+			}
+		}
+	}
+	return found;
+}
+
+bool UNavRefinementSubsystem::IsRegionBlocking(const FNavBlockRegion& region) const
+{
+	if (region.Blockers.IsEmpty()) return false;
+
+	for (const TWeakObjectPtr<ANavRefinementBlocker>& blocker : region.Blockers) {
+		if (!blocker.IsValid()) return false;
+	}
+	return true;
+}
+
+int32 UNavRefinementSubsystem::GetBlockingRegionCount() const
+{
+	int32 count{};
+	for (const FNavBlockRegion& region : slopeRegions) {
+		count += IsRegionBlocking(region);
+	}
+	return count;
+}
+
+void UNavRefinementSubsystem::RediscoverSlopes()
+{
+	bool bHadBlockers{ false };
+	for (FNavBlockRegion& region : slopeRegions) {
+		bHadBlockers |= !region.Blockers.IsEmpty();
+		DestroyRegionBlockers(region);
+	}
+	slopeRegions.Reset();
+
+	// Removing blockers rebuilds the tiles under them, and NotifyNavMeshUpdated then scans. With none to remove, nothing
 	// will rebuild, so scan now
 	if (!bHadBlockers) {
-		ScanAndBlock();
+		ScanSlopes();
 	}
 }
 
-void UNavRefinementSubsystem::AddAllowZone(const FBox& zone)
-{
-	allowZones.Add(zone);
-
-	// The blockers touching it go; the rest of their steep slopes come back when the navmesh has rebuilt (the scan skips the zone)
-	for (auto it{ slopeBlockers.CreateIterator() }; it; ++it) {
-		ANavRefinementBlocker* blocker{ it.Value() };
-		if (!IsValid(blocker)) {
-			it.RemoveCurrent();
-		}
-		else if (blocker->GetBlockedBox().Intersect(zone)) {
-			blocker->Destroy();
-			it.RemoveCurrent();
-		}
-	}
-}
-
-void UNavRefinementSubsystem::ClearAllowZones()
-{
-	allowZones.Reset();
-
-	// Those polygons are on the navmesh already, so no rebuild is needed to find them
-	ScanAndBlock();
-}
-
-void UNavRefinementSubsystem::ScanAndBlock()
+void UNavRefinementSubsystem::ScanSlopes()
 {
 	const UWorld* world{ GetWorld() };
 	ARecastNavMesh* navMesh{ GetRecastNavMesh() };
@@ -145,17 +173,12 @@ void UNavRefinementSubsystem::ScanAndBlock()
 			maxSlopeDegrees, navMesh->AgentMaxSlope);
 	}
 
-	// Blockers destroyed by something else (e.g. a level unloading) no longer count
-	for (auto it{ slopeBlockers.CreateIterator() }; it; ++it) {
-		if (!IsValid(it.Value())) {
-			it.RemoveCurrent();
-		}
-	}
-
-	// Cell -> area covered by the steep polygons in it that no blocker covers yet
-	TMap<FIntVector, FBox> steep;
+	// Every tilted polygon that isn't inside a region yet. Polygons inside one (blocking or not) are already dealt with
+	// Never below a few degrees: flat floor is not a slope, whatever the cap
+	const float threshold{ FMath::Max(FMath::Min(detectionAngle, maxSlopeDegrees), 3.f) };
+	TArray<NavSlopeFit::FSteepPoly> steep;
 	int32 scanned{};
-	int32 failedTiles{};
+	int32 known{};
 	float steepest{};
 
 	TArray<FNavTileRef> tiles;
@@ -165,93 +188,181 @@ void UNavRefinementSubsystem::ScanAndBlock()
 	TArray<FVector> verts;
 	for (const FNavTileRef& tile : tiles) {
 		polys.Reset();
-		if (!navMesh->GetPolysInTile(tile, polys)) {
-			++failedTiles;
-			continue;
-		}
+		if (!navMesh->GetPolysInTile(tile, polys)) continue;	// empty tile slots fail
 
 		for (const FNavPoly& poly : polys) {
-			if (IsInAllowZone(poly.Center)) continue;
-
-			const FIntVector key{ GetCellKey(poly.Center) };
-			if (slopeBlockers.Contains(key)) continue;
-
 			verts.Reset();
-			if (!navMesh->GetPolyVerts(poly.Ref, verts) || verts.Num() < 3) continue;
+			NavSlopeFit::FSteepPoly steepPoly;
+			if (!navMesh->GetPolyVerts(poly.Ref, verts) || !NavSlopeFit::MakePoly(verts, steepPoly)) continue;
 
 			++scanned;
-			const float slope{ GetSlopeDegrees(verts) };
-			steepest = FMath::Max(steepest, slope);
-			if (slope <= maxSlopeDegrees) continue;
+			steepest = FMath::Max(steepest, steepPoly.AngleDegrees);
+			if (steepPoly.AngleDegrees < threshold) continue;
 
-			FBox& area{ steep.FindOrAdd(key, FBox(ForceInit)) };
-			for (const FVector& vert : verts) {
-				area += vert;
+			if (IsInsideAnyRegion(steepPoly.Centre)) {
+				++known;
+				continue;
 			}
+			steep.Add(MoveTemp(steepPoly));
 		}
 	}
 
-	UE_LOG(LogTemp, Log, TEXT("[NAV REFINEMENT] Scan: %d tiles (%d failed), %d polygons, steepest %.1f degrees, cap %.1f, navmesh AgentMaxSlope %.1f, %d steep cells"),
-		tiles.Num(), failedTiles, scanned, steepest, maxSlopeDegrees, navMesh->AgentMaxSlope, steep.Num());
+	TArray<TArray<int32>> clusters;
+	NavSlopeFit::Cluster(steep, regionNormalTolerance, clusters);
 
-	for (const TPair<FIntVector, FBox>& cell : steep) {
-		SpawnSlopeBlocker(cell.Key, cell.Value);
+	NavSlopeFit::FFitSettings fitSettings;
+	fitSettings.SliceLength = sliceLength;
+	fitSettings.MaxSliceRise = maxSliceRise;
+	fitSettings.Padding = boxPadding;
+
+	int32 added{};
+	for (const TArray<int32>& cluster : clusters) {
+		NavSlopeFit::FFitResult fit;
+		if (!NavSlopeFit::FitBoxes(steep, cluster, fitSettings, fit) || fit.Area < minRegionArea) continue;
+
+		FNavBlockRegion region;
+		region.Id = nextRegionId++;
+		region.AngleDegrees = fit.AngleDegrees;
+		region.AreaSquareMetres = fit.Area / 10000.f;
+		region.Boxes = MoveTemp(fit.Boxes);
+		slopeRegions.Add(MoveTemp(region));
+		++added;
 	}
 
-	if (!steep.IsEmpty()) {
-		UE_LOG(LogTemp, Log, TEXT("[NAV REFINEMENT] Blocked %d new areas steeper than %.1f degrees (%d in total)"), steep.Num(), maxSlopeDegrees, slopeBlockers.Num());
+	UE_LOG(LogTemp, Log, TEXT("[NAV REFINEMENT] Scan: %d polygons, steepest %.1f degrees, %d tilted polygons in known regions, %d outside; %d new regions (%d in total, %d blocking)"),
+		scanned, steepest, known, steep.Num(), added, slopeRegions.Num(), GetBlockingRegionCount());
+
+	if (added > 0) {
+		RefreshSlopeBlockers();
 	}
 }
 
-void UNavRefinementSubsystem::SpawnSlopeBlocker(const FIntVector& key, const FBox& area)
+void UNavRefinementSubsystem::RefreshSlopeBlockers()
 {
-	const FBox padded{ area.ExpandBy(blockerPadding) };
-	if (ANavRefinementBlocker* blocker{ SpawnBlocker(FTransform(padded.GetCenter()), padded.GetExtent()) }) {
-		slopeBlockers.Add(key, blocker);
-	}
-}
-
-void UNavRefinementSubsystem::ClearSlopeBlockers()
-{
-	for (const TPair<FIntVector, TObjectPtr<ANavRefinementBlocker>>& blocker : slopeBlockers) {
-		if (IsValid(blocker.Value)) {
-			blocker.Value->Destroy();
+	// All of it happens in this call, so the navigation system gets every change as one batch of dirty tiles
+	for (FNavBlockRegion& region : slopeRegions) {
+		const bool bShouldBlock{ region.ShouldBlock(maxSlopeDegrees) };
+		if (bShouldBlock && !IsRegionBlocking(region)) {
+			DestroyRegionBlockers(region);	// any that are left of a region that lost some
+			SpawnRegionBlockers(region);
+		}
+		else if (!bShouldBlock && !region.Blockers.IsEmpty()) {
+			DestroyRegionBlockers(region);
 		}
 	}
-	slopeBlockers.Reset();
 }
 
-FIntVector UNavRefinementSubsystem::GetCellKey(const FVector& location) const
+void UNavRefinementSubsystem::SpawnRegionBlockers(FNavBlockRegion& region)
 {
-	const float size{ FMath::Max(clusterCellSize, 1.f) };
-	return FIntVector(FMath::FloorToInt32(location.X / size), FMath::FloorToInt32(location.Y / size), FMath::FloorToInt32(location.Z / size));
+	for (const FNavBlockBox& box : region.Boxes) {
+		if (ANavRefinementBlocker* blocker{ SpawnBlocker(box.Transform, box.HalfExtent) }) {
+			region.Blockers.Add(blocker);
+		}
+	}
 }
 
-bool UNavRefinementSubsystem::IsInAllowZone(const FVector& location) const
+void UNavRefinementSubsystem::DestroyRegionBlockers(FNavBlockRegion& region)
 {
-	for (const FBox& zone : allowZones) {
-		if (zone.IsInside(location)) return true;
+	for (const TWeakObjectPtr<ANavRefinementBlocker>& blocker : region.Blockers) {
+		if (ANavRefinementBlocker* actor{ blocker.Get() }) {
+			actor->Destroy();
+		}
+	}
+	region.Blockers.Reset();
+}
+
+bool UNavRefinementSubsystem::IsInsideAnyRegion(const FVector& worldPosition) const
+{
+	// A skin, as a polygon at the very edge of a box still belongs to it
+	constexpr float Skin{ 5.f };
+
+	for (const FNavBlockRegion& region : slopeRegions) {
+		if (region.Contains(worldPosition, Skin)) return true;
 	}
 	return false;
 }
 
-float UNavRefinementSubsystem::GetSlopeDegrees(const TArray<FVector>& verts)
+void UNavRefinementSubsystem::DrawDebug() const
 {
-	// Newell's method: the polygon's average normal, even if the merged polygon isn't perfectly flat
-	FVector normal{ FVector::ZeroVector };
-	for (int32 i{}; i < verts.Num(); ++i) {
-		const FVector& current{ verts[i] };
-		const FVector& next{ verts[(i + 1) % verts.Num()] };
-		normal.X += (current.Y - next.Y) * (current.Z + next.Z);
-		normal.Y += (current.Z - next.Z) * (current.X + next.X);
-		normal.Z += (current.X - next.X) * (current.Y + next.Y);
+	UWorld* world{ GetWorld() };
+	if (!world) return;
+
+	for (const FNavBlockRegion& region : slopeRegions) {
+		const bool bBlocking{ IsRegionBlocking(region) };
+
+		FColor colour{ bBlocking ? FColor::Red : FColor::Orange };	// Auto: blocking now, or gentle enough to walk
+		const TCHAR* note{ TEXT("") };
+		if (region.Mode == ENavBlockMode::ForceBlock) {
+			colour = FColor::Magenta;
+			note = TEXT(" (forced)");
+		}
+		else if (region.Mode == ENavBlockMode::ForceAllow) {
+			colour = FColor::Green;
+			note = TEXT(" (allowed)");
+		}
+
+		for (const FNavBlockBox& box : region.Boxes) {
+			DrawDebugBox(world, box.Transform.GetLocation(), box.HalfExtent, box.Transform.GetRotation(), colour, false, -1.f, 0, bBlocking ? 3.f : 1.f);
+		}
+
+		if (!region.Boxes.IsEmpty()) {
+			const FNavBlockBox& middle{ region.Boxes[region.Boxes.Num() / 2] };
+			DrawDebugString(world, middle.Transform.GetLocation() + FVector(0.0, 0.0, 60.0),
+				FString::Printf(TEXT("#%d  %.0f deg%s"), region.Id, region.AngleDegrees, note), nullptr, colour, 0.f, true);
+		}
 	}
-
-	normal = normal.GetSafeNormal();
-	if (normal.IsNearlyZero()) return 0.f;
-
-	return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FMath::Abs(normal.Z), 0.f, 1.f)));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Console commands
+// ---------------------------------------------------------------------------------------------------------------------
+
+static FAutoConsoleCommandWithWorldAndArgs CmdSetRegionMode(TEXT("nav.refine.region"),
+	TEXT("nav.refine.region <id> <auto|block|allow>: what decides whether a slope region blocks"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& args, UWorld* world) {
+		UNavRefinementSubsystem* refinement{ world ? world->GetSubsystem<UNavRefinementSubsystem>() : nullptr };
+		if (!refinement || args.Num() < 2) {
+			UE_LOG(LogTemp, Warning, TEXT("[NAV REFINEMENT] Usage: nav.refine.region <id> <auto|block|allow>"));
+			return;
+		}
+
+		ENavBlockMode mode{ ENavBlockMode::Auto };
+		if (args[1].Equals(TEXT("block"), ESearchCase::IgnoreCase)) {
+			mode = ENavBlockMode::ForceBlock;
+		}
+		else if (args[1].Equals(TEXT("allow"), ESearchCase::IgnoreCase)) {
+			mode = ENavBlockMode::ForceAllow;
+		}
+		else if (!args[1].Equals(TEXT("auto"), ESearchCase::IgnoreCase)) {
+			UE_LOG(LogTemp, Warning, TEXT("[NAV REFINEMENT] Usage: nav.refine.region <id> <auto|block|allow>"));
+			return;
+		}
+
+		if (!refinement->SetRegionMode(FCString::Atoi(*args[0]), mode)) {
+			UE_LOG(LogTemp, Warning, TEXT("[NAV REFINEMENT] No region with ID %s"), *args[0]);
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs CmdListRegions(TEXT("nav.refine.list"), TEXT("Lists the slope regions"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* world) {
+		const UNavRefinementSubsystem* refinement{ world ? world->GetSubsystem<UNavRefinementSubsystem>() : nullptr };
+		if (!refinement) return;
+
+		UE_LOG(LogTemp, Log, TEXT("[NAV REFINEMENT] Slope cap %.1f degrees, %d regions, %d blocking"),
+			refinement->GetMaxSlope(), refinement->GetSlopeRegions().Num(), refinement->GetBlockingRegionCount());
+		for (const FNavBlockRegion& region : refinement->GetSlopeRegions()) {
+			UE_LOG(LogTemp, Log, TEXT("  #%d: %.1f degrees, %.1f m2, %d boxes, mode %s, %s"), region.Id, region.AngleDegrees, region.AreaSquareMetres, region.Boxes.Num(),
+				region.Mode == ENavBlockMode::Auto ? TEXT("auto") : region.Mode == ENavBlockMode::ForceBlock ? TEXT("block") : TEXT("allow"),
+				refinement->IsRegionBlocking(region) ? TEXT("BLOCKING") : TEXT("walkable"));
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs CmdRediscover(TEXT("nav.refine.rediscover"), TEXT("Forgets every slope region and finds the slopes again"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* world) {
+		if (UNavRefinementSubsystem* refinement{ world ? world->GetSubsystem<UNavRefinementSubsystem>() : nullptr }) {
+			refinement->RediscoverSlopes();
+		}
+	}));
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Tolerance
@@ -291,11 +402,9 @@ void UNavRefinementSubsystem::ApplySettings(const FNavRefinementSettings& settin
 		}
 	}
 
-	if (bSlopeRaised) {
-		RebuildSlopeBlockers();
-	}
-	else if (bSlopeLowered) {
-		ScanAndBlock();
+	// Regions that change do so in this same call, together with the obstacle boxes above
+	if (bSlopeRaised || bSlopeLowered) {
+		RefreshSlopeBlockers();
 	}
 }
 
@@ -393,6 +502,10 @@ void UNavRefinementSubsystem::MarkAllObstaclesDirty()
 void UNavRefinementSubsystem::Tick(float DeltaTime)
 {
 	//Super::Tick(DeltaTime);
+
+	if (CVarNavRefinementDebug.GetValueOnGameThread() > 0) {
+		DrawDebug();
+	}
 
 	for (int32 i{ obstacles.Num() - 1 }; i >= 0; --i) {
 		FObstacle& obstacle{ obstacles[i] };

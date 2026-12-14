@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "NavigationData.h"
+#include "NavBlockRegion.h"
 #include "NavRefinementSettings.h"
 #include "NavRefinementSubsystem.generated.h"
 
@@ -13,15 +14,20 @@ class ARecastNavMesh;
 
 /**
  * Narrows a deliberately permissive navmesh down to what the layout editor wants. The navmesh is generated with a high
- * AgentMaxSlope and a very small AgentRadius, so everything we might allow exists as polygons and sits close to every
- * obstacle. This subsystem stores the real limits and enforces them with ANavRefinementBlocker boxes (Null area):
+ * AgentMaxSlope, fine cells and a very small AgentRadius, so everything we might allow exists as polygons and sits close
+ * to every obstacle. This subsystem stores the real limits and enforces them with ANavRefinementBlocker boxes (Null area):
  *
- *  - Slope: polygons steeper than the cap are blocked (SetMaxSlope, NotifyNavMeshUpdated, allow zones).
+ *  - Slope regions: every slope on the navmesh is found once and kept as an FNavBlockRegion, a row of rotated boxes that
+ *    follows it. A region blocks while its slope is steeper than the cap, unless the user decided otherwise
+ *    (SetRegionMode). Regions are never forgotten by themselves, so a decision stays with its slope.
  *  - Tolerance: how far agents keep from an obstacle (its category's tolerance, else the default one). A registered
  *    obstacle gets a box around it that is as much bigger than it as the tolerance is bigger than what the navmesh was
  *    generated with (RegisterObstacle, SetTolerance, SetCategoryTolerance).
  *
  * Both only ever make the navmesh smaller: neither can go below what it was generated with.
+ *
+ * Console: nav.refine.debug 1 draws the regions, nav.refine.list lists them, nav.refine.region <id> <auto|block|allow>
+ * sets one, nav.refine.rediscover finds the slopes again.
  */
 UCLASS()
 class CROWDSIM_API UNavRefinementSubsystem : public UTickableWorldSubsystem
@@ -35,33 +41,41 @@ public:
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual TStatId GetStatId() const override;
 
-	// ---- Slope ----
+	// ---- Slope regions ----
 
 	/**
-	 * Slopes steeper than this (degrees from flat, 0-90) are blocked. Lowering it blocks more right away. Raising it removes
-	 * every slope blocker, and the ones still needed come back when the navmesh has rebuilt (NotifyNavMeshUpdated).
+	 * Slopes steeper than this (degrees from flat, 0-90) block, except regions the user decided about. Takes effect at
+	 * once, and every region that changes does so in this call, so the navmesh rebuilds them together.
 	 */
 	void SetMaxSlope(float degrees);
 	float GetMaxSlope() const { return maxSlopeDegrees; }
 
 	/**
-	 * Call whenever the navmesh has been updated (the generation-finished callback). Blocks the polygons that are steeper
-	 * than the cap and not blocked yet. Safe to call often: it finds nothing new once everything is blocked.
+	 * The generation-finished callback. Finds the slopes that aren't part of a region yet and makes regions of them.
+	 * Safe to call often: it finds nothing once every slope has one.
 	 */
 	UFUNCTION()
 	void NotifyNavMeshUpdated(ANavigationData* navData);
 
-	/** Removes every slope blocker and finds them again from the navmesh. For when geometry under a blocker was removed. */
-	void RebuildSlopeBlockers();
+	/** Every slope found so far, blocking or not. The user's choices are in each one's Mode. */
+	const TArray<FNavBlockRegion>& GetSlopeRegions() const { return slopeRegions; }
 
-	/** Slopes inside the zone are left walkable whatever their angle. Removes the slope blockers that touch it. */
-	void AddAllowZone(const FBox& zone);
+	/** Changes what decides whether the region blocks. Takes effect at once. False if there is no region with that ID. */
+	bool SetRegionMode(int32 regionId, ENavBlockMode mode);
 
-	/** Forgets every allow zone and blocks their steep slopes again. */
-	void ClearAllowZones();
+	/** ID of the region whose boxes contain the point (the nearest-looking one if several do), or INDEX_NONE. For picking. */
+	int32 FindRegionAt(const FVector& worldPosition) const;
 
-	const TArray<FBox>& GetAllowZones() const { return allowZones; }
-	int32 GetSlopeBlockerCount() const { return slopeBlockers.Num(); }
+	/** True while the region has its boxes in the world, i.e. agents can't use that slope. */
+	bool IsRegionBlocking(const FNavBlockRegion& region) const;
+
+	int32 GetBlockingRegionCount() const;
+
+	/**
+	 * Forgets every region, and with them the user's choices, and finds the slopes again once the navmesh has rebuilt.
+	 * For when the geometry changed so much that the old regions no longer fit.
+	 */
+	void RediscoverSlopes();
 
 	// ---- Tolerance ----
 
@@ -110,11 +124,23 @@ public:
 
 	// ---- Tuning ----
 
-	/** Steep polygons whose centres fall in the same cell of this size (cm) share one blocker, so there are few actors. */
-	float clusterCellSize{ 300.f };
+	/** Polygons tilted at least this much (degrees) belong to a slope region, blocking or not, so the user can see and decide about them */
+	float detectionAngle{ 10.f };
 
-	/** How far (cm) a slope blocker reaches past the polygons it covers, so their edges and heights are inside the box. */
-	FVector blockerPadding{ 20.f, 20.f, 50.f };
+	/** Touching polygons join the same region when their tilts differ by less than this (degrees) */
+	float regionNormalTolerance{ 12.f };
+
+	/** Slopes smaller than this (cm squared) are ignored: the slivers left at the edge of a cut, not slopes */
+	float minRegionArea{ 5000.f };
+
+	/** Longest box (cm) along a slope. Steeper slopes get shorter ones, see maxSliceRise */
+	float sliceLength{ 100.f };
+
+	/** No box rises more than this (cm) along its slope, which keeps the boxes thin on steep slopes */
+	float maxSliceRise{ 50.f };
+
+	/** Added to each slope box's half size (cm): along the slope (boxes overlap), across it, and vertically */
+	FVector boxPadding{ 15.f, 15.f, 20.f };
 
 	/** How far (cm) an obstacle's box reaches above and below the obstacle, so the floor it stands on is inside it. */
 	float blockerHeightPadding{ 20.f };
@@ -135,15 +161,13 @@ private:
 
 	ARecastNavMesh* GetRecastNavMesh() const;
 
-	// Slope
-	void ScanAndBlock();
-	void SpawnSlopeBlocker(const FIntVector& key, const FBox& area);
-	void ClearSlopeBlockers();
-	FIntVector GetCellKey(const FVector& location) const;
-	bool IsInAllowZone(const FVector& location) const;
-
-	/** Degrees from flat the polygon (or any list of its vertices, in order) is tilted at */
-	static float GetSlopeDegrees(const TArray<FVector>& verts);
+	// Slope regions
+	void ScanSlopes();
+	void RefreshSlopeBlockers();
+	void SpawnRegionBlockers(FNavBlockRegion& region);
+	void DestroyRegionBlockers(FNavBlockRegion& region);
+	bool IsInsideAnyRegion(const FVector& worldPosition) const;
+	void DrawDebug() const;
 
 	// Tolerance
 	void ApplyObstacle(FObstacle& obstacle);
@@ -162,10 +186,8 @@ private:
 	/** Logged once: a cap at or above the navmesh's own slope blocks nothing, as the steeper polygons were never generated */
 	bool bWarnedAboveGeneration{ false };
 
-	//   cell of the steep polygons it covers     blocker
-	UPROPERTY()
-	TMap<FIntVector, TObjectPtr<ANavRefinementBlocker>> slopeBlockers;
+	TArray<FNavBlockRegion> slopeRegions;
+	int32 nextRegionId{ 1 };
 
-	TArray<FBox> allowZones;
 	TArray<FObstacle> obstacles;
 };
