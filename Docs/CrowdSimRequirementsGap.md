@@ -183,7 +183,7 @@ So densities, flows and journey times that the heatmap and report show cannot ye
 
 ## Documentation drift
 
-These statements in `CLAUDE.md` and `Docs/` are out of date:
+These statements in `CLAUDE.md` and `Docs/` were out of date (corrected on this branch, 2026-12-15):
 
 | Where | Says | Actually |
 |---|---|---|
