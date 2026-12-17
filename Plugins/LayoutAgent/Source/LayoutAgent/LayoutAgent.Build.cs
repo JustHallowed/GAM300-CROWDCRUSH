@@ -16,7 +16,7 @@ public class LayoutAgent : ModuleRules
 		// and waypoints (CrowdSim), gates (CrowdAnalytics), heatmaps (CrowdHeatmap), going back to the end of the replay
 		// timeline (CrowdReplay), a floorplan's settings (SiteImport), journey times from the recording (CrowdReport)
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"HTTPServer", "NavigationSystem", "ImageWrapper", "JsonUtilities",
+			"HTTP", "HTTPServer", "NavigationSystem", "ImageWrapper", "JsonUtilities",
 			"LayoutEditor", "CrowdSim", "CrowdAnalytics", "CrowdHeatmap", "CrowdReplay", "SiteImport", "CrowdReport"
 		});
 	}
